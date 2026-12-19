@@ -588,6 +588,12 @@
             });
         }
 
+        withOwner(owner, work) {
+            return this._owned(owner, [], "readonly", function* () {
+                return yield work();
+            });
+        }
+
         endOwner(expectedEpoch) {
             return endOwner(this._db, expectedEpoch);
         }
