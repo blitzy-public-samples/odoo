@@ -3,13 +3,13 @@ import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
     getCachedOfflineMenus,
     getOfflineBootEpoch,
+    getOfflineMenuVersion,
     invalidateBootReadiness,
     isOwnerActive,
-    serializeOfflineMenuKey,
+    OfflineMenuDB,
 } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
-import { IndexedDB } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 
 export const menuService = {
@@ -58,8 +58,10 @@ export const menuService = {
         const bootEpoch = getOfflineBootEpoch();
         const { db } = session;
         const { userId: uid } = user;
-        const key = bootEpoch === null && db && uid ? serializeOfflineMenuKey(debug, db, uid) : null;
-        const menuDB = key ? new IndexedDB("webclient_menu", session.registry_hash) : null;
+        const key = JSON.stringify({ debug });
+        const version = bootEpoch === null && db && uid && getOfflineMenuVersion(db, uid);
+        // The version carries ownership so older or other owners' menus are deleted before reads.
+        const menuDB = version ? new OfflineMenuDB(version) : null;
         const loadMenusUrl = `/web/webclient/load_menus`;
 
         const storedMenus = await menuDB?.read(table, key);

@@ -12,7 +12,6 @@ import {
 } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { animationFrame } from "@odoo/hoot-dom";
-import { serializeOfflineMenuKey } from "@web/core/offline/offline_scope";
 import { IndexedDB } from "@web/core/utils/indexed_db";
 
 defineActions([
@@ -77,14 +76,13 @@ test.tags("desktop");
 test(`use stored menus, and don't update on load_menus return (if identical)`, async () => {
     const def = Promise.withResolvers();
     const menuDB = new IndexedDB("webclient_menu");
-    const key = serializeOfflineMenuKey(false);
     redirect("/odoo/action-666");
     onRpc("/web/webclient/load_menus", () => def?.promise);
 
     // Initial Stored values
     menuDB.write(
         "menu",
-        key,
+        JSON.stringify({ debug: false }),
         JSON.stringify({
             1: { appID: 1, children: [2, 3], name: "App1", id: 1, actionID: 666 },
             2: { appID: 1, children: [], name: "Test1", id: 2, actionID: 666 },
@@ -108,7 +106,6 @@ test.tags("desktop");
 test(`use stored menus, and update on load_menus return`, async () => {
     const def = Promise.withResolvers();
     const menuDB = new IndexedDB("webclient_menu");
-    const key = serializeOfflineMenuKey(false);
     redirect("/odoo/action-666");
     onRpc("/web/webclient/load_menus", () => def?.promise);
 
@@ -116,7 +113,7 @@ test(`use stored menus, and update on load_menus return`, async () => {
     // There is no menu "Test2" in the initial values
     menuDB.write(
         "menu",
-        key,
+        JSON.stringify({ debug: false }),
         JSON.stringify({
             1: { id: 1, children: [2], name: "App1", appID: 1, actionID: 666 },
             2: { id: 2, children: [], name: "Test1", appID: 1, actionID: 666 },
@@ -133,7 +130,7 @@ test(`use stored menus, and update on load_menus return`, async () => {
     def.resolve();
     await animationFrame();
     expect(".o_menu_sections").toHaveText("Test1\nTest2");
-    expect(JSON.parse(menuDB.mockIndexedDB.menu[key])).toEqual({
+    expect(JSON.parse(menuDB.mockIndexedDB.menu[JSON.stringify({ debug: false })])).toEqual({
         1: {
             actionID: 666,
             appID: 1,

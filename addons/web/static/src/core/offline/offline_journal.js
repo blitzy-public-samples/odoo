@@ -15,6 +15,14 @@
     const KEY_SLOTS = ["readKey", "queueKey", "wrappedKey", "recoveryKey"];
     const EPOCH_SLOTS = new Set(["readKey", "queueKey"]);
 
+    function randomUUID() {
+        const bytes = realm.crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 0x0f) | 0x40;
+        bytes[8] = (bytes[8] & 0x3f) | 0x80;
+        const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+        return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+    }
+
     class OfflineJournalError extends Error {
         constructor(code) {
             super(code);
@@ -287,7 +295,7 @@
                     const index = queue.index("order");
                     const namespace = ownerKey(owner);
                     const counter = (yield counters.get(namespace)) || {
-                        journal: realm.crypto.randomUUID(),
+                        journal: randomUUID(),
                         seq: 0,
                         settled: 0,
                     };
@@ -326,7 +334,7 @@
                         uid: owner.uid,
                         epoch: owner.epoch,
                         format: ENTRY_FORMAT,
-                        key: realm.crypto.randomUUID(),
+                        key: randomUUID(),
                         journal: counter.journal,
                         seq: counter.seq + 1,
                         time,
@@ -576,7 +584,7 @@
                 if (previous) {
                     yield* endScope(tables, previous);
                 }
-                const owner = { db, uid, epoch: realm.crypto.randomUUID(), state: "active" };
+                const owner = { db, uid, epoch: randomUUID(), state: "active" };
                 yield tables.scope.put(owner, ACTIVE);
                 return { owner, previous };
             });
@@ -650,7 +658,7 @@
                 throw new OfflineJournalError("closed");
             }
             if (!this._writer) {
-                const id = realm.crypto.randomUUID();
+                const id = randomUUID();
                 let release;
                 const held = new Promise((resolve) => {
                     release = resolve;
@@ -682,9 +690,9 @@
                     epoch: owner.epoch,
                     writer,
                     key,
-                    attempt: realm.crypto.randomUUID(),
-                    trace_id: realm.crypto.randomUUID().replaceAll("-", ""),
-                    span_id: realm.crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+                    attempt: randomUUID(),
+                    trace_id: randomUUID().replaceAll("-", ""),
+                    span_id: randomUUID().replaceAll("-", "").slice(0, 16),
                     startedAt: Date.now(),
                 };
                 yield trace.add(record);

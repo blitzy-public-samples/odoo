@@ -21,3 +21,4 @@ from . import test_res_partner
 from . import test_sales_team_ui
 from . import test_crm_offline_guard
 from . import test_crm_offline_ledger
+from . import test_crm_offline_routes

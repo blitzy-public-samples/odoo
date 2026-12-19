@@ -6,7 +6,7 @@ import { rpc, rpcBus } from "@web/core/network/rpc";
 import { openOfflineJournal } from "@web/core/offline/offline_journal";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
-import { VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import { IndexedDB, VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 
 const CHANNEL = "odoo-offline-scope";
@@ -15,6 +15,7 @@ const OWNER_ENDED = "offline_owner_ended";
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
 const bootChecks = registry.category("offline_boot_checks");
 const purgeHooks = new Set();
+const keyedRequests = new WeakSet();
 const precaches = new Map();
 let journalTask;
 let bindingTask;
@@ -48,6 +49,12 @@ function serviceWorkers() {
 export function registerPurge(fn) {
     purgeHooks.add(fn);
     return () => purgeHooks.delete(fn);
+}
+
+export function createKeyedRequest() {
+    const xhr = new browser.XMLHttpRequest();
+    keyedRequests.add(xhr);
+    return xhr;
 }
 
 function purge(epochOwner, reason) {
@@ -87,7 +94,7 @@ function listenForEndingEvents() {
         }
     });
     rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
-        if (detail.error?.exceptionName === SESSION_EXPIRED) {
+        if (detail.error?.exceptionName === SESSION_EXPIRED && !keyedRequests.has(detail.settings?.xhr)) {
             void endOfflineOwner();
         }
     });
@@ -162,6 +169,10 @@ export function registerOnlineOwner() {
     }
     bindingTask ??= bindShell(identity, null, session.browser_cache_secret).catch(() => null);
     return getActiveOwner();
+}
+
+export function getBoundOfflineOwner() {
+    return stopped ? null : owner ?? null;
 }
 
 export async function getActiveOwner() {
@@ -351,12 +362,50 @@ export async function checkOfflineScope() {
     };
 }
 
-export function serializeOfflineMenuKey(debug = Boolean(odoo.debug), db = session.db, uid = user.userId) {
-    return JSON.stringify({ debug, db, uid });
+export function getOfflineMenuVersion(db, uid) {
+    const { registry_hash: registryHash } = session;
+    return registryHash ? JSON.stringify([registryHash, db, uid]) : null;
 }
 
-function readExistingCache(name, table, key) {
-    const version = session.registry_hash;
+function menusForVersion(entry, version) {
+    return entry?.version === version ? entry.menus : null;
+}
+
+export class OfflineMenuDB extends IndexedDB {
+    constructor(version) {
+        super("webclient_menu", version);
+        this.menuVersion = version;
+    }
+
+    async _read(db, table, keys) {
+        const entries = await super._read(db, table, keys);
+        return table === VERSION_TABLE
+            ? entries
+            : entries.map(({ key, value }) => ({ key, value: menusForVersion(value, this.menuVersion) }));
+    }
+
+    _write(db, table, items) {
+        if (table === VERSION_TABLE) {
+            return super._write(db, table, items);
+        }
+        return new Promise((resolve, reject) => {
+            const tx = db.transaction([VERSION_TABLE, table], "readwrite", { durability: "relaxed" });
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error);
+            const version = tx.objectStore(VERSION_TABLE).get(VERSION_KEY);
+            version.onsuccess = () => {
+                if (version.result === this.menuVersion) {
+                    const store = tx.objectStore(table);
+                    for (const { key, value: menus } of items) {
+                        store.put({ version: this.menuVersion, menus }, key);
+                    }
+                }
+            };
+        });
+    }
+}
+
+function readExistingCache(name, table, key, version = session.registry_hash) {
     if (!version || !browser.indexedDB) {
         return Promise.resolve(null);
     }
@@ -391,10 +440,12 @@ export async function getCachedOfflineMenus(debug = Boolean(odoo.debug)) {
     if (!active) {
         return null;
     }
-    const key = serializeOfflineMenuKey(debug, active.db, active.uid);
+    const key = JSON.stringify({ debug });
+    const version = getOfflineMenuVersion(active.db, active.uid);
     try {
         return await withOfflineOwner(active, async () => {
-            const menus = JSON.parse(await readExistingCache("webclient_menu", "menu", key));
+            const entry = await readExistingCache("webclient_menu", "menu", key, version);
+            const menus = JSON.parse(menusForVersion(entry, version));
             return Array.isArray(menus?.root?.children) ? menus : null;
         });
     } catch {
