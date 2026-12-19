@@ -32,7 +32,12 @@ function transactionDone(transaction) {
 }
 
 async function readRows(db, store) {
-    return requestResult(db.transaction(store).objectStore(store).getAll());
+    const transaction = db.transaction(store);
+    const [rows] = await Promise.all([
+        requestResult(transaction.objectStore(store).getAll()),
+        transactionDone(transaction),
+    ]);
+    return rows;
 }
 
 function makeFixture() {

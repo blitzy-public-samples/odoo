@@ -1,12 +1,15 @@
-import { computed, signal, t, usePlugin } from "@odoo/owl";
+import { computed, onWillDestroy, signal, t, usePlugin } from "@odoo/owl";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
+    getBoundOfflineOwner,
     getCachedOfflineMenus,
     getOfflineBootEpoch,
     getOfflineMenuVersion,
     invalidateBootReadiness,
     isOwnerActive,
     OfflineMenuDB,
+    registerPurge,
+    withOfflineOwner,
 } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
@@ -63,6 +66,17 @@ export const menuService = {
         // The version carries ownership so older or other owners' menus are deleted before reads.
         const menuDB = version ? new OfflineMenuDB(version) : null;
         const loadMenusUrl = `/web/webclient/load_menus`;
+        const initialOwner = getBoundOfflineOwner();
+        let ownerEnded = false;
+        const unregisterPurge = registerPurge((owner) => {
+            if (owner.db === db && owner.uid === uid) {
+                ownerEnded = true;
+            }
+        });
+        onWillDestroy(() => {
+            ownerEnded = true;
+            unregisterPurge();
+        });
 
         const storedMenus = await menuDB?.read(table, key);
         if (bootEpoch !== null) {
@@ -74,14 +88,19 @@ export const menuService = {
             menusData.set(menus);
         } else if (storedMenus) {
             fetchMenus().then((res) => {
-                if (res) {
-                    const fetchedMenus = JSON.stringify(res);
-                    if (fetchedMenus !== storedMenus) {
+                const fetchedMenus = res && JSON.stringify(res);
+                if (ownerEnded || !fetchedMenus || fetchedMenus === storedMenus) {
+                    return;
+                }
+                const publish = () => {
+                    if (!ownerEnded) {
                         menuDB.write(table, key, fetchedMenus);
                         menusData.set(res);
                         env.bus.trigger("MENUS:APP-CHANGED");
                     }
-                }
+                };
+                const owner = initialOwner || getBoundOfflineOwner();
+                return owner ? withOfflineOwner(owner, publish) : publish();
             });
             menusData.set(JSON.parse(storedMenus));
         } else {

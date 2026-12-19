@@ -852,12 +852,13 @@ export class OfflinePlugin extends Plugin {
 
     async discardKeyed(name, key) {
         const entry = (await this.keyedEntries(name)).find((candidate) => candidate.key === key);
-        if (!entry || !["rejected", "blocked"].includes(entry.state)) {
+        const owner = getBoundOfflineOwner();
+        if (!owner || !entry || !["rejected", "blocked"].includes(entry.state)) {
             return false;
         }
         const journal = await getOfflineJournal();
-        const discarded = await journal.discard(entry, key);
-        if (discarded && (await isOwnerActive(entry))) {
+        const discarded = await journal.discard(owner, key);
+        if (discarded && (await isOwnerActive(owner))) {
             this._notifyKeyed();
             this._wakeKeyed();
         }

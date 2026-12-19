@@ -1624,7 +1624,7 @@ export function useActionManager(router = _router) {
                 }
                 args = args.concat(additionalArgs);
             }
-            const callProm = rpc(`/web/dataset/call_button/${params.resModel}/${params.name}`, {
+            const callProm = (params.buttonRpc || rpc)(`/web/dataset/call_button/${params.resModel}/${params.name}`, {
                 args,
                 kwargs: { context },
                 method: params.name,
