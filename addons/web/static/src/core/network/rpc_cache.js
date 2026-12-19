@@ -21,6 +21,7 @@ export function isRPCCacheDisabled() {
 /**
  * @typedef {{
  * callback?: function;
+ * onSource?: (info: { source: "ram" | "disk" | "network"; savedAt: number }) => void; // Epoch milliseconds.
  * type?: "ram" | "disk";
  * update?: "once" | "always";
  * maxAge?: number; // Max age in milliseconds.
@@ -32,6 +33,10 @@ export function isRPCCacheDisabled() {
 
 function jsonEqual(v1, v2) {
     return JSON.stringify(v1) === JSON.stringify(v2);
+}
+
+function notifySource(callback, source, savedAt) {
+    queueMicrotask(() => callback({ source, savedAt }));
 }
 
 function validateSettings({ type, update }) {
@@ -109,6 +114,7 @@ export class RPCCache {
         fallback,
         {
             callback = () => {},
+            onSource,
             type = "ram",
             update = "once",
             maxAge = ONE_YEAR,
@@ -128,6 +134,18 @@ export class RPCCache {
                 // never do the same call multiple times in parallel => return the same value for all
                 // those calls, but store their callback to call them when/if the real value is obtained
                 pendingRequest.callbacks.push(callback);
+                if (onSource && ramValue) {
+                    const { refreshAt } = pendingRequest;
+                    const savedAt = ramEntry.savedAt ?? refreshAt;
+                    if (savedAt !== undefined) {
+                        notifySource(onSource, "ram", savedAt);
+                    }
+                    if (refreshAt === undefined) {
+                        (pendingRequest.sourceCallbacks ??= []).push(onSource);
+                    } else if (ramEntry.savedAt !== undefined) {
+                        notifySource(onSource, "network", refreshAt);
+                    }
+                }
                 return ramValue.then((result) => deepCopy(result));
             } else {
                 pendingRequest.invalidated = true;
@@ -136,15 +154,29 @@ export class RPCCache {
 
         if (!ramValue || update === "always") {
             const request = { callbacks: [callback], invalidated: false };
+            if (onSource) {
+                request.sourceCallbacks = [onSource];
+            }
             this.pendingRequests[requestKey] = request;
             const now = Date.now();
+            const entry = { timestamp: now, expires: now + maxAge };
 
             // execute the fallback and write the result in the caches
-            const prom = new Promise((resolve, reject) => {
+            entry.data = new Promise((resolve, reject) => {
                 const fromCache = Promise.withResolvers();
                 let fromCacheValue;
+                const resolveCached = (value, source, savedAt) => {
+                    resolve(value);
+                    fromCacheValue = value;
+                    if (request.refreshAt === undefined) {
+                        entry.savedAt = savedAt;
+                        request.sourceCallbacks?.forEach((cb) => notifySource(cb, source, savedAt));
+                    }
+                };
                 const onFullfilled = (result) => {
                     resolve(result);
+                    request.refreshAt = now;
+                    request.sourceCallbacks?.forEach((cb) => notifySource(cb, "network", now));
                     // call the pending request callbacks with the result
                     const hasChanged = !!fromCacheValue && !jsonEqual(fromCacheValue, result);
                     request.callbacks.forEach((cb) => cb(deepCopy(result), hasChanged));
@@ -199,8 +231,7 @@ export class RPCCache {
                     // been removed from the ram cache if it had been rejected
                     // => no need to define a `catch` callback.
                     ramValue.then((value) => {
-                        resolve(value);
-                        fromCacheValue = value;
+                        resolveCached(value, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
                         fromCache.resolve();
                     });
                 } else if (type === "disk" && !noCache) {
@@ -219,8 +250,7 @@ export class RPCCache {
                                     // The data will be updated with the new cryptoKey.
                                     return;
                                 }
-                                resolve(decrypted);
-                                fromCacheValue = decrypted;
+                                resolveCached(decrypted, "disk", result.timestamp);
                             }
                         })
                         .finally(() => fromCache.resolve());
@@ -228,8 +258,10 @@ export class RPCCache {
                     fromCache.resolve(); // fromCacheValue will remain undefined
                 }
             });
-            this.ramCache.write(table, key, { data: prom, timestamp: now, expires: now + maxAge });
-            ramValue = prom;
+            this.ramCache.write(table, key, entry);
+            ramValue = entry.data;
+        } else if (onSource) {
+            notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
         }
 
         return ramValue.then((result) => deepCopy(result));

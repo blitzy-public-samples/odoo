@@ -1,6 +1,14 @@
 import { computed, signal, t, usePlugin } from "@odoo/owl";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
+import {
+    getCachedOfflineMenus,
+    getOfflineBootEpoch,
+    invalidateBootReadiness,
+    isOwnerActive,
+    serializeOfflineMenuKey,
+} from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
+import { user } from "@web/core/user";
 import { IndexedDB } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 
@@ -45,14 +53,24 @@ export const menuService = {
         });
         const menusData = signal(null, { type: t.record(t.string()) });
 
-        const menuDB = new IndexedDB("webclient_menu", session.registry_hash);
         const table = "menu";
-        const debugMode = usePlugin(DebugModePlugin);
-        const key = JSON.stringify({ debug: debugMode.isActive() });
+        const debug = usePlugin(DebugModePlugin).isActive();
+        const bootEpoch = getOfflineBootEpoch();
+        const { db } = session;
+        const { userId: uid } = user;
+        const key = bootEpoch === null && db && uid ? serializeOfflineMenuKey(debug, db, uid) : null;
+        const menuDB = key ? new IndexedDB("webclient_menu", session.registry_hash) : null;
         const loadMenusUrl = `/web/webclient/load_menus`;
 
-        const storedMenus = await menuDB.read(table, key);
-        if (storedMenus) {
+        const storedMenus = await menuDB?.read(table, key);
+        if (bootEpoch !== null) {
+            const menus = await getCachedOfflineMenus(debug);
+            if (!menus || !(await isOwnerActive({ db, uid, epoch: bootEpoch }))) {
+                await invalidateBootReadiness();
+                throw new Error("Saved menus are unavailable");
+            }
+            menusData.set(menus);
+        } else if (storedMenus) {
             fetchMenus().then((res) => {
                 if (res) {
                     const fetchedMenus = JSON.stringify(res);
@@ -67,7 +85,7 @@ export const menuService = {
         } else {
             const fetchedMenus = await fetchMenus();
             menusData.set(fetchedMenus);
-            if (fetchedMenus) {
+            if (menuDB && fetchedMenus) {
                 menuDB.write(table, key, JSON.stringify(fetchedMenus));
             }
         }
