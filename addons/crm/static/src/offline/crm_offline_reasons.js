@@ -1,0 +1,146 @@
+import { formatDate, formatDateTime, today, toLocaleDateTimeString } from "@web/core/l10n/dates";
+import { _t } from "@web/core/l10n/translation";
+
+const { DateTime, Settings } = luxon;
+const connectedOnly = _t("This change has to be made while connected.");
+const serverError = _t("The server could not process this change.");
+const guardUnavailable = _t(
+    "The server can't receive offline changes yet. They will be sent when it can."
+);
+
+export const crmOfflineReasons = Object.freeze({
+    insecure_context: _t("Offline mode needs a secure (https) connection."),
+    durability: _t("This browser can't save offline changes reliably."),
+    storage_unavailable: _t("This device can't save offline changes."),
+    storage_failed: _t("This change could not be saved on this device. It was not sent."),
+    key_unavailable: _t("Sign in while connected before saving offline changes."),
+    not_ready: _t("The server can't receive offline changes yet."),
+    guard_unavailable: guardUnavailable,
+    changed: guardUnavailable,
+    connection_lost: _t("Waiting for the connection."),
+    unprotected_write: _t(
+        "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online."
+    ),
+    session_expired: _t("Sign in again to send your changes"),
+    check_identity: _t("Confirm your identity to send your changes."),
+    owner_mismatch: _t("Sign in as yourself to send these changes."),
+    lead_unavailable: _t("This lead is no longer available to you."),
+    activity_unavailable: _t("This activity is no longer available to you."),
+    activity_already_done: _t("This activity was already marked done. Your note was not added."),
+    refused: _t("Odoo refused this change. Open the lead when you're connected to see why."),
+    state: _t("This lead has changed, so this action no longer applies."),
+    onchange: connectedOnly,
+    unsafe: connectedOnly,
+    mismatch: _t("This change could not be matched with the one already recorded."),
+    invalid: serverError,
+    unsupported: serverError,
+    server_error: serverError,
+    create_withheld: _t("The new opportunity is no longer available to you."),
+    blocked: _t("Waits for a change that could not be sent."),
+    retry_at_tail: _t("Sends after your later changes."),
+    pending: _t("Waiting to send"),
+    not_sent: _t("Not sent"),
+    pending_state_action: _t("A change to this lead is waiting to be sent"),
+    pending_create: _t("Available after this opportunity is sent."),
+    missing_pipeline: _t("This pipeline isn't saved on this device."),
+    missing_lead: _t("This lead isn't saved on this device."),
+    missing_history: _t("History isn't saved on this device."),
+    history_gap: _t("Older messages aren't saved on this device."),
+    held_read: _t("This needs the connection."),
+    unsaved_page: _t("That page isn't saved on this device."),
+    evicted: _t("Some older leads were removed from this device to free space"),
+    persistence_not_granted: _t("This browser may clear saved changes if the device runs low on space."),
+    list_write: _t("Change this from the lead while you're offline."),
+    needs_connection: _t("Needs a connection."),
+    change_not_saved: _t("This change needs a connection. It was not saved."),
+    field_unavailable: _t("This updates other information. Change it when connected."),
+    search_unavailable: _t("Search needs a connection."),
+    not_saved: _t("Not saved on this device."),
+    not_available: _t("Not available offline."),
+    review: _t("Review"),
+    why_unavailable: _t("Why are some actions unavailable?"),
+    try_again: _t("Try again"),
+    open: _t("Open"),
+    discard: _t("Discard"),
+    close: _t("Close"),
+    back: _t("Back"),
+});
+
+export function getCrmOfflineReason(reason) {
+    return Object.hasOwn(crmOfflineReasons, reason) ? crmOfflineReasons[reason] : serverError;
+}
+
+function formatCount(count) {
+    return new Intl.NumberFormat(Settings.defaultLocale ?? undefined, {
+        numberingSystem: Settings.defaultNumberingSystem ?? undefined,
+    }).format(count);
+}
+
+export function formatSavedAge(savedAt) {
+    if (savedAt == null) {
+        return "";
+    }
+    const saved = DateTime.fromMillis(savedAt);
+    const time = toLocaleDateTimeString(saved, { showDate: false });
+    if (saved.hasSame(today(), "day")) {
+        return _t("Saved at %s", time);
+    }
+    return _t("Saved %(weekday)s %(time)s", { weekday: formatDate(saved, { format: "ccc" }), time });
+}
+
+export function formatReviewTime(time) {
+    return formatDateTime(time == null ? null : DateTime.fromMillis(time));
+}
+
+export function formatPendingFields(fieldLabels) {
+    if (!fieldLabels.length) {
+        return "";
+    }
+    const list = new Intl.ListFormat(Settings.defaultLocale ?? undefined, {
+        type: "unit",
+        style: "short",
+    }).format(fieldLabels.map(String));
+    return _t("Waiting to send: %s", list);
+}
+
+export function formatBlockedReason(actionLabel) {
+    return actionLabel ? _t("Waits for: %s", actionLabel) : crmOfflineReasons.blocked;
+}
+
+export function formatUnsavedCount(count) {
+    return count > 0 ? _t("%s more not saved on this device.", formatCount(count)) : "";
+}
+
+// Counts are for the active owner only; a paused owner gets guidance without counts.
+export function formatQueueStatus({ pending = 0, rejected = 0, sending, paused, ownerActive = true }) {
+    if (!ownerActive || paused) {
+        const reason =
+            ownerActive && (paused === "check_identity" || paused === "owner_mismatch")
+                ? paused
+                : "session_expired";
+        return [crmOfflineReasons[reason]];
+    }
+    const labels = [];
+    if (sending) {
+        labels.push(
+            _t("Sending %(current)s of %(total)s", {
+                current: formatCount(sending.current),
+                total: formatCount(sending.total),
+            })
+        );
+    } else if (pending > 0) {
+        const count = formatCount(pending);
+        labels.push(
+            pending === 1 ? _t("%s change waiting to send", count) : _t("%s changes waiting to send", count)
+        );
+    }
+    if (rejected > 0) {
+        const count = formatCount(rejected);
+        labels.push(
+            rejected === 1
+                ? _t("%s change could not be sent", count)
+                : _t("%s changes could not be sent", count)
+        );
+    }
+    return labels;
+}
