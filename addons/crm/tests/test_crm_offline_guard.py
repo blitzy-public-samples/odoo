@@ -21,6 +21,13 @@ _CONTEXT = {
 }
 
 
+def _with_eligible_paths(*paths):
+    def decorate(test):
+        test._eligible_paths = frozenset(paths)
+        return test
+    return decorate
+
+
 @tagged('post_install', '-at_install')
 class TestCrmOfflineGuard(BaseCommon, HttpCase):
     _test_user_groups = ('sales_team.group_sale_salesman',)
@@ -55,9 +62,20 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         super().setUp()
         self.journal = str(uuid4())
         self.sequence = 0
+        test = getattr(self, self._testMethodName)
+        eligible_paths = getattr(test, '_eligible_paths', None)
+        if eligible_paths:
+            unsafe_paths = offline._unsafe_paths
+
+            def unsafe_remaining_paths(env, paths):
+                return unsafe_paths(env, (path for path in paths if f'{path[1]}.{path[2]}' not in eligible_paths))
+
+            self.patch(offline, '_unsafe_paths', unsafe_remaining_paths)
         self._sign_in(self._test_user)
         ready = self._result(self._rpc('/crm/offline/ready', {}))
         self.assertTrue(ready['ready'])
+        if eligible_paths:
+            self.assertFalse(eligible_paths.intersection(ready['unsafe_paths']))
         self.registry_hash = ready['registry_hash']
         self.context = dict(_CONTEXT, allowed_company_ids=[self.company.id])
 
@@ -282,6 +300,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             self._error(self._save(self._envelope(), {'name': 'Not applied'}), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
         self.assertEqual(self.lead.name, 'Online edit')
 
+    @_with_eligible_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
     def test_fence_retires_old_key_without_reapplying(self):
         first = self._envelope()
@@ -297,6 +316,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self.lead.name, 'Later change')
         self.assertFalse(self._operation(first))
 
+    @_with_eligible_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
     def test_retry_keeps_intent_and_filters_created_id(self):
         envelope = self._envelope()
@@ -326,6 +346,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                       envelope, {'crm.lead': []}, withheld=True)
         self.assertEqual(lead_model.sudo().search_count([('name', '=', values['name'])]), 1)
 
+    @_with_eligible_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
     def test_native_record_and_company_rules(self):
         foreign = self.lead.sudo().copy({'name': 'Other Company Opportunity', 'team_id': False,
@@ -354,6 +375,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             lambda message: message.message_type == 'tracking' and f'<i>({label})</i>' in message.body,
         )
 
+    @_with_eligible_paths('crm.lead.web_save', 'crm.lead.web_save_multi')
     def test_form_edits_and_stage_moves_match_online(self):
         initial_messages = self._messages(self.lead | self.twin)
         old_stage_date = datetime(2000, 1, 1)
@@ -408,6 +430,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self.lead.user_id, self.session_user)
         self.assertGreater(self.lead.date_open, old_stage_date)
 
+    @_with_eligible_paths('crm.lead.web_save')
     def test_quick_create_reparents_attachment_and_keeps_single_trigger(self):
         attachment = self.env['ir.attachment'].with_user(self.session_user).create({
             'name': 'Opportunity details', 'raw': b'Opportunity details', 'res_model': 'crm.lead',
@@ -436,6 +459,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         if cron:
             self.assertEqual(trigger.search_count(domain), triggers_before + 1)
 
+    @_with_eligible_paths('crm.lead.web_unlink', 'crm.lead.message_post')
     @mute_logger('odoo.http')
     def test_delete_detaches_meetings_and_stale_targets_refuse(self):
         self._sign_in(self.other_user)
@@ -472,6 +496,10 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             ('team_id', '=', self.team.id), ('variable', '=', 'stage_id'),
         ]).mapped(metric))
 
+    @_with_eligible_paths(
+        'crm.lead.action_set_won_rainbowman', 'crm.lead.action_restore',
+        'crm.lead.action_archive', 'crm.lead.action_unarchive',
+    )
     @mute_logger('odoo.http')
     def test_won_restore_archive_and_unarchive(self):
         won = 'action_set_won_rainbowman'
@@ -514,6 +542,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self._assert_state_action(self.twin, won, outcome='applied', first_result=False, button=True)
         self.assertEqual(self.twin.won_status, 'won')
 
+    @_with_eligible_paths('crm.lead.action_set_lost')
     @mute_logger('odoo.http')
     def test_lost_records_closing_note_and_normalizes_lead_set(self):
         leads = self.lead | self.twin
@@ -537,6 +566,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(new_notes.author_id.id, self.session_user.partner_id.id)
         self.assertTrue(all(leads.mapped('date_closed')))
 
+    @_with_eligible_paths('crm.lead.action_set_lost')
     @mute_logger('odoo.http')
     def test_lost_in_won_stage_matches_native_validation(self):
         (self.lead | self.twin).sudo().action_set_won()
@@ -555,6 +585,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self._messages(self.lead | self.twin), initial_messages)
         self.assertEqual(wizard_model.sudo().search_count([]), initial_wizards)
 
+    @_with_eligible_paths('crm.lead.action_set_lost')
     @mute_logger('odoo.http')
     def test_lost_business_failure_rolls_back_wizard_and_effects(self):
         wizard = self.env['crm.lead.lost'].sudo()
@@ -596,6 +627,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self.assertEqual(self._score('lost_count'), score_before)
                 self.assertEqual(wizard.search_count([]), before)
 
+    @_with_eligible_paths('crm.lead.message_post', 'mail.activity.action_feedback')
     @mute_logger('odoo.http')
     def test_note_and_feedback_authorship_and_duplication(self):
         leads = self.lead | self.twin
@@ -652,6 +684,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self._operation(already_done).rejection_code, 'AlreadyDone')
         self.assertEqual(self._messages(self.lead), messages)
 
+    @_with_eligible_paths('crm.lead.web_unlink', 'crm.lead.message_post', 'mail.activity.action_feedback')
     @mute_logger('odoo.http')
     def test_hidden_targets_cannot_be_changed_or_disclosed(self):
         activity = self._activity(self.twin, self.other_user)
@@ -669,6 +702,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertTrue(activity.active)
         self.assertEqual(self._messages(self.twin), messages)
 
+    @_with_eligible_paths('crm.lead.web_save')
     def test_delayed_edits_win_and_tag_deltas_merge(self):
         old, new, concurrent = self.tags
         self.lead.sudo().tag_ids = old
@@ -688,6 +722,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertCountEqual(self._tracking(self.lead, 'expected_revenue').mapped('author_id').ids,
                               (self.other_user.partner_id | self.session_user.partner_id).ids)
 
+    @_with_eligible_paths('crm.lead.web_save')
     def test_augmented_fields_do_not_overwrite_new_partner_data(self):
         partners = self.env['res.partner'].sudo().create([
             {'name': 'Original contact', 'email': 'original@example.test', 'phone': '12345678'},
