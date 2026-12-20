@@ -1,0 +1,12 @@
+.o_crm_offline_status,
+.o_crm_offline_review {
+    overflow-wrap: anywhere;
+}
+
+.o_crm_offline_review_input {
+    white-space: pre-wrap;
+}
+
+.o_crm_offline_review_menu {
+    max-inline-size: unquote("min(100%, #{$o-modal-sm})");
+}
