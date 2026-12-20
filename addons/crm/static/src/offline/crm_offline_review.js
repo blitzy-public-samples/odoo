@@ -23,13 +23,15 @@ function getInputLines(input) {
     if (!input) {
         return [];
     }
-    if (input.body) {
+    const lostReason = input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
+    const html = input.body || input.lost_feedback;
+    if (html) {
         const template = document.createElement("template");
-        template.innerHTML = input.body;
+        template.innerHTML = html;
         for (const element of template.content.querySelectorAll("p, div, li, br")) {
             element.after("\n");
         }
-        return template.content.textContent.trim().split("\n").filter(Boolean);
+        return [lostReason, ...template.content.textContent.trim().split("\n")].filter(Boolean);
     }
     if (input.values) {
         return input.values.flatMap((values) =>
@@ -38,10 +40,7 @@ function getInputLines(input) {
                 .filter(Boolean)
         );
     }
-    return [
-        input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id),
-        input.lost_feedback || input.feedback,
-    ].filter(Boolean);
+    return [lostReason, input.feedback].filter(Boolean);
 }
 
 function canDiscard(entry) {

@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="mail.Chatter" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="before">
+            <t t-set="crmHistory" t-value="this.crmOfflineHistory?.()"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="attributes">
+            <attribute name="t-if">!crmHistory?.withheld</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-content')]" position="attributes">
+            <attribute name="t-if">!crmHistory?.withheld</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-topbar')]" position="after">
+            <div t-if="crmHistory?.age or crmHistory?.activityAge"
+                 class="d-flex flex-wrap gap-2 px-2 py-1 small text-start" role="status" aria-live="polite">
+                <span t-if="crmHistory.age" class="o_crm_offline_history_age">
+                    <span>History:</span> <bdi t-out="window.String(crmHistory.age)"/>
+                </span>
+                <span t-if="crmHistory.activityAge" class="o_crm_offline_activity_age">
+                    <span>Activities:</span> <bdi t-out="window.String(crmHistory.activityAge)"/>
+                </span>
+            </div>
+        </xpath>
+        <xpath expr="//SearchMessageResult" position="before">
+            <div t-if="crmHistory?.token and (crmHistory.missing or crmHistory.gaps.length)"
+                 class="d-flex flex-column gap-2 px-2 py-1">
+                <CrmOfflineHelper t-if="crmHistory.missing" reason="'missing_history'" token="crmHistory.token"/>
+                <t t-else="">
+                    <CrmOfflineHelper t-foreach="crmHistory.gaps" t-as="gap" t-key="gap.lower"
+                                      reason="'history_gap'" token="crmHistory.token"/>
+                </t>
+            </div>
+        </xpath>
+        <xpath expr="//Thread[@order]" position="attributes">
+            <attribute name="showEmptyMessage">!(crmHistory?.missing or crmHistory?.gaps.length)</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Message.pendingStatus" t-inherit-mode="extension">
+        <xpath expr="//button[@t-if='this.message.postFailRedo']" position="before">
+            <span t-if="this.message.crmOfflineNoteState === 'pending' or this.message.crmOfflineNoteState === 'not_sent'"
+                  class="o_crm_offline_note_status text-break" role="status" aria-live="polite">
+                <t t-if="this.message.crmOfflineNoteState === 'pending'">Waiting to send</t>
+                <t t-else="">Not sent</t>
+            </span>
+        </xpath>
+        <xpath expr="//button[@t-if='this.message.postFailRedo']" position="attributes">
+            <attribute name="t-if"/>
+            <attribute name="t-elif">this.message.postFailRedo</attribute>
+        </xpath>
+    </t>
+</templates>
