@@ -1438,7 +1438,7 @@ class CrmOfflineCoordinator {
     isSavedDestination(target, facts) {
         const menuId = target.closest("[data-menu-xmlid]")?.dataset.menuXmlid;
         const menu = menuId && this.menu.getAll().find((item) => item.xmlid === menuId);
-        const href = target.getAttribute("href");
+        const href = (target.matches("li.o_back_button") ? target.querySelector(":scope > a[href]") : target)?.getAttribute("href");
         const url = href ? new URL(href, browser.location.href) : null;
         if (url && (url.origin !== browser.location.origin || url.username || url.password)) {
             return false;

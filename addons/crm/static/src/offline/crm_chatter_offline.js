@@ -343,7 +343,12 @@ async function replacePendingNote(thread, crm, pending) {
 
 function syncPendingNotes(thread, crm, active, entries) {
     for (const entry of entries) {
-        if (entry.action === "note" && entry.leadId === thread.id && entry.state !== "paused") {
+        const displayed = pendingNotes.get(thread)?.has(entry.key);
+        if (
+            entry.action === "note" &&
+            entry.state !== "paused" &&
+            (entry.leadId === thread.id || displayed)
+        ) {
             const state = entry.state === "pending" ? "pending" : "not_sent";
             showPendingNote(thread, entry.key, entry.input.body, state).observed = true;
         }
