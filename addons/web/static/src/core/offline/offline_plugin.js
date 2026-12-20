@@ -49,6 +49,17 @@ function busyKey({ db, uid }) {
     return `crm_offline_busy:${db}:${uid}`;
 }
 
+function addSearchVisit(visits, search) {
+    const updated = { ...visits };
+    const previous = updated[search.key];
+    delete updated[search.key]; // Move this search to the end for recency ordering.
+    updated[search.key] = {
+        count: (previous?.count || 0) + 1,
+        search: previous?.search || search,
+    };
+    return updated;
+}
+
 export class OfflineUnavailableError extends Error {}
 
 class FakeIndexedDB {
@@ -296,7 +307,6 @@ export class OfflinePlugin extends Plugin {
         }
         const visited = this._visited();
         const searchReads = this._visitedSearches;
-        await this._visitedWrites.getUnlockedDef();
         if (!visited[actionId]?.views[viewType]) {
             await visited[IS_READY];
         }
@@ -310,20 +320,21 @@ export class OfflinePlugin extends Plugin {
             return [];
         }
         const key = this._generateKey(actionId, viewType, undefined, scope.owner);
-        if (!searchReads.has(key)) {
-            searchReads.set(
-                key,
-                this._readScoped(scope, () => this._idb.read(scope.table, key)).then((value) =>
-                    Object.values(value || {})
-                        .reverse()
-                        .sort(({ count: c1 }, { count: c2 }) => c2 - c1)
-                        .map(({ search }) => search)
-                )
-            );
+        const searchKey = JSON.stringify([scope.table, key]);
+        if (!searchReads.has(searchKey)) {
+            await this._visitedWrites.getUnlockedDef();
+            if (!searchReads.has(searchKey)) {
+                searchReads.set(searchKey, this._readScoped(scope, () => this._idb.read(scope.table, key)));
+            }
         }
-        const searches = await searchReads.get(key);
-        const isCurrent = this._matchesReadScope(scope) && searchReads === this._visitedSearches;
-        return isCurrent ? [...searches] : [];
+        const searches = await searchReads.get(searchKey);
+        if (!this._matchesReadScope(scope) || searchReads !== this._visitedSearches) {
+            return [];
+        }
+        return Object.values(searches || {})
+            .reverse()
+            .sort(({ count: c1 }, { count: c2 }) => c2 - c1)
+            .map(({ search }) => search);
     }
 
     /**
@@ -379,30 +390,43 @@ export class OfflinePlugin extends Plugin {
             : this._getReadScope().then(recordVisit);
         const isMarker = ["form", "kanban_quick_create", "list_quick_create"].includes(viewType);
         const writes = isMarker ? this._visitedMarkerWrites : this._visitedWrites;
-        return writes.exec(async () => {
+        const searchReads = this._visitedSearches;
+        let latest;
+        const saving = writes.exec(async () => {
             const scope = await pendingScope;
             if (!scope || !this._matchesReadScope(scope)) {
                 return;
             }
             const key = this._generateKey(actionId, viewType, resId, scope.owner);
-            await this._readScoped(scope, async () => {
+            const saved = await this._readScoped(scope, async () => {
                 if (isMarker) {
                     await this._idb.write(scope.table, key, true);
                     return;
                 }
-                const value = (await this._idb.read(scope.table, key)) || {};
+                const visits = await this._idb.read(scope.table, key);
                 if (!this._matchesReadScope(scope)) {
                     return;
                 }
-                const previous = value[search.key];
-                delete value[search.key]; // delete and re-add to mark it as "last visited"
-                value[search.key] = {
-                    count: (previous?.count || 0) + 1,
-                    search: previous?.search || search, // keep original search (no "Custom Filter")
-                };
+                const value = addSearchVisit(visits, search);
                 await this._idb.write(scope.table, key, value);
+                return value;
             });
+            const searchKey = JSON.stringify([scope.table, key]);
+            if (saved && searchReads.get(searchKey) === latest && searchReads === this._visitedSearches) {
+                searchReads.set(searchKey, Promise.resolve(saved));
+            }
+            return saved;
         });
+        if (!isMarker && owner && pendingScope) {
+            const key = this._generateKey(actionId, viewType, resId, owner);
+            const searchKey = JSON.stringify([pendingScope.table, key]);
+            const previous = searchReads.get(searchKey);
+            latest = previous
+                ? previous.then((visits) => addSearchVisit(visits, search))
+                : saving.catch(() => undefined);
+            searchReads.set(searchKey, latest);
+        }
+        await saving;
     }
 
     // -------------------------------------------------------------------------
@@ -773,10 +797,13 @@ export class OfflinePlugin extends Plugin {
     submit(name, op) {
         const handler = this._keyedHandlers.get(name);
         const prepared = handler?.prepare(op);
-        return this._intakeKeyed(name, prepared && JSON.parse(JSON.stringify(prepared)));
+        return this._intakeKeyed(name, prepared && JSON.parse(JSON.stringify(prepared)), {
+            offline: op.intake === "offline",
+            onQueued: op.onQueued,
+        });
     }
 
-    async _intakeKeyed(name, prepared) {
+    async _intakeKeyed(name, prepared, { offline, onQueued } = {}) {
         const config = this._keyedConfigs.get(name);
         const assurance = config?.assurance;
         if (!assurance || !prepared || !browser.navigator.locks || this._destroyed) {
@@ -785,7 +812,7 @@ export class OfflinePlugin extends Plugin {
         const { owner } = assurance;
         const handler = this._keyedHandlers.get(name);
         const { creates, dependency, ...value } = prepared;
-        const intake = this.isOffline() ? "offline" : "online";
+        const intake = offline || this.isOffline() ? "offline" : "online";
         const eligibility = handler.checkEligibility?.(value, assurance, intake);
         if (eligibility) {
             return this._refuseKeyed(eligibility);
@@ -819,14 +846,19 @@ export class OfflinePlugin extends Plugin {
         if (!(await isOwnerActive(owner))) {
             return { queued: true };
         }
-        const wait = !entry.hadBacklog && entry.state === "pending" && assured() && !this.isOffline();
+        const wait =
+            !entry.hadBacklog && entry.state === "pending" && assured() && !this.isOffline() && !offline;
         const caller = wait ? Promise.withResolvers() : null;
         if (caller) {
             this._keyedWaiters.set(entry.key, caller.resolve);
         }
         this._notifyKeyed();
         this._wakeKeyed();
-        return caller ? caller.promise : { queued: true };
+        const result = caller ? await caller.promise : { queued: true };
+        if (result.queued && onQueued && (await isOwnerActive(owner))) {
+            onQueued(entry);
+        }
+        return result;
     }
 
     _refuseKeyed(message) {
