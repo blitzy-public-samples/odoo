@@ -9,9 +9,11 @@
             <nav t-if="this.alternatives.length" class="mw-100" aria-label="Saved views">
                 <ul class="d-flex flex-wrap gap-2 list-unstyled mb-0">
                     <li t-foreach="this.alternatives" t-as="alternative" t-key="alternative.key" class="mw-100">
-                        <a t-att-href="alternative.path" class="btn btn-secondary mw-100 py-3 text-start"
+                        <a t-att-href="alternative.path" class="btn btn-secondary mw-100 py-3 text-start text-break"
                            data-available-offline="" data-crm-offline-action="saved_state"
-                           t-on-click.prevent="() => this.openAlternative(alternative)" t-out="window.String(alternative.label)"/>
+                           t-on-click.prevent="() => this.openAlternative(alternative)"
+                           t-on-auxclick.prevent="(ev) => ev.button === 1 and this.openAlternative(alternative)"
+                           t-out="window.String(alternative.label)"/>
                     </li>
                 </ul>
             </nav>

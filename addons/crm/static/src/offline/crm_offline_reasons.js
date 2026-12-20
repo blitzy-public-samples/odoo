@@ -38,6 +38,7 @@ export const crmOfflineReasons = Object.freeze({
     create_withheld: _t("The new opportunity is no longer available to you."),
     blocked: _t("Waits for a change that could not be sent."),
     retry_at_tail: _t("Sends after your later changes."),
+    retry_failed: _t("This change still could not be sent."),
     pending: _t("Waiting to send"),
     not_sent: _t("Not sent"),
     pending_state_action: _t("A change to this lead is waiting to be sent"),
@@ -86,6 +87,53 @@ export function formatSavedAge(savedAt) {
         return _t("Saved at %s", time);
     }
     return _t("Saved %(weekday)s %(time)s", { weekday: formatDate(saved, { format: "ccc" }), time });
+}
+
+export const crmOfflineReviewActions = Object.freeze({
+    create: _t("Create an opportunity"),
+    edit: _t("Edit a lead"),
+    move: _t("Move to another stage"),
+    delete: _t("Delete a lead"),
+    archive: _t("Archive a lead"),
+    unarchive: _t("Unarchive a lead"),
+    won: _t("Mark as won"),
+    restore: _t("Restore a lead"),
+    lost: _t("Mark as lost"),
+    note: _t("Log a note"),
+    activity_done: _t("Mark an activity done"),
+});
+
+const reviewFieldLabels = {
+    stage_id: _t("Stage"),
+    user_id: _t("Salesperson"),
+    tag_ids: _t("Tags"),
+    email_from: _t("Email"),
+    phone: _t("Phone"),
+    priority: _t("Priority"),
+    name: _t("Name"),
+    expected_revenue: _t("Expected Revenue"),
+    lost_reason_id: _t("Lost Reason"),
+};
+
+export function formatReviewField(field, value) {
+    const label = Object.hasOwn(reviewFieldLabels, field) && reviewFieldLabels[field];
+    if (!label) {
+        return "";
+    }
+    if (["stage_id", "user_id", "tag_ids", "lost_reason_id"].includes(field)) {
+        return label;
+    }
+    if (value === false || value === "") {
+        return _t("Cleared: %s", label);
+    }
+    return _t("%(field)s: %(value)s", { field: label, value });
+}
+
+export function formatSavedPipelineLabel(viewType, teamName) {
+    return _t("%(view)s: %(team)s", {
+        view: viewType === "kanban" ? _t("Pipeline") : _t("List"),
+        team: teamName || _t("All Teams"),
+    });
 }
 
 export function formatReviewTime(time) {

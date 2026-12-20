@@ -505,8 +505,15 @@ export async function runOfflineBootChecks(context = {}) {
     const journal = await getOfflineJournal();
     try {
         if (owner && scope && (await journal.isBootReady(scope, owner.epoch))) {
+            const bootContext = {
+                ...context,
+                owner,
+                scope,
+                registryHash: session.registry_hash,
+                getCompanyIds: () => user.context.allowed_company_ids,
+            };
             for (const check of bootChecks.getAll()) {
-                if (!(await check({ ...context, owner, scope })) || !(await isOwnerActive(owner))) {
+                if (!(await check(bootContext)) || !(await isOwnerActive(owner))) {
                     await invalidateBootReadiness(scope);
                     return false;
                 }

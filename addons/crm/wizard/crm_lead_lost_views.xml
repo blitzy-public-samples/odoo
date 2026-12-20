@@ -4,7 +4,7 @@
             <field name="name">crm.lead.lost.form</field>
             <field name="model">crm.lead.lost</field>
             <field name="arch" type="xml">
-                <form string="Lost Lead">
+                <form string="Lost Lead" js_class="crm_lead_lost_form">
                     <field name="lead_ids" invisible="1"></field>
                     <field name="lost_reason_id" placeholder="Select a Lost Reason..." widget="badges_many2one" options="{'badge_limit': 8}" />
                     <group>

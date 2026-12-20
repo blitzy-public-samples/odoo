@@ -119,13 +119,29 @@ export class CrmSearchModel extends SearchModel {
         }
     }
 
+    async _readRequestedPipeline(selection) {
+        if (
+            !this._matchesPipeline(selection) || selection.viewType !== this.env.config.viewType ||
+            (selection.teamId !== false && (!Number.isSafeInteger(selection.teamId) || selection.teamId < 1))
+        ) {
+            return;
+        }
+        const pipeline = await this._readSavedPipeline(selection.teamId);
+        if (pipeline?.search.key === selection.search?.key && pipeline?.savedAt === selection.savedAt) {
+            return pipeline;
+        }
+    }
+
     async _restorePipeline(config) {
         const offline = this.env.crmOffline;
         const generation = offline.generation;
-        const latest = await offline.readSaved("getPipeline", [null]);
-        const pipeline = this._matchesPipeline(latest) && latest.viewType !== this.env.config.viewType
-            ? await this._readSavedPipeline(latest.teamId)
-            : latest;
+        const selection = config.state?.crmOfflinePipeline;
+        const candidate = selection
+            ? await this._readRequestedPipeline(selection)
+            : await offline.readSaved("getPipeline", [null]);
+        const pipeline = this._matchesPipeline(candidate) && candidate.viewType !== this.env.config.viewType
+            ? await this._readSavedPipeline(candidate.teamId)
+            : candidate;
         if (!this._isPipelineDegraded() || this._actionContext !== config.context) {
             return;
         }
@@ -384,7 +400,8 @@ export class CrmSearchModel extends SearchModel {
         }
         const saved = this._matchesPipeline(pipeline) && (!search || (
             search.path === pipeline.path && search.actionId === pipeline.actionId &&
-            search.viewType === pipeline.viewType && search.search?.key === pipeline.search.key
+            search.viewType === pipeline.viewType && search.search?.key === pipeline.search.key &&
+            (search.savedAt === undefined || search.savedAt === pipeline.savedAt)
         ));
         const decision = offline.getCapability(action, { saved });
         if (decision.status !== S.SUPPORTED_READ) {

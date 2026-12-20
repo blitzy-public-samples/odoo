@@ -20,6 +20,7 @@ import {
 import { registry } from "@web/core/registry";
 import { user, userBus } from "@web/core/user";
 import { session } from "@web/session";
+import { getCrmOfflineBootNotice } from "./crm_offline_boot_check";
 import {
     CRM_OFFLINE_ACTIONS as A,
     CRM_OFFLINE_STATUS as S,
@@ -192,6 +193,7 @@ class CrmOfflineCoordinator {
             reason: "",
             persistence: null,
             evicted: false,
+            pauseReason: null,
             entries: [],
             lists: {},
             ages: {},
@@ -287,6 +289,9 @@ class CrmOfflineCoordinator {
         }
         this.owner = owner;
         this.state.ownerActive = true;
+        if (this.state.bootOffline) {
+            this.state.reason = getCrmOfflineBootNotice(owner);
+        }
         this.state.availability = Boolean(await getOfflineJournal());
         if (!this.state.bootOffline && this.isCrmApp() && browser.navigator.serviceWorker) {
             void this.registerScopedWorker(browser.navigator.serviceWorker);
@@ -1004,6 +1009,8 @@ class CrmOfflineCoordinator {
         }
         const entries = await this.offline.keyedEntries(HANDLER);
         if (current()) {
+            const paused = entries.find(({ state }) => state === "paused");
+            this.state.pauseReason = paused ? paused.reason || "session_expired" : null;
             this.state.entries = entries.filter((entry) =>
                 sameCompanies(entryCompanies(entry), companyIds())
             );
@@ -1011,13 +1018,13 @@ class CrmOfflineCoordinator {
     }
 
     getEntries() {
-        return this.ownerActive
-            ? this.state.entries.map(({ key, ...entry }) => {
+        return this.ownerActive && !this.state.pauseReason
+            ? this.state.entries.map(({ key, dependency, ...entry }) => {
                   const description = crmOfflineOperations.describe(entry);
                   if (this.state.checking || this.isLeadRevoked(description.leadId)) {
                       delete description.leadId;
                   }
-                  return { key, ...description };
+                  return { key, ...description, dependency };
               })
             : [];
     }
@@ -1031,14 +1038,14 @@ class CrmOfflineCoordinator {
         const backlog = entries.some(
             ({ key, state }) => key !== flight?.key || flight.resend || state !== "pending"
         );
-        const paused = entries.find(({ state }) => state === "paused")?.reason;
+        const paused = this.ownerActive && this.state.pauseReason;
         const reason = this.isDegraded()
             ? this.state.reason ||
               (!this.secureContext ? getCrmOfflineReason("insecure_context") : "")
             : "";
         return {
             visible: Boolean(
-                this.isCrmAction() && (this.isDegraded() || backlog || this.savedAge() || reason)
+                this.isCrmAction() && (this.isDegraded() || backlog || paused || this.savedAge() || reason)
             ),
             ownerActive: this.ownerActive || (!this.secureContext && !this.owner),
             pending: pending.length,
@@ -1051,8 +1058,8 @@ class CrmOfflineCoordinator {
             paused,
             reason,
             age: this.savedAge(),
-            persistence: this.ownerActive ? this.state.persistence : null,
-            evicted: this.ownerActive && this.state.evicted,
+            persistence: this.ownerActive && !paused ? this.state.persistence : null,
+            evicted: this.ownerActive && !paused && this.state.evicted,
             guardUnavailable:
                 pending.length > 0 && !this.offline.getKeyedReadiness(HANDLER)
                     ? crmOfflineOperations.reason("not_ready")
@@ -1064,15 +1071,91 @@ class CrmOfflineCoordinator {
         return this.offline.revalidateKeyed(HANDLER, { resume: true });
     }
 
+    reviewLeadScope() {
+        if (
+            !this.isCurrent(this.generation) ||
+            this.state.pauseReason ||
+            this.state.checking ||
+            this.state.awaitingScope ||
+            this.revokedSelection
+        ) {
+            return null;
+        }
+        return `${this.generation}:${this.state.readRevision}:${this.isDegraded()}`;
+    }
+
+    async readReviewLeads(ids, scope) {
+        const labels = new Map();
+        const isCurrent = () => scope && this.reviewLeadScope() === scope;
+        const readableIds = ids.filter((id) => !this.isLeadRevoked(id));
+        try {
+            for (let i = 0; isCurrent() && i < readableIds.length; i += ID_BATCH) {
+                const batch = readableIds.slice(i, i + ID_BATCH);
+                const records = this.isDegraded()
+                    ? await Promise.all(
+                          batch.map(async (id) => {
+                              const snapshot = await this.readSaved("getLead", [id]);
+                              return snapshot?.data.records.find((record) => record.id === id);
+                          })
+                      )
+                    : await this.orm.searchRead(LEAD, [["id", "in", batch]], ["display_name"], {
+                          context: { active_test: false },
+                      });
+                for (const record of records) {
+                    if (record && !this.isLeadRevoked(record.id)) {
+                        labels.set(record.id, record.display_name ?? record.name ?? "");
+                    }
+                }
+            }
+        } catch (error) {
+            if (!(error instanceof ConnectionLostError) && !LEAD_ERRORS.has(error.exceptionName)) {
+                throw error;
+            }
+        }
+        return isCurrent() ? labels : new Map();
+    }
+
+    async openReviewLead(key, close) {
+        const getEntry = () => this.getEntries().find((entry) => entry.key === key);
+        const leadId = getEntry()?.leadId;
+        const scope = this.reviewLeadScope();
+        if (!leadId || !scope || !(await this.readReviewLeads([leadId], scope)).has(leadId)) {
+            return;
+        }
+        if (this.reviewLeadScope() !== scope || getEntry()?.leadId !== leadId) {
+            return;
+        }
+        close();
+        return this.action.doAction({
+            type: "ir.actions.act_window",
+            res_model: LEAD,
+            res_id: leadId,
+            views: [[false, "form"]],
+        });
+    }
+
     discard(key) {
-        if (this.ownerActive && this.state.entries.some((entry) => entry.key === key)) {
+        if (
+            this.ownerActive &&
+            !this.state.pauseReason &&
+            this.state.entries.some(
+                ({ key: entryKey, state }) => entryKey === key && (state === "rejected" || state === "blocked")
+            )
+        ) {
             return this.offline.discardKeyed(HANDLER, key);
         }
         return Promise.resolve(false);
     }
 
     tryAgain(key) {
-        if (this.ownerActive && this.state.entries.some((entry) => entry.key === key)) {
+        if (
+            this.ownerActive &&
+            !this.state.pauseReason &&
+            this.state.entries.some(
+                ({ key: entryKey, state, reason }) =>
+                    entryKey === key && state === "rejected" && reason !== "create_withheld"
+            )
+        ) {
             return this.offline.retryKeyed(HANDLER, key);
         }
         return Promise.resolve({ refused: true });

@@ -6,7 +6,7 @@
             <t t-set="pendingLead" t-value="isPendingCreate and this.pendingLead()"/>
         </xpath>
         <xpath expr="article" position="attributes">
-            <attribute name="t-if">!isPendingCreate or pendingLead</attribute>
+            <attribute name="t-if">isPendingCreate ? pendingLead : !this.isLeadWithheld()</attribute>
             <attribute name="role"/>
             <attribute name="t-att-role">isPendingCreate ? undefined : 'link'</attribute>
             <attribute name="t-att-tabindex">isPendingCreate or this.props.record.model.useSampleModel ? -1 : 0</attribute>
