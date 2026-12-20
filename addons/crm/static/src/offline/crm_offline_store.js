@@ -462,6 +462,12 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
     }
 
     return {
+        getAccessSignature(options) {
+            return readValue([...namespace, "accessSignature"], options);
+        },
+        saveAccessSignature(signature, options) {
+            return saveValue([...namespace, "accessSignature"], signature, options);
+        },
         getAccessVersion(options) {
             return read(options, async (records) => ({
                 version: (await resultOf(records.get(versionKey)))?.value ?? null,
@@ -608,7 +614,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                         .map((key) => key[3])
                         .filter(
                             (companySet) =>
-                                companySet !== "accessVersion" &&
+                                companySet !== "accessVersion" && companySet !== "accessSignature" &&
                                 JSON.parse(companySet).some((id) => !allowed.has(id))
                         )
                 );

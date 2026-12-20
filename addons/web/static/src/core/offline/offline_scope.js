@@ -95,7 +95,7 @@ function listenForEndingEvents() {
     });
     rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
         if (detail.error?.exceptionName === SESSION_EXPIRED && !keyedRequests.has(detail.settings?.xhr)) {
-            void endOfflineOwner();
+            void endOfflineOwner("session_expired");
         }
     });
     rpcBus.addEventListener("CLEAR-CACHES", () => void invalidateBootReadiness());
@@ -224,10 +224,10 @@ export async function withOfflineOwner(expectedOwner, fn) {
     }
 }
 
-export function endOfflineOwner() {
+export function endOfflineOwner(reason = "ended") {
     endTask ??= (async () => {
         const captured = owner;
-        const cleanup = stopLocal("ended");
+        const cleanup = stopLocal(reason);
         try {
             if (captured) {
                 const journal = await getOfflineJournal();
@@ -332,7 +332,7 @@ export async function checkOfflineScope() {
         return null;
     }
     if (!sameIdentity({ db: info.db, uid: info.uid }, active) || !info.is_internal_user) {
-        await endOfflineOwner();
+        await endOfflineOwner("owner_changed");
         return null;
     }
     const companies = info.user_companies;
