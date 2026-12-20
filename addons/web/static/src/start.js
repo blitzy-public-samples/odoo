@@ -1,6 +1,13 @@
 import { whenReady } from "@odoo/owl";
 import { hasTouch } from "@web/core/browser/feature_detection";
 import { localization } from "@web/core/l10n/localization";
+import {
+    getOfflineBootEpoch,
+    getReadKey,
+    registerOnlineOwner,
+    renderOfflineBootFallback,
+    runOfflineBootChecks,
+} from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
 import { session } from "@web/session";
 import { _t } from "./core/l10n/translation";
@@ -33,12 +40,37 @@ export async function startWebClient(Webclient) {
     };
     odoo.isReady = false;
 
-    if (window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
+    const offlineBoot = getOfflineBootEpoch() !== null;
+    if (offlineBoot) {
+        odoo.loadMenusPromise?.catch(() => null);
+        odoo.loadMenusPromise = null;
+    } else if (window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
         rpc.setCache(new RPCCache("rpc", session.registry_hash, session.browser_cache_secret));
     }
 
     await whenReady();
-    await mountComponent(Webclient, document.body, { name: "Odoo Web Client" });
+    if (offlineBoot) {
+        if (!window.isSecureContext || isRPCCacheDisabled() || !(await runOfflineBootChecks())) {
+            return renderOfflineBootFallback();
+        }
+        const readKey = await getReadKey();
+        if (!readKey) {
+            return renderOfflineBootFallback();
+        }
+        rpc.setCache(new RPCCache("rpc", session.registry_hash, readKey));
+    }
+
+    const mounting = mountComponent(Webclient, document.body, { name: "Odoo Web Client" });
+    if (offlineBoot) {
+        try {
+            await mounting;
+        } catch {
+            rpc.setCache(null);
+            return renderOfflineBootFallback();
+        }
+    } else {
+        await mounting;
+    }
 
     if (!window.isSecureContext) {
         console.error(
@@ -63,4 +95,11 @@ export async function startWebClient(Webclient) {
     }
     // delete odoo.debug; // FIXME: some legacy code rely on this
     odoo.isReady = true;
+    if (!offlineBoot && window.isSecureContext) {
+        if (window.requestIdleCallback) {
+            window.requestIdleCallback(registerOnlineOwner);
+        } else {
+            void registerOnlineOwner();
+        }
+    }
 }
