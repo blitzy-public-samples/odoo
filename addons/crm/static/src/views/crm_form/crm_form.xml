@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
+            <CrmOfflineStatus leadId="this.model.root.resId || undefined" fields="this.model.root.fields"/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">
+            <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
+            <CrmOfflineHelper t-if="offlineLeadHelper"
+                              reason="offlineLeadHelper.reason"
+                              token="offlineLeadHelper.token"
+                              onBack.bind="this.onOfflineHelperBack"/>
+            <t t-else="">$0</t>
+        </xpath>
+    </t>
+</templates>
