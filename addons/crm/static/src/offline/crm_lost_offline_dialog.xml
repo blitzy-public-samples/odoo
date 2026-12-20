@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="crm.LostOfflineDialog">
+        <t t-set="formId" t-value="'o_crm_lost_offline_' + this.env.dialogData.id"/>
+        <Dialog title.translate="Lost Lead" size="'md'" contentClass="'o_crm_lost_offline_dialog'">
+            <form t-att-id="formId" class="d-flex flex-column gap-3" t-on-submit.prevent="this.submit"
+                  t-att-aria-busy="this.state.pending ? 'true' : 'false'"
+                  data-available-offline="" data-crm-offline-action="lost">
+                <p t-if="this.state.error" class="alert alert-danger text-break mb-0" role="alert"
+                   t-out="window.String(this.state.error)"/>
+                <div>
+                    <label t-att-for="formId + '_reason'" class="form-label"
+                           data-available-offline="" data-crm-offline-action="lost">Lost Reason</label>
+                    <select t-att-id="formId + '_reason'" name="lost_reason_id"
+                            class="form-select py-3 py-md-2" t-model.proxy="this.state.reasonId"
+                            t-att-disabled="this.state.pending"
+                            data-available-offline="" data-crm-offline-action="lost">
+                        <option value="">Select a Lost Reason...</option>
+                        <option t-foreach="this.reasons" t-as="reason" t-key="reason.id"
+                                t-att-value="reason.id" t-out="window.String(reason.name)"/>
+                    </select>
+                </div>
+                <div>
+                    <label t-att-for="formId + '_note'" class="form-label"
+                           data-available-offline="" data-crm-offline-action="lost">Closing Note</label>
+                    <textarea t-att-id="formId + '_note'" name="lost_feedback" class="form-control"
+                              rows="3" dir="auto" placeholder="What went wrong?"
+                              t-model.proxy="this.state.feedback" t-att-disabled="this.state.pending"
+                              data-available-offline="" data-crm-offline-action="lost"/>
+                </div>
+            </form>
+            <t t-set-slot="footer">
+                <button type="submit" t-att-form="formId" class="btn btn-primary py-3 py-md-2 text-break"
+                        t-att-disabled="this.state.pending"
+                        data-available-offline="" data-crm-offline-action="lost">Mark as Lost</button>
+                <button type="button" class="btn btn-secondary py-3 py-md-2 text-break"
+                        t-on-click="this.cancel" t-att-disabled="this.state.pending"
+                        data-available-offline="" data-crm-offline-action="recovery">Cancel</button>
+            </t>
+        </Dialog>
+    </t>
+</templates>
