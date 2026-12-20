@@ -1,4 +1,4 @@
-import { effect as observe, onWillDestroy } from "@odoo/owl";
+import { effect as observe, onWillDestroy, useListener } from "@odoo/owl";
 import { CrmQueuedError, makeCrmKeyedOrm, submitCrmOperation } from "@crm/offline/crm_keyed_orm";
 import {
     CRM_OFFLINE_ACTIONS as A,
@@ -19,6 +19,7 @@ import {
 } from "@web/model/relational_model/utils";
 
 const LEAD = "crm.lead";
+const retiredCrmLoad = new Error("CRM kanban load retired");
 
 const PROJECTED_SAVES = new Set(["web_save", "web_save_multi"]);
 
@@ -70,7 +71,27 @@ export class CrmKanbanModel extends RelationalModel {
         }
         this.crmOffline = crmOffline;
         this.crmIsAlive = params.isAlive ?? (() => true);
+        this.crmRootLoads = new WeakMap();
         this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline });
+        useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => {
+            const token = this.crmLoad;
+            void this.mutex.getUnlockedDef().then(async () => {
+                if (
+                    token &&
+                    token === this.crmLoad &&
+                    this.crmIsAlive() &&
+                    !this.orm.isSample &&
+                    crmOffline.canCapture() &&
+                    !this._canRefreshCrmLoad(token)
+                ) {
+                    this.crmReloadAfterRevalidation = token;
+                    await this.load(token.pendingParams);
+                    if (this.crmIsAlive()) {
+                        this.notify();
+                    }
+                }
+            });
+        });
         const stop = observe(() => {
             crmOffline.offline.keyedRevision();
             crmOffline.state.readRevision;
@@ -92,24 +113,35 @@ export class CrmKanbanModel extends RelationalModel {
         if (!this.crmOffline || this.orm.isSample) {
             return cache;
         }
-        const token = this.crmOffline.beginLoad("view");
-        token.waitingForOwner = this.crmOffline.isDegraded() && !this.crmOffline.owner;
+        const reloadAfterRevalidation =
+            this.crmReloadAfterRevalidation && this.crmReloadAfterRevalidation === this.crmLoad;
+        this.crmReloadAfterRevalidation = null;
+        const crm = this.crmOffline;
+        const token = crm.beginLoad("view");
+        token.waitingForOwner = crm.isDegraded() && !crm.owner;
+        token.awaitingScope = crm.state.awaitingScope || crm.state.checking;
+        token.preserveRootOnDisconnect =
+            reloadAfterRevalidation && this.isReady() && !this.crmPipelineMissing;
+        this.crmRootLoads.set(config, token);
         this.crmLoad = token;
         if (!cache) {
             return cache;
         }
-        const { onSource } = this.crmOffline.cacheOptions(token);
+        const { onSource } = crm.cacheOptions(token);
         return {
             ...cache,
-            ...(this.crmOffline.canUseSavedData() && { noCache: false }),
-            ...((this.crmOffline.state.awaitingScope || this.crmOffline.state.checking) && {
-                noCache: true,
-            }),
+            ...(crm.canUseSavedData() && { noCache: false }),
+            ...((reloadAfterRevalidation || token.awaitingScope) && { noCache: true }),
             onSource: (info) => {
                 cache.onSource?.(info);
-                onSource(info);
+                if (this._canRefreshCrmLoad(token)) {
+                    onSource(info);
+                }
             },
             callback: async (result, hasChanged) => {
+                if (!this._canRefreshCrmLoad(token)) {
+                    return;
+                }
                 await rootLoadProm;
                 if (!this._canRefreshCrmLoad(token)) {
                     return;
@@ -124,23 +156,55 @@ export class CrmKanbanModel extends RelationalModel {
     }
 
     _canRefreshCrmLoad(token) {
+        const crm = this.crmOffline;
         return (
+            token &&
             this.crmLoad === token &&
             this.crmIsAlive() &&
-            (this.crmOffline.isLoadCurrent(token) ||
-                (!this.crmOffline.owner && !this.crmOffline.isDegraded()))
+            !token.awaitingScope &&
+            !crm.state.awaitingScope &&
+            !crm.state.checking &&
+            (crm.isLoadCurrent(token) || (!crm.owner && !crm.isDegraded()))
         );
     }
 
+    _checkCrmLoad(token) {
+        if (token && this.crmOffline.owner && !this._canRefreshCrmLoad(token)) {
+            throw retiredCrmLoad;
+        }
+    }
+
+    _createRoot(config, data) {
+        this._checkCrmLoad(this.crmRootLoads?.get(config));
+        return super._createRoot(config, data);
+    }
+
     async load(params) {
-        await super.load(params);
-        if (!this.orm.isSample) {
-            this._afterCrmLoad(this.crmLoad, { cacheConfirmsRender: this.withCache });
+        const load = super.load(params);
+        const token = !this.orm.isSample && this.crmLoad;
+        if (token) {
+            token.pendingParams = params;
+        }
+        try {
+            await load;
+        } catch (error) {
+            if (error !== retiredCrmLoad) {
+                throw error;
+            }
+            return;
+        }
+        if (token) {
+            token.pendingParams = undefined;
+            this._afterCrmLoad(token, { cacheConfirmsRender: this.withCache });
         }
     }
 
     hasData() {
-        return this.crmOffline?.isDegraded() || super.hasData();
+        return (
+            this.crmOffline?.isDegraded() ||
+            (this.crmOffline?.owner && this.crmLoad && !this._canRefreshCrmLoad(this.crmLoad)) ||
+            super.hasData()
+        );
     }
 
     async _updateConfig(config, patch, options) {
@@ -150,26 +214,38 @@ export class CrmKanbanModel extends RelationalModel {
             return super._updateConfig(config, patch, options);
         }
         const commit = options?.commit;
-        await super._updateConfig(config, patch, {
-            ...options,
-            commit:
-                commit &&
-                ((data) => {
-                    if (this._canRefreshCrmLoad(config.isRoot ? this.crmLoad : token)) {
-                        this._clearCrmOverlays();
-                        commit(data);
-                    }
-                }),
-        });
+        let updateToken = token;
+        try {
+            const update = super._updateConfig(config, patch, {
+                ...options,
+                commit:
+                    commit &&
+                    ((data) => {
+                        if (this._canRefreshCrmLoad(updateToken)) {
+                            this._clearCrmOverlays();
+                            commit(data);
+                        }
+                    }),
+            });
+            if (config.isRoot && options?.reload !== false) {
+                updateToken = this.crmLoad;
+            }
+            await update;
+        } catch (error) {
+            if (error !== retiredCrmLoad) {
+                throw error;
+            }
+            return;
+        }
         if (root === this.root) {
-            this._afterCrmLoad(config.isRoot ? this.crmLoad : token, {
+            this._afterCrmLoad(updateToken, {
                 cacheConfirmsRender: config.isRoot && this.withCache,
             });
         }
     }
 
     async _loadData(config, cache) {
-        const token = this.crmLoad;
+        const token = config.isRoot ? this.crmRootLoads?.get(config) : this.crmLoad;
         const crm = this.crmOffline;
         if (!token || this.orm.isSample || config.resModel !== LEAD) {
             return super._loadData(...arguments);
@@ -181,10 +257,8 @@ export class CrmKanbanModel extends RelationalModel {
             };
             return super._loadData(config, cache || pageCache || undefined);
         }
+        this._checkCrmLoad(token);
         const saved = crm.canUseSavedData() && this.env.searchModel?.getSavedPipeline?.();
-        if (!this._canRefreshCrmLoad(token) && crm.owner) {
-            return this._emptyCrmData(config);
-        }
         this.crmPipelineMissing = crm.isDegraded() && !saved;
         if (this.crmPipelineMissing) {
             return this._emptyCrmData(config);
@@ -193,24 +267,27 @@ export class CrmKanbanModel extends RelationalModel {
         try {
             data = await super._loadData(config, cache);
         } catch (error) {
+            this._checkCrmLoad(token);
             if (!(error instanceof ConnectionLostError) || !crm.isDegraded()) {
                 throw error;
+            }
+            if (token.preserveRootOnDisconnect) {
+                throw retiredCrmLoad;
             }
             if (this._canRefreshCrmLoad(token)) {
                 this.crmPipelineMissing = true;
             }
             return this._emptyCrmData(config);
         }
-        if (!this._canRefreshCrmLoad(token) && crm.owner) {
-            return this._emptyCrmData(config);
-        }
+        this._checkCrmLoad(token);
         if (!cache && this._canRefreshCrmLoad(token) && !crm.isDegraded()) {
             token.network = true;
         }
         if (saved?.extent && crm.canUseSavedData()) {
             await this._restoreCrmExtent(config, data, saved.extent, token);
+            this._checkCrmLoad(token);
         }
-        return this._canRefreshCrmLoad(token) || !crm.owner ? data : this._emptyCrmData(config);
+        return data;
     }
 
     _webReadGroup(config, cache) {

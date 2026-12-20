@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="crm.OfflineStatus">
+        <t t-set="status" t-value="this.status()"/>
+        <div t-if="status.visible" class="o_crm_offline_status d-flex flex-column gap-2 mw-100 min-w-0 d-print-none">
+            <div class="o_crm_offline_status_text d-flex flex-wrap gap-2 text-break" role="status" aria-live="polite">
+                <span t-foreach="status.messages" t-as="message" t-key="message_index" dir="auto" t-out="message"/>
+                <span t-if="status.reason" dir="auto" t-out="status.reason"/>
+                <span t-if="status.guardUnavailable" dir="auto" t-out="status.guardUnavailable"/>
+                <span t-if="status.age" dir="auto" t-out="status.age"/>
+                <span t-if="status.pendingFields" dir="auto" t-out="status.pendingFields"/>
+            </div>
+            <div t-if="status.canReview or status.canExplain"
+                 class="o_crm_offline_status_actions d-flex flex-wrap align-items-center gap-2">
+                <t t-if="status.canReview">
+                    <button t-if="this.ui.isSmall" type="button" class="btn btn-secondary py-3 text-wrap text-break"
+                            aria-haspopup="dialog" data-available-offline="" data-crm-offline-action="recovery"
+                            t-on-click="this.openReview" t-out="this.labels.review"/>
+                    <Dropdown t-else="" state="this.reviewDropdown" menuClass="'o_crm_offline_review_menu'">
+                        <button type="button" class="btn btn-secondary text-wrap text-break"
+                                data-available-offline="" data-crm-offline-action="recovery" t-out="this.labels.review"/>
+                        <t t-set-slot="content">
+                            <CrmOfflineReview close="() => this.reviewDropdown.close()"/>
+                        </t>
+                    </Dropdown>
+                </t>
+                <button t-if="status.canExplain" type="button" class="btn btn-link text-wrap text-break"
+                        dir="auto" t-att-class="{ 'py-3': this.ui.isSmall }"
+                        t-att-aria-expanded="this.reasonsOpen() ? 'true' : 'false'"
+                        data-available-offline="" data-crm-offline-action="recovery"
+                        t-on-click="this.toggleReasons" t-out="this.labels.why_unavailable"/>
+            </div>
+            <ul t-if="status.canExplain and this.reasonsOpen()"
+                class="o_crm_offline_status_reasons list-unstyled d-flex flex-column align-items-start gap-1 m-0 p-0 text-break">
+                <li t-foreach="this.unavailableReasons()" t-as="reason" t-key="reason_index" dir="auto" t-out="reason"/>
+            </ul>
+        </div>
+    </t>
+
+    <t t-name="crm.ControlPanel" t-inherit="web.ControlPanel" t-inherit-mode="primary">
+        <xpath expr="//div[hasclass('o_control_panel_main')]" position="after">
+            <CrmOfflineStatus/>
+        </xpath>
+    </t>
+</templates>

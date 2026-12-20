@@ -811,49 +811,32 @@ class CrmOfflineCoordinator {
 
     async refreshHistory(store, id, history, context, options) {
         const threadParams = { thread_model: LEAD, thread_id: id };
-        const fetch = (name, params) =>
-            rpc(
-                "/mail/store",
-                {
-                    context,
-                    fetch_params: [[name, { ...threadParams, ...params }]],
-                },
-                { silent: true }
-            );
+        const requests = [];
         const names = Object.keys(history.fields);
-        if (history.activities && !names.includes("activities")) {
+        if (history.activities) {
             names.push("activities");
         }
-        if (names.length && options.isCurrent()) {
-            const data = await fetch("mail.thread", { request_list: names });
-            const thread = data["mail.thread"]?.find((row) => row.model === LEAD && row.id === id);
-            if (!thread || thread.hasReadAccess === false) {
-                return false;
-            }
-            const fields = Object.fromEntries(names.map((name) => [name, thread[name] ?? null]));
-            await store.saveHistory(
-                id,
-                {
-                    fields,
-                    activities: history.activities && (data["mail.activity"] ?? []),
-                },
-                options
-            );
+        if (names.length) {
+            requests.push(["mail.thread", { request_list: names }]);
         }
         for (const { before, after, around, limit } of history.windows) {
+            requests.push(["/mail/thread/messages", { fetch_params: { before, after, around, limit } }]);
+        }
+        for (const [name, params] of requests) {
             if (!options.isCurrent()) {
                 return false;
             }
-            const fetch_params = { before, after, around, limit };
-            const data = await fetch("/mail/thread/messages", { fetch_params });
-            const messages = (data["mail.message"] ?? [])
-                .filter(
-                    (row) =>
-                        (row.model ?? row.thread?.model) === LEAD &&
-                        (row.res_id ?? row.thread?.id) === id
-                )
-                .sort((a, b) => b.id - a.id);
-            await store.saveHistory(id, { window: { ...fetch_params, messages } }, options);
+            const requestId = 1;
+            const data = await rpc(
+                "/mail/store",
+                { context, fetch_params: [[name, { ...threadParams, ...params }, requestId]] },
+                { silent: true }
+            );
+            const payload = this.mail.projectCrmChatter(name, data, id, params, requestId);
+            if (!payload) {
+                return false;
+            }
+            await store.saveHistory(id, payload, options);
         }
         return true;
     }
@@ -1345,7 +1328,10 @@ class CrmOfflineCoordinator {
         if (!sameCompanies(context?.allowed_company_ids, companyIds()) || this.revokedSelection) {
             return this.refuseOrUseOnline(op, degraded, "not_available");
         }
-        const facts = (this.isCrmAction() && this.view?.operationFacts?.(op)) || {};
+        const facts = this.isCrmAction() ? {
+            ...this.view?.operationFacts?.(op),
+            ...this.mail.crmChatterWriteFacts(op, this.state.historyControls),
+        } : {};
         const action =
             (baseAction === A.FORM_CREATE && facts.action === A.QUICK_CREATE) ||
             (baseAction === A.FORM_SAVE && EDIT_CONTROLS.has(facts.action))
