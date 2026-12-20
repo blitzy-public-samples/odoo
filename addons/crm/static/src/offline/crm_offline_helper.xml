@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="crm.OfflineHelper">
+        <div t-if="this.message" class="o_crm_offline_helper card align-items-start gap-2 p-3 text-start">
+            <p class="mb-0" role="status" t-out="window.String(this.message)"/>
+            <button t-if="this.props.onBack" type="button" class="btn btn-secondary px-3 py-3"
+                    data-available-offline="" data-crm-offline-action="recovery"
+                    t-on-click="this.goBack" t-out="window.String(this.backLabel)"/>
+            <nav t-if="this.alternatives.length" class="mw-100" aria-label="Saved views">
+                <ul class="d-flex flex-wrap gap-2 list-unstyled mb-0">
+                    <li t-foreach="this.alternatives" t-as="alternative" t-key="alternative.key" class="mw-100">
+                        <a t-att-href="alternative.path" class="btn btn-secondary mw-100 py-3 text-start"
+                           data-available-offline="" data-crm-offline-action="saved_state"
+                           t-on-click.prevent="() => this.openAlternative(alternative)" t-out="window.String(alternative.label)"/>
+                    </li>
+                </ul>
+            </nav>
+        </div>
+    </t>
+</templates>

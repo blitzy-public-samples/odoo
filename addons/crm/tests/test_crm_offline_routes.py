@@ -100,7 +100,9 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
         ready = self._result(_READY)
         self.assertEqual(ready.keys(), {
             'ready', 'registry_hash', 'v', 'onchange_fields', 'unsafe_paths', 'access_signature', 'wrap_key',
+            'lost_action_id',
         })
+        self.assertEqual(ready['lost_action_id'], self.env.ref('crm.crm_lead_lost_action').id)
         self.assertIs(ready['ready'], True)
         self.assertEqual(ready['registry_hash'], session['registry_hash'])
         self.assertEqual(session['uid'], self._test_user.id)

@@ -20,6 +20,7 @@ const SURFACE = [
     "[data-crm-offline-surface]",
 ].join(",");
 const KIND = "data-crm-offline-action";
+const NOTE_EDITOR = "data-crm-offline-editor";
 const SHORTCUT = "[data-hotkey],[accesskey]";
 const EDITABLE =
     "input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])";
@@ -86,6 +87,12 @@ let nextDescriptionId = 0;
 function controlKind(target) {
     if (target.hasAttribute(KIND)) {
         return target.getAttribute(KIND);
+    }
+    if (target.matches(".odoo-editor-editable[contenteditable=true]")) {
+        const editor = target.closest(`[${NOTE_EDITOR}]`);
+        if (editor) {
+            return editor.dataset.crmOfflineEditor;
+        }
     }
     const kind = CONTROL_KINDS.find(([selector]) => target.closest(selector));
     if (kind) {
@@ -278,15 +285,16 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
             onShortcut(event);
             return;
         }
-        if (controlModifier && ["enter", "k", "s"].includes(event.key.toLowerCase())) {
+        const target = scope?.target;
+        const editor = scope?.origin?.closest(EDITABLE);
+        const noteSubmit = event.key === "Enter" && editor && target && controlKind(target) === A.NOTE;
+        if (controlModifier && !noteSubmit && ["enter", "k", "s"].includes(event.key.toLowerCase())) {
             refuse(event, getCrmOfflineCapability(A.UNAVAILABLE_VIEW).reason);
             return;
         }
-        const target = scope?.target;
         if (!target) {
             return;
         }
-        const editor = scope.origin?.closest(EDITABLE);
         if (NAVIGATION_KEYS.has(event.key)) {
             if (editor && event.key !== "Escape" && updateDescription(target, event)) {
                 // Tab must still move focus without selecting an unavailable suggestion.
@@ -333,8 +341,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
             }
             return;
         }
-        for (const { target, addedNodes, type } of mutations) {
-            if (type === "attributes") {
+        for (const { target, addedNodes, type, attributeName } of mutations) {
+            if (attributeName === NOTE_EDITOR) {
+                inspectTree(target);
+            } else if (type === "attributes") {
                 inspect(target);
             }
             for (const node of addedNodes) {
@@ -356,7 +366,7 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: [KIND, "href", "data-menu-xmlid", "data-hotkey", "accesskey"],
+        attributeFilter: [KIND, NOTE_EDITOR, "href", "data-menu-xmlid", "data-hotkey", "accesskey"],
     });
 
     function onFocus(event) {

@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="crm.OfflineReview">
+        <t t-set="review" t-value="this.review()"/>
+        <Dialog t-if="this.props.dialog" title="this.labels.review"
+                bodyClass="'o_crm_offline_review'" modalRef="this.modalRef">
+            <t t-call="crm.OfflineReviewContent"/>
+            <t t-set-slot="footer">
+                <t t-call="crm.OfflineReviewClose"/>
+            </t>
+        </Dialog>
+        <div t-else="" class="o_crm_offline_review d-flex flex-column gap-3 p-3 text-start">
+            <t t-call="crm.OfflineReviewContent"/>
+            <div class="border-top pt-3">
+                <t t-call="crm.OfflineReviewClose"/>
+            </div>
+        </div>
+    </t>
+
+    <t t-name="crm.OfflineReviewContent">
+        <p t-if="review.guidance" class="mb-0 text-break" t-out="review.guidance"/>
+        <div t-else="" class="d-flex flex-column gap-3">
+            <p t-if="review.persistence === false" class="mb-0 text-break"
+               t-out="this.labels.persistence_not_granted"/>
+            <p t-if="review.evicted" class="mb-0 text-break" t-out="this.labels.evicted"/>
+            <ol t-if="review.entries.length"
+                class="o_crm_offline_review_entries list-unstyled d-flex flex-column gap-3 m-0">
+                <li t-foreach="review.entries" t-as="entry" t-key="entry.key"
+                    class="o_crm_offline_review_entry d-flex flex-column gap-2 text-break">
+                    <div class="d-flex flex-column gap-1">
+                        <strong t-out="entry.actionLabel"/>
+                        <span t-if="entry.state === 'pending' and entry.leadLabel"
+                              dir="auto" t-out="window.String(entry.leadLabel)"/>
+                        <div class="d-flex flex-wrap gap-2">
+                            <time t-att-datetime="entry.dateTime" t-out="entry.timeLabel"/>
+                            <span class="fw-semibold" t-out="entry.statusLabel"/>
+                        </div>
+                        <p t-if="entry.reasonText" class="m-0" t-out="entry.reasonText"/>
+                        <div t-if="(entry.state === 'rejected' or entry.state === 'blocked') and entry.inputLines.length">
+                            <p class="fw-semibold m-0">Your input</p>
+                            <ul class="list-unstyled m-0">
+                                <li t-foreach="entry.inputLines" t-as="line" t-key="line_index"
+                                    class="o_crm_offline_review_input" dir="auto" t-out="window.String(line)"/>
+                            </ul>
+                        </div>
+                    </div>
+                    <div t-if="entry.canOpen or entry.canRetry or entry.canDiscard"
+                         class="o_crm_offline_review_actions d-flex flex-wrap align-items-center gap-2"
+                         role="group" t-att-aria-label="entry.actionLabel">
+                        <button t-if="entry.canOpen" type="button" class="btn btn-secondary text-wrap text-break"
+                                t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                                t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                data-available-offline="" data-crm-offline-action="recovery"
+                                t-on-click="() => this.open(entry.key)" t-out="this.labels.open"/>
+                        <button t-if="entry.canRetry" type="button" class="btn btn-secondary text-wrap text-break"
+                                t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                                t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                data-available-offline="" data-crm-offline-action="recovery"
+                                t-on-click="() => this.tryAgain(entry.key)">
+                            <span class="d-block" t-out="this.labels.try_again"/>
+                            <span class="d-block small" t-out="this.labels.retry_at_tail"/>
+                        </button>
+                        <button t-if="entry.canDiscard" type="button" class="btn btn-secondary text-wrap text-break"
+                                t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                                t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                data-available-offline="" data-crm-offline-action="recovery"
+                                t-on-click="() => this.discard(entry.key)" t-out="this.labels.discard"/>
+                    </div>
+                </li>
+            </ol>
+            <p t-else="" class="mb-0 text-break">No changes to review.</p>
+        </div>
+    </t>
+
+    <t t-name="crm.OfflineReviewClose">
+        <button type="button" class="btn btn-secondary text-wrap text-break"
+                t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                data-available-offline="" data-crm-offline-action="recovery"
+                t-on-click="() => this.props.close()" t-out="this.labels.close"/>
+    </t>
+</templates>

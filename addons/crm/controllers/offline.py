@@ -746,6 +746,7 @@ def _readiness(env):
         'registry_hash': _registry_hash(env),
         'v': _PROTOCOL_VERSION,
         'onchange_fields': _onchange_fields(env),
+        'lost_action_id': env.ref('crm.crm_lead_lost_action').id,
         'unsafe_paths': sorted(f'{model}.{method}' for _, model, method in _unsafe_paths(env, _PATHS)),
         'access_signature': hmac(env(su=True), 'crm.offline.access', signature, secret=secret),
         'wrap_key': stdlib_hmac.digest(secret.encode(), f'crm.offline.queue:{_owner(env)}'.encode(), 'sha256').hex(),

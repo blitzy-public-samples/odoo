@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="crm.KanbanRecord" t-inherit="web.KanbanRecord" t-inherit-mode="primary">
+        <xpath expr="article" position="before">
+            <t t-set="isPendingCreate" t-value="this.isPendingCreate()"/>
+            <t t-set="pendingLead" t-value="isPendingCreate and this.pendingLead()"/>
+        </xpath>
+        <xpath expr="article" position="attributes">
+            <attribute name="t-if">!isPendingCreate or pendingLead</attribute>
+            <attribute name="role"/>
+            <attribute name="t-att-role">isPendingCreate ? undefined : 'link'</attribute>
+            <attribute name="t-att-tabindex">isPendingCreate or this.props.record.model.useSampleModel ? -1 : 0</attribute>
+        </xpath>
+        <xpath expr="article/t[contains(@t-call, 'CARD_ATTRIBUTE')]" position="replace">
+            <t t-if="!isPendingCreate">$0</t>
+            <div t-else="" class="o_record_main px-2">
+                <button type="button" class="btn btn-link w-100 px-0 py-2 text-start text-break fw-bold"
+                    aria-haspopup="dialog" data-available-offline="" data-crm-offline-action="pending_lead"
+                    t-on-click.stop="this.openPendingLead">
+                    <bdi t-out="pendingLead.name"/>
+                </button>
+            </div>
+        </xpath>
+        <xpath expr="article/span[hasclass('o_record_selection_tooltip')]" position="attributes">
+            <attribute name="t-if">!isPendingCreate and this.props.selectionAvailable</attribute>
+        </xpath>
+        <xpath expr="article/t[contains(@t-call, 'menuTemplate')]" position="attributes">
+            <attribute name="t-if">!isPendingCreate</attribute>
+        </xpath>
+        <xpath expr="article" position="inside">
+            <t t-set="offlineStatus" t-value="this.offlineStatus()"/>
+            <span t-if="offlineStatus" class="o_crm_offline_card_status badge align-self-start ms-2 mb-2 text-wrap"
+                t-att-class="offlineStatus.refused ? 'text-bg-danger' : 'text-bg-secondary'"
+                t-out="offlineStatus.text"/>
+        </xpath>
+    </t>
+
+    <t t-name="crm.PendingKanbanLeadDialog">
+        <Dialog title.translate="New opportunity" size="'sm'">
+            <t t-set="pendingLead" t-value="this.pendingLead()"/>
+            <t t-if="pendingLead">
+                <p class="fw-bold text-break mb-2"><bdi t-out="pendingLead.name"/></p>
+                <p role="status" t-out="this.reasons.pending"/>
+                <dl t-if="pendingLead.fields.length" class="text-break">
+                    <t t-foreach="pendingLead.fields" t-as="field" t-key="field.key">
+                        <dt t-out="field.label"/>
+                        <dd><bdi t-out="field.value"/></dd>
+                    </t>
+                </dl>
+                <p class="mb-0" t-out="this.reasons.pending_create"/>
+            </t>
+            <p t-else="" role="status" class="mb-0" t-out="this.reasons.lead_unavailable"/>
+            <t t-set-slot="footer">
+                <button type="button" class="btn btn-secondary" data-available-offline=""
+                    data-crm-offline-action="recovery" t-on-click="this.props.close" t-out="this.reasons.back"/>
+            </t>
+        </Dialog>
+    </t>
+</templates>

@@ -1,35 +1,883 @@
+import { effect as observe, onWillDestroy } from "@odoo/owl";
+import { CrmQueuedError, makeCrmKeyedOrm, submitCrmOperation } from "@crm/offline/crm_keyed_orm";
+import {
+    CRM_OFFLINE_ACTIONS as A,
+    CRM_OFFLINE_STATUS as S,
+} from "@crm/offline/crm_offline_capabilities";
+import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { checkRainbowmanMessage } from "@crm/views/check_rainbowman_message";
+import { ConnectionLostError } from "@web/core/network/rpc";
+import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { user } from "@web/core/user";
+import { deepEqual } from "@web/core/utils/objects";
+import { FetchRecordError } from "@web/model/relational_model/errors";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
+import {
+    getBasicEvalContext,
+    getFieldsSpec,
+    getGroupServerValue,
+} from "@web/model/relational_model/utils";
+
+const LEAD = "crm.lead";
+
+const PROJECTED_SAVES = new Set(["web_save", "web_save_multi"]);
+
+function moveRecord(record, target, layouts) {
+    const source = record.group;
+    if (source === target) {
+        return;
+    }
+    if (source) {
+        const from = layouts.get(source);
+        const index = from.indexOf(record);
+        if (index !== -1) {
+            from.splice(index, 1);
+        }
+    }
+    if (target) {
+        layouts.get(target).push(record);
+    }
+    record.group = target;
+}
+
+function hasStageGroup(root) {
+    return root?.isGrouped && root.groupByField.name === "stage_id";
+}
+
+function stageValue(group) {
+    return { id: group.value, display_name: group.displayName };
+}
+
+function tagValues(record, commands, choices) {
+    const tags = new Map(record.data.tag_ids.records.map((tag) => [tag.resId, tag.data]));
+    for (const [command, id] of commands) {
+        if (command === 4) {
+            tags.set(id, tags.get(id) ?? choices.get(id) ?? { id });
+        } else {
+            tags.delete(id);
+        }
+    }
+    return [...tags].map(([id, data]) => ({ ...data, id }));
+}
 
 export class CrmKanbanModel extends RelationalModel {
     setup(params, { effect }) {
         super.setup(...arguments);
         this.effect = effect;
+        const crmOffline = this.env.crmOffline;
+        if (!crmOffline || this.config.resModel !== LEAD) {
+            return;
+        }
+        this.crmOffline = crmOffline;
+        this.crmIsAlive = params.isAlive ?? (() => true);
+        this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline });
+        const stop = observe(() => {
+            crmOffline.offline.keyedRevision();
+            crmOffline.state.readRevision;
+            this.crmOffline.state.awaitingScope;
+            this.crmOffline.state.checking;
+            this.crmOffline.state.entries;
+            this.crmOffline.ownerActive;
+            queueMicrotask(() => {
+                if (this.crmIsAlive()) {
+                    void this.refreshCrmOverlays();
+                }
+            });
+        });
+        onWillDestroy(stop);
+    }
+
+    _getCacheParams(config, rootLoadProm) {
+        const cache = super._getCacheParams(...arguments);
+        if (!this.crmOffline || this.orm.isSample) {
+            return cache;
+        }
+        const token = this.crmOffline.beginLoad("view");
+        token.waitingForOwner = this.crmOffline.isDegraded() && !this.crmOffline.owner;
+        this.crmLoad = token;
+        if (!cache) {
+            return cache;
+        }
+        const { onSource } = this.crmOffline.cacheOptions(token);
+        return {
+            ...cache,
+            ...(this.crmOffline.canUseSavedData() && { noCache: false }),
+            ...((this.crmOffline.state.awaitingScope || this.crmOffline.state.checking) && {
+                noCache: true,
+            }),
+            onSource: (info) => {
+                cache.onSource?.(info);
+                onSource(info);
+            },
+            callback: async (result, hasChanged) => {
+                await rootLoadProm;
+                if (!this._canRefreshCrmLoad(token)) {
+                    return;
+                }
+                if (hasChanged) {
+                    this._clearCrmOverlays();
+                }
+                await cache.callback(result, hasChanged);
+                this._afterCrmLoad(token);
+            },
+        };
+    }
+
+    _canRefreshCrmLoad(token) {
+        return (
+            this.crmLoad === token &&
+            this.crmIsAlive() &&
+            (this.crmOffline.isLoadCurrent(token) ||
+                (!this.crmOffline.owner && !this.crmOffline.isDegraded()))
+        );
+    }
+
+    async load(params) {
+        await super.load(params);
+        if (!this.orm.isSample) {
+            this._afterCrmLoad(this.crmLoad, { cacheConfirmsRender: this.withCache });
+        }
+    }
+
+    hasData() {
+        return this.crmOffline?.isDegraded() || super.hasData();
+    }
+
+    async _updateConfig(config, patch, options) {
+        const root = this.root;
+        const token = this.crmLoad;
+        if (!token || (options?.reload === false && !("isFolded" in patch))) {
+            return super._updateConfig(config, patch, options);
+        }
+        const commit = options?.commit;
+        await super._updateConfig(config, patch, {
+            ...options,
+            commit:
+                commit &&
+                ((data) => {
+                    if (this._canRefreshCrmLoad(config.isRoot ? this.crmLoad : token)) {
+                        this._clearCrmOverlays();
+                        commit(data);
+                    }
+                }),
+        });
+        if (root === this.root) {
+            this._afterCrmLoad(config.isRoot ? this.crmLoad : token, {
+                cacheConfirmsRender: config.isRoot && this.withCache,
+            });
+        }
+    }
+
+    async _loadData(config, cache) {
+        const token = this.crmLoad;
+        const crm = this.crmOffline;
+        if (!token || this.orm.isSample || config.resModel !== LEAD) {
+            return super._loadData(...arguments);
+        }
+        if (!config.isRoot) {
+            const pageCache = this.withCache && {
+                type: "disk",
+                noCache: !crm.canUseSavedData(),
+            };
+            return super._loadData(config, cache || pageCache || undefined);
+        }
+        const saved = crm.canUseSavedData() && this.env.searchModel?.getSavedPipeline?.();
+        if (!this._canRefreshCrmLoad(token) && crm.owner) {
+            return this._emptyCrmData(config);
+        }
+        this.crmPipelineMissing = crm.isDegraded() && !saved;
+        if (this.crmPipelineMissing) {
+            return this._emptyCrmData(config);
+        }
+        let data;
+        try {
+            data = await super._loadData(config, cache);
+        } catch (error) {
+            if (!(error instanceof ConnectionLostError) || !crm.isDegraded()) {
+                throw error;
+            }
+            if (this._canRefreshCrmLoad(token)) {
+                this.crmPipelineMissing = true;
+            }
+            return this._emptyCrmData(config);
+        }
+        if (!this._canRefreshCrmLoad(token) && crm.owner) {
+            return this._emptyCrmData(config);
+        }
+        if (!cache && this._canRefreshCrmLoad(token) && !crm.isDegraded()) {
+            token.network = true;
+        }
+        if (saved?.extent && crm.canUseSavedData()) {
+            await this._restoreCrmExtent(config, data, saved.extent, token);
+        }
+        return this._canRefreshCrmLoad(token) || !crm.owner ? data : this._emptyCrmData(config);
+    }
+
+    _webReadGroup(config, cache) {
+        const restoreSavedExtent =
+            config.isRoot &&
+            config.sendOpeningInfo &&
+            !this.orm.isSample &&
+            this.crmOffline?.canUseSavedData() &&
+            this.env.searchModel?.getSavedPipeline?.()?.extent;
+        return super._webReadGroup(
+            restoreSavedExtent ? { ...config, sendOpeningInfo: false } : config,
+            cache
+        );
+    }
+
+    _emptyCrmData(config) {
+        return config.groupBy.length ? { groups: [], length: 0 } : { records: [], length: 0 };
+    }
+
+    async _restoreCrmExtent(config, data, { columns }, token) {
+        const extents = new Map(columns.map((column) => [column.value, column]));
+        await Promise.all(
+            (data.groups ?? []).map(async (group) => {
+                const groupConfig = config.groups[group.value];
+                const saved = extents.get(
+                    getGroupServerValue(
+                        groupConfig.fields[groupConfig.groupByFieldName],
+                        group.value
+                    )
+                );
+                if (!saved) {
+                    return;
+                }
+                const pageConfig = {
+                    ...groupConfig.list,
+                    limit: saved.limit,
+                    offset: saved.offset,
+                };
+                if (saved.folded && !saved.loadedCount) {
+                    Object.assign(group, groupConfig.list.groupBy.length ? { groups: [] } : { records: [] });
+                } else if (
+                    saved.offset !== groupConfig.list.offset ||
+                    saved.loadedCount !== group.records?.length
+                ) {
+                    const page = await this._loadData(pageConfig);
+                    if (!this.crmOffline.isLoadCurrent(token)) {
+                        return;
+                    }
+                    Object.assign(group, page);
+                }
+                Object.assign(groupConfig.list, pageConfig);
+                groupConfig.isFolded = saved.folded;
+            })
+        );
+    }
+
+    _afterCrmLoad(token, { cacheConfirmsRender = false } = {}) {
+        if (!token || (cacheConfirmsRender && token.network) || !this._canRefreshCrmLoad(token)) {
+            return;
+        }
+        if (token.network && this.crmOffline.canCapture() && this.env.config?.actionId) {
+            if (this.crmProjection?.length) {
+                this._clearCrmOverlays();
+            }
+            const root = this.root;
+            const columns = (root.groups ?? []).map((group) => ({
+                value: getGroupServerValue(group.groupByField, group.value),
+                count: group.count,
+                loadedCount: group.records.length,
+                offset: group.list.offset,
+                limit: group.list.limit,
+                folded: group.isFolded,
+            }));
+            const leadIds = root.records.map(({ resId }) => resId).filter(Number.isInteger);
+            void this.env.searchModel?.recordPipelineRender?.(
+                {
+                    extent: { columns, offset: root.offset, limit: root.limit },
+                    leadIds,
+                    orderBy: root.config.orderBy,
+                    savedAt: Date.now(),
+                },
+                token
+            );
+        }
+        void this.refreshCrmOverlays();
+    }
+
+    _isCrmEntryCurrent(entry) {
+        const crm = this.crmOffline;
+        const owner = crm?.owner;
+        return (
+            entry?.state === "pending" &&
+            crm.ownerActive &&
+            owner &&
+            entry.db === owner.db &&
+            entry.uid === owner.uid &&
+            entry.epoch === owner.epoch &&
+            deepEqual(
+                entry.value.request.params.kwargs.context.allowed_company_ids,
+                user.context.allowed_company_ids
+            )
+        );
+    }
+
+    crmOperationFacts({ params, dependency }) {
+        const root = this.root;
+        if (!root || params.model !== LEAD || !PROJECTED_SAVES.has(params.method)) {
+            return;
+        }
+        const [ids, values] = params.args;
+        const multi = params.method === "web_save_multi";
+        const patches = multi ? values : [values];
+        const records = ids.map((id) =>
+            root.records.find((record) => (record.crmPlaceholder ?? record.resId) === id)
+        );
+        if (
+            hasStageGroup(root) &&
+            patches.every((patch) => Object.keys(patch).length === 1 && "stage_id" in patch)
+        ) {
+            const target = root.groups.find((group) => group.value === patches[0].stage_id);
+            return {
+                ...root.crmStageMoveFacts(records, target, dependency, multi),
+                action: dependency ? A.PENDING_STAGE_MOVE : A.STAGE_MOVE,
+            };
+        }
+        if (ids.length) {
+            return {
+                canWrite: this.crmCanEdit !== false,
+                recordKnown: records.every(
+                    (record) => record && !this.crmOffline.isLeadRevoked(record.resId)
+                ),
+            };
+        }
+    }
+
+    _clearCrmOverlays() {
+        for (const restore of (this.crmProjection ?? []).reverse()) {
+            restore();
+        }
+        this.crmProjection = [];
+    }
+
+    async refreshCrmOverlays() {
+        const crm = this.crmOffline;
+        const token = this.crmLoad;
+        const root = this.root;
+        const revision = this.offlinePlugin.keyedRevision();
+        const refresh = (this.crmOverlayRefresh = {});
+        const current = () =>
+            this.crmOverlayRefresh === refresh &&
+            root === this.root &&
+            token === this.crmLoad &&
+            this.crmIsAlive() &&
+            crm.isLoadCurrent(token) &&
+            !crm.state.checking &&
+            !crm.state.awaitingScope &&
+            revision === this.offlinePlugin.keyedRevision();
+        if (!root || !token || !current() || this.orm.isSample || this.crmPipelineMissing) {
+            this._clearCrmOverlays();
+            if (token?.waitingForOwner && this.crmPipelineMissing && crm.canUseSavedData()) {
+                token.waitingForOwner = false;
+                void this.mutex.exec(
+                    () => token === this.crmLoad && this.crmIsAlive() && this.load()
+                );
+            }
+            if (token && !crm.isLoadCurrent(token)) {
+                this._refreshCrmAfterReplay(root, token);
+            }
+            return;
+        }
+        if (!revision && !this.crmProjection?.length) {
+            return;
+        }
+        const entries = await crm.getOverlays(token);
+        if (!current()) {
+            return;
+        }
+        const choices = await this._crmOverlayChoices(root, entries);
+        if (!current()) {
+            return;
+        }
+        this._clearCrmOverlays();
+        const pending = new Set(entries.map(({ key }) => key));
+        if (
+            this.crmReplay?.root === root &&
+            [...this.crmReplay.keys].some((key) => !pending.has(key))
+        ) {
+            if (this._refreshCrmAfterReplay(root, token)) {
+                return;
+            }
+        }
+        if (entries.length) {
+            const keys = this._projectCrmEntries(root, entries, choices);
+            if (keys.size) {
+                this.crmReplay = {
+                    root,
+                    keys,
+                    epoch: crm.owner.epoch,
+                    companies: user.context.allowed_company_ids,
+                };
+            }
+        }
+        this._projectCrmRefusals(root, crm.state.entries);
+    }
+
+    _refreshCrmAfterReplay(root, token) {
+        const replay = this.crmReplay;
+        const crm = this.crmOffline;
+        if (!replay || !this.crmIsAlive() || !crm.canCapture()) {
+            return false;
+        }
+        this.crmReplay = null;
+        const current = () =>
+            root === this.root &&
+            token === this.crmLoad &&
+            this.crmIsAlive() &&
+            crm.canCapture() &&
+            replay.epoch === crm.owner.epoch &&
+            deepEqual(replay.companies, user.context.allowed_company_ids);
+        if (root !== replay.root || !current()) {
+            return false;
+        }
+        void this.mutex.exec(() => current() && this.load());
+        return true;
+    }
+
+    _projectCrmRefusals(root, entries) {
+        const refused = new Set();
+        for (const { state, value } of entries) {
+            const { model, method, args } = value.request.params;
+            if (state === "rejected" && model === LEAD && PROJECTED_SAVES.has(method)) {
+                args[0].forEach((id) => refused.add(id));
+            }
+        }
+        for (const record of root.records) {
+            if (
+                refused.has(record.resId) &&
+                !record.crmOfflineState &&
+                !this.crmOffline.isLeadRevoked(record.resId)
+            ) {
+                record.crmOfflineState = "rejected";
+                this.crmProjection.push(() => (record.crmOfflineState = undefined));
+            }
+        }
+    }
+
+    async _crmOverlayChoices(root, entries) {
+        const users = new Set();
+        const tags = new Set();
+        const loaded = new Set(root.records.map((record) => record.resId));
+        for (const { value } of entries) {
+            const { model, method, args } = value.request.params;
+            if (model !== LEAD || !PROJECTED_SAVES.has(method)) {
+                continue;
+            }
+            args[0].forEach((id, i) => {
+                if (!loaded.has(id)) {
+                    return;
+                }
+                const patch = method === "web_save" ? args[1] : args[1][i];
+                if (patch.user_id) {
+                    users.add(patch.user_id);
+                }
+                for (const [command, id] of patch.tag_ids ?? []) {
+                    if (command === 4) {
+                        tags.add(id);
+                    }
+                }
+            });
+        }
+        const read = async (model, ids) => {
+            const records =
+                ids.size && (await this.offlinePlugin.readMany2XRecords(model, [...ids]));
+            return new Map((records || []).map((record) => [record.id, record]));
+        };
+        const [salespeople, tagChoices] = await Promise.all([
+            read("res.users", users),
+            read("crm.tag", tags),
+        ]);
+        return { salespeople, tagChoices };
+    }
+
+    _projectCrmEntries(root, entries, choices) {
+        const loaded = new Map(root.records.map((record) => [record.resId, record]));
+        const columns = hasStageGroup(root) ? root.groups : [];
+        const stages = new Map(columns.map((group) => [group.value, group]));
+        const layouts = new Map(columns.map((group) => [group, [...group.records]]));
+        const keys = new Set();
+        for (const entry of entries) {
+            const { model, method, args, kwargs } = entry.value.request.params;
+            if (model !== LEAD || !PROJECTED_SAVES.has(method)) {
+                continue;
+            }
+            const [ids, values] = args;
+            if (entry.creates) {
+                if (
+                    this._projectCrmCreate(
+                        entry.key,
+                        values,
+                        kwargs.context,
+                        stages,
+                        layouts,
+                        loaded
+                    )
+                ) {
+                    keys.add(entry.key);
+                }
+            } else {
+                ids.forEach((id, i) => {
+                    const record = loaded.get(id);
+                    if (record && !this.crmOffline.isLeadRevoked(id)) {
+                        const patch = method === "web_save" ? values : values[i];
+                        const edited = Object.fromEntries(
+                            Object.entries(patch).filter(
+                                ([field]) => !Object.hasOwn(entry.value.expect ?? {}, field)
+                            )
+                        );
+                        this._projectCrmSave(record, edited, stages, layouts, choices);
+                        keys.add(entry.key);
+                    }
+                });
+            }
+        }
+        for (const [group, records] of layouts) {
+            this._projectCrmColumn(group, records);
+        }
+        return keys;
+    }
+
+    _projectCrmCreate(key, values, context, stages, layouts, loaded) {
+        const team = this.config.context.default_team_id;
+        const target = stages.get(values.stage_id ?? context.default_stage_id);
+        if (!target || (team && team !== context.default_team_id)) {
+            return;
+        }
+        const record = target.list._createRecordDatapoint({
+            ...values,
+            stage_id: stageValue(target),
+        });
+        record.id = key;
+        record.crmPlaceholder = key;
+        record.crmOfflineState = "pending";
+        layouts.get(target).push(record);
+        loaded.set(key, record);
+        return record;
+    }
+
+    _projectCrmSave(record, patch, stages, layouts, { salespeople, tagChoices }) {
+        const values = { ...patch };
+        const stage = stages.get(values.stage_id);
+        if (stages.size && "stage_id" in values && stage !== record.group) {
+            const group = record.group;
+            moveRecord(record, stage, layouts);
+            this.crmProjection.push(() => (record.group = group));
+        }
+        for (const name of ["stage_id", "user_id"]) {
+            const id = values[name];
+            if (id) {
+                const previous = record.data[name];
+                values[name] =
+                    name === "stage_id" && stage
+                        ? stageValue(stage)
+                        : previous?.id === id
+                        ? previous
+                        : (name === "user_id" && salespeople.get(id)) || { id };
+            }
+        }
+        if (values.tag_ids && record.data.tag_ids) {
+            values.tag_ids = tagValues(record, values.tag_ids, tagChoices);
+        }
+        record._crmProjectValues(values, this.crmProjection);
+    }
+
+    _projectCrmColumn(group, records) {
+        const list = group.list;
+        const previous = list.records;
+        if (
+            previous.length === records.length &&
+            previous.every((record, i) => record === records[i])
+        ) {
+            return;
+        }
+        const delta = records.length - previous.length;
+        list.records = records;
+        const projection = list.records;
+        list.count += delta;
+        group.count += delta;
+        this.crmProjection.push(() => {
+            if (list.records === projection) {
+                list.records = previous;
+                list.count -= delta;
+                group.count -= delta;
+            }
+        });
+    }
+}
+
+class CrmKanbanRecord extends RelationalModel.Record {
+    async _getOnchangeValues(changes) {
+        const crm = this.model.crmOffline;
+        if (!crm?.isDegraded() || this.resModel !== LEAD) {
+            return super._getOnchangeValues(changes);
+        }
+        const salesperson = changes.user_id?.id;
+        const savedChoice =
+            salesperson &&
+            (await this.model.offlinePlugin.readMany2XRecords("res.users", [salesperson]));
+        for (const field of Object.keys(changes)) {
+            const decision = crm.getFieldDecision(field, {
+                ...(savedChoice &&
+                    savedChoice.some(({ id }) => id === salesperson) && {
+                        salespeopleSaved: true,
+                    }),
+                canWrite: this.model.crmCanEdit !== false,
+                recordKnown: Boolean(this.resId) && !crm.isLeadRevoked(this.resId),
+                fieldType: this.fields[field].type,
+                fieldReadonly: this._isReadonly(field),
+            });
+            if (decision.status !== S.PROTECTED_WRITE) {
+                throw new OfflineUnavailableError(getCrmOfflineReason(decision.reason));
+            }
+        }
+        return {};
+    }
+
+    _offlineSave() {
+        const entry = this.model._crmQueuedSave;
+        // A multi-save consumes the same slot for each record in one synchronous catch.
+        queueMicrotask(() => {
+            if (this.model._crmQueuedSave === entry) {
+                this.model._crmQueuedSave = undefined;
+            }
+        });
+        if (!this._matchesCrmSave(entry)) {
+            throw new OfflineUnavailableError(getCrmOfflineReason("change_not_saved"));
+        }
+        const values = this._values;
+        this._commitSave();
+        this._crmRestoreValues(values, (this.model.crmProjection ??= []));
+        return true;
+    }
+
+    _matchesCrmSave(entry) {
+        if (!this.model._isCrmEntryCurrent(entry)) {
+            return false;
+        }
+        const { model, method, args } = entry.value.request.params;
+        const [ids, values] = args;
+        const index = ids.indexOf(this.resId);
+        const changes = method === "web_save_multi" ? values[index] : values;
+        return (
+            model === this.resModel &&
+            PROJECTED_SAVES.has(method) &&
+            (this.resId ? index >= 0 : entry.creates) &&
+            deepEqual(changes, this._getChanges())
+        );
+    }
+
+    _crmRestoreValues(values, restores) {
+        const projected = this._values;
+        const priorStatus = this.crmOfflineState;
+        this.crmOfflineState = "pending";
+        restores.push(() => {
+            if (this._values === projected) {
+                this._values = values;
+                this.data = { ...values, ...this._changes };
+                this._setEvalContext();
+            }
+            this.crmOfflineState = priorStatus;
+        });
+    }
+
+    _crmProjectValues(values, restores) {
+        const authoritative = this._values;
+        this._values = { ...authoritative, ...this._parseServerValues(values) };
+        this.data = { ...this._values, ...this._changes };
+        this._setEvalContext();
+        this._crmRestoreValues(authoritative, restores);
     }
 }
 
 export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList {
-    /**
-     * @override
-     *
-     * If the kanban view is grouped by stage_id check if the lead is won and display
-     * a rainbowman message if that's the case.
-     */
     async moveRecords(recordIds, refId, targetGroupId) {
         const targetGroup = this.groups.find((group) => group.id === targetGroupId);
-        // the leads that change stage, i.e. the ones not already in the target group
         const movedLeads = this.records.filter(
             (r) => recordIds.includes(r.id) && r.group !== targetGroup
         );
 
-        await super.moveRecords(...arguments);
+        const result = await super.moveRecords(...arguments);
 
-        if (targetGroup && movedLeads.length && this.groupByField.name === "stage_id") {
-            // a single message, even when several leads were moved at once
-            await checkRainbowmanMessage(this.model.orm, this.model.effect, movedLeads[0].resId);
+        if (result !== false && targetGroup && movedLeads.length && hasStageGroup(this)) {
+            const recordId = result?.crmStageRecordId ?? movedLeads[0].resId;
+            if (recordId && !this.model.crmOffline?.isDegraded()) {
+                await checkRainbowmanMessage(this.model.orm, this.model.effect, recordId);
+            }
         }
+    }
+
+    async _moveRecords(recordIds, refId, targetGroupId) {
+        const { crmOffline: crm } = this.model;
+        if (
+            !crm ||
+            this.model.orm.isSample ||
+            (!crm.isPhoneOrApp() &&
+                !crm.isDegraded() &&
+                !this.records.some((record) => record.crmPlaceholder))
+        ) {
+            return super._moveRecords(...arguments);
+        }
+        const target = this.groups.find((group) => group.id === targetGroupId);
+        const loaded = new Map(this.records.map((record) => [record.id, record]));
+        const records = recordIds.map((id) => loaded.get(id));
+        const placeholder = records.find((record) => record?.crmPlaceholder)?.crmPlaceholder;
+        if (!crm.isDegraded() && !placeholder && !hasStageGroup(this)) {
+            return super._moveRecords(...arguments);
+        }
+        if (!this._checkCrmDrop(records, target, placeholder)) {
+            return false;
+        }
+        const moved = records.filter((record) => record.group !== target);
+        if (!moved.length) {
+            return !placeholder && !crm.isDegraded() ? super._moveRecords(...arguments) : false;
+        }
+        return this._saveCrmDrop(moved, target, refId, placeholder, recordIds);
+    }
+
+    _checkCrmDrop(records, target, placeholder) {
+        if (
+            this !== this.model.root ||
+            !hasStageGroup(this) ||
+            !target?.value ||
+            !records.length ||
+            records.some((record) => !record) ||
+            (placeholder && records.length !== 1)
+        ) {
+            this.model.crmOffline.announce("not_available");
+            return false;
+        }
+        return true;
+    }
+
+    async _saveCrmDrop(records, target, refId, placeholder, recordIds) {
+        const { model, context } = this;
+        const crm = model.crmOffline;
+        const token = model.crmLoad;
+        const ids = records.map((record) => record.crmPlaceholder ?? record.resId);
+        const moves = placeholder
+            ? [{ stage_id: target.value }]
+            : records.map((record) => record._getChanges({ stage_id: stageValue(target) }));
+        const [first] = moves;
+        const multi = moves.some((values) => !deepEqual(first, values));
+        const decision = crm.getCapability(
+            placeholder ? A.PENDING_STAGE_MOVE : A.STAGE_MOVE,
+            this.crmStageMoveFacts(records, target, placeholder, multi)
+        );
+        if (decision.status === S.ONLINE && !placeholder) {
+            return super._moveRecords(recordIds, refId, target.id);
+        }
+        if (decision.status !== S.PROTECTED_WRITE || !model._canRefreshCrmLoad(token)) {
+            crm.announce(decision.reason ?? "not_available");
+            return false;
+        }
+        if (
+            !placeholder &&
+            !records.every((record) => record._checkValidity({ displayNotification: true }))
+        ) {
+            return false;
+        }
+        const [{ activeFields, fields, config }] = records;
+        const kwargs = {
+            context,
+            specification: getFieldsSpec(activeFields, fields, getBasicEvalContext(config)),
+        };
+        if (placeholder) {
+            const answer = await submitCrmOperation(model.crmOffline, model.offlinePlugin, {
+                kind: "call_kw",
+                dependency: placeholder,
+                params: {
+                    model: LEAD,
+                    method: "web_save",
+                    args: [ids, { stage_id: target.value }],
+                    kwargs: { ...kwargs, context: { ...user.context, ...context } },
+                },
+            });
+            if (answer.refused) {
+                throw answer.error;
+            }
+            await model.refreshCrmOverlays();
+            return false;
+        }
+        let result;
+        try {
+            result = multi
+                ? await model.orm.webSaveMulti(LEAD, ids, moves, kwargs)
+                : await model.orm.webSave(LEAD, ids, first, kwargs);
+        } catch (error) {
+            if (!(error instanceof CrmQueuedError) || error.entry !== model._crmQueuedSave) {
+                throw error;
+            }
+            if (model._isCrmEntryCurrent(error.entry)) {
+                await model.refreshCrmOverlays();
+            }
+            return false;
+        } finally {
+            model._crmQueuedSave = undefined;
+        }
+        if (model.root !== this || !model._canRefreshCrmLoad(token)) {
+            return false;
+        }
+        await this._applyCrmDrop(records, target, refId, result);
+        return { crmStageRecordId: ids[0] };
+    }
+
+    async _applyCrmDrop(records, target, refId, values) {
+        const byId = new Map(values.map((record) => [record.id, record]));
+        const missing = records.filter(({ resId }) => !byId.has(resId));
+        if (missing.length) {
+            throw new FetchRecordError(missing.map(({ resId }) => resId));
+        }
+        this.model._clearCrmOverlays();
+        const sources = new Set(records.map((record) => record.group));
+        const ids = records.map((record) => record.id);
+        for (const group of sources) {
+            await group._removeRecords(ids);
+        }
+        const start = target.records.findIndex((record) => record.id === refId) + 1;
+        records.forEach((record, index) => {
+            record._setData(byId.get(record.resId));
+            target._addRecord(record, start + index);
+        });
+        this.model.hooks.onSavedMulti(records);
+        await Promise.all(
+            [...sources]
+                .filter(({ list }) => list.count > list.offset + list.limit)
+                .map(({ list }) => list._load(list.offset, list.limit, list.orderBy, list.domain))
+        );
+    }
+
+    crmStageMoveFacts(records, target, placeholder, multi = false) {
+        const crm = this.model.crmOffline;
+        const pendingCreates =
+            placeholder &&
+            crm
+                .getEntries()
+                .some(
+                    ({ key, state, action }) =>
+                        key === placeholder && state === "pending" && action === "create"
+                );
+        const known = records.every((record) => record && !crm.isLeadRevoked(record.resId));
+        return {
+            groupBy: "stage_id",
+            canWrite:
+                this.model.crmCanEdit !== false &&
+                !this.groupByField.readonly &&
+                records.every(
+                    (record) => !record?.activeFields.stage_id || !record._isReadonly("stage_id")
+                ),
+            recordKnown: known,
+            recordsLoaded: known && (!placeholder || pendingCreates),
+            targetStageSaved: Boolean(target?.value),
+            stagesSaved: this.groups.some((group) => group.value),
+            pendingCreate: Boolean(pendingCreates),
+            multi,
+        };
     }
 }
 
+CrmKanbanModel.Record = CrmKanbanRecord;
 CrmKanbanModel.DynamicGroupList = CrmKanbanDynamicGroupList;
 CrmKanbanModel.services = [...RelationalModel.services, "effect"];

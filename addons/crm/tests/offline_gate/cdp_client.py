@@ -510,8 +510,8 @@ class ChromeSession:
             'awaitPromise': True, 'returnByValue': True,
         }, target)
         if 'exceptionDetails' in result:
-            message = 'Fixture probe', 'JavaScript exception or wrong origin'
-            raise DevToolsError(message)
+            method, code = 'Runtime.evaluate', 'JavaScript exception or wrong origin'
+            raise DevToolsError(method, code)
         return result['result'].get('value')
 
     def wait_for(self, expression, *, target=None, timeout=None):

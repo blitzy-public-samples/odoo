@@ -1,0 +1,151 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="web.views.ViewButton" t-inherit-mode="extension">
+        <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="before">
+            <t t-set="crmMarker" t-value="!this.disabled and this.env.crmOffline?.viewButtonMarker(this.props)"/>
+        </xpath>
+        <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="attributes">
+            <attribute name="t-att">crmMarker ? { ...this.props.attrs, 'data-available-offline': '', 'data-crm-offline-action': crmMarker } : this.props.attrs</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.StatusBarField" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
+            <t t-set="crmStageMarker" t-value="this.props.name === 'stage_id' and !this.props.isDisabled and this.env.crmOffline?.stageMarker(this.props.record, this.specialData?.data)"/>
+        </xpath>
+        <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
+            <attribute name="t-att-data-available-offline">!item.isSelected and crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">!item.isSelected and crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.afterRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.beforeRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.dropdownRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.RottingStatusBarDurationField" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
+            <t t-set="crmStageMarker" t-value="this.props.name === 'stage_id' and !this.props.isDisabled and this.env.crmOffline?.stageMarker(this.props.record, this.specialData?.data)"/>
+        </xpath>
+        <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
+            <attribute name="t-att-data-available-offline">!item.isSelected and crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">!item.isSelected and crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.afterRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.beforeRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.dropdownRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.StatusBarField.Dropdown" t-inherit-mode="extension">
+        <xpath expr="//DropdownItem[@onSelected='() => this.selectItem(item)']" position="attributes">
+            <attribute name="attrs">!item.isSelected and crmStageMarker ? { 'data-crm-offline-action': crmStageMarker } : {}</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.StatusBarDurationField.Dropdown" t-inherit-mode="extension">
+        <xpath expr="//DropdownItem[@onSelected='() => this.selectItem(item)']" position="attributes">
+            <attribute name="attrs">!item.isSelected and crmStageMarker ? { 'data-crm-offline-action': crmStageMarker } : {}</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.KanbanHeader" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="before">
+            <t t-set="crmMarker" t-value="this.canQuickCreate() and this.env.crmOffline?.quickAddMarker(this.group, this.props.activeActions, this.env.config.actionId)"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Chatter" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o-mail-Chatter-logNote')]" position="before">
+            <t t-set="crmMarker" t-value="this.env.crmOffline?.noteMarker(this.state.thread)"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o-mail-Chatter-logNote')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Composer" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef']" position="before">
+            <t t-set="crmNoteMarker" t-value="isChatterComposer and this.props.type === 'note' and !this.props.disabled and !this.props.composer.restoredFromFullComposer and this.env.crmOffline?.noteMarker(this.thread, this.props.composer.attachments.length)"/>
+        </xpath>
+        <xpath expr="//textarea[@t-ref='this.ref'][hasclass('o-mail-Composer-input')]" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">this.state.active and crmNoteMarker</attribute>
+        </xpath>
+        <xpath expr="//div[@t-ref='this.inputContainerRef']" position="attributes">
+            <attribute name="t-att-data-crm-offline-editor">this.state.active and this.composerService.htmlEnabled and crmNoteMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Composer.sendButton" t-inherit-mode="extension">
+        <xpath expr="//button[@t-on-click='this.sendMessage'][hasclass('o-mail-Composer-send')]" position="attributes">
+            <attribute name="t-att-data-available-offline">!this.isSendButtonDisabled and crmNoteMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">!this.isSendButtonDisabled and crmNoteMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Activity" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o-mail-Activity-markDone')]" position="before">
+            <t t-set="crmMarker" t-value="this.env.crmOffline?.activityDoneMarker(this.activity())"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o-mail-Activity-markDone')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.ActivityMarkAsDone" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-ActivityMarkAsDone')]" position="before">
+            <t t-set="crmMarker" t-value="this.hasHeader and !this.onClickDoneAndScheduleNextProp and !this.disableDoneButton() and this.env.crmOffline?.activityDoneMarker(this.activity())"/>
+        </xpath>
+        <xpath expr="//textarea[@t-ref='this.textArea']" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">crmMarker</attribute>
+        </xpath>
+        <xpath expr="//button[@t-on-click='this.onClickDone']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.BurgerMenu" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_mobile_menu_toggle')]" position="attributes">
+            <attribute name="t-att-data-available-offline">this.env.crmOffline?.isDegradedCrmAction()</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o_burger_menu')]//button[hasclass('o_sidebar_close')]" position="attributes">
+            <attribute name="t-att-data-available-offline">this.env.crmOffline?.isDegradedCrmAction()</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.BurgerUserMenu" t-inherit-mode="extension">
+        <xpath expr="//a[@t-out='element.description'][hasclass('d-block', 'text-body', 'py-2')]" position="attributes">
+            <attribute name="t-att-data-available-offline">element.id === 'logout' and this.env.crmOffline?.isDegradedCrmAction()</attribute>
+            <attribute name="t-att-data-crm-offline-action">element.id === 'logout' and this.env.crmOffline?.isDegradedCrmAction() and 'recovery'</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.UserMenu" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_user_menu')]" position="attributes">
+            <attribute name="t-att-data-available-offline">this.env.crmOffline?.isDegradedCrmAction()</attribute>
+        </xpath>
+    </t>
+</templates>

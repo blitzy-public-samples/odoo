@@ -1,6 +1,6 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
 from odoo import api, fields, models
 from odoo.tools.sql import table_exists
@@ -49,8 +49,7 @@ class CrmOfflineOperation(models.Model):
 
     def _get_offline_metric_samples(self):
         """Return ledger metric samples with nearest-rank quantiles for reported delays."""
-        now = fields.Datetime.now()
-        cutoff = now - timedelta(hours=24)
+        cutoff = fields.Datetime.now() - timedelta(hours=24)
         recent = [('create_date', '>=', cutoff)]
         applied = recent + [('outcome', 'in', ('applied', 'noop'))]
         resends = self.search_fetch(applied + [('applied_on_resend', '=', True)], ['create_date', 'client_time'])
@@ -58,9 +57,10 @@ class CrmOfflineOperation(models.Model):
             [('confirmed_date', '=', False)], aggregates=['__count', 'create_date:min'],
         )
         duplicate_operations = self.search_count([('last_duplicate_date', '>=', cutoff)])
+        now = datetime.now(UTC).replace(tzinfo=None)
         samples = [
             ('crm_offline_unconfirmed_operations', {}, unconfirmed_count),
-            ('crm_offline_oldest_unconfirmed_seconds', {}, (now - oldest).total_seconds() if oldest else 0),
+            ('crm_offline_oldest_unconfirmed_seconds', {}, max(0, (now - oldest).total_seconds()) if oldest else 0),
             ('crm_offline_applied_on_resend_24h', {}, len(resends)),
             ('crm_offline_operations_with_duplicates_24h', {}, duplicate_operations),
         ]
