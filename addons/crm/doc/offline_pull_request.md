@@ -8,7 +8,11 @@ See the [release report](offline_report.md) for the capability inventory, run se
 
 The specification calls for `20.0-crm-offline` to start at `a240a91eb01223f59190f4853f748d675f68eaf2`. That pin is available, but it is not an ancestor of the assigned branch. The merge base is `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The first feature commit descends from that base, not from the pin, and no merge commits appear in the compared range. The branch stayed in place; the pin was used for comparison only.
 
-Review used Git's index, not unstaged files. To repeat the shipped checker, run `python addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"` with a private writable directory and reviewer JSON bound to that index. A record for another index does not count. The feature delta has **87 paths: 70 CRM and 17 Web**, one more than the 86-path map. All 86 listed paths are present. The extra path is `addons/crm/static/src/views/crm_kanban/crm_column_progress.xml`; it exposes a reason for unavailable progress controls, but it is not in the file map. That scope check fails even though the change serves REQ-2 and REQ-5.
+Review used Git's index, not unstaged files. To repeat the shipped checker, work from the checkout root. Set `$odoo_python` to the Python executable in your Odoo environment, for example `odoo_python=/opt/odoo-venv/bin/python`. Install Odoo's Python requirements in that environment, including `psycopg2`. The gate also needs `websocket-client`.
+
+Set `$scratch` to an existing private writable directory outside the checkout and `$review` to the path of an existing reviewer JSON file bound to that index. A record for another index does not count. Run `"$odoo_python" -B addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"`.
+
+The feature delta has **87 paths: 70 CRM and 17 Web**, one more than the 86-path map. All 86 listed paths are present. The extra path is `addons/crm/static/src/views/crm_kanban/crm_column_progress.xml`; it exposes a reason for unavailable progress controls, but it is not in the file map. That scope check fails even though the change serves REQ-2 and REQ-5.
 
 The direct pin comparison also includes thousands of inherited paths, including deleted files. The pin and the common ancestor agree on every feature path. Their hunk coordinates therefore hold against both references. The tables below cover the feature delta, not the unrelated upstream changes. The final index audit failed: 4,720 paths (66 added, 4,649 modified, 5 deleted), 100,837 hunks and 4,634 scope findings. All 86 planned paths were present; 251 hunks belong to the 87 feature paths. The full hunk, name/status and comment results are in `staged-audit.json`, kept outside Git.
 
@@ -27,14 +31,14 @@ The churn scan matched old lines in five feature hunks: `offline_plugin.js` old 
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
-| P1: desktop parity | **unverified** | An ordinary save matched in PostgreSQL, and the pipeline pixels matched. The lead differed by 112 unmasked pixels. Full traffic, SQL and timing comparisons are absent. |
-| P2: clean upgrade | **failed** | Both fixture families passed schema, relationship and filestore checks. Unmasked Mail audit rows, the Lost view change, a cron timestamp and legacy selection sequences prevented data or metadata equality. |
-| P3: unchanged tests | **failed** | The comparison recorded 30 protected path differences, two missing pinned Hoot IDs, a changed skip set and gaps in positive module/preset execution. |
+| P1 · Desktop online parity | **unverified** | An ordinary save matched in PostgreSQL, and the pipeline pixels matched. The lead differed by 112 unmasked pixels. Full traffic, SQL and timing comparisons are absent. |
+| P2 · Clean upgrade | **failed** | Both fixture families passed schema, relationship and filestore checks. Unmasked Mail audit rows, the Lost view change, a cron timestamp and legacy selection sequences prevented data or metadata equality. |
+| P3 · Existing suite | **failed** | The comparison recorded 30 protected path differences, two missing pinned Hoot IDs, a changed skip set and gaps in positive module/preset execution. |
 | B/C: flows and cold launch | **failed** | The native UI run had errors and reached its cap. An independent real cut left the root CRM header without the board or a useful fallback. A manifest and worker-header check does not prove offline relaunch. |
-| Primary reconnect matrix | **not run** | B and C did not pass. Zero of 195 required cells ran. |
-| Physical installation and full Arabic/dark UI | **unverified** | Chrome and synthetic theme fixtures are supporting observations, not F6 or F10. |
+| Primary gate: Reconnection invariants | **not run** | B and C did not pass. Zero of 195 required cells ran. |
+| F6 · Install and launch on devices; F10 · Dark mode, right-to-left and translations | **unverified** | Chrome and synthetic theme fixtures are supporting observations, not F6 or F10. |
 
-### Test preservation
+### P3 · Existing suite
 
 The P3 result comes from recorded Python test IDs, Hoot case results and the effective bundle and fixture comparison, not the process exit. The run reported 882 → 924 Python passes, eight common failures, three → four skips, and 12,170 → 12,614 successful Hoot cases. It reported one increased assertion count and no drop among the compared IDs, but the pinned `@web/core/autocomplete` case “select option while a search is pending” was missing in both presets. The pin contains that test in `addons/web/static/tests/core/autocomplete.test.js`; the branch difference is inherited. The effective `web.assets_unit_tests` and `web.assets_tests` and fixture checks do not establish positive coverage for every selected module. A nonempty filter that stops before a case verdict does not count.
 
@@ -42,7 +46,7 @@ The P3 result comes from recorded Python test IDs, Hoot case results and the eff
 
 The feature delta adds new cases without retaining changes to old test files, mock models, fixtures, helpers or asset manifests. An intermediate commit (`f2dcb342bba`) did change `addons/web/static/tests/webclient/menu_service.test.js`; a later commit restored it. An earlier slice on the byte-identical test reported pin five and seven assertions versus branch zero and zero. Later clean-filestore slices passed both unchanged cases on the pin and the branch using the owner-versioned menu store. Neither the earlier failure nor the later narrow pass supersedes the full P3 comparison. One supplemental retained-browser desktop check failed in the legacy progress bar mock channel (83/84); all 46 assigned capability cases passed, and the prescribed headless selection passed in its scoped rerun. The mobile supplemental retry passed 71/71.
 
-### Local observability
+### F11 · Observability: local proof
 
 F11 passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using [observability_check.py](../tests/offline_gate/observability_check.py). The test reused Odoo's JSON logger and web/database liveness. It joined browser attempt spans to guard logs, observed an interrupted attempt after Chrome restarted, and compared request, reply and effect counts independently. Prometheus 3.5.5 saw readiness switch from 0 to 1 across the upgrade. Grafana 12.4.17 queried all eight panels of the [shipped template](offline_dashboard.json). No required signal was undelivered in that local run. No final-index F11 rerun or production monitoring deployment was exercised; the local proof applies to the recorded revision only.
 
@@ -78,7 +82,7 @@ F11 passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using [observability_ch
 | --- | --- |
 | Pinned divergence, absent autocomplete case, inherited protected test changes | The exact-release checks count them. Restoring unrelated upstream history or rewriting the branch is outside the authorized feature seams. No tests were skipped or weakened to make the comparison pass. |
 | Legacy menu fixture failures in an earlier slice | Declined an unscoped fallback or a weakened fixture. The owner fence is required for REQ-4. Later versioned-store checks passed both unchanged fixtures. |
-| CRM model initializer Ruff 0.16.1: `UP009` encoding header, `I001` import order | Identical codes, messages and start lines on pin and candidate. Kept the header and existing import order; no formatting-only cleanup. |
+| CRM initializers, Ruff 0.16.1: `controllers/__init__.py:3` (`I001`); `models/__init__.py:1` (`UP009`) and `:4` (`I001`); `tests/__init__.py:1` (`UP009`) and `:4` (`I001`). | All five import-order (`I001`) and encoding-header (`UP009`) diagnostics match at the pin and checkout. Declined formatting-only cleanup; the feature does not need it. |
 | Native bearer-route comment describes NULL scope inaccurately; inherited AES-GCM options include an ignored `length` and a misleading counter comment | Not part of the new guard or the read-key integration. No unrelated auth or crypto cleanup. |
 | RPC cache can join an expired pending read via `.then` on null; legacy cache change/failure logic uses truthiness | Reported. The requested timestamp/source seam does not authorize a broader cache behavior change. |
 | Search autofill ID/name advisory, existing Probability field and Lost/identity wizard label or autocomplete diagnostics, stock Back target and quick-create Cancel/focus behavior | Reported. Changing pinned inputs, toolbar or shared accessibility behavior beyond the new controls would leave the authorized hooks. Source did not change to suppress Chrome diagnostics. |
@@ -93,7 +97,7 @@ Remaining feature findings are **not** baseline exceptions: a real independent-t
 
 ## Feature hunk trace
 
-In the modified-file table, each `-old +new` pair is a zero-context Git hunk coordinate. A comma gives the line count; one line is implied when the count is omitted. The requirement and integration point at right apply to each listed hunk unless a narrower span is given. Added files have one hunk each. Sections 0.2.6 and 0.7.1 of the specification name the planned paths.
+These coordinates come from the recorded index audit, before the documentation corrections. In the modified-file table, each `-old +new` pair is a zero-context Git hunk coordinate. A comma gives the line count; one line is implied when the count is omitted. The requirement and integration point at right apply to each listed hunk unless a narrower span is given. Added files have one hunk each. Sections 0.2.6 and 0.7.1 of the specification name the planned paths.
 
 ### Modified paths
 
@@ -198,7 +202,7 @@ Read the largest changed seams as follows: the form record captures partner expe
 
 The staged audit tokenizes Python, parses JavaScript and XML, and scans SCSS; it then compares extracted text with pinned blobs. It reported no parse errors. In the feature paths, it found 38 new or changed comment blocks and 66 new or changed docstrings, including JSDoc metadata counted as docstrings. It matched 217 blocks to the pin and found 40 old entries removed or changed. License, encoding and loader directives are exempt. The tables cite final file lines, not the earlier component-review line numbers. The [ASCII punctuation guideline](../../../skills/odoo-guidelines/guidelines/comments.md) governs source prose and commit text, not Markdown punctuation or fixture data.
 
-The mechanical search checks both comment rules, including process or acceptance terms, banners, disabled code and ticket TODOs. In feature blocks it flagged the standalone `@override` and a changed `@typedef`; they are tooling annotations rather than prose, but the shipped classifier did not exempt them. The exact-index gate retains those flags; no clean whole-set result is claimed. The pinned-only deltas also have unresolved flags. The following dispositions distinguish those from local explanations that names alone do not provide.
+The mechanical search checks both comment rules, including process or acceptance terms, banners, disabled code and ticket-tagged task markers. In feature blocks it flagged the standalone `@override` and a changed `@typedef`; they are tooling annotations rather than prose, but the shipped classifier did not exempt them. The exact-index gate retains those flags; no clean whole-set result is claimed. The pinned-only deltas also have unresolved flags. The following dispositions distinguish those from local explanations that names alone do not provide.
 
 | File | Comment lines and disposition | Docstring lines and disposition |
 | --- | --- | --- |
@@ -267,7 +271,7 @@ Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced wei
 | Report · V3 Keep it simple | “Neither the first scoped-menu wait nor the other named costs were quantified end to end: bundle bytes and parse, marker reads, idle cache writes, background precache and worker update.” | “No final measurements cover the named desktop costs: bundle download and parsing, marker reads, first scoped-menu wait, idle cache writes, precache or worker update.” Names the missing measurements first. |
 | Report · V6 Say what you mean | “Chrome 152.0.7977.82 survived a real test restart after `SIGKILL`; the trace store marked one interrupted attempt before replay.” | “After the test killed Chrome 152.0.7977.82 with `SIGKILL`, the same profile reopened. Its trace store marked one attempt interrupted before replay.” Distinguishes the killed process from the saved profile. |
 | Report · V7 Pity the reader | “On a physical iPhone, open that scoped install page in Safari and tap Share → Add to Home Screen.” | “On a physical iPhone, open `/scoped_app?app_id=crm&path=scoped_app%2Fcrm` in Safari, then tap Share → Add to Home Screen.” Gives the exact address. |
-| Report · A8 Anticipate Reader Questions | “The full gate entry point is `python addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --port-base "$port_base"`; the harness also accepts `--staged-review` instead of `--port-base` for an index audit.” | “To rerun the gate, use `python addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --port-base "$port_base"`. Reserve ten loopback ports starting at `$port_base` and use a private directory outside the checkout. For an index audit, use `--staged-review` instead of `--port-base`.” Names the prerequisites before execution. |
+| Report · A8 Anticipate Reader Questions | “The full gate entry point is `python addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --port-base "$port_base"`; the harness also accepts `--staged-review` instead of `--port-base` for an index audit.” | “To audit the Git index, set `$review` to the path of an existing reviewer JSON file whose `index` digest matches the exact staged index. Run `"$odoo_python" -B addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"`.” Names the required file and uses the configured Odoo interpreter. |
 | Matrix · V2 Do not ramble; A9 Efficiency Over Polish | The draft paragraph opened with “`offline_journal.js` owns `offline_queue`, IndexedDB version 1 and entry format 1.” and ended with “A version change closes the old connection and stops the sender; incompatible code cannot migrate or drain the newer format.” The supplied review did not include the complete initial passage. | The final [journal section](offline_traceability.md#durable-write-journal) splits ownership and strict intake from changes in storage format. The split separates when an action can go out from what happens during an upgrade. |
 | Matrix · V3 Keep it simple; A2 Short Words, Simple Structures | “Confirmed render supplies `actionId`, canonical `/odoo/crm` path, `viewType`, `teamId` (`false` for All Teams), `search`, native `searchState`, `domain`, `groupBy`, `orderBy`, `searchOrderBy`, `orderByCount`, `extent`, `leadIds` and `savedAt`.” | “A confirmed render supplies `actionId`, canonical `/odoo/crm` path, `viewType` and `teamId` (`false` for All Teams). It also supplies `search`, native `searchState`, `domain`, `groupBy`, `orderBy`, `searchOrderBy`, `orderByCount`, `extent`, `leadIds` and `savedAt`.” Separates routing from saved search and paging. |
 | PR · V7 Pity the reader; A8 Anticipate Reader Questions | “All five new Python test classes choose `post_install` and remove `at_install`; neither `HttpCase` runs at install.” | “All five new Python test classes choose `post_install` and remove `at_install`. No new HTTP test class runs at install.” Removes the misleading implication that the suite has only two HTTP test classes. |
@@ -275,6 +279,16 @@ Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced wei
 | Parity · V6 Say what you mean | “First input or navigation through the expected render and page network idle.” | “Time from input or navigation until the view renders and page requests settle.” Names the two observed end conditions. |
 | CDP quota docstring · V6 Say what you mean | “Override fixture quota and prove that Chromium rejects a real IndexedDB write.” | “Report whether Chromium rejects an IndexedDB write under the fixture quota.” Distinguishes the probe from its result. |
 | Scenario diagnostic · V3 Keep it simple (retained soft) | “The journal acknowledgement lacks a delivered browser response.” | “The browser did not receive a reply for the recorded acknowledgement.” Puts browser and reply first; this revision is a review suggestion, not a source change. |
+
+### Technical text: documentation corrections
+
+The earlier review scores above are unchanged. This Asimov review covers only the revised wording, not the full documents or the staged audit. For each piece, V1–V12, A1–A6 and A8–A10 pass. A7 does not apply: there is no dialogue. No prose violations remain in the reviewed wording.
+
+| Piece | Verdict | What the review checked |
+| --- | --- | --- |
+| Release report | **CLEAN** | Names the runtime and review inputs before use, separates the P3 commands from P2 and checkpoint examples, and distinguishes native P3 files from the independent evidence. States which Python environment needs Pylint and which executables must be on `PATH`. |
+| Pull request review | **CLEAN** | Gives all five inherited diagnostic locations and the reason for leaving source alone. The audit rewrite names the review file, uses the configured Odoo interpreter and keeps the original quotation. |
+| Decision log | **CLEAN** | Uses the same check names and numbered agreement captions as the report. The shorter labels do not replace the alternatives, reasons or risks. |
 
 ### Short-form text
 
