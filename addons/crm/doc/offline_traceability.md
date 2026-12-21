@@ -1,0 +1,152 @@
+# CRM offline persistence traceability
+
+This matrix compares the [pinned Odoo tree](https://github.com/odoo/odoo/tree/a240a91eb01223f59190f4853f748d675f68eaf2) with the current providers. It maps data, not migration steps. Read either table by ID: `S` rows identify sources; `B`, `J`, `C` and `D` rows identify browser, journal, CRM cache and database targets. The [decision log](offline_decision_log.md) explains the trade-offs.
+
+**Unchanged** keeps the existing format or behavior. **Deliberately unread** means the feature does not look up the old keys. **Replaced** means new reads and writes use a different format or source. **Not carried over** means no old record is promoted. **New** means no baseline record supplies the target.
+
+## Source → target
+
+| ID | Source at the pin or live input | Disposition and target |
+| --- | --- | --- |
+| S01 | `offline` tables `visited-ui-items` and `visited-ui-items-debug`: `JSON.stringify({action, viewType, resId})`; `resId` is omitted when absent. Form and quick-create visits store `true`; other views store `{[search.key]: {count, search}}`. | **Deliberately unread** by the scoped reader. New online visits refill `B01`; CRM pipeline restore uses `C01`, not the generic visit keys. |
+| S02 | `offline` table `many2x_<model>`: authorized record ID → encrypted display value, with no owner or company in the table name. | **Deliberately unread**. Authorized choices refill `B02`; phone and app priming also feeds `C05`. |
+| S03 | `offline/orm-to-sync`: a supplied key or hash of the serialized `{model, method, args, kwargs, extras}`. The value is plain JSON text. `extras` includes the queued time and may hold a replay error. | For `crm.lead`, **not carried over**: the plugin inspects the stored model to exclude the row from publication and replay. It does not promote or individually delete those rows. For unclaimed models, **unchanged**, `B03`. The ordinary database version change can delete both, and a baseline tab can still send its old rows. |
+| S04 | `webclient_menu/menu`: `JSON.stringify({debug})` → menu JSON text; database version is the registry hash. | **Replaced** by `B04`; first use fetches menus online rather than copying the old value. |
+| S05 | `localization`: translation URL → `JSON.stringify({lang})` → translation response, including terms, language parameters and hash. | **Unchanged**, `B05`; the offline boot check reads the existing row. |
+| S06 | `rpc`: cached RPC responses. The online shell supplies `browser_cache_secret`; the page imports it for encryption and decryption. | **Unchanged** disk layout, `B06`. A marked offline boot uses the same read key from `J05`, without storing the source secret. |
+| S07 | Root `odoo-sw-cache`: `/odoo/offline`, `/odoo` shell response with a session marker, and the session JSON held only in worker memory. Assets relied on the browser HTTP cache. | Neutral page **unchanged**, `B07`. Old shell and RAM-only session **not carried over**; an authorized online navigation and loaded static resources supply `B08`–`B11`. |
+| S08 | `localStorage` key `crm.switcher_team_id`: JSON team ID; absent for All Teams. `sessionStorage` key `menu_id`: current menu app ID. | Online team and existing menu behavior **unchanged**, `B12`. Offline team selection uses authorized `C01` data, not either key. |
+| S09 | Authenticated shell (`session.db`, `user.userId`), an online scope check, and session end or logout events. No baseline owner journal. | **New** epoch and readiness keys, `J04`; **new** key slots, `J05`. Logout paths trigger the fence without writing storage directly. The worker uses that fence in `B08`–`B11`. |
+| S10 | Confirmed pipeline and lead loads, authorized chatter fetches, and bounded authorized stage, reason and salesperson reads. | **New** records, `C01`–`C05`. Existing RPC pages remain in `B06`; no old CRM cache exists to copy. |
+| S11 | Finalized protected intents, sender attempts and replies, and readiness responses. No baseline equivalent with verified ownership. | **New**, `J01`–`J03`, `J05`–`J07`, `C06`, `C08` and `D01`–`D02`. Intent payloads stay in the journal until retirement or allowed discard. |
+| S12 | Browser-side cache clear, access and company changes, quota pressure, and the current owner epoch. | **New** CRM invalidation and eviction markers, `C07`–`C08`. The read paths fence stale work before cleanup; the write journal is not a read cache. |
+| S13 | Existing PostgreSQL business schema and records, including native Lost wizard values and authorized business calls. | **Unchanged** schema and business authority, `D07`. The protected Lost path submits the values as one intent (`J01`) instead of persisting a client-held wizard ID. |
+| S14 | No baseline models, constraints, selections, generated metadata or access grants for the journal and ledger. | **New**, `D01`–`D06`; module update creates them. No existing row is a source for their initial contents. |
+
+## Target → source
+
+### Shared browser stores and worker caches
+
+`O` below means `JSON.stringify([db,uid,epoch])` for the active owner. `orderedCompanies` keeps the active company first. The [offline plugin](../../web/static/src/core/offline/offline_plugin.js), [scope](../../web/static/src/core/offline/offline_scope.js) and [RPC cache](../../web/static/src/core/network/rpc_cache.js) manage page reads. The [service worker](../../web/static/src/service_worker.js) serves the saved shell and static resources.
+
+| ID | Target and exact key | Source, scope and lifetime |
+| --- | --- | --- |
+| B01 | In `offline`, `visited-ui-items:<O>:` and `visited-ui-items-debug:<O>:`; key `JSON.stringify({db,uid,action,viewType,resId})`. | `S01`, current online visits; values keep flags and counted saved searches. Owner and epoch namespace the table; debug picks the table. Version `registry_hash + CRYPTO_ALGO` is unchanged. Owner end or cache clear invalidates the scoped read tables. |
+| B02 | In `offline`, `many2x_:<O>:<JSON.stringify([model,orderedCompanies])>`; numeric record ID → `{ciphertext,iv}`. | `S02`, authorized choice display values, using only the first line of string names. Uses the epoch read key. Owner end and cache clear invalidate the tables; changed companies use another partition, not the previous table. |
+| B03 | `offline/orm-to-sync`, unchanged key and JSON text for unclaimed models. | `S03`; preserves the legacy sender's `extras.timeStamp` ordering, error, removal and discard behavior. The regular version change still clears the database; `CLEAR-CACHES` does not clear the queue. |
+| B04 | `webclient_menu/menu`, key `JSON.stringify({debug})`. `__DBVersion__/__version__` and the row's `version` use `JSON.stringify([registryHash,db,uid])`; row `{version,menus}` holds serialized menu JSON. | `S04`, from authorized menu loads. The version and row wrapper fence the identity instead of changing the key. Plain and wrong-version rows are rejected; a different owner or registry version forces a refill. The marked boot uses the checked reader. Late refresh cannot publish under an ended epoch. |
+| B05 | `localization`, table `session.translationURL` or `/web/webclient/translations`; key `JSON.stringify({lang})` with `jsToPyLocale` of the user or document language. | `S05`; the registry hash still versions this cache. The boot probe checks the database version and existing row without creating the database. |
+| B06 | `rpc`: table `params.method` or URL, key `JSON.stringify({url,params})`, disk row `{data,timestamp,expires}`; `data` is encrypted. | `S06`; ORM parameters carry effective `context.uid` and `allowed_company_ids`. Version `registry_hash + CRYPTO_ALGO`, cache clear, expiry and quota purge retain their existing behavior. `onSource` reports RAM, disk or network and original request/storage time. RAM `savedAt`, in-flight `refreshAt` and callbacks are transient. |
+| B07 | `/odoo/offline` in `odoo-sw-cache` (`/odoo`) and `odoo-sw-cache:/scoped_app/crm` (`/scoped_app/crm`). | `S07`, the same neutral offline page, fetched at install for each scope. The root name stays unchanged; the scoped cache is new. Activation removes the legacy homepage entry, not the fallback. |
+| B08 | In either worker cache, `/.odoo-offline-worker/v1/<epoch>/candidate/` → `{candidate,clientId}`. | `S07`, `S09`; `candidate` holds `{db,uid,priorEpoch,html,headers,url}` from authenticated internal-user HTML. The worker strips `browser_cache_secret` from inline session data. It does not persist a standalone session row or a key object. |
+| B09 | Same prefix, `boot/` → `{html,headers,resources}`. | `B08` plus a complete static resource set. The shell carries `data-odoo-offline-epoch`, retained session fields and CSRF material; the eager menu promise is set to `null`. No boot row is served without the active epoch and `J04` scope mirror. |
+| B10 | Same prefix, `asset/<encoded URL>` → static response. | `S07`; same-origin shell scripts and styles plus eligible resources reported after rendering, such as assets, fonts and images. RPC responses and login HTML never enter this set. All listed assets must exist before the worker serves the boot shell. |
+| B11 | Same prefix, `client/<encoded client ID>` → `{resources}`. | `S09`; an online client gets `null`, and an offline navigation binds the complete boot resource list to the resulting client. Boot and asset reads recheck the owner. Ending an epoch clears only that epoch's feature keys in both caches. |
+| B12 | `localStorage:crm.switcher_team_id` and `sessionStorage:menu_id`. | `S08`; online CRM still reads, sets or removes the team key. Neither key supplies an offline CRM route or saved pipeline state. |
+
+A mismatched database, scope or epoch cannot use the saved shell. Login redirects are not captured and can end the bound epoch. On a cut, a missing worker prerequisite sends the user to `/odoo/offline`. After a marked shell loads, startup checks the active epoch, read key, scoped menus, translations and CRM readiness. A failed page check shows the boot fallback; an unsaved CRM route can return to the last saved pipeline within the same worker scope.
+
+### Durable write journal
+
+[`offline_journal.js`](../../web/static/src/core/offline/offline_journal.js) owns `offline_queue`, IndexedDB version 1 and entry format 1. The journal checks the active epoch inside its transactions. The sender dispatches only after strict intake commits.
+
+Read-cache cleanup and registry updates do not delete or import journal data. A journal version change closes the old connection and stops the sender; incompatible code cannot migrate or drain the newer format.
+
+| ID | Store and exact key | Source, value and lifetime |
+| --- | --- | --- |
+| J01 | `queue`, key path `[db,uid,key]`; `order` unique on `[db,uid,seq]`, `state` on `[db,uid,state,seq]`, `dependency` on `[db,uid,dependency]`. | **New**, `S09` and `S11`. Row fields: `db`, `uid`, `epoch`, `format`, `key`, `journal`, `seq`, `time`, `state`, `reason`, `dependency`, `creates`, `attempted`, `ciphertext`. `key` is a new operation UUID; `time` is reported intake time. The ciphertext envelope holds the request described below. `attempted` is a durable bit, not a persisted in-flight state. |
+| J02 | `counters`, key `[db,uid]` → `{journal,seq,settled}`. | **New**, `J01` intake and settlement. First intake allocates a journal UUID. Successful intake increments `seq`; `settled` advances to one less than the lowest remaining sequence, or to `seq` if none remain. The counter survives emptying and owner end; it is not reset by read-cache or registry changes. |
+| J03 | `placeholders`, key `[db,uid,createKey]` → encrypted real lead ID, or `null` if no ID is available. | **New**, `J01`, `D01`, authorized save result or receipt. Retiring a create writes the mapping, rewrites stage-move dependents and deletes the create in one transaction. A withheld ID rejects dependents instead. Later intake checks the mapping in its own transaction; fenced empty cleanup clears mappings. |
+| J04 | `scope`: `['active']` → `{db,uid,epoch,state}`; `['boot',epoch,scope]` → `true`. | **New**, `S09`, `B09` and `C06`. A matching verified online boot joins the current epoch. A different verified owner replaces it. An offline boot cannot establish it. Boot mirrors follow worker precache and CRM readiness and are removed on invalidation or epoch end. |
+| J05 | `keys`: `[db,uid,slot,epoch]` for `readKey` and `queueKey`; `[db,uid,slot]` for `wrappedKey`, `recoveryKey` and `revision`. | **New**, `S06`, `S09`, `S11`. `readKey` imports the online secret as a non-extractable AES-GCM key. `queueKey` is the usable non-extractable copy. `wrappedKey` holds `{wrappedKey: ArrayBuffer, iv: Uint8Array(12)}` from an extractable queue key. `recoveryKey` supports existing unwrapped material; `revision` fences concurrent slot changes. |
+| J06 | `trace`: auto-increment `id`; `owner` index `[db,uid]`; unique `attempt` index `[db,uid,attempt]`. | **New**, `J01` sender. Rows carry `db`, `uid`, `epoch`, `writer`, `key`, `attempt`, `trace_id`, `span_id`, `startedAt`, and on settlement `endedAt`, `outcome`, `acknowledged`. Only the latest 1,000 per owner are retained. At boot an open span with no live writer becomes `interrupted`. No intent or raw error text enters this store. |
+| J07 | `localStorage` key `crm_offline_busy:<db>:<uid>` → string `1`. | **New**, `J01`. The sender asserts it before and during intake and clears it in a fenced empty check. CRM reads it to block an urgent beacon from overtaking queued work. The flag carries no request payload. |
+
+The encrypted `J01` value has `kind`, `request: {url,params}`, `name`, `intake` and, when needed, `expect` or `activityLeadId`. It preserves the caller's effective context, including company order, defaults and pending attachments. `expect` holds shown values for forced email or phone comparisons; `activityLeadId` is local linkage, not sent to the guard. The sender uses `key` as `op`, the counter fields as `journal`, `seq` and `settled`, and the active identity as `owner`. It adds readiness `ready` and the attempt's `trace`; on a resend it clears output-only `specification` and removes `next_id` from keyword arguments.
+
+- Quick create takes the saved `form_view_ref` and column/action defaults from the existing context. The explicit fields `name`, `email_from`, `phone`, `expected_revenue` and `priority` go into `web_save` values when supplied. A queued form or quick create is projected with its journal key as the card's synthetic ID, not a `resId`. Only journal settlement maps it to a real ID; `next_id` is never that ID.
+- Lost sends `lead_ids`, `lost_reason_id`, `lost_feedback` and effective `context`. The protected wizard supplies its values; the offline dialog uses the current lead, a saved reason and escaped HTML feedback (`false` if reason or note is absent). The adapter sorts the lead IDs. The guard binds `active_ids` and `default_lead_ids` to those IDs and applies the new wizard in one transaction. Only the unprotected path passes a transient wizard ID from the client.
+
+Ending an epoch removes its read key, usable queue key and boot mirrors, then notifies tabs and workers. Only the active epoch can read or send. Encrypted entries and recovery material survive logout and read-cache purges.
+
+The same owner unwraps the queue key with a fresh server wrap value held only in memory. The server derives that value from the database secret and owner, not the user's password. A changed read secret makes old snapshots unreadable but does not strand the queue.
+
+Intake does not create an unwrapped-only key during an outage. Older recovery material, if present, remains owner-fenced until wrapped. A fenced empty check removes queue key material, not the counter or read key. Settlement retires work; discard removes only rejected or blocked entries and can remove a discarded create's dependents.
+
+`J06` correlates browser attempt spans with guard spans. `acknowledged` records a received acknowledgment, not a committed business effect. A start record alone proves neither a sent request nor an acknowledgment. Guard logs and the ledger record separate server events.
+
+### CRM read cache
+
+[`crm_offline_store.js`](../static/src/offline/crm_offline_store.js) owns `crm_offline` version 1, store `records` with key path `key`. Let `N` be `[db,uid,epoch]` and `P` be `[...N,JSON.stringify(orderedCompanyIds)]`. The active company comes first. Payloads use the epoch read key in `data: {ciphertext,iv}`; bookmark and index metadata are listed separately.
+
+| ID | Exact target keys and values | Source and reverse use |
+| --- | --- | --- |
+| C01 | `[...P,'pipeline',path,viewType,teamId \|\| 0]` → encrypted state; row also holds `savedAt` and `pipelineOrder: [...P,savedAt]`. `[...P,'latestPipeline']` → row with `savedAt` and `target: [path,viewType,teamId \|\| 0]`. `pipelineByTime` indexes `pipelineOrder`. | **New**, `S08`, `S10`. A confirmed render supplies `actionId`, canonical `/odoo/crm` path, `viewType` and `teamId` (`false` for All Teams). It also supplies `search`, native `searchState`, `domain`, `groupBy`, `orderBy`, `searchOrderBy`, `orderByCount`, `extent`, `leadIds` and `savedAt`. Restore uses that state and existing RPC pages. Boot follows the bookmark without changing worker scope. |
+| C02 | `[...P,'lead',id]` → encrypted `{data:{specification,records},savedAt}`; row also holds `savedAt`. | **New**, `S10`; authorized form `web_read` and its exact specification. The scope checks it for saved form routing and details. Revalidation rereads the same specification; a missing record removes the snapshot. |
+| C03 | `[...P,'history',id]` → encrypted `{fields,activities,windows}`. | **New**, `S10`; per-fetch CRM lead data from the Mail store. `fields[name]` holds `{value:{values,related},savedAt}` for requested thread fields. `activities` holds `{value,savedAt}` and is replaced as a whole by the authorized activity membership and its rows. |
+| C04 | `[...P,'snapshot',id]` → row with `snapshotOrder: [...P,savedAt]`; `snapshotByTime` indexes `snapshotOrder`. | **New**, `C02` or `C03`; saved lead index and recency for revalidation and oldest-first eviction. It holds no copy of the lead or chatter. |
+| C05 | `[...P,'primed',kind]` → encrypted list; `kind` is `stages`, `lostReasons` or `salespeople`. | **New**, `S10`. Authorized `crm.stage` rows supply `id`, `name`, `sequence`, `is_won` and `team_ids`. Active `crm.lost.reason` rows supply `id` and `name`. Team `res.users` rows supply `id` and `display_name`. Desktop also uses choices from normal loads. |
+| C06 | `[...P,'readiness',scope]` → encrypted `{epoch,registryHash,resources,scope}`. | **New**, `S11`; confirmed pipeline, page prerequisites and the worker precache acknowledgment. The scope mirror in `J04` and actual resources in `B10` are distinct prerequisites. Stale or missing readiness prevents offline boot. |
+| C07 | `[...P,'eviction']` → encrypted `true`. | **New**, `S12`; quota recovery removes old lead/history/index rows, drops readiness and marks that read loss. It never evicts `J01`. |
+| C08 | `[...N,'accessSignature']` → encrypted server `access_signature`; `[...N,'accessVersion']` → row with a new `value` UUID on invalidation. | **New**, `S11`, `S12`; the signature is an invalidation hint, not permission. The version rejects work that started before a purge. Both are owner-epoch-wide, outside the company partitions. All-company clearing drops prior metadata and writes a fresh version. |
+
+For `C01`, kanban captures top-level `offset`, `limit` and `openingInfo`, plus each column's `value`, `count`, `loadedCount`, `offset`, `limit` and `folded` flag. List captures its actual `offset` and `limit`. Both record loaded lead IDs and effective order. A saved empty result stays empty. An absent or mismatched extent uses the missing-data helper rather than inferring a page from visited facets.
+
+For `C03`, the message relation selected by `DataResponse.id` supplies only the listed `mail.message` rows for that lead, including an explicit empty page. Each window stores `before`, `after`, `around`, `limit`, `lower`, `upper`, descending `messages` and `savedAt`. Related rows come from the same authorized fetch. Newer ranges replace overlaps and drop missing IDs. The read path derives gaps and flattened messages; it does not replay the whole `/mail/store` response or mark messages read.
+
+CRM overlays are live projections, not cache rows. The model uses pending `J01` entries filtered by the current owner and ordered companies to show edits, moves and pending creates. The renderer, review controls, Lost dialog, progress handler and boot check add no collection. On a refused note, review drops the lead link; an authorized open thread reconciles only its known pending key.
+
+Revalidation withholds saved reads before replay. A missing or changed access signature, or a changed registry, clears the owner's CRM reads across companies. Company loss drops affected partitions. The ID check includes archived leads and removes unavailable leads. Authorized refresh replaces the remaining snapshots.
+
+An external `CLEAR-CACHES` retires loads and boot readiness, clears CRM reads and removes saved mail projections. Ending an epoch withholds its rows before cleanup. After a new owner opens the CRM store, the store prunes rows from other epochs.
+
+### Server tables, metadata and access
+
+The [operation model](../models/crm_offline_operation.py), [journal model](../models/crm_offline_journal.py) and [guard](../controllers/offline.py) define the additions below. All timestamps in these tables use PostgreSQL `timestamp without time zone`; the guard writes UTC. Both tables are new (`S14`). Model field defaults and values set by the guard are not PostgreSQL column defaults.
+
+| ID | `crm_offline_operation` field | Type and source |
+| --- | --- | --- |
+| D01 | `id` | Integer primary key, allocated from `crm_offline_operation_id_seq`. |
+| D01 | `key` | `varchar(36)`, unique; validated envelope `op` (`J01`). The guard requires a UUID even though the column is nullable. |
+| D01 | `user_id` | Required integer foreign key to `res_users.id`; authenticated request user, never selected by the envelope. Deletes cascade from the user. |
+| D01 | `journal`, `sequence` | `varchar(36)` and integer; validated envelope `journal` and `seq` (`J02`). |
+| D01 | `fingerprint` | `varchar(64)`; SHA-256 of the canonical guarded route, model, method, arguments and effect-bearing keyword arguments. Keeps effect-bearing context and positional order; sorts Lost lead IDs and omits output-only `specification` and `next_id` for saves. |
+| D01 | `route_kind`, `model_name`, `method` | `varchar`; the guarded route selects `call_kw`, `call_button`, `lost` or `message_post` and the corresponding model and method. |
+| D01 | `outcome`, `rejection_code` | `varchar`; guard writes `applied`, `noop` or `rejected`. A recorded refusal stores a fixed code or allowed exception class, not its raw message. `AlreadyDone` is the activity sentinel. |
+| D01 | `res_ids` | `jsonb`; native business targets or created lead IDs under `crm.lead`, or the resulting message ID under `mail.message`. Lists are keyed by model. A rejection stores no result IDs. A receipt filters IDs by present access and marks `withheld` if any were dropped; it does not return the native response or a `next_id` as the created ID. |
+| D01 | `applied_on_resend` | Boolean; applying attempt's validated envelope `resend`, or `false` for a rejection. Not a duplicate count. |
+| D01 | `client_time` | Timestamp; envelope `time` converted from milliseconds since the Unix epoch. It does not set business dates. |
+| D01 | `duplicate_count`, `last_duplicate_date` | Integer and timestamp. Count starts at zero and increments only when the guard commits an applied/no-op duplicate answer; the database stamps that answer's time. |
+| D01 | `confirmed_date` | Timestamp, initially null. The guard sets it once when the owner's journal watermark covers this row. |
+| D01 | `create_uid`, `write_uid`, `create_date`, `write_date` | ORM audit fields; user foreign keys are integers and dates are timestamps. Guard SQL sets both users from the request and both dates from the database on insert; a duplicate answer updates the write fields. Confirmation sets `confirmed_date` without rewriting the audit fields. |
+
+| ID | `crm_offline_journal` field | Type and source |
+| --- | --- | --- |
+| D02 | `id` | Integer primary key, allocated from `crm_offline_journal_id_seq`. |
+| D02 | `journal` | Required `varchar(36)`, globally unique; validated envelope `journal` (`J02`). |
+| D02 | `user_id` | Required integer foreign key to `res_users.id`; authenticated request user. Deletes cascade from the user. |
+| D02 | `settled_through` | Integer; ORM default and guard insert use `0`. Guard SQL advances it only to a higher validated envelope `settled` (`J02`). |
+| D02 | `create_uid`, `write_uid`, `create_date`, `write_date` | ORM audit fields with the same types as `D01`. Guard SQL writes request user and database time on insert and updates the write fields on watermark advance. |
+
+| ID | Target constraint, index or metadata | Source and effect |
+| --- | --- | --- |
+| D03 | `crm_offline_operation_pkey`, `crm_offline_journal_pkey`; each table's `*_id_seq`. | ORM model identity; each primary key has a unique B-tree index on `id`. |
+| D03 | `crm_offline_operation_key_unique`, `crm_offline_journal_journal_unique`. | `_key_unique` and `_journal_unique` declare `UNIQUE(key)` and `UNIQUE(journal)` respectively. Each owns a unique B-tree index. |
+| D03 | Both tables' `*_user_id_fkey`, `*_create_uid_fkey`, `*_write_uid_fkey`. | Required `user_id` cascades on deletion of the user. ORM audit user references use `ON DELETE SET NULL`. |
+| D03 | `crm_offline_operation_owner_sequence_idx`, `crm_offline_operation_confirmed_date_idx`, `crm_offline_operation_create_date_idx`. | B-tree indexes declared by `_owner_sequence_idx`, `_confirmed_date_idx` and `_create_date_idx`. Their keys are `(user_id,journal,sequence)`, `(confirmed_date)` and `(create_date)` for watermark, retention and recent ledger queries. |
+| D04 | `ir_model`, `ir_model_fields`, `ir_model_constraint` and their `ir_model_data` links. | Generated from `D01`–`D03`: model IDs `crm.model_<table>`, fields `crm.field_<table>__<field>` and reflected non-FK constraints or indexes `crm.constraint_<SQL name>`. The ORM also registers `display_name` on both models; it is not a SQL column. |
+| D05 | Seven `ir_model_fields_selection` rows, with `ir_model_data` entries `crm.selection__crm_offline_operation__<field>__<value>`. | `route_kind`: `call_kw` (Model Call), `call_button` (Button Call), `lost` (Mark Lost), `message_post` (Post Message). `outcome`: `applied` (Applied), `noop` (No Change), `rejected` (Rejected). Values, labels and order follow the model declarations. |
+| D06 | `crm.access_crm_offline_operation_system` → `crm.offline.operation`; `crm.access_crm_offline_journal_system` → `crm.offline.journal`. | Two additive [`ir.access` CSV](../security/ir.access.csv) declarations with `base.group_system`, operation `r` and no domain. Other users have no model grant. The guard uses SQL for this infrastructure; the grants do not widen access to business records. |
+| D07 | Existing business tables and grants; `crm.crm_lead_lost_view_form` and `crm.crm_lead_lost_action`. | `S13`; no business column, constraint, existing XML ID or grant changes. The Lost view keeps its identity and gets only `js_class="crm_lead_lost_form"` in its architecture. The guard invokes native paths under the authorized user, including the Lost wizard and chatter. |
+
+The guard records an apply or no-op in the business transaction. If the call rolls back, the row rolls back too. The guard records a terminal rejection on a separate cursor after the savepoint rolls back, while still holding the operation-key lock. A matching replay returns an authorized receipt or the recorded refusal without calling the business path. The session user's journal fence refuses a late copy as `stale` if its sequence is covered and its key has no row.
+
+A received watermark stamps covered rows. Autovacuum deletes only rows confirmed more than 24 hours ago. Time alone never deletes unconfirmed rows, even if the browser has been wiped. The server keeps the journal fence until the user is deleted. The ledger supplies committed metric samples; the client attempt count and delivery acknowledgments come from `J06`, not from those samples.
+
+The additive tables are the feature's exception to the [stable-branch guideline](../../../skills/odoo-guidelines/guidelines/stable.md). A normal CRM module update creates them; there is no migration script or baseline journal import. Before both tables exist, readiness is false and the guard refuses attempts before any business effect. The [access guideline](../../../skills/odoo-guidelines/guidelines/security.md) describes the default-deny rules used by `D06`.
+
+## Verification references
+
+- [Journal](../../web/static/tests/core/offline/offline_journal.test.js), [scope](../../web/static/tests/core/offline/offline_scope.test.js), [keyed queue](../../web/static/tests/core/offline/offline_keyed_queue.test.js) and [store scoping](../../web/static/tests/core/offline/offline_store_scoping.test.js) tests cover storage, ownership, legacy exclusion and settlement. [RPC provenance](../../web/static/tests/core/network/rpc_cache_provenance.test.js) checks source and age without a storage migration.
+- [Saved search](../static/tests/crm_offline_search.test.js), [capabilities](../static/tests/crm_offline_capabilities.test.js), [chatter](../static/tests/crm_offline_chatter.test.js) and [status](../static/tests/crm_offline_status.test.js) tests cover scope and saved read projections. [Operation](../static/tests/crm_offline_operations.test.js), [quick create](../static/tests/crm_offline_quick_create.test.js) and [Lost](../static/tests/crm_offline_lost.test.js) tests cover finalized requests, placeholder handling and the Lost intent.
+- The [upgrade check](../tests/offline_gate/upgrade_check.py) compares actual PostgreSQL schema, metadata, data and filestore against pinned controls. It records the numeric metadata row IDs from each run; those IDs are not portable. These references identify tests and evidence sources, not pass verdicts.
