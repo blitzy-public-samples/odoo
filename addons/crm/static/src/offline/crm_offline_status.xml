@@ -42,5 +42,14 @@
         <xpath expr="//div[hasclass('o_control_panel_main')]" position="after">
             <CrmOfflineStatus/>
         </xpath>
+        <xpath expr="//nav[hasclass('o_cp_switch_buttons')]//button" position="attributes">
+            <attribute name="t-att-data-crm-pipeline-view">this.crmPipelineView(view.type)</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o_cp_switch_buttons')]/Dropdown/button" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">this.crmPipelineSwitcher ? 'recovery' : undefined</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o_cp_switch_buttons')]//DropdownItem" position="attributes">
+            <attribute name="attrs">{ 'data-available-offline': this.isViewAvailable(view), 'data-crm-pipeline-view': this.crmPipelineView(view.type) }</attribute>
+        </xpath>
     </t>
 </templates>

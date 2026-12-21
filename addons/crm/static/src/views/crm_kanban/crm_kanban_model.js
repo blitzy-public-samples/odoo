@@ -73,6 +73,17 @@ export class CrmKanbanModel extends RelationalModel {
         this.crmIsAlive = params.isAlive ?? (() => true);
         this.crmRootLoads = new WeakMap();
         this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline });
+        const rpc = this.orm.rpc;
+        this.orm.rpc = (url, params, settings) => {
+            const token = this.crmRootLoads.get(settings?.cache?.onSource);
+            if (token && params.method === "web_read_group") {
+                if (token.savedExtent) {
+                    params.kwargs.opening_info = token.savedExtent.openingInfo;
+                }
+                token.openingInfo = params.kwargs.opening_info;
+            }
+            return rpc(url, params, settings);
+        };
         useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => {
             const token = this.crmLoad;
             void this.mutex.getUnlockedDef().then(async () => {
@@ -128,8 +139,9 @@ export class CrmKanbanModel extends RelationalModel {
             return cache;
         }
         const { onSource } = crm.cacheOptions(token);
-        return {
+        const options = {
             ...cache,
+            ignoreOfflineRefreshError: true,
             ...(crm.canUseSavedData() && { noCache: false }),
             ...((reloadAfterRevalidation || token.awaitingScope) && { noCache: true }),
             onSource: (info) => {
@@ -153,6 +165,8 @@ export class CrmKanbanModel extends RelationalModel {
                 this._afterCrmLoad(token);
             },
         };
+        this.crmRootLoads.set(options.onSource, token);
+        return options;
     }
 
     _canRefreshCrmLoad(token) {
@@ -263,9 +277,22 @@ export class CrmKanbanModel extends RelationalModel {
         if (this.crmPipelineMissing) {
             return this._emptyCrmData(config);
         }
-        let data;
+        if (saved?.extent && !token.savedExtent) {
+            const { limit, offset } = saved.extent;
+            token.savedExtent = saved.extent;
+            Object.assign(config, { limit, offset, domain: saved.domain, orderBy: saved.orderBy });
+        }
         try {
-            data = await super._loadData(config, cache);
+            const data = await super._loadData(config, cache);
+            this._checkCrmLoad(token);
+            if (!cache && this._canRefreshCrmLoad(token) && !crm.isDegraded()) {
+                token.network = true;
+            }
+            if (token.savedExtent && crm.canUseSavedData()) {
+                await this._restoreCrmExtent(config, data, token.savedExtent, token);
+                this._checkCrmLoad(token);
+            }
+            return data;
         } catch (error) {
             this._checkCrmLoad(token);
             if (!(error instanceof ConnectionLostError) || !crm.isDegraded()) {
@@ -279,28 +306,6 @@ export class CrmKanbanModel extends RelationalModel {
             }
             return this._emptyCrmData(config);
         }
-        this._checkCrmLoad(token);
-        if (!cache && this._canRefreshCrmLoad(token) && !crm.isDegraded()) {
-            token.network = true;
-        }
-        if (saved?.extent && crm.canUseSavedData()) {
-            await this._restoreCrmExtent(config, data, saved.extent, token);
-            this._checkCrmLoad(token);
-        }
-        return data;
-    }
-
-    _webReadGroup(config, cache) {
-        const restoreSavedExtent =
-            config.isRoot &&
-            config.sendOpeningInfo &&
-            !this.orm.isSample &&
-            this.crmOffline?.canUseSavedData() &&
-            this.env.searchModel?.getSavedPipeline?.()?.extent;
-        return super._webReadGroup(
-            restoreSavedExtent ? { ...config, sendOpeningInfo: false } : config,
-            cache
-        );
     }
 
     _emptyCrmData(config) {
@@ -364,7 +369,12 @@ export class CrmKanbanModel extends RelationalModel {
             const leadIds = root.records.map(({ resId }) => resId).filter(Number.isInteger);
             void this.env.searchModel?.recordPipelineRender?.(
                 {
-                    extent: { columns, offset: root.offset, limit: root.limit },
+                    extent: {
+                        columns,
+                        offset: root.offset,
+                        limit: root.limit,
+                        openingInfo: token.openingInfo,
+                    },
                     leadIds,
                     orderBy: root.config.orderBy,
                     savedAt: Date.now(),

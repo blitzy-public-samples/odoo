@@ -465,9 +465,13 @@ export class OfflinePlugin extends Plugin {
     async cacheMany2XSearch(resModel, result) {
         const scope = await this._getReadScope(resModel);
         const crypto = scope && (await this._getReadCrypto());
-        if (crypto && (await this._isReadScopeCurrent(scope))) {
-            const values = await this._encryptAndFormat(result, crypto);
-            await this._readScoped(scope, () => this._idb.write(scope.table, values));
+        if (!crypto) {
+            return;
+        }
+        const values = await this._encryptAndFormat(result, crypto);
+        if ((await isOwnerActive(scope.owner)) && this._matchesReadScope(scope)) {
+            // Epoch-scoped cache writes need not hold the journal open while queued.
+            await this._idb.write(scope.table, values);
         }
     }
 
@@ -787,7 +791,7 @@ export class OfflinePlugin extends Plugin {
             this._wakeKeyed();
             return config.assurance;
         } catch (error) {
-            if (error instanceof ConnectionLostError) {
+            if (!this._destroyed && error instanceof ConnectionLostError) {
                 this.setOffline(true);
             }
             return null;

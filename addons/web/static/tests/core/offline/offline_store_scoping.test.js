@@ -265,8 +265,33 @@ test("Saved CRM data stays within the active owner and company scope", async () 
         "Legacy choice"
     );
 
+    await checkPendingChoiceWrite({ journal, owner, offline, table, choice });
     await checkLateReads({ journal, owner, offline, storage, fetch, menu, menuKey });
 });
+
+async function checkPendingChoiceWrite({ journal, owner, offline, table, choice }) {
+    const writing = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(() => release.resolve());
+    patchWithCleanup(IndexedDB.prototype, {
+        async write(name, ...args) {
+            const saved = super.write(name, ...args);
+            if (name === table) {
+                writing.resolve();
+                await release.promise;
+            }
+            return saved;
+        },
+    });
+
+    const saving = offline.cacheMany2XSearch(MODEL, choice);
+    await writing.promise;
+    await journal.setBootReady(owner, "/odoo");
+    expect(await journal.isBootReady("/odoo", owner.epoch)).toBe(true);
+    release.resolve();
+    await saving;
+    expect(await offline.readMany2XRecords(MODEL, [RECORD])).toEqual(choice);
+}
 
 async function checkLateReads({ journal, owner, offline, storage, fetch, menu, menuKey }) {
     const companies = user.context.allowed_company_ids;

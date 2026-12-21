@@ -9,7 +9,6 @@ import {
     getOfflineBootEpoch,
     getOfflineJournal,
     getOfflineWorkerScope,
-    getQueueKey,
     isOwnerActive,
     precacheOfflineShell,
     prepareQueueKey,
@@ -593,19 +592,21 @@ class CrmOfflineCoordinator {
         }
     }
 
-    async ensureQueueKey(assurance) {
+    async ensureQueueKey({ owner, registryHash }, { create = true } = {}) {
         const wrap = this.wrap;
         const current = () =>
             wrap &&
             this.wrap === wrap &&
             this.ownerActive &&
-            wrap.registryHash === assurance.registryHash &&
+            wrap.registryHash === registryHash &&
             sameCompanies(wrap.companies, companyIds());
-        if (current() && (await isOwnerActive(assurance.owner ?? this.owner))) {
-            await prepareQueueKey(wrap.value);
-            const key = await getQueueKey();
+        if (current() && (await isOwnerActive(owner))) {
+            await prepareQueueKey(wrap.value, { create });
+            const journal = await getOfflineJournal();
+            const { queueKey, wrappedKey, recoveryKey } = await journal.getKeys(owner);
             if (current()) {
-                this.state.keyAvailable = Boolean(key);
+                this.state.keyAvailable =
+                    Boolean(queueKey && wrappedKey) || !(queueKey || wrappedKey || recoveryKey);
             }
         }
     }
@@ -633,16 +634,13 @@ class CrmOfflineCoordinator {
                 return null;
             }
             const { ready, registry_hash, v, unsafe_paths, onchange_fields, lost_action_id } = report;
-            if (ready && this.strictDurability && this.state.availability) {
+            if (ready && report.wrap_key && this.strictDurability && this.state.availability) {
                 this.wrap = {
                     value: report.wrap_key,
                     registryHash: scope.registryHash,
                     companies: scope.companyIds,
                 };
-                await this.ensureQueueKey({
-                    registryHash: scope.registryHash,
-                    owner: scope.owner,
-                });
+                await this.ensureQueueKey(scope, { create: false });
             }
             if (!isCurrent() || this.isDegraded()) {
                 return null;
@@ -654,7 +652,7 @@ class CrmOfflineCoordinator {
                 this.state.reason = "";
                 this.env.bus.trigger("CRM_OFFLINE:REVALIDATED");
                 return {
-                    ready: ready && this.state.keyAvailable,
+                    ready,
                     registry_hash,
                     v,
                     unsafe_paths,
@@ -1390,7 +1388,9 @@ class CrmOfflineCoordinator {
 
     gateDecision(action, target, event) {
         if (MARKED_CONTROLS.has(action) && this.isMarkedControl(action, target)) {
-            return this.canUseSavedData() && this.offline.getKeyedReadiness(HANDLER)?.ready
+            return this.canUseSavedData() &&
+                this.offline.getKeyedReadiness(HANDLER)?.ready &&
+                this.state.keyAvailable
                 ? { status: S.PROTECTED_WRITE }
                 : { status: S.UNAVAILABLE };
         }
@@ -1435,7 +1435,18 @@ class CrmOfflineCoordinator {
         return facts.saved === true;
     }
 
+    canOpenSavedPipelineView(viewType) {
+        const action = this.action.currentController?.action;
+        return action?.xml_id === PIPELINE && this.canUseSavedData() &&
+            this.state.pipelines.some((pipeline) =>
+                pipeline.actionId === action.id && pipeline.viewType === viewType
+            );
+    }
+
     isSavedDestination(target, facts) {
+        if (target.dataset.crmPipelineView) {
+            return this.canOpenSavedPipelineView(target.dataset.crmPipelineView);
+        }
         const menuId = target.closest("[data-menu-xmlid]")?.dataset.menuXmlid;
         const menu = menuId && this.menu.getAll().find((item) => item.xmlid === menuId);
         const href = (target.matches("li.o_back_button") ? target.querySelector(":scope > a[href]") : target)?.getAttribute("href");

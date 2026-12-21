@@ -158,6 +158,14 @@ async function bindShell(identity, bootEpoch, readSecret) {
             const readKey = await importReadKey(readSecret);
             await updateKeys(journal, active, () => ({ readKey }));
         }
+        if (getOfflineWorkerScope()) {
+            // The worker can lose its unbound navigation before CRM first renders.
+            serviceWorkers()?.controller?.postMessage({
+                type: "offline_owner",
+                epoch: active.epoch,
+                state: "active",
+            });
+        }
     }
     return owner;
 }
@@ -565,7 +573,6 @@ function requestPrecache(worker, { scope, epoch, urls, requestId }) {
             }
         };
         try {
-            worker.postMessage({ type: "offline_owner", epoch, state: "active" });
             worker.postMessage({ type: "offline_session", epoch });
             worker.postMessage({ type: "offline_precache", epoch, urls, requestId }, [port2]);
         } catch {

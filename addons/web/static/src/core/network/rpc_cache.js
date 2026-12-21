@@ -2,6 +2,7 @@ import { IDBQuotaExceededError, IndexedDB } from "@web/core/utils/indexed_db";
 import { router } from "../browser/router";
 import { deepCopy } from "../utils/objects";
 import { Crypto, CRYPTO_ALGO } from "../crypto";
+import { ConnectionLostError } from "./rpc";
 
 /**
  * The rpc cache can be turned off for the current browsing session by putting
@@ -28,6 +29,7 @@ export function isRPCCacheDisabled() {
  *                  // Defines the validity of a new entry created by this call.
  *                  // On read, the entry is checked against last stored expiry time; if expired, it is ignored.
  * noCache?: boolean;
+ * ignoreOfflineRefreshError?: boolean;
  * }} RPCCacheSettings
  */
 
@@ -119,6 +121,7 @@ export class RPCCache {
             update = "once",
             maxAge = ONE_YEAR,
             noCache = false,
+            ignoreOfflineRefreshError = false,
         } = {}
     ) {
         validateSettings({ type, update });
@@ -134,6 +137,7 @@ export class RPCCache {
                 // never do the same call multiple times in parallel => return the same value for all
                 // those calls, but store their callback to call them when/if the real value is obtained
                 pendingRequest.callbacks.push(callback);
+                pendingRequest.ignoreOfflineRefreshError &&= ignoreOfflineRefreshError;
                 if (onSource && ramValue) {
                     const { refreshAt } = pendingRequest;
                     const savedAt = ramEntry.savedAt ?? refreshAt;
@@ -153,7 +157,7 @@ export class RPCCache {
         }
 
         if (!ramValue || update === "always") {
-            const request = { callbacks: [callback], invalidated: false };
+            const request = { callbacks: [callback], invalidated: false, ignoreOfflineRefreshError };
             if (onSource) {
                 request.sourceCallbacks = [onSource];
             }
@@ -218,6 +222,9 @@ export class RPCCache {
                     }
                     if (fromCacheValue) {
                         // promise has already been fullfilled with the cached value
+                        if (request.ignoreOfflineRefreshError && error instanceof ConnectionLostError) {
+                            return;
+                        }
                         throw error;
                     }
                     reject(error);

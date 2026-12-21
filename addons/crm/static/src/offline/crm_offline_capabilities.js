@@ -118,9 +118,6 @@ function intakeRefusal(
     if (!strictDurability) {
         return "durability";
     }
-    if (!keyAvailable) {
-        return "key_unavailable";
-    }
     if (
         !readiness?.ready ||
         readiness.v !== 1 ||
@@ -130,6 +127,9 @@ function intakeRefusal(
         !Array.isArray(readiness.onchange_fields)
     ) {
         return "not_ready";
+    }
+    if (!keyAvailable) {
+        return "key_unavailable";
     }
     return readiness.unsafe_paths.includes(path) ? "unsafe" : null;
 }

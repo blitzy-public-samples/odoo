@@ -295,7 +295,8 @@ class ChromeSession:
         session = message.get('sessionId')
         if 'id' in message:
             expected, callback = self._pending.pop(message['id'])
-            if session != expected:
+            # Chrome may omit the session ID in errors for detached targets.
+            if session != expected and not ('error' in message and 'sessionId' not in message):
                 message = 'Chrome replied from the wrong target.'
                 raise RuntimeError(message)
             callback(message)

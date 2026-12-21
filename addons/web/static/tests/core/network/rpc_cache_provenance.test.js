@@ -193,6 +193,26 @@ test("A failed refresh keeps the saved value and age", async () => {
     expect.verifySteps(["fallback"]);
 });
 
+test("A pipeline can handle a disconnected refresh without hiding cache misses", async () => {
+    const fixture = makeCache();
+    const stored = await seedDisk(fixture);
+    fixture.cache.ramCache.invalidate();
+    const network = holdNetwork();
+    const observer = observe();
+    const settings = { type: "disk", ...observer.settings, ignoreOfflineRefreshError: true };
+    expect(await fixture.read(network.fallback, settings)).toEqual(SAVED);
+
+    const error = new ConnectionLostError("/test/provenance");
+    network.reject(error);
+    await tick();
+    expect(observer.sources).toEqual([{ source: "disk", savedAt: stored.timestamp }]);
+    expect(observer.updates).toEqual([]);
+    expect(await fixture.readRecord()).toEqual(stored);
+    const miss = fixture.read(() => Promise.reject(error), { ...settings, noCache: true });
+    expect(await miss.catch((cause) => cause)).toBe(error);
+    expect.verifySteps(["fallback"]);
+});
+
 test("A saved false value reports disk before network", async () => {
     const fixture = makeCache();
     const stored = await seedDisk(fixture, false);

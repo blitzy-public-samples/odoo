@@ -14,12 +14,7 @@ const candidates = new Map();
 const offlineClients = new Set();
 
 self.addEventListener("install", (event) => {
-    event.waitUntil(
-        Promise.all([
-            fetch(homepageURL).catch(() => null),
-            caches.open(cacheName).then((cache) => cache.add(offLineURL)),
-        ])
-    );
+    event.waitUntil(caches.open(cacheName).then((cache) => cache.add(offLineURL)));
 });
 
 self.addEventListener("activate", (event) => {

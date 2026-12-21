@@ -136,12 +136,14 @@ export class CrmSearchModel extends SearchModel {
         const offline = this.env.crmOffline;
         const generation = offline.generation;
         const selection = config.state?.crmOfflinePipeline;
-        const candidate = selection
+        let pipeline = selection
             ? await this._readRequestedPipeline(selection)
             : await offline.readSaved("getPipeline", [null]);
-        const pipeline = this._matchesPipeline(candidate) && candidate.viewType !== this.env.config.viewType
-            ? await this._readSavedPipeline(candidate.teamId)
-            : candidate;
+        const { viewType } = this.env.config;
+        if (this._matchesPipeline(pipeline) && pipeline.viewType !== viewType) {
+            pipeline = (await this._readSavedPipeline(pipeline.teamId)) ??
+                (await this.getSavedPipelines()).find((saved) => saved.viewType === viewType);
+        }
         if (!this._isPipelineDegraded() || this._actionContext !== config.context) {
             return;
         }

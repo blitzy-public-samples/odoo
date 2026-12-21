@@ -507,12 +507,10 @@ function holdPurge(scope) {
 test("The scoped menu waits for owner cleanup before posting logout", async () => {
     const storage = nativeStorage();
     onlineIdentity();
+    mockLocation.assign("/scoped_app/crm");
     workerBoundary({
         controlled: true,
-        postMessage: (message) => {
-            expect(message).toBe("user_logout");
-            expect.step("Notify the controlling worker");
-        },
+        postMessage: (message) => expect.step(message),
     });
     const { scope, pageRegistry } = newPage();
     pageModule("@web/webclient/user_menu/user_menu_items", {
@@ -520,7 +518,8 @@ test("The scoped menu waits for owner cleanup before posting logout", async () =
         "@web/core/registry": { registry: pageRegistry },
     });
     await storage.journal(scope);
-    await scope.registerOnlineOwner();
+    const owner = await scope.registerOnlineOwner();
+    expect.verifySteps([{ type: "offline_owner", epoch: owner.epoch, state: "active" }]);
     const gate = holdPurge(scope);
     const redirected = watchLogout("/web/session/logout?redirect=%2Fscoped_app%2Fcrm");
     mockService("pwa", () => ({
@@ -548,7 +547,7 @@ test("The scoped menu waits for owner cleanup before posting logout", async () =
     await redirected;
     expect.verifySteps([
         "Finish owner cleanup",
-        "Notify the controlling worker",
+        "user_logout",
         "POST logout",
         "Go to the response URL",
     ]);
@@ -673,10 +672,32 @@ function acknowledge(port, { epoch, requestId }, resources, details = {}) {
     });
 }
 
+for (const [path, notify] of [["/odoo", true], ["/scoped_app/crm", true], ["/scoped_app/other", false]]) {
+    test(`An online boot at ${path} only notifies a CRM offline worker`, async () => {
+        const storage = nativeStorage();
+        onlineIdentity();
+        mockLocation.assign(path);
+        const { scope } = newPage();
+        const messages = [];
+        workerBoundary({
+            controlled: true,
+            postMessage: (message) => messages.push(message),
+        });
+        const journal = await storage.journal(scope);
+        const owner = await scope.registerOnlineOwner();
+        expect(await scope.registerOnlineOwner()).toEqual(owner);
+        expect(messages).toEqual(
+            notify ? [{ type: "offline_owner", epoch: owner.epoch, state: "active" }] : []
+        );
+        expect(await journal.isBootReady(ROOT_SCOPE, owner.epoch)).toBe(false);
+    });
+}
+
 test("Only the current precache acknowledgement can mark the saved shell ready", async () => {
     const storage = nativeStorage();
     patchWithCleanup(browser, { MessageChannel: globals.MessageChannel });
     onlineIdentity();
+    mockLocation.assign(ROOT_SCOPE);
     const { scope } = newPage();
     const asset = `${mockLocation.origin}/web/assets/offline-test.js`;
     const messages = [];

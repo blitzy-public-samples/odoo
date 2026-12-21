@@ -20,11 +20,12 @@ const SURFACE = [
     "[data-crm-offline-surface]",
 ].join(",");
 const KIND = "data-crm-offline-action";
+const PIPELINE_VIEW = "data-crm-pipeline-view";
 const NOTE_EDITOR = "data-crm-offline-editor";
 const SHORTCUT = "[data-hotkey],[accesskey]";
 const EDITABLE =
     "input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])";
-const NAVIGATION = "a[href],[data-menu-xmlid],[data-action-id],.o_switch_view,.o_back_button";
+const NAVIGATION = `a[href],[data-menu-xmlid],[data-action-id],.o_switch_view,.o_back_button,[${PIPELINE_VIEW}]`;
 const RECOVERY = [
     ".o_form_button_cancel",
     ".o_kanban_quick_create .o_kanban_cancel",
@@ -64,6 +65,7 @@ const CONTROL_KINDS = [
     [".o_form_button_save", A.FORM_SAVE],
     [".o_kanban_quick_create .o_kanban_add", A.QUICK_CREATE],
     [".o_kanban_record .o_priority_star", A.KANBAN_PRIORITY],
+    [".o_form_view .o_field_widget[name=priority] .o_priority_star", A.FORM_FIELD],
     [".o_crm_offline_archive", A.ARCHIVE],
     [".o_crm_offline_unarchive", A.UNARCHIVE],
     [".o_crm_offline_delete", A.DELETE],
@@ -214,7 +216,7 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
 
     function updateDescription(target, event) {
         const reason = refusal(target, event);
-        if (reason && !target.matches("button,input,select,textarea")) {
+        if (reason && (target.hasAttribute(PIPELINE_VIEW) || !target.matches("button,input,select,textarea"))) {
             describe(target, reason);
         } else {
             restore(target);
@@ -366,7 +368,7 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: [KIND, NOTE_EDITOR, "href", "data-menu-xmlid", "data-hotkey", "accesskey"],
+        attributeFilter: [KIND, NOTE_EDITOR, PIPELINE_VIEW, "href", "data-menu-xmlid", "data-hotkey", "accesskey"],
     });
 
     function onFocus(event) {
