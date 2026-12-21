@@ -445,6 +445,7 @@ def _smoke(fixtures, database, directory, open_smoke):
             login, password = fixtures.credentials(records['action_owners']['default'])
             query = urlencode({'db': database.name, 'redirect': records['pipeline']})
             chrome.navigate(f'/web/login?{query}')
+            chrome.wait_for('Boolean(document.querySelector("form input[name=password]")?.getBoundingClientRect().width)')
             for name, value in (('login', login), ('password', password)):
                 chrome.click(f'input[name={name}]')
                 chrome.type_text(value)
@@ -474,7 +475,7 @@ def _smoke(fixtures, database, directory, open_smoke):
             correct_session = facts['session'] == {'db': database.name, 'uid': records['users'][owner]}
             return _check(correct_session and ready['status'] == 200 and ready['ready'] and ready.get('version') == 1
                           and bool(ready.get('registry_hash')), **facts)
-    except (DevToolsError, OSError, RuntimeError) as error:
+    except (DevToolsError, LookupError, OSError, RuntimeError) as error:
         return _check(False, **facts, error=type(error).__name__)
 
 

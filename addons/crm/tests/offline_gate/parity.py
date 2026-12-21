@@ -593,6 +593,9 @@ class _Desktop:
         return self.chrome.evaluate('''({
             width: innerWidth, height: innerHeight, dir: document.documentElement.dir,
             lang: document.documentElement.lang,
+            client: Boolean(document.querySelector('.o_web_client')),
+            clientLang: window.odoo?.loader?.modules.get('@web/core/user')?.user.lang ?? null,
+            clientDirection: getComputedStyle(document.body).direction,
             offline: Boolean(document.querySelector('.o_crm_offline_status, [data-crm-offline-status]')),
             progress: [...document.querySelectorAll('.o_kanban_group')].map(group => ({
                 loaded: group.querySelectorAll('.o_kanban_record:not(.o_kanban_ghost)').length,
@@ -636,11 +639,11 @@ class _Desktop:
         if (dom['width'], dom['height']) != (1920, 1080):
             message = 'The desktop layout is not 1920 by 1080.'
             raise EvidenceError(message)
-        if not dom['lang'].replace('-', '_').startswith(self.language):
-            message = 'The browser did not load the requested language.'
+        if dom['client'] and not (dom['clientLang'] or '').replace('-', '_').startswith(self.language):
+            message = 'The web client did not load the requested language.'
             raise EvidenceError(message)
-        if self.language.startswith('ar') and dom['dir'] != 'rtl':
-            message = 'The Arabic comparison did not use a right-to-left layout.'
+        if dom['client'] and self.language.startswith('ar') and dom['clientDirection'] != 'rtl':
+            message = 'The Arabic web client did not use a right-to-left layout.'
             raise EvidenceError(message)
         statements = self.target.read_sql()[sql:]
         incomplete = _capture_gaps(page)
@@ -811,7 +814,8 @@ def _compare_step(pin, control, branch, evidence_dir):
     lineage = {}
     for kind in ('state', 'dom'):
         left, right, actual = (getattr(step, kind) for step in (pin, control, branch))
-        protected = {'counts', 'width', 'height', 'dir', 'lang', 'offline', 'loaded', 'active'}
+        protected = {'counts', 'width', 'height', 'dir', 'lang', 'client', 'clientLang', 'clientDirection',
+                     'offline', 'loaded', 'active'}
         masks = _matched_mask(left, right, lambda path: not any(key in protected for key in path))
         if masks is None:
             unknown[kind] = 'The pinned controls differ in structure or fixed values.'
