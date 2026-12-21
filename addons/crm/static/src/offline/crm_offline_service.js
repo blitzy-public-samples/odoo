@@ -1394,8 +1394,16 @@ class CrmOfflineCoordinator {
                 ? { status: S.PROTECTED_WRITE }
                 : { status: S.UNAVAILABLE };
         }
-        const provided = this.view?.controlFacts?.(action, { target, event }) ?? {};
         const field = target.closest(".o_field_widget[name]");
+        const quickCreateInput = action === A.FORM_FIELD && field?.closest(".o_kanban_quick_create");
+        const kind = quickCreateInput ? A.QUICK_CREATE : action;
+        const provided = this.view?.controlFacts?.(kind, { target, event }) ?? {};
+        if (quickCreateInput) {
+            return this.getCapability(kind, {
+                ...provided,
+                values: { [field.getAttribute("name")]: undefined },
+            });
+        }
         if (action === A.FORM_FIELD && field) {
             return this.getFieldDecision(field.getAttribute("name"), provided);
         }

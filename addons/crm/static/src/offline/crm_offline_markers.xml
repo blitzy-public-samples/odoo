@@ -65,7 +65,7 @@
         </xpath>
     </t>
 
-    <t t-inherit="web.KanbanHeader" t-inherit-mode="extension">
+    <t t-inherit="mail.RottingKanbanHeader" t-inherit-mode="extension">
         <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="before">
             <t t-set="crmMarker" t-value="this.canQuickCreate() and this.env.crmOffline?.quickAddMarker(this.group, this.props.activeActions, this.env.config.actionId)"/>
         </xpath>

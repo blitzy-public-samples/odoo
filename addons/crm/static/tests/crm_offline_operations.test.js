@@ -9,7 +9,11 @@ import {
     makeCrmKeyedOrm,
     submitCrmOperation,
 } from "@crm/offline/crm_keyed_orm";
-import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
+import {
+    CRM_OFFLINE_HANDLER,
+    crmOfflineOperations,
+    projectCrmSaveValues,
+} from "@crm/offline/crm_offline_operations";
 import { after, animationFrame, expect, getFixture, globals, test, waitUntil } from "@odoo/hoot";
 import {
     destroyApp,
@@ -880,7 +884,7 @@ async function mountContactForm() {
         },
     });
     const form = findComponent(view, (component) => component.model?.root?.resModel === LEAD);
-    return { crm, record: form.model.root };
+    return { crm, record: form.model.root, model: form.model };
 }
 
 for (const edited of ["email_from", "phone"]) {
@@ -929,6 +933,81 @@ test("Form save commits locally only after the journal accepts it", async () => 
     await animationFrame();
     expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
     expect.verifySteps([]);
+});
+
+async function prepareSavedForm() {
+    const wire = writesTo(SAVE, BASELINE);
+    const { crm, model } = await mountContactForm();
+    const store = await crm.getStore();
+    await store.saveLead(RECORD_ID, {
+        specification: model.crmFormLoad.specification,
+        records: [contact],
+    });
+    const saving = crm.offline.submit(HANDLER, edit("Harbor North"));
+    (await wire.at(0)).respond(Response.error());
+    expect(await saving).toEqual({ queued: true });
+    const read = Promise.withResolvers();
+    after(() => read.resolve([structuredClone(contact)]));
+    onRpc(LEAD, "web_read", () => read.promise);
+    return { crm, model, store, wire };
+}
+
+test("Reopening a saved lead shows its pending edits in intake order without dirtying it", async () => {
+    const { crm, model, store, wire } = await prepareSavedForm();
+    const context = user.context;
+    await crm.offline.submit(HANDLER, leadCall("web_save", [[RECORD_ID], {
+        name: "Harbor West", expected_revenue: 50,
+    }], { context }));
+    await crm.offline.submit(HANDLER, leadCall("web_save", [[NEXT_ID], { name: "Other lead" }], { context }));
+    await model.load({ resId: RECORD_ID });
+    expect(model.root.data.name).toBe("Harbor West");
+    expect(model.root.data.expected_revenue).toBe(undefined);
+    expect(await model.root.isDirty()).toBe(false);
+    expect((await store.getLead(RECORD_ID)).data.records[0].name).toBe(contact.name);
+    expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
+});
+
+for (const scope of ["load", "owner"]) {
+    test(`A saved form ignores pending edits after its ${scope} changes`, async () => {
+        const { crm, model } = await prepareSavedForm();
+        const fetched = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(() => release.resolve());
+        patchWithCleanup(crm, {
+            async getOverlays(token) {
+                const entries = await super.getOverlays(token);
+                fetched.resolve(entries);
+                await release.promise;
+                return entries;
+            },
+        });
+        const reopening = model.load({ resId: RECORD_ID });
+        expect(await fetched.promise).toMatchObject([{ state: "pending", uid: crm.owner.uid }]);
+        if (scope === "owner") {
+            crm.owner = { ...crm.owner, uid: crm.owner.uid + 1, epoch: "next-owner" };
+            crm.state.ownerActive = false;
+        } else {
+            crm.beginLoad("view");
+        }
+        release.resolve();
+        await reopening;
+        expect(model.root.data.name).toBe("");
+    });
+}
+
+test("Project only relations that the saved form can represent", () => {
+    const data = { user_id: { id: 3, display_name: "Previous" }, tag_ids: [{ id: 1, display_name: "Hot", color: 3 }] };
+    const choices = {
+        user_id: new Map([[4, { id: 4, display_name: "Next" }]]),
+        tag_ids: new Map([[2, { id: 2, display_name: "Cold" }]]),
+    };
+    const spec = { user_id: { fields: { display_name: {} } }, tag_ids: { fields: { display_name: {}, color: {} } } };
+    expect(projectCrmSaveValues(data, { user_id: 4, tag_ids: [x2ManyCommands.link(2)] }, choices, spec))
+        .toEqual({ user_id: { id: 4, display_name: "Next" } });
+    expect(projectCrmSaveValues(data, { user_id: false, tag_ids: [x2ManyCommands.unlink(1)] }, choices, spec))
+        .toEqual({ user_id: false, tag_ids: [] });
+    expect(projectCrmSaveValues({ tag_ids: [1] }, { tag_ids: [x2ManyCommands.link(2)] }, choices, { tag_ids: {} }))
+        .toEqual({ tag_ids: [1, 2] });
 });
 
 // An ended owner cannot rejoin the page's scope.

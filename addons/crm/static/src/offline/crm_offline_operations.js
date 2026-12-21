@@ -13,7 +13,7 @@ const CALL_KW_METHODS = new Set([
     "action_unarchive",
 ]);
 const BUTTON_METHODS = new Set(["action_set_won_rainbowman", "action_restore"]);
-const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
+export const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
 const LEAD_FIELDS = new Set([
     "stage_id",
     "user_id",
@@ -142,6 +142,111 @@ function prepare(op) {
         ...(expect && { expect }),
         ...(model === ACTIVITY && { activityLeadId: activityThread.id }),
     };
+}
+
+export const getCrmLeadSaveEdits = function* ({ request: { params }, expect }, includesLead) {
+    if (params.model !== LEAD || !SAVE_METHODS.has(params.method)) {
+        return;
+    }
+    const [ids, values] = params.args;
+    for (const [index, id] of ids.entries()) {
+        if (includesLead(id)) {
+            const patch = params.method === "web_save" ? values : values[index];
+            yield [id, Object.fromEntries(
+                Object.entries(patch).filter(([field]) => !Object.hasOwn(expect ?? {}, field))
+            )];
+        }
+    }
+};
+
+export async function readCrmSaveChoices(offline, patches, primed) {
+    const stages = new Set();
+    const users = new Set();
+    const tags = new Set();
+    for (const { stage_id, user_id, tag_ids } of patches) {
+        if (primed && stage_id) {
+            stages.add(stage_id);
+        }
+        if (user_id) {
+            users.add(user_id);
+        }
+        for (const [command, id] of tag_ids ?? []) {
+            if (command === x2ManyCommands.LINK) {
+                tags.add(id);
+            }
+        }
+    }
+    const read = async (model, ids, saved = []) => {
+        const records = ids.size ? await offline.readMany2XRecords(model, [...ids]) : [];
+        return new Map([...saved, ...(records ?? [])].map((record) => [record.id, record]));
+    };
+    const [stage_id, user_id, tag_ids] = await Promise.all([
+        read("crm.stage", stages, primed?.stages),
+        read("res.users", users, primed?.salespeople),
+        read("crm.tag", tags),
+    ]);
+    return { stage_id, user_id, tag_ids };
+}
+
+function relatedValue(id, saved, spec) {
+    if (!spec) {
+        return saved ?? { id };
+    }
+    if (!spec.fields) {
+        return id;
+    }
+    const fields = Object.keys(spec.fields).filter((field) => field !== "id");
+    if (fields.every((field) => saved?.[field] !== undefined)) {
+        return { id, ...Object.fromEntries(fields.map((field) => [field, saved[field]])) };
+    }
+}
+
+function projectTags(previous, commands, choices, spec) {
+    const original = new Map(previous.map((tag) => [tag.id ?? tag, tag]));
+    const tags = new Map(original);
+    for (const [command, id] of commands) {
+        if (command === x2ManyCommands.LINK) {
+            tags.set(id, original.get(id) ?? choices.get(id));
+        } else {
+            tags.delete(id);
+        }
+    }
+    if (spec?.limit != null && Math.max(previous.length, tags.size) > spec.limit) {
+        return;
+    }
+    const ids = spec?.order ? [...original.keys()].filter((id) => tags.has(id)) : [...tags.keys()];
+    if (ids.length !== tags.size) {
+        return;
+    }
+    const values = ids.map((id) => original.has(id) ? original.get(id) : relatedValue(id, tags.get(id), spec));
+    if (!values.includes(undefined)) {
+        return values;
+    }
+}
+
+export function projectCrmSaveValues(data, patch, choices, specification) {
+    const values = {};
+    for (const [field, value] of Object.entries(patch)) {
+        if (specification && !Object.hasOwn(specification, field)) {
+            continue;
+        }
+        const spec = specification?.[field];
+        let projected = value;
+        if (field === "tag_ids" && (specification || data.tag_ids)) {
+            if (data.tag_ids) {
+                projected = projectTags(data.tag_ids, value, choices.tag_ids, spec);
+            } else {
+                continue;
+            }
+        } else if (value && (field === "stage_id" || field === "user_id")) {
+            const previous = data[field];
+            projected = relatedValue(value, previous?.id === value ? previous : choices[field].get(value), spec);
+        }
+        if (projected !== undefined) {
+            values[field] = projected;
+        }
+    }
+    return values;
 }
 
 function operationPath({ kind, request: { params } }) {

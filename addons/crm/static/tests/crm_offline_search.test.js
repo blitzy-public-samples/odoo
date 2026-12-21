@@ -3,7 +3,7 @@ import { getCrmOfflineBootNotice } from "@crm/offline/crm_offline_boot_check";
 import { openCrmOfflineStore } from "@crm/offline/crm_offline_store";
 import { CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
 import { CrmSearchModel } from "@crm/views/crm_search_model";
-import { after, animationFrame, before, expect, globals, queryAllTexts, test, waitFor } from "@odoo/hoot";
+import { after, animationFrame, before, expect, globals, queryAllTexts, test, waitFor, waitUntil } from "@odoo/hoot";
 import {
     clickKanbanLoadMore,
     contains,
@@ -15,6 +15,7 @@ import {
     getPagerValue,
     getService,
     makeMockServer,
+    MockServer,
     mockService,
     models,
     mountWithCleanup,
@@ -78,6 +79,7 @@ class Lead extends models.Model {
                 <templates><t t-name="card"><field name="name"/></t></templates>
             </kanban>`,
         list: `<list js_class="crm_list" default_order="name desc" limit="2"><field name="name"/></list>`,
+        form: `<form js_class="crm_form"><field name="name"/></form>`,
         search: `<search><field name="name"/><filter name="quotes" string="Quotes" domain="[('name', 'ilike', 'Quote')]"/></search>`,
     };
 }
@@ -93,7 +95,7 @@ defineActions([
         context: { show_team_switcher: true },
         cache: true,
         mobile_view_mode: "kanban",
-        views: [[false, "kanban"], [false, "list"]],
+        views: [[false, "kanban"], [false, "list"], [false, "form"]],
     },
 ]);
 
@@ -220,6 +222,89 @@ async function selectTeam(name) {
     await contains(".o_cp_team_switcher").click();
     await contains(`.crm_team_switcher_dropdown .dropdown-item:text('${name}')`).click();
 }
+
+for (const saved of [true, false]) {
+    test.tags("mobile");
+    test(`Mobile Back ${saved ? "restores" : "refuses"} the previous pipeline`, async () => {
+        browser.localStorage.setItem(LEGACY_TEAM, "2");
+        const h = await setupPipeline();
+        const south = await h.capture(() => h.open("kanban"));
+        const north = await h.capture(() => selectTeam("North"), ({ teamId }) => teamId === 1);
+        await contains(".o_kanban_record:contains(Quote E)").click();
+        const back = "button.o_back_button[data-available-offline]";
+        await waitFor(`.o_navbar_breadcrumbs ${back}`);
+        if (!saved) {
+            expect(await h.store.clearReadData()).toBe(true);
+        }
+        expect(await h.store.savePipeline(south, { savedAt: north.savedAt + 1 })).toBe(true);
+        await h.crm.refreshSavedFacts(h.store, h.crm.generation);
+        expect((await h.store.getPipeline()).teamId).toBe(2);
+
+        h.goOffline();
+        await contains(back).click();
+        if (saved) {
+            await waitFor(".o_kanban_record:contains(Quote E)");
+            expect(location.pathname).toBe(PATH);
+            expect(h.search().getSavedPipeline().teamId).toBe(1);
+        } else {
+            expect(".o_crm_offline_status_text[role='status']").toHaveText(/Not saved on this device\./);
+            expect(".o_form_view").toHaveCount(1);
+            expect(location.pathname).toBe(`${PATH}/5`);
+        }
+    });
+}
+
+test("Refresh the kanban once when replay settles after the reconnect load", async () => {
+    const h = await setupPipeline();
+    await h.capture(() => h.open("kanban"));
+    const model = h.kanban();
+    const card = ".o_kanban_record:contains(Quote E revised)";
+    const badge = ".o_crm_offline_card_status";
+    const name = (root) => root.records.find(({ resId }) => resId === 5).data.name;
+    const groupedReads = () => h.requests.filter(({ method }) => method === GROUPED_READ).length;
+    const before = groupedReads();
+    await model.refreshCrmOverlays();
+    expect(groupedReads()).toBe(before);
+
+    const entries = [{
+        key: "rename",
+        state: "pending",
+        value: { request: { params: {
+            model: "crm.lead", method: "web_save", args: [[5], { name: "Quote E revised" }],
+        } } },
+    }];
+    const pendingOverlay = Promise.withResolvers();
+    after(() => pendingOverlay.resolve([]));
+    let overlays = entries;
+    patchWithCleanup(model.crmOffline, { getOverlays: () => overlays });
+    h.goOffline();
+    model.offlinePlugin._notifyKeyed();
+    await animationFrame();
+    await model.refreshCrmOverlays();
+    await waitUntil(() => name(model.root) === "Quote E revised", { message: "The edit was not projected" });
+    const root = model.root;
+    expect(root.records.find(({ resId }) => resId === 5).crmOfflineState).toBe("pending");
+
+    overlays = pendingOverlay.promise;
+    const beforeReconnect = groupedReads();
+    h.goOnline();
+    h.crm.retireLoads();
+    await h.capture(() => model.env.bus.trigger("CRM_OFFLINE:REVALIDATED"));
+    expect(h.kanban()).toBe(model);
+    expect(model.root).not.toBe(root);
+    expect(name(model.root)).toBe("Quote E");
+    const beforeSettlement = groupedReads();
+    expect(beforeSettlement).toBe(beforeReconnect + 1);
+
+    MockServer.env["crm.lead"].write([5], { name: "Quote E revised" });
+    overlays = [];
+    model.offlinePlugin._notifyKeyed();
+    pendingOverlay.resolve(entries);
+    await waitFor(`${card}:not(:has(${badge}))`);
+    await model.mutex.getUnlockedDef();
+    await animationFrame();
+    expect(groupedReads()).toBe(beforeSettlement + 1);
+});
 
 test("Restore saved kanban filters, order and column openings", async () => {
     const h = await setupPipeline();

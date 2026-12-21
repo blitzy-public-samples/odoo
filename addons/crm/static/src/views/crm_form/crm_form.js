@@ -6,7 +6,12 @@ import {
     CRM_OFFLINE_STATUS as S,
 } from "@crm/offline/crm_offline_capabilities";
 import { CrmOfflineHelper as OfflineHelper } from "@crm/offline/crm_offline_helper";
-import { CRM_OFFLINE_HANDLER } from "@crm/offline/crm_offline_operations";
+import {
+    CRM_OFFLINE_HANDLER,
+    getCrmLeadSaveEdits,
+    projectCrmSaveValues,
+    readCrmSaveChoices,
+} from "@crm/offline/crm_offline_operations";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { checkRainbowmanMessage } from "@crm/views/check_rainbowman_message";
@@ -23,6 +28,8 @@ import { FetchRecordError } from "@web/model/relational_model/errors";
 import { formView } from "@web/views/form/form_view";
 
 const LEAD = "crm.lead";
+const PIPELINE = "crm.crm_lead_action_pipeline";
+const MOBILE_BACK = "button.o_back_button[data-available-offline]";
 const retiredLoad = new Error("CRM form load retired");
 const stateActions = { archive: A.ARCHIVE, unarchive: A.UNARCHIVE, delete: A.DELETE };
 const stateActionClass = (action) => `o_crm_offline_${action}`;
@@ -383,13 +390,17 @@ class CrmFormModel extends formView.Model {
             }
         });
         try {
-            const record = await Promise.race([request, fallback.promise]);
+            let record = await Promise.race([request, fallback.promise]);
             if (record === null) {
                 return await this.loadSavedCrmLead(load, request);
             }
+            const saved = load.source?.source !== "network";
+            if (saved && crm.canUseSavedData() && this.canPaintCrmLead(load)) {
+                record = await this.projectSavedCrmLead(load, record, load.specification);
+            }
             if (this.canPaintCrmLead(load)) {
                 load.authorized = true;
-                load.saved = load.source?.source !== "network";
+                load.saved = saved;
                 return record;
             }
             if (this.crmFormLoad === load && this.crmIsAlive()) {
@@ -425,16 +436,58 @@ class CrmFormModel extends formView.Model {
         if (this.canPaintCrmLead(load) && crm.canUseSavedData() && load.readFailed !== "lead_unavailable") {
             const record = snapshot?.data.records.find(({ id }) => id === load.id);
             if (record) {
+                const projected = await this.projectSavedCrmLead(load, record, snapshot.data.specification);
+                if (this.crmFormLoad !== load || !this.crmIsAlive()) {
+                    throw retiredLoad;
+                }
+                if (!this.canPaintCrmLead(load) || !crm.canUseSavedData() || load.readFailed === "lead_unavailable") {
+                    return {};
+                }
                 load.authorized = true;
                 load.saved = true;
                 this.crmFormState.helper = null;
                 crm.cacheOptions(load.token).onSource({ source: "disk", savedAt: snapshot.savedAt });
                 void this.refreshCrmFieldChoices(crm.state.readRevision);
-                return record;
+                return projected;
             }
             this.showCrmLeadHelper(load, load.readFailed ?? "held_read");
         }
         return {};
+    }
+
+    async projectSavedCrmLead(load, record, specification) {
+        if (!specification) {
+            return record;
+        }
+        const crm = this.crmOffline;
+        const revision = this.offlinePlugin.keyedRevision();
+        const current = () => this.isCrmFormLoadCurrent(load) && this.canPaintCrmLead(load) &&
+            crm.canUseSavedData() && revision === this.offlinePlugin.keyedRevision();
+        if (!current()) {
+            return record;
+        }
+        const entries = await crm.getOverlays(load.token);
+        if (!current() || !entries.length) {
+            return record;
+        }
+        const patch = {};
+        for (const { value } of entries) {
+            for (const [, fields] of getCrmLeadSaveEdits(value, (id) => id === load.id)) {
+                for (const [field, value] of Object.entries(fields)) {
+                    if (Object.hasOwn(specification, field)) {
+                        patch[field] = field === "tag_ids" ? [...(patch[field] ?? []), ...value] : value;
+                    }
+                }
+            }
+        }
+        if (!Object.keys(patch).length) {
+            return record;
+        }
+        const choices = await readCrmSaveChoices(this.offlinePlugin, [patch], {
+            stages: crm.getPrimedList("stages")?.map(({ id, name }) => ({ id, display_name: name })),
+            salespeople: crm.getPrimedList("salespeople"),
+        });
+        return current() ? { ...record, ...projectCrmSaveValues(record, patch, choices, specification) } : record;
     }
 
     onCrmLeadReadError(load, error) {
@@ -588,6 +641,8 @@ class CrmFormController extends formView.Controller {
             return;
         }
         this.model.crmCanEdit = () => this.canEdit && !this.props.readonly;
+        useListener(() => this.ui.isSmall ? document.body : null, "click",
+            (event) => this.onOfflineBreadcrumbBack(event), { capture: true });
         let disposeViewContext;
         onMounted(() => {
             disposeViewContext = this.model.crmOffline.setViewContext({
@@ -604,7 +659,47 @@ class CrmFormController extends formView.Controller {
             const name = target.closest(".o_field_widget[name]")?.getAttribute("name");
             return this.model.crmFieldFacts(record, name, undefined, target.readOnly || target.disabled);
         }
+        if (action === A.SAVED_STATE && this.isMobileBreadcrumbBack(target)) {
+            const destination = this.crmBackDestination();
+            return this.findSavedBackPipeline(destination) ? destination : undefined;
+        }
         return this.crmActionFacts(action);
+    }
+
+    isMobileBreadcrumbBack(target) {
+        return target?.matches(MOBILE_BACK) &&
+            (target.closest(".o_navbar_breadcrumbs") || this.rootRef()?.contains(target));
+    }
+
+    crmBackDestination() {
+        const breadcrumb = this.env.config.breadcrumbs.at(-2);
+        const action = this.actionService.currentController?.action;
+        if (!breadcrumb || action?.xml_id !== PIPELINE) {
+            return;
+        }
+        const previous = [action.controllers.kanban, action.controllers.list].find(
+            (controller) => controller?.jsId === breadcrumb.jsId
+        );
+        const context = previous?.exportedState?.modelState?.config.context;
+        if (!context) {
+            return;
+        }
+        const { pathname } = new URL(breadcrumb.url, browser.location.href);
+        return {
+            actionId: action.id,
+            path: pathname === "/scoped_app/crm" ? "/odoo/crm" : pathname,
+            viewType: previous.view.type,
+            teamId: context.default_team_id ?? false,
+        };
+    }
+
+    findSavedBackPipeline(destination) {
+        const crm = this.model.crmOffline;
+        if (destination && crm.canUseSavedData()) {
+            const { actionId, path, viewType, teamId } = destination;
+            return crm.state.pipelines.find((pipeline) => pipeline.actionId === actionId &&
+                pipeline.path === path && pipeline.viewType === viewType && pipeline.teamId === teamId);
+        }
     }
 
     crmOperationFacts({ kind, params }) {
@@ -645,6 +740,35 @@ class CrmFormController extends formView.Controller {
         }
     }
 
+    async onOfflineBreadcrumbBack(event) {
+        const crm = this.model.crmOffline;
+        if (!crm.isDegraded() || !this.isMobileBreadcrumbBack(event.target.closest?.(MOBILE_BACK))) {
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const saved = this.findSavedBackPipeline(this.crmBackDestination());
+        if (!saved) {
+            return crm.announce("not_saved");
+        }
+        const controller = this.actionService.currentController;
+        const action = await this.actionService.currentAction;
+        if (controller !== this.actionService.currentController || !crm.canUseSavedData()) {
+            return;
+        }
+        const { viewType } = saved;
+        return this.actionService.doAction({ ...action, mobile_view_mode: viewType }, {
+            clearBreadcrumbs: true,
+            viewType,
+            props: this.crmSavedPipelineProps(saved),
+        });
+    }
+
+    crmSavedPipelineProps({ path, actionId, viewType, teamId, search, savedAt }) {
+        const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt };
+        return { globalState: { searchModel: JSON.stringify({ crmOfflinePipeline }) } };
+    }
+
     onOfflineHelperBack() {
         const crm = this.model.crmOffline;
         if (this.env.inDialog) {
@@ -657,11 +781,7 @@ class CrmFormController extends formView.Controller {
             if (!saved) {
                 return crm.announce("not_saved");
             }
-            const { path, actionId, viewType, teamId, search, savedAt } = saved;
-            const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt };
-            return this.actionService.switchView(viewType, {
-                globalState: { searchModel: JSON.stringify({ crmOfflinePipeline }) },
-            });
+            return this.actionService.switchView(saved.viewType, this.crmSavedPipelineProps(saved));
         }
         return this.env.config.historyBack();
     }

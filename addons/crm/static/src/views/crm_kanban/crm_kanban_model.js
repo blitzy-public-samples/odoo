@@ -4,6 +4,12 @@ import {
     CRM_OFFLINE_ACTIONS as A,
     CRM_OFFLINE_STATUS as S,
 } from "@crm/offline/crm_offline_capabilities";
+import {
+    getCrmLeadSaveEdits,
+    projectCrmSaveValues,
+    readCrmSaveChoices,
+    SAVE_METHODS as PROJECTED_SAVES,
+} from "@crm/offline/crm_offline_operations";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { checkRainbowmanMessage } from "@crm/views/check_rainbowman_message";
 import { ConnectionLostError } from "@web/core/network/rpc";
@@ -20,8 +26,6 @@ import {
 
 const LEAD = "crm.lead";
 const retiredCrmLoad = new Error("CRM kanban load retired");
-
-const PROJECTED_SAVES = new Set(["web_save", "web_save_multi"]);
 
 function moveRecord(record, target, layouts) {
     const source = record.group;
@@ -47,18 +51,6 @@ function hasStageGroup(root) {
 
 function stageValue(group) {
     return { id: group.value, display_name: group.displayName };
-}
-
-function tagValues(record, commands, choices) {
-    const tags = new Map(record.data.tag_ids.records.map((tag) => [tag.resId, tag.data]));
-    for (const [command, id] of commands) {
-        if (command === 4) {
-            tags.set(id, tags.get(id) ?? choices.get(id) ?? { id });
-        } else {
-            tags.delete(id);
-        }
-    }
-    return [...tags].map(([id, data]) => ({ ...data, id }));
 }
 
 export class CrmKanbanModel extends RelationalModel {
@@ -463,38 +455,38 @@ export class CrmKanbanModel extends RelationalModel {
                     () => token === this.crmLoad && this.crmIsAlive() && this.load()
                 );
             }
-            if (token && !crm.isLoadCurrent(token)) {
-                this._refreshCrmAfterReplay(root, token);
-            }
             return;
         }
-        if (!revision && !this.crmProjection?.length) {
+        if (this.crmReplay && !this._isCrmReplayScope(this.crmReplay)) {
+            this.crmReplay = null;
+        }
+        if (!revision && !this.crmProjection?.length && !this.crmReplay) {
             return;
         }
         const entries = await crm.getOverlays(token);
         if (!current()) {
             return;
         }
-        const choices = await this._crmOverlayChoices(root, entries);
+        const loadedIds = new Set(root.records.map(({ resId }) => resId));
+        const patches = entries.flatMap(({ value }) =>
+            Array.from(getCrmLeadSaveEdits(value, (id) => loadedIds.has(id)), ([, patch]) => patch)
+        );
+        const choices = await readCrmSaveChoices(this.offlinePlugin, patches);
         if (!current()) {
             return;
         }
         this._clearCrmOverlays();
         const pending = new Set(entries.map(({ key }) => key));
-        if (
-            this.crmReplay?.root === root &&
-            [...this.crmReplay.keys].some((key) => !pending.has(key))
-        ) {
-            if (this._refreshCrmAfterReplay(root, token)) {
-                return;
-            }
+        const replay = this.crmReplay;
+        if (replay && crm.canCapture() && [...replay.keys].some((key) => !pending.has(key))) {
+            void this.mutex.exec(() => this._refreshCrmAfterReplay(root, token, replay));
+            return;
         }
         if (entries.length) {
             const keys = this._projectCrmEntries(root, entries, choices);
             if (keys.size) {
                 this.crmReplay = {
-                    root,
-                    keys,
+                    keys: new Set([...(replay?.keys ?? []), ...keys]),
                     epoch: crm.owner.epoch,
                     companies: user.context.allowed_company_ids,
                 };
@@ -503,25 +495,21 @@ export class CrmKanbanModel extends RelationalModel {
         this._projectCrmRefusals(root, crm.state.entries);
     }
 
-    _refreshCrmAfterReplay(root, token) {
-        const replay = this.crmReplay;
-        const crm = this.crmOffline;
-        if (!replay || !this.crmIsAlive() || !crm.canCapture()) {
-            return false;
+    _isCrmReplayScope(replay) {
+        return (
+            replay.epoch === this.crmOffline.owner?.epoch &&
+            deepEqual(replay.companies, user.context.allowed_company_ids)
+        );
+    }
+
+    _refreshCrmAfterReplay(root, token, replay) {
+        if (
+            this.crmReplay === replay && root === this.root && this._canRefreshCrmLoad(token) &&
+            this.crmOffline.canCapture() && this._isCrmReplayScope(replay)
+        ) {
+            this.crmReplay = null;
+            return this.load();
         }
-        this.crmReplay = null;
-        const current = () =>
-            root === this.root &&
-            token === this.crmLoad &&
-            this.crmIsAlive() &&
-            crm.canCapture() &&
-            replay.epoch === crm.owner.epoch &&
-            deepEqual(replay.companies, user.context.allowed_company_ids);
-        if (root !== replay.root || !current()) {
-            return false;
-        }
-        void this.mutex.exec(() => current() && this.load());
-        return true;
     }
 
     _projectCrmRefusals(root, entries) {
@@ -544,42 +532,6 @@ export class CrmKanbanModel extends RelationalModel {
         }
     }
 
-    async _crmOverlayChoices(root, entries) {
-        const users = new Set();
-        const tags = new Set();
-        const loaded = new Set(root.records.map((record) => record.resId));
-        for (const { value } of entries) {
-            const { model, method, args } = value.request.params;
-            if (model !== LEAD || !PROJECTED_SAVES.has(method)) {
-                continue;
-            }
-            args[0].forEach((id, i) => {
-                if (!loaded.has(id)) {
-                    return;
-                }
-                const patch = method === "web_save" ? args[1] : args[1][i];
-                if (patch.user_id) {
-                    users.add(patch.user_id);
-                }
-                for (const [command, id] of patch.tag_ids ?? []) {
-                    if (command === 4) {
-                        tags.add(id);
-                    }
-                }
-            });
-        }
-        const read = async (model, ids) => {
-            const records =
-                ids.size && (await this.offlinePlugin.readMany2XRecords(model, [...ids]));
-            return new Map((records || []).map((record) => [record.id, record]));
-        };
-        const [salespeople, tagChoices] = await Promise.all([
-            read("res.users", users),
-            read("crm.tag", tags),
-        ]);
-        return { salespeople, tagChoices };
-    }
-
     _projectCrmEntries(root, entries, choices) {
         const loaded = new Map(root.records.map((record) => [record.resId, record]));
         const columns = hasStageGroup(root) ? root.groups : [];
@@ -591,7 +543,7 @@ export class CrmKanbanModel extends RelationalModel {
             if (model !== LEAD || !PROJECTED_SAVES.has(method)) {
                 continue;
             }
-            const [ids, values] = args;
+            const [, values] = args;
             if (entry.creates) {
                 if (
                     this._projectCrmCreate(
@@ -606,19 +558,11 @@ export class CrmKanbanModel extends RelationalModel {
                     keys.add(entry.key);
                 }
             } else {
-                ids.forEach((id, i) => {
-                    const record = loaded.get(id);
-                    if (record && !this.crmOffline.isLeadRevoked(id)) {
-                        const patch = method === "web_save" ? values : values[i];
-                        const edited = Object.fromEntries(
-                            Object.entries(patch).filter(
-                                ([field]) => !Object.hasOwn(entry.value.expect ?? {}, field)
-                            )
-                        );
-                        this._projectCrmSave(record, edited, stages, layouts, choices);
-                        keys.add(entry.key);
-                    }
-                });
+                const includesLead = (id) => loaded.has(id) && !this.crmOffline.isLeadRevoked(id);
+                for (const [id, patch] of getCrmLeadSaveEdits(entry.value, includesLead)) {
+                    this._projectCrmSave(loaded.get(id), patch, stages, layouts, choices);
+                    keys.add(entry.key);
+                }
             }
         }
         for (const [group, records] of layouts) {
@@ -645,30 +589,21 @@ export class CrmKanbanModel extends RelationalModel {
         return record;
     }
 
-    _projectCrmSave(record, patch, stages, layouts, { salespeople, tagChoices }) {
-        const values = { ...patch };
-        const stage = stages.get(values.stage_id);
-        if (stages.size && "stage_id" in values && stage !== record.group) {
+    _projectCrmSave(record, patch, stages, layouts, choices) {
+        const stage = stages.get(patch.stage_id);
+        if (stages.size && "stage_id" in patch && stage !== record.group) {
             const group = record.group;
             moveRecord(record, stage, layouts);
             this.crmProjection.push(() => (record.group = group));
         }
-        for (const name of ["stage_id", "user_id"]) {
-            const id = values[name];
-            if (id) {
-                const previous = record.data[name];
-                values[name] =
-                    name === "stage_id" && stage
-                        ? stageValue(stage)
-                        : previous?.id === id
-                        ? previous
-                        : (name === "user_id" && salespeople.get(id)) || { id };
-            }
-        }
-        if (values.tag_ids && record.data.tag_ids) {
-            values.tag_ids = tagValues(record, values.tag_ids, tagChoices);
-        }
-        record._crmProjectValues(values, this.crmProjection);
+        const data = {
+            ...record.data,
+            ...(stage && { stage_id: stageValue(stage) }),
+            ...(patch.tag_ids && record.data.tag_ids && {
+                tag_ids: record.data.tag_ids.records.map((tag) => ({ ...tag.data, id: tag.resId })),
+            }),
+        };
+        record._crmProjectValues(projectCrmSaveValues(data, patch, choices), this.crmProjection);
     }
 
     _projectCrmColumn(group, records) {

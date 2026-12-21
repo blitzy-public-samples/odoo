@@ -118,7 +118,13 @@ export function getOfflineJournal() {
 }
 
 async function notifyEnded(epoch) {
-    channel?.postMessage({ type: OWNER_ENDED, epoch });
+    try {
+        channel?.postMessage({ type: OWNER_ENDED, epoch });
+    } catch (error) {
+        if (error.name !== "InvalidStateError") {
+            throw error;
+        }
+    }
     try {
         const registrations = await serviceWorkers()?.getRegistrations();
         await Promise.allSettled(

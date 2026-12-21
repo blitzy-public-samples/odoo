@@ -3,6 +3,7 @@ import { user } from "@web/core/user";
 import { RottingColumnProgress } from "@mail/js/rotting_mixin/rotting_column_progress";
 import { _t } from "@web/core/l10n/translation";
 import { CRM_OFFLINE_ACTIONS } from "../../offline/crm_offline_capabilities";
+import { crmOfflineReasons } from "../../offline/crm_offline_reasons";
 
 export class CrmColumnProgress extends RottingColumnProgress {
     static template = "crm.ColumnProgress";
@@ -31,11 +32,20 @@ export class CrmColumnProgress extends RottingColumnProgress {
         return super.onRottingIconClick(...arguments);
     }
 
-    _refuseOfflineFilter() {
+    get crmProgressFilterBlocked() {
         const offline = this.env.crmOffline;
-        if (!offline?.isCrmAction() || !offline.isDegraded()) {
+        return offline?.isCrmAction() && offline.isDegraded();
+    }
+
+    get offlineProgressFilterLabel() {
+        return crmOfflineReasons.progress_filter;
+    }
+
+    _refuseOfflineFilter() {
+        if (!this.crmProgressFilterBlocked) {
             return false;
         }
+        const offline = this.env.crmOffline;
         const { reason } = offline.getCapability(CRM_OFFLINE_ACTIONS.PROGRESS_FILTER);
         offline.announce(reason);
         return true;

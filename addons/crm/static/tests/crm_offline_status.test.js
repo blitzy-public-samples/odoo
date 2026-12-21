@@ -1,6 +1,8 @@
 import { defineCrmModels } from "@crm/../tests/crm_test_helpers";
+import { crmOfflineReasons } from "@crm/offline/crm_offline_reasons";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
+import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
 import {
     after,
     animationFrame,
@@ -18,12 +20,17 @@ import {
 import { Component, xml } from "@odoo/owl";
 import {
     contains,
+    defineModels,
+    fields,
+    findComponent,
     getService,
     makeMockServer,
     makeTestApp,
+    mockOffline,
     mountView,
     mockService,
     mountWithCleanup,
+    models,
     onRpc,
     patchWithCleanup,
 } from "@web/../tests/web_test_helpers";
@@ -356,6 +363,188 @@ test("Keep reasons reachable when a native button is disabled", async () => {
 function reviewRow(container, action) {
     return `${container} .o_crm_offline_review_entry:has(strong:text('${action}'))`;
 }
+
+class StatusStage extends models.Model {
+    _name = "crm.stage";
+    name = fields.Char();
+}
+
+class StatusLead extends models.Model {
+    _name = LEAD;
+    stage_id = fields.Many2one({ relation: "crm.stage" });
+    priority = fields.Selection({ selection: [["0", "Normal"], ["1", "High"]] });
+    is_rotting = fields.Boolean();
+}
+
+async function mountStatusKanban({ rotting = false } = {}) {
+    defineModels([StatusStage, StatusLead]);
+    const setOffline = mockOffline();
+    const { crm, server } = await startStatus();
+    const [stage] = server.env["crm.stage"].create([{ name: "New" }]);
+    const [lead] = server.env[LEAD].create([
+        { name: "Harbor", stage_id: stage, priority: "1", is_rotting: rotting },
+        { name: "Orchard", stage_id: stage, priority: "0" },
+    ]);
+    const view = await mountView({
+        type: "kanban",
+        resModel: LEAD,
+        groupBy: ["stage_id"],
+        arch: `<kanban js_class="crm_kanban">
+            <progressbar field="priority" colors='{"1":"success","0":"warning"}'/>
+            <templates><t t-name="card"><field name="name"/></t></templates>
+        </kanban>`,
+        config: { actionId: 17, actionXmlId: "crm.crm_lead_action_pipeline" },
+        noBreadcrumbs: true,
+    });
+    const controller = findComponent(view, (component) => component instanceof crmKanbanView.Controller);
+    await waitFor(".o_column_progress .o_bar_has_records.bg-success");
+    async function goOffline() {
+        crm.state.entries = [save("edit", lead, { name: "Harbor West" })];
+        const search = controller.env.searchModel;
+        const { domain, groupBy } = controller.model.root;
+        const pipeline = {
+            actionId: 17, path: "/odoo/crm", viewType: "kanban", teamId: false,
+            search: search.getCurrentSearch(), searchState: search.exportState(), domain, groupBy,
+            savedAt: Date.now(),
+        };
+        search.state.savedPipeline = { generation: crm.generation, pipeline };
+        await setOffline(true);
+        crm.state.ages.view = pipeline.savedAt;
+        await animationFrame();
+    }
+    return { crm, controller, lead, goOffline };
+}
+
+function centerHit(selector) {
+    const { left, top, width, height } = queryRect(selector);
+    return document.elementFromPoint(left + width / 2, top + height / 2);
+}
+
+test.tags("mobile");
+test("Show saved age, reasons and Review in the degraded CRM kanban control panel", async () => {
+    const { crm, lead, goOffline } = await mountStatusKanban();
+    patchWithCleanup(crm, { readReviewLeads: async () => new Map([[lead, "Harbor"]]) });
+    await goOffline();
+
+    const kanbanLive = `.o_kanban_view .o_control_panel ${LIVE}`;
+    expect(kanbanLive).toHaveCount(1);
+    expect(kanbanLive).toHaveAttribute("aria-live", "polite");
+    expect(liveMessages()).toEqual([
+        "1 change waiting to send", "Waiting for the connection.", "Saved at 10:42",
+    ]);
+    expect(WHY).toHaveAttribute("data-available-offline");
+    expect(WHY).toHaveAttribute("data-crm-offline-action", "recovery");
+    expect(WHY).toHaveAttribute("aria-expanded", "false");
+    const { width, height } = queryRect(WHY);
+    expect(width >= 24 && height >= 24).toBe(true);
+    expect(queryOne(WHY).contains(centerHit(WHY))).toBe(true);
+    queryOne(WHY).focus();
+    expect(WHY).toBeFocused();
+    await press("Enter");
+    await animationFrame();
+    expect(WHY).toHaveAttribute("aria-expanded", "true");
+    expect(`${STATUS} .o_crm_offline_status_reasons li:text('Search needs a connection.')`).toHaveCount(1);
+    await contains(WHY).click();
+
+    expect(REVIEW).toHaveAttribute("aria-haspopup", "dialog");
+    expect(REVIEW).toHaveAttribute("data-available-offline");
+    expect(REVIEW).toHaveAttribute("data-crm-offline-action", "recovery");
+    await contains(REVIEW).click();
+    const row = reviewRow(DIALOG, "Edit a lead");
+    await waitFor(`${row} ${OPEN}`);
+    expect(`${row} time`).toHaveAttribute("datetime", `${SAVED_AT}.000Z`);
+    expect(`${row} span:text('Harbor')`).toHaveCount(1);
+    expect(`${row} span:text('Waiting to send')`).toHaveCount(1);
+    expect(`${row} button`).toHaveCount(1);
+    expect(`${row} ${OPEN}`).toBeEnabled();
+    expect(`${row} ${OPEN}`).toHaveAttribute("data-available-offline");
+    expect(`${row} ${OPEN}`).toHaveAttribute("data-crm-offline-action", "recovery");
+    const close = `${DIALOG} footer button:text('Close')`;
+    expect(close).toHaveAttribute("data-available-offline");
+    expect(close).toHaveAttribute("data-crm-offline-action", "recovery");
+    await contains(close).click();
+    expect(DIALOG).toHaveCount(0);
+});
+
+for (const hasCounts of [true, false]) {
+    test.tags("mobile");
+    test(`Refuse the offline progress filter ${hasCounts ? "with" : "without"} segment counts`, async () => {
+        const { crm, controller, goOffline } = await mountStatusKanban();
+        const { progressBarState } = controller;
+        const loadedCounts = progressBarState._pbCounts;
+        await goOffline();
+        if (hasCounts) {
+            progressBarState._pbCounts = loadedCounts;
+        } else {
+            await progressBarState.loadProgressBar(controller.model.root);
+        }
+        await animationFrame();
+        const cards = ".o_kanban_group .o_kanban_record";
+        const bar = `.o_kanban_group .o_column_progress .o_bar_has_records${hasCounts ? ".bg-success" : "[role='button']"}`;
+        const before = queryAllTexts(cards);
+        expect(before).toHaveLength(2);
+        const target = queryOne(bar);
+        expect(target.contains(centerHit(bar))).toBe(true);
+        expect(bar).toHaveAttribute("aria-disabled", "true");
+        expect(document.getElementById(target.getAttribute("aria-describedby"))).toHaveText("Search needs a connection.");
+        await contains(bar).click();
+        expect(liveMessages()).toEqual([
+            "1 change waiting to send", "Search needs a connection.", "Saved at 10:42",
+        ]);
+        expect(".o_column_progress .progress-bar-striped").toHaveCount(0);
+        expect(queryAllTexts(cards)).toEqual(before);
+        crm.state.reason = "";
+        target.focus();
+        expect(bar).toBeFocused();
+        await press("Enter");
+        await animationFrame();
+        expect(liveMessages()).toInclude("Search needs a connection.");
+    });
+}
+
+test("Refuse the rotting badge filter while the CRM pipeline is degraded", async () => {
+    const { crm, controller, goOffline } = await mountStatusKanban({ rotting: true });
+    const badge = ".o_kanban_header .badge.text-bg-danger";
+    const cards = ".o_kanban_group .o_kanban_record";
+    const reason = String(crmOfflineReasons.search_unavailable);
+    expect(badge).toHaveText("1");
+    for (const attribute of ["role", "tabindex", "data-crm-offline-action", "aria-disabled", "aria-describedby"]) {
+        expect(badge).not.toHaveAttribute(attribute);
+    }
+
+    const { progressBarState } = controller;
+    const loadedCounts = progressBarState._pbCounts;
+    await goOffline();
+    progressBarState._pbCounts = loadedCounts;
+    await animationFrame();
+    const before = queryAllTexts(cards);
+    expect(before).toHaveLength(2);
+    const target = queryOne(badge);
+    expect(target.contains(centerHit(badge))).toBe(true);
+    expect(badge).toHaveAttribute("role", "button");
+    expect(badge).toHaveAttribute("tabindex", "0");
+    expect(badge).toHaveAttribute("aria-disabled", "true");
+    expect(document.getElementById(target.getAttribute("aria-describedby"))?.textContent).toBe(reason);
+    expect(LIVE).toHaveAttribute("aria-live", "polite");
+
+    const requests = [];
+    const listen = ({ detail }) => requests.push(detail.url);
+    rpcBus.addEventListener("RPC:REQUEST", listen);
+    after(() => rpcBus.removeEventListener("RPC:REQUEST", listen));
+    for (const activate of [() => contains(`${badge} b`).click(), () => press("Enter")]) {
+        crm.state.reason = "";
+        await animationFrame();
+        expect(liveMessages()).not.toInclude(reason);
+        target.focus();
+        expect(badge).toBeFocused();
+        await activate();
+        await animationFrame();
+        expect(liveMessages()).toInclude(reason);
+        expect(progressBarState.rotIsFiltered).toEqual({});
+        expect(queryAllTexts(cards)).toEqual(before);
+        expect(requests).toEqual([]);
+    }
+});
 
 test.tags("desktop");
 test("Review authorized leads in the desktop menu and send a retry to the tail", async () => {

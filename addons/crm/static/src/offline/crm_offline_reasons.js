@@ -56,6 +56,7 @@ export const crmOfflineReasons = Object.freeze({
     change_not_saved: _t("This change needs a connection. It was not saved."),
     field_unavailable: _t("This updates other information. Change it when connected."),
     search_unavailable: _t("Search needs a connection."),
+    progress_filter: _t("Progress filter"),
     not_saved: _t("Not saved on this device."),
     not_available: _t("Not available offline."),
     review: _t("Review"),
