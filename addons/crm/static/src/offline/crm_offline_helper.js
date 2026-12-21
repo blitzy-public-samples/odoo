@@ -127,8 +127,12 @@ export class CrmOfflineHelper extends Component {
         }
         const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt };
         return action.doAction(
-            { ...target, mobile_view_mode: viewType },
-            { viewType, props: { globalState: { searchModel: JSON.stringify({ crmOfflinePipeline }) } } }
+            {
+                ...target,
+                mobile_view_mode: viewType,
+                globalState: { searchModel: JSON.stringify({ crmOfflinePipeline }) },
+            },
+            { clearBreadcrumbs: true, viewType }
         );
     }
 }

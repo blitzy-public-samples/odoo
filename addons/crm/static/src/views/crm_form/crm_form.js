@@ -747,21 +747,27 @@ class CrmFormController extends formView.Controller {
         }
         event.preventDefault();
         event.stopPropagation();
-        const saved = this.findSavedBackPipeline(this.crmBackDestination());
-        if (!saved) {
+        const destination = this.crmBackDestination();
+        if (!this.findSavedBackPipeline(destination)) {
             return crm.announce("not_saved");
         }
         const controller = this.actionService.currentController;
-        const action = await this.actionService.currentAction;
+        const [action, saved] = await Promise.all([
+            this.actionService.currentAction,
+            crm.readSaved("getPipeline", [destination]),
+        ]);
         if (controller !== this.actionService.currentController || !crm.canUseSavedData()) {
             return;
         }
+        if (!saved || saved.actionId !== destination.actionId) {
+            return crm.announce("not_saved");
+        }
         const { viewType } = saved;
-        return this.actionService.doAction({ ...action, mobile_view_mode: viewType }, {
-            clearBreadcrumbs: true,
-            viewType,
-            props: this.crmSavedPipelineProps(saved),
-        });
+        return this.actionService.doAction({
+            ...action,
+            ...this.crmSavedPipelineProps(saved),
+            mobile_view_mode: viewType,
+        }, { clearBreadcrumbs: true, viewType });
     }
 
     crmSavedPipelineProps({ path, actionId, viewType, teamId, search, savedAt }) {

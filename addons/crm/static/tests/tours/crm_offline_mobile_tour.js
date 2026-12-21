@@ -33,10 +33,14 @@ function card(column, name) {
     return `${column} .o_kanban_record:has(:text(${name}))`;
 }
 
-function checkLayout(element) {
+function fitsViewport(element) {
     const viewport = document.documentElement.clientWidth;
     const { left, right } = element.getBoundingClientRect();
-    if (document.scrollingElement.scrollWidth > viewport + 1 || left < -1 || right > viewport + 1) {
+    return document.scrollingElement.scrollWidth <= viewport + 1 && left >= -1 && right <= viewport + 1;
+}
+
+function checkLayout(element) {
+    if (!fitsViewport(element)) {
         throw new Error("The CRM screen extends past the phone viewport.");
     }
 }
@@ -181,9 +185,16 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 run: tapButton,
             },
             {
-                trigger: `${SOURCE}:not(:has(.o_kanban_quick_create)) .o_kanban_record:has(:text(${CREATED_LEAD})):not(:has(${PENDING}))`,
+                trigger: `${card(SOURCE, CREATED_LEAD)}:not(:has(${PENDING}))`,
                 content: "Check that the new card was saved.",
+                async run() {
+                    const cancel = queryFirst(`${SOURCE} .o_kanban_quick_create button.o_kanban_cancel`);
+                    if (cancel) {
+                        await tap(cancel);
+                    }
+                },
             },
+            { trigger: `${SOURCE}:not(:has(.o_kanban_quick_create))` },
             ...missingLeadSteps(
                 "Go back from the missing lead.",
                 `button${RECOVERY}:text(Back)`,
@@ -270,8 +281,10 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
             {
                 trigger: `${REVIEW} .o_crm_offline_review_entry:has(time[datetime]):contains(${EDIT_LEAD}):contains(Edit a lead):contains(Waiting to send)`,
                 content: "Check the pending edit in review.",
-                run() {
-                    checkLayout(this.anchor.closest(".modal-content"));
+                async run() {
+                    await waitUntil(() => fitsViewport(this.anchor.closest(".modal-content")), {
+                        message: "The CRM screen extends past the phone viewport.",
+                    });
                     if (!this.anchor.querySelector("time").textContent.trim()) {
                         throw new Error("The pending edit has no time label.");
                     }

@@ -327,7 +327,7 @@ export class CrmKanbanModel extends RelationalModel {
                     Object.assign(group, groupConfig.list.groupBy.length ? { groups: [] } : { records: [] });
                 } else if (
                     saved.offset !== groupConfig.list.offset ||
-                    saved.loadedCount !== group.records?.length
+                    saved.loadedCount > (group.records?.length ?? 0)
                 ) {
                     const page = await this._loadData(pageConfig);
                     if (!this.crmOffline.isLoadCurrent(token)) {
