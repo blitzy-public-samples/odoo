@@ -1,0 +1,287 @@
+# CRM offline release report
+
+**Do not release as accepted.** The combined tree reproduced a failed cold launch. The upgrade and regression comparisons failed, and the committed reconnection matrix did not run. Focused real-connection tests did show that individual edits, notes and activity completions can replay; they do not establish the release guarantees.
+
+The requested delivery branch is `20.0-crm-offline`, starting at Odoo 20.0 commit `a240a91eb01223f59190f4853f748d675f68eaf2`. The assigned integration branch does not descend from that pin. Its common ancestor with the pin is `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The pin served as the read-only comparison source. The assigned branch stayed in place; no branch switch, history rewrite or external push was used for this report. The required pinned parent and exact 86-path delivery are **not met**. The compared history has no merge commits, but that does not establish the requested lineage.
+
+See the [decision log](offline_decision_log.md) for alternatives and risks, the [traceability matrix](offline_traceability.md) for both directions of the persistence mapping, the [Grafana dashboard](offline_dashboard.json) for the shipped queries, and the [pull request audit](offline_pull_request.md) for hunk, comment and prose review.
+
+## What a rep can do
+
+The table describes the controls the current code permits, not a claim that every path passed acceptance. Saved reads require prior online use and a current device owner. The database, user and ordered company set determine which copies the client can use. A disconnected device cannot learn that the server has revoked access. After reconnecting, the client checks the current session and access before replay or renewed use of saved data.
+
+| Device and connection | Read and write behavior |
+| --- | --- |
+| Healthy desktop tab, including the root Odoo app on a large screen | Uses ordinary server routes for writes. No guard, priming or reconnect access check on a healthy interaction. No new status unless there is a backlog. A write whose reply is lost is not queued; check the lead online. |
+| Degraded desktop tab | Reads saved CRM data and can journal eligible changes only if this session has verified the guard and can recover its key. Uses choices saved during ordinary use, not mobile priming. |
+| Phone-sized tab or standalone CRM app | Uses protected writes for eligible actions when the device and guard are ready, including while connected. An online boot can prime stages, lost reasons and salespeople. If protection is unavailable while healthy, ordinary online writes can still run. |
+
+For protected intake, the browser needs a secure context, working IndexedDB with strict durability, an active owner epoch, a recoverable queue key and matching guard readiness. The journal must commit before the UI accepts the change or sends it. A failed commit leaves the change unsaved and unsent. A read-cache purge does not remove the journal. The sender takes work in order and uses the same operation key after an uncertain reply; it never falls back to a baseline write for journaled work.
+
+### Saved reads and supported changes
+
+| Action | Offline class | Prerequisite and result |
+| --- | --- | --- |
+| Open pipeline in kanban or list | Saved read | Uses the saved action, team, order and loaded extent for the current scope. A saved empty pipeline stays empty. Totals can include cards not saved on the device; the client does not fetch all 10,000 leads. |
+| Reapply a saved view state or switch teams | Saved read | Choose a saved state or team from the recovery controls. An unseen team or extent is not substituted for the one requested. |
+| Open a lead's details | Saved read | Requires a saved form snapshot. Shows its own saved time; an unsaved lead gives a reason and Back. |
+| Read history, notes and activities | Saved read | Requires the saved lead thread and captured parts. History and activities have separate ages. Only captured message windows appear; a gap or missing history is labelled. The latest captured activity list replaces the old list. Reading it does not mark messages read. |
+| Edit a saved lead | Protected write | Requires permission, an eligible widget, no related record creation and no live onchange method for that field. Allowed fields: `stage_id`, `user_id`, `tag_ids`, `email_from`, `phone`, `priority`, `name`, `expected_revenue`. Dependent display values can stay at their saved values until settlement. |
+| Change the stage in the statusbar | Protected write | Needs a saved stage list and an editable record; queues the selected stage. |
+| Change kanban priority | Protected write | Needs an editable saved card; shows the pending value. |
+| Change kanban salesperson | Protected write | Needs saved choices for the owner and companies; does not create a salesperson. |
+| Link or unlink existing tags | Protected write | Needs saved tag choices. Uses `LINK` and `UNLINK` only, so unrelated concurrent tag edits remain. |
+| Drag one or several cards to another stage | Protected write | Needs a pipeline grouped by `stage_id`, explicitly chosen loaded cards and a saved target stage. Pending cards appear in the destination column. No reorder within a column while degraded. |
+| Quick-create an opportunity | Protected write | Needs the saved inline form and stage column. Takes name, email, phone, expected revenue and priority from the rep or allowed column defaults. The server fills the other defaults. |
+| Open or move a pending create | Local read / protected move | Opens a read-only preview marked “Waiting to send.” A stage move is the only follow-up. It depends on the create and uses the real ID only after an authorized receipt or result. If the ID is withheld, the move is rejected. |
+| Won or Restore from the form | Protected write | Respects button visibility, current state and permissions. Another pending state action blocks a second one. An already satisfied transition can retire without a write. |
+| Mark Lost from the form | Protected write | Needs saved reasons. The offline dialog submits one lead, an optional reason and closing note. The guarded wizard create and apply commit together. A Won-stage lead can still get the native validation refusal. |
+| Archive, unarchive or delete from the form | Protected write | Requires an eligible saved lead and action. The delete confirmation stays in place. A pending state action prevents a conflicting transition. |
+| Log a text note | Protected write | Needs a saved lead thread. Shows a pending note, then reconciles it with the posted message under current access. Attachments and sending a regular message are not supported. |
+| Mark an activity done with feedback | Protected write | Needs the saved activity in the chatter. No attachments offline. If another session already completed it, no second feedback message is posted. |
+
+On an eligible connected phone or scoped app, a new lead saved from the normal form and the lead form's online Lost wizard can also use protection. The wizard sends the intent rather than saving a transient wizard ID on the device. The healthy desktop keeps the standard wizard; Lost from a list is not protected.
+
+### Controls that need a connection
+
+| Action | Offline class | What the rep sees or can do instead |
+| --- | --- | --- |
+| List multi-edit, archive or delete a selection or whole domain; list Lost | Unavailable | The list is read-only. Change a saved lead from its form or reconnect for bulk work. List writes stay unprotected online. |
+| Form New, Convert to opportunity, Schedule meeting, Similar leads, automated-probability links | Unavailable | Need a connection. Use saved inline quick-create where available. |
+| Partner, team, company, type, probability, source, properties, one2many, other unsupported fields; create a tag, partner or other related record | Unavailable | Read-only or blocked. These changes can affect other records or require online computations. |
+| Send message, email or SMS; enrichment; lead generation; controls from CRM-dependent add-ons | Unavailable | Need a connection. A saved thread supports only the text-note write listed above. |
+| Schedule, edit or cancel activities; Done and schedule next; kanban activity popover actions; attachments, followers, message edit, delete or reactions | Unavailable | Need a connection. Use the saved activity's Done control in the chatter when eligible. |
+| New search text, filters, grouping or favorites; unseen teams; Load more; progress-bar filtering | Unavailable | Search needs a connection. Only saved state, team and pages can be opened offline. |
+| Graph, pivot, forecast, calendar and activity views; reporting, configuration and other app menus; systray and share-target actions | Unavailable | These are not saved CRM entry points. The capture gate also covers menus, overlays and shortcuts outside the view. |
+| Kanban card menu (color, edit, delete), column settings, folding, resequencing cards or stages; list header actions, import, export, print, duplicate and server actions | Unavailable | Need a connection. Supported edits and state actions remain on the saved lead form. |
+| Rainbowman, avatars and images | Decorative omission | No offline rainbow effect. The worker can use a neutral placeholder for images. |
+
+### What the screen tells the rep
+
+Saved details, history and activities show “Saved at” with the time or day of their own copy. A failed refresh leaves that time in place. “Waiting to send,” “Sending” and “could not be sent” distinguish a backlog from a refusal. Review offers Open when the target is still accessible. Only rejected or blocked work can be discarded; Try again submits a new change after later accepted work. Review does not reveal inaccessible names or another owner's work or counts. A paused owner sees sign-in guidance.
+
+The focusable “Why are some actions unavailable?” control explains disabled buttons. Blocked links and menu items have an announced reason. Recovery controls, including Back and Review, remain usable by keyboard and touch. The UI uses translatable terms, logical spacing and Odoo theme tokens. Device, full theme and translation acceptance are separate checks below.
+
+The worker serves the neutral offline page when it cannot prove the current owner and complete saved shell. A missing menu, translation, key or readiness record at startup shows Try again instead of mounting a partial client. An unsaved CRM route can return to the saved pipeline with a notice. Inside a running view, a missing or held read can show a reason, Back and saved alternatives while the request remains open. The failed cold launches below show that the fallback does not cover every run yet.
+
+## What changed outside CRM
+
+These are the 17 Web paths in the feature delta from the supplied common ancestor, not every difference from the pin. No Mail or CRM-dependent add-on file, product manifest, dependency, migration script or deployment was added or modified by that delta. The direct comparison to the pin also sees inherited changes. Separately, the feature delta includes `addons/crm/static/src/views/crm_kanban/crm_column_progress.xml`, outside the 86-path map; it binds degraded progress controls to a focusable reason (REQ-2/REQ-5). That additional path is not counted among the 17 Web paths.
+
+| Web path | Mode and requirement | Integration point or test scope |
+| --- | --- | --- |
+| `addons/web/static/src/core/offline/offline_plugin.js` | Updated · REQ-3/4, D2/D3/D11/D13 | Adds the keyed sender and claim check at the existing queue and response seams. Scopes visited and many2x reads; unclaimed models keep the legacy sender. |
+| `addons/web/static/src/core/offline/offline_journal.js` | Created · REQ-3, INV-1/2/6, D1/D6/D9/D10 | Owns `offline_queue`, strict transactions, sequence, placeholder settlement, format changes and client attempt traces. The generic IndexedDB wrapper stays in place. |
+| `addons/web/static/src/core/offline/offline_scope.js` | Created · REQ-1/4, INV-4, D2–D4/D16/D19 | Owns the device epoch, boot checks, keys, scoped menus, logout broadcast and worker messages. |
+| `addons/web/static/src/core/crypto.js` | Updated · REQ-1/4, D3 | Accepts a native key and adds queue-key wrap and unwrap. Retains the online hex read-key codec. |
+| `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Runs checks and opens the persisted read key before mounting a worker-marked offline boot. Defers normal owner registration until after render. |
+| `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1, D18 | Reports RAM, disk or network source and saved time to opt-in readers. CRM lists and boards can keep a saved result on a failed refresh. |
+| `addons/web/static/src/webclient/actions/action_plugin.js` | Updated · REQ-3, D17 | One optional callback at `call_button`; the existing RPC and result handling stay the default. |
+| `addons/web/static/src/service_worker.js` | Updated · REQ-1/4/5, D15/D16 | Uses the same script for both scopes. Binds the saved shell and assets to the active epoch and handles logout; retains `/odoo/offline` and the root cache name. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | Updated · REQ-4, INV-4, D4 | Keeps the `{debug}` key but binds the database version and row to registry, database and user. Legacy unscoped rows are unread. |
+| `addons/web/static/src/webclient/user_menu/user_menu_items.js` | Updated · REQ-4, D16 | Ends the local epoch before the original menu logout POST. |
+| `addons/web/static/src/core/session/check_identity.js` | Updated · REQ-4, D16 | Ends the local epoch before the identity dialog's original logout POST, even without a controlling worker. |
+| `addons/web/static/tests/core/offline/offline_journal.test.js` | Created · REQ-3/7, INV-1/2/6 | Focused Hoot checks cover strict intake, cross-connection order, epoch fencing, placeholder retirement, watermark, version changes and traces. |
+| `addons/web/static/tests/core/offline/offline_keyed_queue.test.js` | Created · REQ-3/7, INV-2/3 | Focused cases cover serialized sends, stall and late replies, claim exclusion and the unclaimed queue's behavior. |
+| `addons/web/static/tests/core/offline/offline_scope.test.js` | Created · REQ-1/4/7, INV-4 | Focused cases cover epoch lifecycle, same-owner key recovery, logout order, missing boot inputs and use of the persisted key. |
+| `addons/web/static/tests/core/offline/offline_store_scoping.test.js` | Created · REQ-4/7, INV-4 | Focused cases cover scoped visits, many2x and menus and reject unscoped entries. |
+| `addons/web/static/tests/core/network/rpc_cache_provenance.test.js` | Created · REQ-1/7, D18 | Focused cases cover RAM/disk/network times and the unobserved read contract. The new suite is headless-tagged. |
+| `addons/web/static/tests/webclient/actions/action_button_rpc.test.js` | Created · REQ-3/7, D17 | Focused cases cover the optional button transport, native fallback when absent, and result/error handling. |
+
+## Database upgrade and access
+
+`-u crm` creates two tables through the ORM. The guard records the operation and business effect in the same transaction; an independent transaction records terminal refusals after rollback. The journal fence preserves duplicate protection after a confirmed ledger row is removed. Before the update, readiness is false and guarded writes cannot apply. Ordinary online paths still work. A server without the guarded route returns 404; a pending entry waits instead of being sent to an unkeyed route.
+
+| Model / PostgreSQL table | Stored fields |
+| --- | --- |
+| `crm.offline.operation` / `crm_offline_operation` | `key` (`varchar(36)`), request `user_id`, `journal` (`varchar(36)`), integer `sequence`, `fingerprint` (`varchar(64)`), `route_kind` (`call_kw`, `call_button`, `lost`, `message_post`), `model_name`, `method`, `outcome` (`applied`, `noop`, `rejected`), `rejection_code`, `res_ids` (JSON by model), `applied_on_resend`, `client_time`, `duplicate_count`, `last_duplicate_date`, and `confirmed_date`. |
+| `crm.offline.journal` / `crm_offline_journal` | Unique, required `journal` (`varchar(36)`), request `user_id`, integer `settled_through` (starts at zero, only advances). |
+| Both models | `id` primary key and sequence; `create_uid`, `write_uid`, `create_date`, `write_date` cover the request user and server audit time. `user_id` is required and cascades on user deletion; audit-user foreign keys set null. ORM `display_name` is not stored. |
+
+The operation key has a unique constraint; the guard requires a UUID even though the column is nullable. The journal has a separate unique constraint on its ID. Three operation indexes support queries on `(user_id, journal, sequence)`, `confirmed_date` and `create_date`, in addition to the primary and unique indexes. The intent digest covers the request and its effect-bearing context, not the output-only save options. Duplicate receipts filter result IDs by current access; reported client time never sets the lead's business dates.
+
+The fence marks rows confirmed only after the client reports a contiguous settled watermark. Autovacuum deletes rows confirmed **more than** 24 hours ago. Unconfirmed rows have no time-based expiry, and the journal fence survives until its user is deleted. Already settled keys with no remaining operation row are refused as stale.
+
+The [access CSV](../security/ir.access.csv) adds exactly two unified `ir.access` rows: `crm.access_crm_offline_operation_system` and `crm.access_crm_offline_journal_system`. Both grant read only (`r`, no domain) to `base.group_system`. They do not grant create, write or delete, or change business permissions. In the scoped upgrade check, a non-superuser system administrator could inspect the models and read ORM metrics; internal, salesperson, sales manager, portal and public users were denied. The guard writes its own ledger infrastructure but invokes business operations under the authenticated user's ordinary rights.
+
+The [stable-branch guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally excludes features and new stored columns; REQ-6 expressly allows these two tables in 20.0. No existing business column, constraint, grant, public model signature, XML ID or translatable source term changes for this feature. The Lost wizard's existing view gains the client `js_class`; the server does not depend on that attribute before update. The normal loader creates model, field, selection and index metadata. The P2 findings below distinguish those additions from unmasked changes to existing data and metadata.
+
+## Verification evidence
+
+Only `passed` satisfies a check. `failed` means a condition did not hold; `skipped` means a selected check did not execute; `not run` means no qualifying run started; `unverified` means available observations cannot answer the full check. The tables give one verdict per check. Component runs and earlier revisions are labelled separately. Artifact names identify evidence kept outside Git; private paths, credentials, session values and raw traces are not included here.
+
+### Run setup
+
+| Evidence | Observed setup and scope |
+| --- | --- |
+| Final runner and controls | Gate runner revision `94d1b7df864a17627ffeba49f242f82e786217aa`; comparison pin above. Native Checkpoint B had errors and hit its 840 s cap. An independent Hoot run found a CRM desktop filter but stopped before any CRM case verdict. The runner records revisions, arguments, tool versions, selected/installed modules and per-case results in `plan.json`, `checkpoints.json`, `offline.json` and `P1.json`–`P3.json`. |
+| Runtime | Odoo 20.0 and Python 3.14.4, PostgreSQL and matching dump tools 16.16, Chrome for Testing 152.0.7977.82, `websocket-client` 1.9.2, Node 22.24.0 and ESLint 8.57.1. Pylint 4.0.5 was available in shared tooling. Some delegated component browser checks used Chrome 159; they are not the controlled Chrome 152 runs. Normal fixture servers had `--workers=0`, `--max-cron-threads=0`, private loopback ports and database/filestore copies. Committed checks observed SQL from an independent connection. |
+| Pinned fixtures | The focused demo security restore had 50 installed modules. The separate committed large fixture had 10,000 leads, four linked attachments and 56 installed modules. The demo dependents fixture selected 16 direct and 12 indirect CRM dependents, installed 226 modules, had no exclusions or missing demos and restored all 1,464 filestore files. These are separate configurations, not identical installed sets. |
+| Selected modules | The fixture contract starts from `crm`; the reconnect preset adds `base_automation`, `crm_iap_enrich` and `crm_livechat`. Its local webhook fires on committed priority changes, not on rollback; an enrichment trigger persisted on create. The compatible dependents preset adds the two lists below. P3 also selects `web`, `mail` and `test_lint`. Resolved module and demo names belong to each run's private catalog; a complete installed list was not present in the supplied results. |
+| Test parameters | Desktop 1920×1080; touch 375×667 and 412×915. Seed 148. The reconnect windows specified by the harness are 38 s for a 10 s outage and about 51.78 s for 36 s of flapping; both include 30 s for sending. These are test budgets, not product timers. |
+
+Direct dependent selection: `crm_livechat`, `crm_mail_plugin`, `crm_sale_project`, `crm_sms`, `event_crm`, `iap_crm`, `mass_mailing_crm`, `partnership`, `sale_crm`, `survey_crm`, `test_crm_full`, `test_discuss_full`, `test_main_flows`, `website_crm`, `website_crm_partner_assign`, `website_crm_sms`.
+
+Indirect dependent selection: `crm_iap_enrich`, `crm_iap_mine`, `event_crm_sale`, `gamification_sale_crm`, `mass_mailing_crm_sms`, `test_event_full`, `test_website_modules`, `website_crm_iap_reveal`, `website_crm_livechat`, `website_customer`, `website_event_crm`, `website_partnership`.
+
+Executed Odoo arguments are shown with private database and runtime paths replaced by shell variables. The suite runner uses one selector per selected module and preset rather than treating its own exit code as a test result.
+
+```sh
+# Three P2 arms per seed: two from the exact pin, one from the candidate.
+odoo-bin -d "$db" -u crm --stop-after-init
+# Scoped CRM update and positive CRM Hoot selection (no update on the Hoot run).
+odoo-bin -d "$db" -u crm --test-enable --test-tags /crm --stop-after-init --log-level=test
+odoo-bin -d "$db" --test-enable --test-tags /crm:WebSuite.test_unit_desktop,/crm:MobileWebSuite.test_unit_mobile,/web:HootSuite.test_check_suite --stop-after-init --log-level=test
+# Native checkpoint class selectors.
+odoo-bin -d "$db" -u crm --test-enable --stop-after-init --log-level=test --test-tags /crm:TestCrmOfflineGuard,/crm:TestCrmOfflineLedger,/crm:TestCrmOfflineRoutes
+odoo-bin -d "$db" -u crm --test-enable --stop-after-init --log-level=test --test-tags /crm:TestCrmOfflineMobile,/crm:TestCrmOfflineDesktop
+# P3: $selected is the comma-delimited add-on selection above; $hoot_tags expands both native presets per add-on.
+odoo-bin -d "$db" -i "$selected" --with-demo --test-tags "$python_tags,-hoot" --test-enable --stop-after-init --log-level=test
+odoo-bin -d "$db" --test-tags "$hoot_tags" --test-enable --stop-after-init --log-level=test
+```
+
+To rerun the gate, use `python addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --port-base "$port_base"`. Reserve ten loopback ports starting at `$port_base` and use a private directory outside the checkout. For an index audit, use `--staged-review` instead of `--port-base`. The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Browser Offline emulation, Hoot's controlled RPC and `HttpCase` cursors are not substitutes for normal-process commits during a cut.
+
+### Independent release preconditions
+
+| Check | Verdict | Evidence and limit |
+| --- | --- | --- |
+| P1 · Healthy desktop parity | **unverified** | In the same-dump 1920×1080 smoke, both pinned controls and the branch saved lead 45 revenue 314 through the ordinary path. PostgreSQL agreed on value, writer and message count. Pipeline pixels matched; the lead had **112 unmasked differing pixels**. That smoke does not certify visual parity. No complete page traffic, SQL, end-state or performance comparison is available. |
+| P2 · Clean upgrade | **failed** | Both three-arm runs (CRM and demo dependents) completed their upgrades and passed schema, relationship and filestore comparison. Both failed data and existing metadata equality. Evidence: the PG16 recheck's `plan.json`, per-fixture `result.json`, `checksums.json`, `catalogs.json` and `filestores.json`. |
+| P3 · Existing tests preserved | **failed** | The pinned and candidate comparison lost two pinned autocomplete preset IDs, changed skips and did not establish positive execution for every eligible add-on and preset. The protected surface also differed from the pin. Evidence: `p3-comparison.json` and native Python/Hoot logs. |
+
+**P1 measurement limits.** The protocol masks only values or pixel positions that differ between two pinned runs (A/A). It specifies 30 interleaved pairs per configuration, 10,000 bootstrap resamples for a 95% interval around median differences, and one 60-pair rerun for inconclusive measures. No final interval was supplied for interaction, boot or long tasks. No final measurements cover the named desktop costs: bundle download and parsing, marker reads, first scoped-menu wait, idle cache writes, precache or worker update. The guard's SQL and strict intake latency on phones were not measured as part of P1. Healthy desktop no-guard/no-readiness smokes do not settle pace or full traffic parity.
+
+**P2 comparison detail.** `-u crm --stop-after-init` exited successfully on both controls and the candidate for both seeds. Relationships (including orphan checks), schema objects and referenced and present filestore files matched the permitted surface. Data and metadata did not: two ordinary Mail notices targeted the new access records; the Lost view's `arch_db` changed; one cron timestamp was outside the mask window; and existing Selection sequence values differed. These differences were not masked. The approved new ledger objects and grants do not make existing metadata equal. Delegated Chrome opened the pipeline and a lead with chatter and checked readiness on both upgraded seeds. The automated smoke inside that P2 invocation was not run because it had no browser provider.
+
+In the narrower demo ACL restore, 383 old grants and 44 lead projections stayed unchanged, with precisely two new grants and the scoped offline schema. The two audit messages, IDs 367 and 368 targeting grants 384 and 385 in that fixture, remained. The focused journal comparison checked five existing tables and 144 filestore files and likewise observed the ordinary audit side effect from its access row. The pre-upgrade browser and ordinary ORM smoke passed without the new tables. None of those bounded comparisons overrides P2.
+
+**P3 comparison detail.** Pin → candidate: 882 → 924 Python passes, 8 common failures and 3 → 4 skips; 12,170 → 12,614 successful executed Hoot cases. The inherited `@web/core/autocomplete` case “select option while a search is pending” was absent under both browser presets. The comparison recorded one increased assertion count, unchanged observed fixture loading and positive-run gaps for some module/preset pairs. It identified 30 protected path differences against the pin; inherited differences still count in the comparison. A separate automation route test passed with `base_automation` present; it does not change the compared skip set. Two legacy menu tests timed out in an earlier integration slice; the later versioned-store slice ran both unchanged on the pin and branch. Neither result explains away the actual P3 blockers.
+
+### Checkpoints and committed reconnection gate
+
+| Check | Verdict | Evidence |
+| --- | --- | --- |
+| A · Guard and schema contract | **passed** | 40 server cases and real HTTP distinctions: pin without route (404), branch before update (`not_ready`) and upgraded branch ready. The ready server rejected changed registry/protocol without applying; a valid dispatch committed. |
+| B · Keyed write end to end | **failed** | The gate run saw both mobile errors and a desktop UI test error before the native run timed out. Separate committed mobile resend and healthy desktop save smokes passed. The three earlier Chrome `HttpCase` cases at `ad3144a4c6c24979ef512edd5a53b4109383b82e` also passed; they do not override the gate result or prove committed state. |
+| C · Install, worker and cold bootstrap | **failed** | The runner did not establish a cold start with the required data and fallbacks. A separate Chrome visit verified the public install page, scoped manifest and worker header. Those observations do not prove offline relaunch. |
+| D · Dashboard and signals | **passed** | Local committed observability run at `5b599f38161d309df6b7941f6c0699a0fb11d793`; see F11. |
+| Primary reconnection matrix | **not run** | B and C did not pass. Of 195 required cells, 195 were not run and zero passed. Eight structural exclusions are outside that denominator. |
+
+A matrix cell represents a real cut or interruption and a normal-server commit check. `N` means required and not run, `—` means structurally excluded, and `·` means not selected for that extra trial. Rows are phone unless a desktop row is listed. Columns: I0 queue during a cut; I1 drop before arrival; I2 roll back while the server waits on the lead lock; I3 lose the committed reply; I4 duplicate concurrent copies; I5 kill Chrome before forwarding and after commit; I6 hold an unanswered request until a later read; I7 kill at first received bytes; I8 refuse intake under quota; I9 seeded flapping.
+
+| Variant | I0 | I1 | I2 | I3 | I4 | I5 | I6 | I7 | I8 | I9 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| V1 Form stage | N | N | N | N | N | N×2 | N | N×5 | N | · |
+| V1 Degraded desktop | N | N | N | N | N | N×2 | N | · | · | · |
+| V2 Form edit with contact sync | N | N | N | N | N | N×2 | N | · | · | · |
+| V3 Card priority | N | N | N | N | N | N×2 | N | · | · | · |
+| V4 Card salesperson | N | N | N | N | N | N×2 | N | · | · | · |
+| V5 Link/unlink tags | N | N | N | N | N | N×2 | N | · | · | · |
+| V6 Move one card | N | N | N | N | N | N×2 | N | · | · | · |
+| V6 Degraded desktop | N | N | N | N | N | N×2 | N | · | · | · |
+| V7 Move several cards, positional values | N | N | N | N | N | N×2 | N | · | · | · |
+| V8 Quick create | N | N | — | N | N | N×2 | N | N×5 | N | · |
+| V9 Quick create, then move | N | N | — | N | N | N×2 | N | · | · | · |
+| V10 New from connected form | — | N | — | N | N | N×2 | N | · | · | · |
+| V11 Form delete | N | N | N | N | N | N×2 | N | · | · | · |
+| V12 Form archive | N | N | N | N | N | N×2 | N | · | · | · |
+| V13 Form unarchive | N | N | N | N | N | N×2 | N | · | · | · |
+| V14 Won | N | N | N | N | N | N×2 | N | · | · | · |
+| V14 Degraded desktop | N | N | N | N | N | N×2 | N | · | · | · |
+| V15 Restore | N | N | N | N | N | N×2 | N | · | · | · |
+| V16 Offline Lost dialog | N | N | N | N | N | N×2 | N | · | · | · |
+| V17 Online Lost wizard | — | N | N | N | N | N×2 | N | · | · | · |
+| V18 Log note | N | N | — | N | N | N×2 | N | N×5 | N | · |
+| V18 Degraded desktop | N | N | — | N | N | N×2 | N | · | · | · |
+| V19 Done with feedback | N | N | — | N | N | N×2 | N | · | · | · |
+| Mixed V1–V19 batch | · | · | · | · | · | · | · | · | · | N |
+
+I0 excludes V10 and V17 because Form New and the online Lost wizard cannot start offline. I2 excludes V8, V9 and V10 because the create has no existing lead row to lock, both V18 device cases because this note fixture writes Mail rows, and V19 because the fixture writes activity and Mail rows. The I7 process-death trials do not model power loss. The attempted quota override in a separate fixture did not force a real intake failure.
+
+| Check | Verdict | Required evidence not obtained by the matrix |
+| --- | --- | --- |
+| G1 · Automatic progress | **not run** | Drain after each restore inside the fixed window, without another rep action. |
+| G2 · Order | **not run** | Committed writes follow intake order; independent work can pass rejected or blocked items. |
+| G3 · Exactly once | **not run** | Ledger, tracking, messages, mail, activities, Lost wizards, enrichment triggers and webhook counts agree independently. |
+| G4 · Online equivalence | **not run** | Compare each replay to a committed online twin, with only pinned A/A masks. |
+| G5 · Outcomes | **not run** | Observe all server-caused refusals, no-ops, pauses and resume, withheld-create cases and late stale copies in the review flow. |
+| G6 · Reject without blocking unrelated changes | **not run** | Later work applies; review exposes blocked dependents, tail retry and discard. |
+| G7 · Concurrent edits | **not run** | Rep's explicit fields win, untouched values remain and forced contact fields do not overwrite changed partner data. |
+| G8 · Copies and acknowledgements | **not run** | Reconcile the proxy, committed guard replies and browser acknowledgements for the entire required matrix. |
+| G9 · Create, then use | **not run** | Prove a dependent targets the committed authorized ID, never a guessed ID. |
+
+### Secondary and further checks
+
+| Check | Verdict | Observation or missing proof |
+| --- | --- | --- |
+| S1 · Concurrent edit from a second session | **not run** | No qualifying two-session, real-cut comparison of authorship and field-level outcomes. |
+| S2 · Interrupt send and upgrade | **not run** | No combined 50-entry batch restart, legacy-profile migration interruption or interrupted server update with 20 pending entries. The F11 kill is one separate case. |
+| S3 · Shared-device isolation and attribution | **not run** | Focused key, menu and owner tests do not cover users A/B in one database, C in another, and the three real revocation cases. |
+| S4 · Large pipeline responsiveness | **not run** | A 10,000-lead fixture exists, but no benchmark result was supplied. Planned: 4× CPU slowdown, 400 ms round trip, 1% loss at 256 kbit/s (the proxy models loss by connection resets), 36 s seeded flapping with 2–10 s intervals, and a cut. Targets: pipeline <2 s, lead <1 s, pending label <200 ms, no task >200 ms, 200 entries within W. Peak memory was not measured. |
+| F1 · Cold launch and saved pipeline | **failed** | A warmed root-worker profile on a real cut reached the header and “Working offline” but no board or useful fallback. Action load and translations reset; restore and reload recovered the card. A separate run proved some fallbacks (foreign database, missing asset, menu and readiness), and opened a saved Kanban in both scopes, but not the full list/team/history restore. Scoped display mode was overridden in that Chrome run; the network cut and worker were real. |
+| F2 · Missing data and pre-effect refusals | **not run** | Capability Hoot and selected live controls exercised refusal, but not all harness layers with mouse, touch, keyboard and accessibility tree. A saved-stage drop in a partial build did not queue. No completed held-read gate. |
+| F3 · Full saved lead context | **unverified** | A first-open cut missed a fetched message. A warmed repeat showed the saved notes and activities through reconnect. Neither established all message ranges, eviction and exact online/offline content together. |
+| F4 · Freshness and queue state | **unverified** | Component runs showed queue and age text, review and owner redaction. The full state sweep in the committed flow was not completed. |
+| F5 · Touch layout | **unverified** | Earlier Chrome tours passed at 375×667 and 412×915, with trusted touch and no viewport overflow; the later gate's native UI run did not complete successfully. Component touch and contrast checks are supporting evidence only. |
+| F6 · Install and relaunch on physical devices | **unverified** | No Android Chrome or iPhone Safari recordings. The scoped manifest and touch handoff in Chrome are not a real installed launch. |
+| F7 · Logout and session end | **unverified** | Focused tests proved original logout POST ordering and a real root-worker neutral page after logout. Coverage did not include both production scopes, server expiry and every uncontrolled/stale-tab case together. |
+| F8 · Guard compatibility and fail-closed dispatch | **unverified** | Checkpoint A proved direct HTTP 404, `not_ready`, `changed` and ready with committed state. The completed browser sequence with pending entries across every server transition was not observed. |
+| F9 · Legacy queue exclusion | **not run** | Hoot exercised claimed/unclaimed rows. No qualifying real Chrome cut-and-reconnect case with both legacy row types was completed. |
+| F10 · Dark mode, right-to-left and translations | **unverified** | Isolated RTL and contrast checks, including a synthetic alternate palette, passed their cases. The Community dark-named bundle still showed light surfaces. No complete Arabic translation export and real-app, both-theme parity and contrast run. |
+| F11 · Observability | **passed** | Real Odoo, Prometheus, Grafana, PostgreSQL and Chrome exercised the listed signals locally. This is not a pass for the reconnection matrix. |
+
+### F6 protocol for the device check
+
+1. Serve a test CRM fixture over trusted HTTPS. Use a returning salesperson and a team with a lead, note and activity. Record the build, device, operating system and browser versions. Start online.
+2. On physical Android Chrome, open CRM at phone size. In the CRM user menu choose the install item, follow the hosted installer and accept the install prompt. On a physical iPhone, open `/scoped_app?app_id=crm&path=scoped_app%2Fcrm` in Safari, then tap Share → Add to Home Screen.
+3. Launch from each home-screen icon. Sign in if needed and verify a standalone launch under `/scoped_app/crm`. Use the installed app to open the team pipeline and the fixture lead. Navigate online again if needed, and verify that the worker controls the scoped page and saved the assets. Safari and its Home Screen app do not share storage.
+4. Close the installed app, enable airplane mode and relaunch from its icon. Verify the saved team pipeline, saved age and lead history instead of a login or empty screen. Keep the recordings and sanitized worker and screen evidence outside the repository. Both physical runs must pass to mark F6 passed.
+
+### Observability delivered locally
+
+The feature reuses Odoo's JSON logger and `/web/health?db_server_status=1`. It adds correlated browser/guard attempt spans, internal `/crm/offline/ready` and a system-admin bearer route at `/crm/offline/metrics`. Logs carry validated correlation fields, timings and outcomes, not CRM field values. Browser journal traces track acknowledgements and interrupted attempts independently of PostgreSQL effects. No global format change, hosted collector or production dashboard was deployed.
+
+At `5b599f38161d309df6b7941f6c0699a0fb11d793`, the pinned CRM fixture stayed on the same PostgreSQL 16.16 database and scrape target across `odoo-bin -u crm --stop-after-init --no-http`. Odoo ran with `--log-config` set to a private JSON config. Prometheus 3.5.5 scraped before and after the update; Grafana 12.4.17 loaded the shipped dashboard and ran all eight queries through its API. Readiness went from 0 to 1 while web and database liveness stayed healthy. Unconfirmed count and age, applied counts, applied-on-resend, refusals, operations with duplicates and reported delay all matched committed ledger evidence. The reported delay included a −15 s median from the fixture's clock skew. It is not a server latency measure.
+
+After the test killed Chrome 152.0.7977.82 with `SIGKILL`, the same profile reopened. Its trace store marked one attempt interrupted before replay. Client traces joined to guard logs by trace and parent span. The run counted **7 guarded HTTP requests, 9 guard invocations, 3 rollbacks, 2 applies, 1 no-op, 1 committed rejection, 1 committed duplicate answer and 4 delivered acknowledgements**. One request stopped at authentication; invalid metadata produced a guard refusal without echo. Healthy desktop retained its ordinary write and produced no feature trace. No F11 signal was undelivered in that run. The private evidence includes `observability/result.json`, `scrape-before.json`, `scrape-after.json`, `browser.json` and `proxy.json`.
+
+A separate earlier dashboard probe also queried all eight panels on live Odoo and verified datasource binding and populated panels in Chrome. It used a temporary route import and joined six fixture HTTP spans, not browser journal spans. Only the later full run supports D/F11.
+
+### Supporting runs, not replacements for acceptance
+
+Counts below are scoped to the named runs. Hoot shows cases and, where available, assertion counts. Odoo native test counts are not Hoot counts, and different branch snapshots cannot be added together.
+
+| Scope | Observed result |
+| --- | --- |
+| Integrated mobile and desktop UI, `ad3144a4c6c` | Three named Chrome cases passed. CRM reported 180 native cases with no failures or errors; Hoot 182 desktop / 1,491 assertions and 176 mobile / 1,490. In separate normal Odoo over a real TCP cut, an offline rename had zero committed ledger rows before restore and one after replay; the queue emptied. An idle cut went unnoticed for 55 s until a read; replay took about 8.8 s after restore. |
+| Scenario runner, `48956712002` | CRM 180/180; Hoot desktop 170 passed and 12 failed, mobile 154 passed and 22 failed. The real root cold-start smoke failed as described under F1. Retain those run results separately from the earlier passing UI revision, not as a trend or as P3 counts. |
+| Guard and ledger | Focused guard tests passed 19 methods in a 158-case selection, with `crm_iap_enrich` installed. A normal-server race on PostgreSQL observed serialization retries, one applied key with one tracked effect and one duplicate receipt. A separate key recorded a refusal without effect and stayed refused after the target state changed. Eight ledger tests also passed; a two-connection check observed the monotone fence, cleanup, stale refusal and user cascade. These runs did not observe browser acknowledgements. |
+| Form and Lost | Real proxy cuts queued Name and Qualified edits without sending, then applied each once; committed ledger rows had zero duplicates. The separate phone Lost test sent one guarded request with no client transient write. Archive Cancel left the journal unchanged. Wizard and dialog components passed focused keyboard tests; touch-only native select commitment was not established in headless Chrome. Related evidence: `crm-form-replay-refresh-live.png`, `crm-form-offline-stage.png`. |
+| Ops transport, `dd1647665a4` | A guarded save committed before a TCP reset. A deliberate same-key resend omitted `next_id`, used empty `specification`, received a matching receipt and retired. PostgreSQL showed one apply, duplicate count one and no second write timestamp change. With `base_automation` installed, guard/ledger/routes ran 40/40 including the earlier skipped automation case. Not automatic replay for I3 across all variants. |
+| Chatter, real 412×915 cut | Note and activity completion queued with no sends during the cut. The final activity replay made one guarded POST, cleared its row and popover, rendered feedback and replaced saved activities with an empty list without reload. Independent PostgreSQL checks across the smokes counted one applied note, two applies for different activity cases and one corresponding message for each. Evidence: `chatter-scoped.png` and `chatter-activity-replayed.png`. The mixed early history result remains in F3. |
+| CRM focused Hoot | Capability suite 46 cases per preset (88 desktop and 75 mobile in its CRM runs); operations 64/558 per preset; chatter 9/113 per preset; status 4/49 desktop and 4/43 mobile; search 7/94 desktop and 6/80 mobile; Lost 13/83 desktop and 16/110 mobile; quick create 7/138 per preset. The quick-create and Lost slices retained all 39 pinned CRM preset-specific IDs within scope; this is not the full P3 comparison. |
+| CRM view and component smoke | Form, Kanban and search used ordinary healthy desktop RPCs in focused browser runs. A saved List reopened in the same document over a real cut with 18 rows, saved age, and New and sort disabled. Isolated review, status, helper, kanban record and install checks covered keyboard or trusted emulated touch, wrapping, RTL and owner redaction. At one measured contrast boundary, a badge reached 4.5275:1. These probes do not establish theme or physical-device support. |
+| CRM storage and boot | Native browser storage, 28 store assertions and three reload checks passed in a scoped test with synthetic quota. Real worker cuts exercised saved Kanban and neutral or pre-mount fallbacks, including missing menu, readiness and CSS. A separate fresh-tab cut produced only the CRM header in both saved and rewritten routes. Evidence: `crm-root-offline.png`, `crm-root-foreign-db.png`, `crm-desktop-evicted-menu.png` and `crm-scoped-real-cut.png`. |
+| Web focused Hoot | Journal: 18 new cases per preset; sender: 2 per preset; scope: 18 per preset; store scoping: 7 per preset; provenance: 12/218 desktop; action-button transport: 9 per preset. The provenance comparison preserved all 47 original desktop cases and their individual assertions; actions parity retained 317 desktop and 117 mobile cases in its narrower slice. The broader Web run still missed the pinned autocomplete case on both presets. |
+| Web scope, crypto and logout | Native key/storage compatibility and owner fencing passed in focused Chrome runs. Both dialog and menu paths waited for owner cleanup before the original logout POST in scoped checks. A stale epoch could not clear a newer owner's worker cache; active root cleanup led to the neutral offline page on the next genuine cut. Missing-key and disabled-cache startup fallbacks passed. These results did not cover full shared-device attribution. |
+| Harness tools and setup | Five browser-driver unit checks and a real synthetic proxy cut/restart passed; they did not exercise a CRM commit. Fixture checks confirmed the existing `base_automation` webhook ran only for the committed priority change and the IAP trigger survived create. Fresh databases/filestores resolved stale generated-asset references found in some isolated runs. No product bypass or disabled lint check was used for those reruns. |
+
+## Limits that need agreement
+
+1. **Desktop write in flight.** A healthy desktop write that loses its reply is not queued. The result is uncertain; the rep should check the lead online.
+2. **List writes.** Bulk edits, archive, delete and Lost from a list stay online and unprotected. Offline, change one saved lead from its form.
+3. **Baseline queue.** The upgrade does not recover legacy queued CRM work. A tab still running the baseline can send its own old requests.
+4. **Silent stalls and ping backoff.** No new timer bounds either. An unanswered send waits for the browser or another existing signal; after a long outage the next ping can be far away.
+5. **No desktop priming.** If a rep has never loaded a prerequisite list on desktop, that action may be unavailable at the first cut. A never-verified guard can also block intake on that outage.
+6. **Revocation is not immediate offline.** A disconnected tab cannot learn about a server revocation. Revalidation withholds data on reconnect. If a lead stays visible and a related partner's access changes without a new signature, that saved detail needs its own refresh.
+7. **Unwrapped desktop key window.** The plan allowed an extractable key until wrapping became possible. Current intake instead refuses new work until it can wrap the key. Any previous extractable recovery copy remains protected only by the profile, owner fence and server identity check until rewrapped.
+8. **Healthy desktop costs.** Added bundle bytes and marker reads, the first scoped-menu fetch, idle owner and snapshot writes, the worker update and background precache still cost time or space. No other parity difference is allowed, and P1 did not establish that boundary.
+
+### Device and remaining release limits
+
+- Site-data clearing removes local work, even when the browser granted persistence. Without persistence, the browser can evict storage under pressure. Old read snapshots can also be removed to free space without dropping the journal.
+- Insecure contexts and browsers without strict IndexedDB durability cannot accept protected work. Chrome 83, iOS/Safari 15 and Firefox 126 are the durability baselines, not guarantees of the whole feature. The scoped worker also needs a resulting navigation client ID; iOS 15 can fall back to the neutral page. The first launch must be online and followed by an online navigation the worker controls.
+- Anyone with access to the active browser profile can reach that owner's saved copy. On iPhone the Home Screen app uses different storage from Safari. A browser-reported strict commit and process-kill tests do not prove survival of hardware failure or arbitrary power loss.
+- Cold start, the combined mobile flow and the pinned release comparisons remain blockers. Confirm physical installations and full Arabic/dark rendering before promising them. The local observability proof does not substitute for those checks or certify a production monitoring deployment.
+- The staged release audit must still run with the exact delivery set and the pull request review record. A source change after acceptance requires a rerun of the affected checks. Keep the run logs, screenshots and recordings outside the checkout; use the final handoff for the actual commit log and commit-message review.
