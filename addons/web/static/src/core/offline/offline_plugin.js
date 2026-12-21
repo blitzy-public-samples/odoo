@@ -270,7 +270,6 @@ export class OfflinePlugin extends Plugin {
             this._visited()[IS_READY] = this._populateVisited();
         } else {
             this._visited()[IS_READY] = null;
-            this._visitedSearches = new Map();
             this._syncORM();
             this._cleanup();
             this._supersedeKeyedFlight();
@@ -308,10 +307,11 @@ export class OfflinePlugin extends Plugin {
         const visited = this._visited();
         const searchReads = this._visitedSearches;
         if (!visited[actionId]?.views[viewType]) {
-            await visited[IS_READY];
+            await Promise.all([visited[IS_READY], this._visitedWrites.getUnlockedDef()]);
         }
         const scope = this._visitedTable();
         if (
+            !this.isOffline() ||
             !scope ||
             !visited[actionId]?.views[viewType] ||
             !this._matchesReadScope(scope) ||
@@ -328,7 +328,7 @@ export class OfflinePlugin extends Plugin {
             }
         }
         const searches = await searchReads.get(searchKey);
-        if (!this._matchesReadScope(scope) || searchReads !== this._visitedSearches) {
+        if (!this.isOffline() || !this._matchesReadScope(scope) || searchReads !== this._visitedSearches) {
             return [];
         }
         return Object.values(searches || {})
@@ -462,44 +462,104 @@ export class OfflinePlugin extends Plugin {
     // Many2X Offline
     // -------------------------------------------------------------------------
 
+    _many2XWrites = new Map();
+
     async cacheMany2XSearch(resModel, result) {
-        const scope = await this._getReadScope(resModel);
-        const crypto = scope && (await this._getReadCrypto());
+        const key = this._many2XWriteKey(resModel);
+        const writes = this._many2XWrites.get(key) || new Set();
+        const saving = this._writeMany2X(resModel, result);
+        writes.add(saving);
+        this._many2XWrites.set(key, writes);
+        try {
+            await saving;
+        } finally {
+            writes.delete(saving);
+            if (!writes.size) {
+                this._many2XWrites.delete(key);
+            }
+        }
+    }
+
+    async _writeMany2X(resModel, result) {
+        const scope = await this._getMany2XScope(resModel);
+        const crypto = scope && this._matchesReadScope(scope) && (await this._getReadCrypto());
         if (!crypto) {
             return;
         }
         const values = await this._encryptAndFormat(result, crypto);
-        if ((await isOwnerActive(scope.owner)) && this._matchesReadScope(scope)) {
-            // Epoch-scoped cache writes need not hold the journal open while queued.
+        if (await this._isReadScopeCurrent(scope)) {
             await this._idb.write(scope.table, values);
         }
     }
 
     async searchMany2XRecords(resModel, name) {
-        return this._readMany2X(resModel, (table, crypto) => {
-            const normalizeSearch = normalize(name);
-            const matches = !normalizeSearch
-                ? () => true
-                : async (value) => normalize(await crypto.decrypt(value)).includes(normalizeSearch);
-            return this._idb.search(table, matches);
+        const records = await this._readMany2X(resModel, async (table, crypto) => {
+            const search = normalize(name);
+            if (!search) {
+                const results = await this._idb.search(table, () => true);
+                return results && this._decryptAndFormat(results, crypto);
+            }
+            const displayNames = [];
+            const results = await this._idb.search(table, async (value) => {
+                const displayName = await crypto.decrypt(value);
+                if (normalize(displayName).includes(search)) {
+                    displayNames.push(displayName);
+                    return true;
+                }
+                return false;
+            });
+            return results?.map(({ key }, index) => ({ id: Number(key), display_name: displayNames[index] }));
         });
+        return this._destroyed ? [] : records;
     }
 
     async readMany2XRecords(resModel, resIds) {
-        return this._readMany2X(resModel, (table) => this._idb.read(table, resIds));
+        const records = await this._readMany2X(resModel, async (table, crypto) => {
+            const results = await this._idb.read(table, resIds);
+            return results && this._decryptAndFormat(results, crypto);
+        });
+        return this._destroyed ? resIds.map((id) => ({ id, display_name: undefined })) : records;
     }
 
     async _readMany2X(resModel, read) {
-        const scope = await this._getReadScope(resModel);
-        const crypto = scope && (await this._getReadCrypto());
+        const writes = this._many2XWrites.get(this._many2XWriteKey(resModel));
+        const settling = writes && Promise.allSettled(writes);
+        const scope = await this._getMany2XScope(resModel);
+        const crypto = scope && this._matchesReadScope(scope) && (await this._getReadCrypto());
         if (!crypto) {
             return;
         }
-        const results = await this._readScoped(scope, () => read(scope.table, crypto));
-        if (results && (await this._isReadScopeCurrent(scope))) {
-            const records = await this._decryptAndFormat(results, crypto);
-            return (await this._isReadScopeCurrent(scope)) ? records : undefined;
+        if (settling) {
+            await settling;
         }
+        if (!this._matchesReadScope(scope)) {
+            return;
+        }
+        const ownerActive = isOwnerActive(scope.owner);
+        let records;
+        try {
+            records = await read(scope.table, crypto);
+        } catch (error) {
+            if ((await ownerActive) && this._matchesReadScope(scope)) {
+                throw error;
+            }
+            return;
+        }
+        return (await ownerActive) && this._matchesReadScope(scope) ? records : undefined;
+    }
+
+    _many2XWriteKey(model) {
+        return JSON.stringify([this._readGeneration, model]);
+    }
+
+    async _getMany2XScope(model) {
+        if (this._destroyed) {
+            return null;
+        }
+        const owner = getBoundOfflineOwner();
+        return owner
+            ? { owner, model, generation: this._readGeneration, table: this._readTable(owner, model) }
+            : this._getReadScope(model);
     }
 
     // -------------------------------------------------------------------------
@@ -516,12 +576,12 @@ export class OfflinePlugin extends Plugin {
     }
 
     async _decryptAndFormat(offlineRes, crypto) {
-        const decrytedRes = [];
-        for (const r of offlineRes) {
-            const value = r.value ? await crypto.decrypt(r.value) : undefined;
-            decrytedRes.push({ id: Number(r.key), display_name: value });
-        }
-        return decrytedRes;
+        return Promise.all(
+            offlineRes.map(async ({ key, value }) => ({
+                id: Number(key),
+                display_name: value ? await crypto.decrypt(value) : undefined,
+            }))
+        );
     }
 
     async _encryptAndFormat(ormResult, crypto) {
@@ -624,11 +684,11 @@ export class OfflinePlugin extends Plugin {
     async _populateVisited() {
         const searchReads = this._visitedSearches;
         const scope = await this._getReadScope();
-        if (!scope || searchReads !== this._visitedSearches) {
+        if (!this.isOffline() || !scope || searchReads !== this._visitedSearches) {
             return;
         }
         const keys = await this._readScoped(scope, () => this._idb.getAllKeys(scope.table));
-        if (!keys || searchReads !== this._visitedSearches || !this._matchesReadScope(scope)) {
+        if (!this.isOffline() || !keys || searchReads !== this._visitedSearches || !this._matchesReadScope(scope)) {
             return;
         }
         const visits = keys
@@ -645,14 +705,20 @@ export class OfflinePlugin extends Plugin {
             this._visitedTable.set(scope);
         }
         for (const { action, viewType, resId } of visits) {
-            visited[action] ||= { views: {} };
-            const { views } = visited[action];
+            const views = visited[action]?.views || {};
             if (viewType === "form") {
                 views.form ||= new Set();
+                if (views.form.has(resId)) {
+                    continue;
+                }
                 views.form.add(resId);
+            } else if (views[viewType]) {
+                continue;
             } else {
                 views[viewType] = true;
             }
+            // The visited signal only observes top-level entries.
+            visited[action] = { views };
         }
     }
 

@@ -168,8 +168,8 @@ def _new_catalog(catalog, table):
                for row in catalog['columns'] if row['table'] == table}
     constraints = {row['name']: (row['type'], row['definition']) for row in catalog['constraints']
                    if row['table'] == table and row['validated']}
-    indexes = {row['name']: (row['definition'], row['constraint'], row['comment']) for row in catalog['indexes']
-               if row['table'] == table and row['valid']}
+    indexes = {row['name']: (row['definition'], row['constraint'], row['comment']) if row['valid'] else None
+               for row in catalog['indexes'] if row['table'] == table}
     sequences = [{key: value for key, value in row.items() if key not in ('name', 'comment')}
                  for row in catalog['sequences'] if row['name'] == sequence]
     table_rows = [row for row in catalog['tables'] if row['name'] == table]

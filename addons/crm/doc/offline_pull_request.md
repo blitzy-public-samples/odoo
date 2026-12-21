@@ -8,7 +8,7 @@ See the [release report](offline_report.md) for the capability inventory, run se
 
 The specification calls for `20.0-crm-offline` to start at `a240a91eb01223f59190f4853f748d675f68eaf2`. That pin is available, but it is not an ancestor of the assigned branch. The merge base is `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The first feature commit descends from that base, not from the pin, and no merge commits appear in the compared range. The branch stayed in place; the pin was used for comparison only.
 
-Review used Git's index, not unstaged files. To repeat the shipped checker, work from the checkout root. Set `$odoo_python` to the Python executable in your Odoo environment, for example `odoo_python=/opt/odoo-venv/bin/python`. Install Odoo's Python requirements in that environment, including `psycopg2`. The gate also needs `websocket-client`.
+The earlier review used Git's index, not the working tree. Hunk and comment references below describe that audited index unless noted. To repeat the shipped checker, work from the checkout root. Set `$odoo_python` to the Python executable in your Odoo environment, for example `odoo_python=/opt/odoo-venv/bin/python`. Install Odoo's Python requirements in that environment, including `psycopg2`. The gate also needs `websocket-client`.
 
 Set `$scratch` to an existing private writable directory outside the checkout and `$review` to the path of an existing reviewer JSON file bound to that index. A record for another index does not count. Run `"$odoo_python" -B addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"`.
 
@@ -18,7 +18,7 @@ The direct pin comparison also includes thousands of inherited paths, including 
 
 The exact commands were `git diff --cached --unified=0 --diff-algorithm=minimal <pin>` and `git diff --cached --name-status --find-renames --find-copies-harder <pin>`, as used by [suite_report.py](../tests/offline_gate/suite_report.py). The feature delta contains only additions and modifications. The full pin comparison fails that condition and Git reports that its copy search was limited by the size of the comparison. It is not an exhaustive proof of no copies.
 
-The churn scan matched old lines in five feature hunks: `offline_plugin.js` old lines 311, 313, 393, 396 and 398; `service_worker.js` old lines 41, 87, 91, 96 and 102. These hits occur in the many2x/visited rewrites and worker navigation replacements, including repeated delimiters and control-flow lines. The matched lines still count under the specified mechanical check. A clean churn result is **not** claimed. The extra progress template is the known out-of-map edit in the feature delta.
+The churn check found matches in four feature hunks: `offline_plugin.js` old line 393 and `service_worker.js` old lines 41, 87, 91, 96 and 102. The plugin match is in visited-state handling; the other matches are in navigation handling. The matched lines still count under the specified mechanical check. A clean churn result is **not** claimed. The extra progress template is the known out-of-map edit in the feature delta.
 
 ### Boundary and compatibility review
 
@@ -28,6 +28,8 @@ The churn scan matched old lines in five feature hunks: `offline_plugin.js` old 
 - The [stable guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally rejects features and stored schema changes on released branches. REQ-6 names this feature and permits its two additive tables. The [access guideline](../../../skills/odoo-guidelines/guidelines/security.md) explains the default-deny and read-only grant; only `base.group_system` receives either new read grant. A server before `-u crm` kept ordinary online behavior and refused protected dispatch with `not_ready` in the scoped checks. The successful update exit did not make P2 pass.
 
 ## Release evidence
+
+The table preserves earlier full-gate results. The ledger schema recheck did not rerun P2 or P3.
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
@@ -46,9 +48,13 @@ The P3 result comes from recorded Python test IDs, Hoot case results and the eff
 
 The feature delta adds new cases without retaining changes to old test files, mock models, fixtures, helpers or asset manifests. An intermediate commit (`f2dcb342bba`) did change `addons/web/static/tests/webclient/menu_service.test.js`; a later commit restored it. An earlier slice on the byte-identical test reported pin five and seven assertions versus branch zero and zero. Later clean-filestore slices passed both unchanged cases on the pin and the branch using the owner-versioned menu store. Neither the earlier failure nor the later narrow pass supersedes the full P3 comparison. One supplemental retained-browser desktop check failed in the legacy progress bar mock channel (83/84); all 46 assigned capability cases passed, and the prescribed headless selection passed in its scoped rerun. The mobile supplemental retry passed 71/71.
 
+At integration, desktop Hoot failed 5/8 full branch runs; paired runs on the pre-feature base `ee8c13eaa57177845e36b2aee2d8717d013310dd` passed 5/5. Intermittent failures hit the kanban case “[Offline] keep facets name when coming back online”, the list case “[Offline] editable list (create)”, and the tag cases “[Offline] Many2ManyTagsField” and “[Offline] Many2ManyTagsField autopopulated”, followed by “Many2ManyTagsField with color: rendering and edition on desktop”. The store-settlement fix left the pinned tests unchanged; full desktop `@web` passed 4/4 runs with 6,576 cases each, and desktop Hoot also passed 1,568 `@mail` and 182 `@crm` cases. Mobile Hoot passed 4,025 `@web`, 78 `@mail` and 176 `@crm` cases; the CRM module suite passed 185/185, and the regression set had the same eight inherited failures in 941 cases. These runs are integration evidence, not a full P3 pin comparison: the harness rejects the branch because it does not descend from the required pin.
+
 ### F11 · Observability: local proof
 
-F11 passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using [observability_check.py](../tests/offline_gate/observability_check.py). The test reused Odoo's JSON logger and web/database liveness. It joined browser attempt spans to guard logs, observed an interrupted attempt after Chrome restarted, and compared request, reply and effect counts independently. Prometheus 3.5.5 saw readiness switch from 0 to 1 across the upgrade. Grafana 12.4.17 queried all eight panels of the [shipped template](offline_dashboard.json). No required signal was undelivered in that local run. No final-index F11 rerun or production monitoring deployment was exercised; the local proof applies to the recorded revision only.
+The exact PostgreSQL catalog check and all 12 focused ledger and HTTP tests passed on the prescribed schema. In the scoped live rerun, Prometheus 3.5.5 and Grafana 12.4.17 agreed on readiness-only output and on all eight panels with an empty ready ledger, with seeded rows, and after cleanup. Cleanup kept the old operation with a recent duplicate and removed it only after that answer expired. See the [release report](offline_report.md#scoped-ledger-and-observability-checks) for the catalog and cleanup details.
+
+**Historical D/F11:** [observability_check.py](../tests/offline_gate/observability_check.py) passed at `5b599f38161d309df6b7941f6c0699a0fb11d793`. It joined browser attempt spans to Odoo JSON guard logs and observed an interrupted attempt after Chrome restarted. It compared request, reply and effect counts separately. Prometheus 3.5.5 saw readiness go from 0 to 1 across the upgrade, and Grafana 12.4.17 queried all eight [dashboard](offline_dashboard.json) panels. No full D/F11 rerun or production monitoring deployment is claimed.
 
 ## Pinned offline gaps: disposition
 
@@ -82,6 +88,7 @@ F11 passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using [observability_ch
 | --- | --- |
 | Pinned divergence, absent autocomplete case, inherited protected test changes | The exact-release checks count them. Restoring unrelated upstream history or rewriting the branch is outside the authorized feature seams. No tests were skipped or weakened to make the comparison pass. |
 | Legacy menu fixture failures in an earlier slice | Declined an unscoped fallback or a weakened fixture. The owner fence is required for REQ-4. Later versioned-store checks passed both unchanged fixtures. |
+| Pinned desktop Hoot timing flakes: `@web/webclient/navbar` “can adapt with 'more' menu sections behavior” (extra adapt step); `@web/webclient/clickbot` “clickbot show rpc error when an error dialog is detected” (dialog clock one second later); `@web/webclient/barcode/barcode_scanner` “Barcode scanner crop overlay” (wait for the crop icon). | Paired focused runs reproduced all three on the pre-feature base. Reported, not fixed under Minimal Change: none of these paths contains feature code. |
 | CRM initializers, Ruff 0.16.1: `controllers/__init__.py:3` (`I001`); `models/__init__.py:1` (`UP009`) and `:4` (`I001`); `tests/__init__.py:1` (`UP009`) and `:4` (`I001`). | All five import-order (`I001`) and encoding-header (`UP009`) diagnostics match at the pin and checkout. Declined formatting-only cleanup; the feature does not need it. |
 | Native bearer-route comment describes NULL scope inaccurately; inherited AES-GCM options include an ignored `length` and a misleading counter comment | Not part of the new guard or the read-key integration. No unrelated auth or crypto cleanup. |
 | RPC cache can join an expired pending read via `.then` on null; legacy cache change/failure logic uses truthiness | Reported. The requested timestamp/source seam does not authorize a broader cache behavior change. |
@@ -90,6 +97,7 @@ F11 passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using [observability_ch
 | Community dark-named bundle retains light surfaces and `color_scheme()` returns light | Reported. No parallel CRM theme or global palette change. Synthetic token and RTL checks did not prove F10. |
 | PLS invalid/empty-date cases differ at the UTC/Brussels date boundary on both trees | Reported. Private fixture alignment was used for the rerun; product date behavior and the test itself stayed unchanged. |
 | Normal Mail auditing of new access records, plus legacy sequence variance | Kept native audit behavior. Focused journal/ACL checks saw one or two messages for one or two grants; the P2 comparison did not mask them. Suppressing existing audit effects is outside the requested schema addition. |
+| DB1-F04: index the duplicate-time metric | Declined under Minimal Change. AAP §§0.4.4 and 0.9.1 (P2) require the exact four operation indexes apart from the primary key, including plain `(create_date)`. The optimization would replace a required key or add an unplanned index. The exact duplicate count scans retained history by `last_duplicate_date`. |
 | Test suite could not collect a direct `@web/start` import | Declined a manifest or shared test infrastructure change. The focused scope suite used available hooks instead. |
 | Older Web router failure seen on the worker lane | Not independently reproduced on the pin. Reported without calling it a baseline failure or a passed broad Web suite. |
 
@@ -97,7 +105,9 @@ Remaining feature findings are **not** baseline exceptions: a real independent-t
 
 ## Feature hunk trace
 
-These coordinates come from the recorded index audit, before the documentation corrections. In the modified-file table, each `-old +new` pair is a zero-context Git hunk coordinate. A comma gives the line count; one line is implied when the count is omitted. The requirement and integration point at right apply to each listed hunk unless a narrower span is given. Added files have one hunk each. Sections 0.2.6 and 0.7.1 of the specification name the planned paths.
+The tables use the recorded index audit except for two rows. The `offline_plugin.js` hunks use the pin-to-`HEAD` diff after the store-settlement fix. The scoping test extent also reflects that fix.
+
+In the modified-file table, each `-old +new` pair is a zero-context Git hunk coordinate. A comma gives the line count; one line is implied when the count is omitted. The requirement and integration point at right apply to each listed hunk unless a narrower span is given. Added files have one hunk each. Sections 0.2.6 and 0.7.1 of the specification name the planned paths.
 
 ### Modified paths
 
@@ -119,7 +129,7 @@ These coordinates come from the recorded index audit, before the documentation c
 | `addons/crm/wizard/crm_lead_lost_views.xml` | `-7 +7` | REQ-2/3, INV-5/7 · Lost wizard controller selection |
 | `addons/web/static/src/core/crypto.js` | `-5,0 +6,37`; `-9,8 +46,5` | REQ-1/4, INV-4, D3 · native read keys and key wrapping |
 | `addons/web/static/src/core/network/rpc_cache.js` | `-4,0 +5`; `-23,0 +25`; `-29,0 +32`; `-36,0 +40,4`; `-111,0 +119`; `-115,0 +124`; `-130,0 +140,13`; `-138 +160,4`; `-140,0 +166`; `-143 +169`; `-145,0 +172,8`; `-147,0 +182,2`; `-188,0 +225,3`; `-202,2 +241`; `-222,2 +260`; `-231,2 +268,4` | REQ-1, D18 · optional provenance and failed-refresh handling for opted-in reads |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-2 +1,0`; `-16,0 +16,14`; `-19,0 +33`; `-21 +35,2`; `-24,0 +40,24`; `-60,2 +99,2`; `-63,2 +102,17`; `-77 +131`; `-78,0 +133,3`; `-80,0 +138,27`; `-95,2 +179,21`; `-105,0 +209`; `-107 +211`; `-118 +222,6`; `-122,11 +231,2`; `-141 +240,0`; `-172,0 +272,2`; `-174,0 +276,2`; `-202,2 +305`; `-205,10 +306,0`; `-216,2 +308,30`; `-229,0 +350,7`; `-238 +365`; `-251,11 +378,7`; `-263 +386,42`; `-264,0 +429`; `-271,0 +437,3`; `-298 +466,3`; `-301,3 +471,5`; `-307,14 +479,7`; `-324 +489,7`; `-327,3 +498,5`; `-345 +518`; `-348 +521`; `-354 +527`; `-357 +530`; `-376,2 +549,73`; `-380,5 +623,0`; `-386,3 +625,19`; `-390,9 +645,10`; `-400 +656`; `-474,0 +731,472`; `-479 +1207,4` | REQ-1/3/4, INV-1/2/3/4/6, D2/D3/D11/D13 · journal sender, connectivity, scoped visits and many2x, legacy exclusion |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-2 +1,0`; `-16,0 +16,14`; `-19,0 +33`; `-21 +35,2`; `-24,0 +40,24`; `-60,2 +99,2`; `-63,2 +102,17`; `-77 +131`; `-78,0 +133,3`; `-80,0 +138,27`; `-95,2 +179,21`; `-105,0 +209`; `-107 +211`; `-118 +222,6`; `-122,11 +231,2`; `-141 +240,0`; `-172,0 +272`; `-174,0 +275,2`; `-202,2 +304,16`; `-205,10 +320,0`; `-216,2 +322,16`; `-229,0 +350,7`; `-238 +365`; `-251,11 +378,39`; `-263 +418,10`; `-264,0 +429`; `-271,0 +437,3`; `-296,0 +465,2`; `-298,2 +468,12`; `-301,3 +480,0`; `-306,2 +483,4`; `-309,0 +489,5`; `-311,10 +495,19`; `-324 +517,13`; `-327,3 +532,31`; `-345,7 +578,7`; `-354 +587`; `-357 +590`; `-376,2 +609,73`; `-380,5 +683,0`; `-386,3 +685,19`; `-390,8 +705,8`; `-398,0 +714,5`; `-400 +720,3`; `-474,0 +797,472`; `-479 +1273,4` | REQ-1/3/4, INV-1/2/3/4/6, D2/D3/D11/D13 · journal sender, connectivity, scoped visits and many2x, legacy exclusion. REQ-3/REQ-4, D2: wait for saved visits and search writes (272, 304–429, 685–722). D3: wait for many2x writes, decode each label once and check the owner alongside the cache read (465–562, 578–584). |
 | `addons/web/static/src/core/session/check_identity.js` | `-3,0 +4`; `-143,0 +145` | REQ-4, INV-4, D16 · end owner before identity-dialog logout |
 | `addons/web/static/src/service_worker.js` | `-4,3 +4,2`; `-8 +7,8`; `-11,8 +17`; `-21,4 +20,3`; `-26,12 +24,26`; `-39,3 +51,24`; `-43,10 +76,21`; `-54,3 +98,3`; `-58,3 +102,5`; `-62,3 +108,8`; `-66,5 +117,8`; `-78,6 +132,10`; `-85,12 +143,65`; `-98,3 +209,2`; `-102,2 +212,10`; `-105 +223,2`; `-130,0 +250`; `-131,0 +252,17`; `-133,2 +270`; `-136 +272,20`; `-213,0 +369,197`; `-215,0 +568`; `-231,2 +584,6` | REQ-1/4/5, INV-4/7, D15/D16 · scope, navigation and owner binding, fetch, precache and logout messages |
 | `addons/web/static/src/start.js` | `-3,0 +4,7`; `-36 +43,5`; `-41 +52,22`; `-65,0 +98,7` | REQ-1/4, INV-4/7, D4/D5 · before-mount checks, offline read key and deferred owner registration |
@@ -127,7 +137,11 @@ These coordinates come from the recorded index audit, before the documentation c
 | `addons/web/static/src/webclient/menus/menu_service.js` | `-1 +1`; `-2,0 +3,11`; `-4 +15`; `-48 +58,0`; `-50,2 +60,8`; `-52,0 +69,11`; `-54,2 +81,9`; `-57,3 +91,6`; `-64 +101,3`; `-70 +109` | REQ-4, INV-4, D4 · scoped cache version, row, refresh and late-response fence |
 | `addons/web/static/src/webclient/user_menu/user_menu_items.js` | `-12,0 +13`; `-123,0 +125` | REQ-4, INV-4, D16 · end owner before user-menu logout |
 
-Read the largest changed seams as follows: the form record captures partner expectations and handles strict saves before the model attaches provenance and the controller gates actions. The kanban model applies overlays before the grouped-move and reload hooks. In the offline plugin, final lines 16–276 cover setup, key and connectivity changes; 305–429 and 466–656 cover scoped reads; 437 and 1207–1210 exclude claimed rows; 731–1202 implement guarded intake, sender and settlement. The worker hunks at 4–124 define its scoped cache and shell reads; 132–224 bind navigation and logout; 250–291 route fetches; 369–589 handle resource publication and owner messages.
+Read the largest changed seams as follows: the form record captures partner expectations and handles strict saves before the model attaches provenance and the controller gates actions. The kanban model applies overlays before the grouped-move and reload hooks.
+
+In the offline plugin, lines 16–276 cover setup, key and connectivity changes. Lines 304–429 and 465–722 cover scoped reads. Lines 437–439 and 1273–1276 exclude claimed rows. Lines 797–1268 implement guarded intake, sending and settlement.
+
+The worker hunks at 4–124 define its scoped cache and shell reads; 132–224 bind navigation and logout; 250–291 route fetches; 369–589 handle resource publication and owner messages.
 
 ### Added paths
 
@@ -194,13 +208,13 @@ Read the largest changed seams as follows: the form record captures partner expe
 | `addons/web/static/tests/core/offline/offline_journal.test.js` | 1–720 | REQ-3/4/7, INV-1/2/4/6 · journal transactions, format and traces |
 | `addons/web/static/tests/core/offline/offline_keyed_queue.test.js` | 1–789 | REQ-3/4/7, INV-1/2/3/4/7 · sender eligibility and settlement |
 | `addons/web/static/tests/core/offline/offline_scope.test.js` | 1–875 | REQ-1/4/7, INV-4 · epoch, boot, keys and logout |
-| `addons/web/static/tests/core/offline/offline_store_scoping.test.js` | 1–451 | REQ-4/7, INV-4, D2–D4 · owner and company-scoped reads |
+| `addons/web/static/tests/core/offline/offline_store_scoping.test.js` | 1–459 | REQ-4/7, INV-4, D2–D4 · owner and company-scoped reads |
 | `addons/web/static/tests/webclient/actions/action_button_rpc.test.js` | 1–238 | REQ-3/7, INV-7, D17 · injectable transport and native path |
 | `addons/crm/doc/offline_pull_request.md` | 1–303 | REQ-8 · §§0.10.4–0.10.5, review evidence |
 
 ## Comment and docstring audit
 
-The staged audit tokenizes Python, parses JavaScript and XML, and scans SCSS; it then compares extracted text with pinned blobs. It reported no parse errors. In the feature paths, it found 38 new or changed comment blocks and 66 new or changed docstrings, including JSDoc metadata counted as docstrings. It matched 217 blocks to the pin and found 40 old entries removed or changed. License, encoding and loader directives are exempt. The tables cite final file lines, not the earlier component-review line numbers. The [ASCII punctuation guideline](../../../skills/odoo-guidelines/guidelines/comments.md) governs source prose and commit text, not Markdown punctuation or fixture data.
+The staged audit tokenizes Python, parses JavaScript and XML, and scans SCSS; it then compares extracted text with pinned blobs. It reported no parse errors. In the feature paths, it found 38 new or changed comment blocks and 66 new or changed docstrings, including JSDoc metadata counted as docstrings. It matched 217 blocks to the pin and found 40 old entries removed or changed. License, encoding and loader directives are exempt. The `offline_plugin.js` row cites source lines after the store-settlement fix; other rows keep their audited locations. The [ASCII punctuation guideline](../../../skills/odoo-guidelines/guidelines/comments.md) governs source prose and commit text, not Markdown punctuation or fixture data.
 
 The mechanical search checks both comment rules, including process or acceptance terms, banners, disabled code and ticket-tagged task markers. In feature blocks it flagged the standalone `@override` and a changed `@typedef`; they are tooling annotations rather than prose, but the shipped classifier did not exempt them. The exact-index gate retains those flags; no clean whole-set result is claimed. The pinned-only deltas also have unresolved flags. The following dispositions distinguish those from local explanations that names alone do not provide.
 
@@ -235,7 +249,7 @@ The mechanical search checks both comment rules, including process or acceptance
 | `addons/crm/tests/test_crm_offline_routes.py` | Kept: 242: repeated flushing would repeat the outer registry signal | None |
 | `addons/web/static/src/core/network/rpc_cache.js` | None | 22–34: retained cache options type and epoch units; mechanical flags remain |
 | `addons/web/static/src/core/offline/offline_journal.js` | Kept: 130: an idle transaction can close before WebCrypto finishes | None |
-| `addons/web/static/src/core/offline/offline_plugin.js` | Kept: 55: insertion order encodes search recency; 473: an epoch boundary makes a queued cache write safe; 1020: an existing wakeup handles a failed read; 1078: transparent identity retry would escape the journal | 131, 230–235, 731: kept for purpose, output or a caller constraint |
+| `addons/web/static/src/core/offline/offline_plugin.js` | Kept: 55: insertion order encodes search recency; 720: the visited signal observes only top-level entries; 1086: the next sender wakeup handles a failed journal read; 1144: identity confirmation must not replay outside the journal | 131, 230–235, 797: kept for purpose, output or a caller constraint |
 | `addons/web/static/src/core/offline/offline_scope.js` | Kept: 136: worker cleanup is not the authority fence; 168: an unbound worker navigation can expire before render; 253: storage failure cannot restore local access | None |
 | `addons/web/static/src/service_worker.js` | Kept: 4: ESLint global directive, not explanatory prose; 175–176: opaque redirects hide the Location needed to identify expiry | None |
 | `addons/web/static/src/webclient/menus/menu_service.js` | Kept: 66: versioning prevents old owner data from being read | None |
@@ -257,14 +271,19 @@ Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced wei
 
 ### Technical text
 
-| Piece | Verdict and scorecard | Scope |
-| --- | --- | --- |
-| [Release report](offline_report.md) | **NEEDS WORK → CLEAN**. First pass: V3, V6, V7 and A8 soft; other V1–V8/A1–A10 pass. Revised: all 18 pass. | Record checked by the harness prose validator. |
-| [Decision log](offline_decision_log.md) | **NEEDS WORK → CLEAN**. The handoff reports three applied rewrites. The initial quotes and individual scores were not supplied in the review evidence; do not reconstruct them from the final document. | Final table separates alternatives, rationale, risk and deviation. |
-| [Traceability matrix](offline_traceability.md) | **NEEDS WORK → CLEAN**. First pass: V2/A9 soft, V3/A2 hard. Revised: V1–V12 and A1–A6/A8–A10 pass, A7 not applicable. | 48 families, 67 table rows and 27 links checked with schema and access checks. These are document checks, not runtime results. |
-| [Dashboard](offline_dashboard.json) | **CLEAN**. V1–V8 and A1–A10 pass for all 20 items, no violations or rewrites. | Title line 2, datasource line 8, readiness labels 30–31 and panel titles/descriptions 19–20, 56–57, 80–81, 101–102, 125–126, 149–150, 173–174 and 197–198. No annotation copy. |
-| Pull request review | **NEEDS WORK → CLEAN**. First pass: V7/A8 hard on the registration sentence below; V3/A2 soft on the pin sentence; other principles pass (A7 not applicable). Revised: V1–V12 and A1–A6/A8–A10 pass, A7 not applicable. | Final narrative, evidence tables and dispositions; validator record excluded. |
-| Harness evidence and run definitions | **CLEAN** for the reviewed CDP, parity, upgrade and scenario records. V2/V3/V6/V7 and applicable A1–A10 pass except one retained V3 soft in scenario diagnostics. | See the quoted diagnostics below. No complete per-piece historical scorecard for other harness outputs was supplied. |
+The current review checks whether the text respects people (V9), helps readers find what matters (V10), uses words a colleague would say (V11) and speaks frankly about limits (V12). Technical copy can do that without jokes. A7 checks functional dialogue; none of the reviewed pieces contains authored dialogue.
+
+| Piece | Earlier verdict and scorecard | V9–V12 | A7 | Scope |
+| --- | --- | --- | --- | --- |
+| [Release report](offline_report.md) | **NEEDS WORK → CLEAN**. First pass: V3, V6, V7 and A8 soft; remaining V1–V8/A1–A10 passed. Revised: all 18 scored principles passed. | Pass | Not applicable | The earlier harness validated its review record. The report names the release blockers first and distinguishes the rep's choices from system limits. |
+| [Decision log](offline_decision_log.md) | **NEEDS WORK → CLEAN**. The earlier handoff reports three applied rewrites; it does not supply the draft quotes or individual scores. | Pass | Not applicable | The table gives alternatives, reasons, risks and deviations, including what each decision means for reps. |
+| [Traceability matrix](offline_traceability.md) | **NEEDS WORK → CLEAN**. First pass: V2/A9 soft, V3/A2 hard. Revised: V1–V12 and A1–A6/A8–A10 passed; A7 did not apply. | Pass | Not applicable | The earlier document check covered 48 families, 67 table rows and 27 links. The current matrix gives readers a key for following the mappings in either direction. |
+| [Dashboard](offline_dashboard.json) | **CLEAN**. V1–V8 and A1–A10 passed in the earlier review. | Pass | Not applicable | Title, datasource, readiness labels and eight panel titles and descriptions. The text says what each panel can show and when data is absent. |
+| Revised ledger passages in the decision log, release report, traceability matrix and pull request | **CLEAN** for the earlier ledger review. V1–V8 and A1–A6/A8–A10 passed; A7 did not apply. | Pass | Not applicable | **CLEAN** after this revision: V1–V12 and A1–A6/A8–A10 pass. The revised text states the scan cost, what was checked after restoration and which proof is historical. |
+| Pull request review | **NEEDS WORK → CLEAN**. First pass: V7/A8 hard on the registration sentence below; V3/A2 soft on the pin sentence. Revised: V1–V12 and A1–A6/A8–A10 passed; A7 did not apply. | Pass | Not applicable | Narrative, evidence tables and dispositions, excluding the validator record. The review says why the branch is not ready to release. |
+| Harness evidence and run definitions | **CLEAN** for the earlier CDP, parity, upgrade and scenario review. V2/V3/V6/V7 and applicable A1–A10 passed except one retained V3 soft in scenario diagnostics. | Pass | Not applicable | Only the recorded excerpts and run definitions, not unreviewed harness output. The excerpts name test conditions or describe what the reader should check. |
+
+The quotes and rewrites below are from the earlier reviews. No new violation or rewrite was recorded for V9–V12 or A7.
 
 | Piece and principle | Exact passage | Rewrite and reason |
 | --- | --- | --- |
@@ -289,6 +308,9 @@ The earlier review scores above are unchanged. This Asimov review covers only th
 | Release report | **CLEAN** | Names the runtime and review inputs before use, separates the P3 commands from P2 and checkpoint examples, and distinguishes native P3 files from the independent evidence. States which Python environment needs Pylint and which executables must be on `PATH`. |
 | Pull request review | **CLEAN** | Gives all five inherited diagnostic locations and the reason for leaving source alone. The audit rewrite names the review file, uses the configured Odoo interpreter and keeps the original quotation. |
 | Decision log | **CLEAN** | Uses the same check names and numbered agreement captions as the report. The shorter labels do not replace the alternatives, reasons or risks. |
+| Pull request review · store audit | **CLEAN** | Separates the current hunk coordinates, test extent and comment locations from the earlier audit. Ties the changed ranges and the churn hit to their source. |
+| Pull request review and release report · P3 evidence | **CLEAN** | Names the affected cases and gives the counts before and after the fix. Keeps the integration results separate from the required pin comparison. |
+| Pull request review · reported timing flakes | **CLEAN** | Names the three cases, what failed, where it failed again, and why the cases stay unchanged. |
 
 ### Short-form text
 

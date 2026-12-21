@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from http.cookiejar import CookieJar
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
+from threading import Event
 from traceback import extract_tb
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
@@ -67,7 +68,10 @@ from scenarios import (
     run_secondary,
 )
 from suite_report import (
-    _probe_directory,
+    _git as _evidence_git,
+)
+from suite_report import (
+    _native_completion,
     _python_evidence,
     _run_command,
     run_p3,
@@ -427,20 +431,30 @@ class _Runtime:
             return run_p2(fixtures.run_dir / 'results', fixtures, seeds,
                           observer=lambda database: self.observer(fixtures, database), open_smoke=smoke)
 
-    def compare_suites(self):
-        with self.fixtures('suites') as fixtures:
-            return run_p3(fixtures.run_dir / 'results', fixtures)
+    async def compare_suites(self):
+        cancel = Event()
+
+        def compare():
+            with self.fixtures('suites') as fixtures:
+                return run_p3(fixtures.run_dir / 'results', fixtures, cancel=cancel)
+
+        task = asyncio.create_task(asyncio.to_thread(compare))
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            cancel.set()
+            await asyncio.gather(task, return_exceptions=True)
+            raise
 
 
 def _native_tests(fixtures, database, directory, classes, *, upgrade):
-    probe = _probe_directory(directory)
     args = ('--test-enable', '--stop-after-init', '--log-level=test', '--test-tags',
             ','.join(f'/crm:{cls}' for cls in classes))
     if upgrade:
         args = ('-u', 'crm', *args)
-    rows, command = _run_command(directory, fixtures, 'native', fixtures.repository, database.name, args,
-                                 probe_dir=probe)
+    rows, command = _run_command(directory, fixtures, 'native', fixtures.repository, database.name, args)
     results = _python_evidence(rows)
+    command['errors'] += _native_completion(rows, command, database.name, len(results['collected']), results['failures'])
     selected = {key.rsplit(':', 1)[-1].split('.', 1)[0] for key in results['collected']}
     cases = results['cases']
     counts = Counter(case['result'] for case in cases.values())
@@ -878,7 +892,7 @@ def _package(name):
 
 
 def _git(*args):
-    return subprocess.check_output(('git', *args), cwd=_REPOSITORY, text=True, timeout=30).strip()
+    return _evidence_git(_REPOSITORY, *args).decode().strip()
 
 
 def _reserved_ports(port):
@@ -911,7 +925,7 @@ async def _run(runtime):
     for name, operation in (('offline', lambda: _offline(runtime)),
                             ('P1', lambda: asyncio.to_thread(runtime.parity)),
                             ('P2', lambda: asyncio.to_thread(runtime.compare_upgrade)),
-                            ('P3', lambda: asyncio.to_thread(runtime.compare_suites))):
+                            ('P3', runtime.compare_suites)):
         result[name] = await _capture(operation)
         if name == 'offline' and 'checks' not in result[name]:
             result[name] = _no_offline(result[name])

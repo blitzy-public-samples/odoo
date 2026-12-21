@@ -323,6 +323,44 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
             self.assertEqual(self._metrics(self._bearer_key(self._test_user)).status_code, 403)
         self.assertEqual(self._metrics(self._bearer_key(self.system_user)).status_code, 200)
 
+    def test_metrics_empty_ready_ledger(self):
+        ledger = self.env['crm.offline.operation'].sudo()
+        self.assertFalse(ledger.search_count([]))
+        self.authenticate(None, None)
+        key = self._bearer_key(self.system_user)
+        expected = {
+            'crm_offline_guard_ready': '1',
+            'crm_offline_unconfirmed_operations': '0',
+            'crm_offline_oldest_unconfirmed_seconds': '0',
+            'crm_offline_operations_with_duplicates_24h': '0',
+            'crm_offline_applied_on_resend_24h': '0',
+            'crm_offline_applied_24h': '0',
+            'crm_offline_rejected_24h': '0',
+            **{f'crm_offline_reported_delay_seconds{{quantile="{quantile}"}}': 'NaN'
+               for quantile in ('0.5', '0.95', '0.99')},
+        }
+        for populated in (False, True):
+            with self.subTest(populated=populated):
+                if populated:
+                    ledger.create({
+                        'user_id': self._test_user.id, 'outcome': 'noop', 'model_name': 'crm.lead',
+                        'method': 'action_unarchive', 'applied_on_resend': True, 'confirmed_date': ledger.env.cr.now(),
+                    })
+                    ledger.create({
+                        'user_id': self._test_user.id, 'outcome': 'rejected', 'rejection_code': 'unsafe',
+                        'confirmed_date': ledger.env.cr.now(),
+                    })
+                    del expected['crm_offline_applied_24h'], expected['crm_offline_rejected_24h']
+                    expected.update({
+                        'crm_offline_applied_on_resend_24h': '1',
+                        'crm_offline_applied_24h{method="action_unarchive",model="crm.lead"}': '1',
+                        'crm_offline_rejected_24h{code="unsafe"}': '1',
+                    })
+                response = self._metrics(key)
+                self.assertEqual(response.status_code, 200)
+                self.assertCountEqual([line for line in response.text.splitlines() if not line.startswith('#')],
+                                      [f'{name} {value}' for name, value in expected.items()])
+
     def test_metrics_samples_and_distinct_health(self):
         self._sign_in(self._test_user)
         ready = self._result(_READY)

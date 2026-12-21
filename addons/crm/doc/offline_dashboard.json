@@ -54,7 +54,7 @@
             "id": 2,
             "type": "timeseries",
             "title": "Unconfirmed operations",
-            "description": "Counts ledger rows the client has not yet reported as settled, including rows from abandoned journals. This is not the number of changes waiting on a device.",
+            "description": "Counts ledger rows the client has not yet reported as settled, including rows from abandoned journals. This is not the number of changes waiting on a device. A not-ready guard omits the sample.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
             "fieldConfig": {
@@ -78,7 +78,7 @@
             "id": 3,
             "type": "timeseries",
             "title": "Age of the oldest unconfirmed operation",
-            "description": "Time since the oldest unconfirmed ledger row was created, including rows from abandoned journals. Zero when no unconfirmed rows exist. This does not measure send time.",
+            "description": "Age of the oldest unconfirmed ledger row, including rows from abandoned journals. On a ready guard, the age is zero if there are no unconfirmed rows. A not-ready guard omits the sample. This does not measure send time.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
             "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
@@ -99,7 +99,7 @@
             "id": 4,
             "type": "timeseries",
             "title": "Applied operations by model and method",
-            "description": "Counts operations applied or recorded as no-ops in the past 24 hours, grouped by model and method. The server emits no sample for a group with no matching rows.",
+            "description": "Counts operations applied or recorded as no-ops in the past 24 hours, grouped by model and method. A ready guard reports one unlabeled zero when no rows match. A not-ready guard omits the sample.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
             "fieldConfig": {
@@ -123,7 +123,7 @@
             "id": 5,
             "type": "timeseries",
             "title": "Operations first applied on resend",
-            "description": "Counts operations first applied or recorded as no-ops on a resend in the past 24 hours. This counts operations, not resend attempts.",
+            "description": "Counts operations first applied or recorded as no-ops on a resend in the past 24 hours, not resend attempts. A not-ready guard omits the sample.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
             "fieldConfig": {
@@ -147,7 +147,7 @@
             "id": 6,
             "type": "timeseries",
             "title": "Recorded rejections by code",
-            "description": "Counts ledger rejections in the past 24 hours by code. Refusals that never reach the ledger do not count. The server emits no sample for a code with no matching rows.",
+            "description": "Counts ledger rejections in the past 24 hours by code. Refusals that never reach the ledger do not count. A ready guard reports one unlabeled zero when no rows match. A not-ready guard omits the sample.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
             "fieldConfig": {
@@ -171,7 +171,7 @@
             "id": 7,
             "type": "timeseries",
             "title": "Operations with duplicate answers",
-            "description": "Counts operations whose latest duplicate answer falls in the past 24 hours. This counts neither total duplicate answers nor client acknowledgements.",
+            "description": "Counts retained ledger rows whose latest duplicate answer falls in the past 24 hours. This counts operations, not duplicate answers or client acknowledgements. A not-ready guard omits the sample.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
             "fieldConfig": {
@@ -195,7 +195,7 @@
             "id": 8,
             "type": "timeseries",
             "title": "Client-reported delay on resend",
-            "description": "Nearest-rank percentiles of ledger creation time minus client-reported time for operations first applied on resend in the past 24 hours. The server emits no percentiles without reported times. A negative value can reflect client clock skew. Use server spans for authoritative timings, not these percentiles.",
+            "description": "Nearest-rank percentiles of ledger creation time minus client-reported time for operations first applied on resend in the past 24 hours. A ready guard reports NaN for each percentile when no client times are available. A not-ready guard omits the samples. A negative delay can reflect client clock skew. Use server spans to measure server timing.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
             "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },

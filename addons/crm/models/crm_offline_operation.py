@@ -3,7 +3,12 @@
 from datetime import UTC, datetime, timedelta
 
 from odoo import api, fields, models
+from odoo.fields import Domain
+from odoo.tools import SQL
 from odoo.tools.sql import table_exists
+
+_GC_BATCH_SIZE = 1000
+_DELAY_QUANTILES = (0.5, 0.95, 0.99)
 
 
 class CrmOfflineOperation(models.Model):
@@ -43,40 +48,56 @@ class CrmOfflineOperation(models.Model):
 
     @api.autovacuum
     def _gc_confirmed_operations(self):
-        if table_exists(self.env.cr, self._table):
-            cutoff = fields.Datetime.now() - timedelta(hours=24)
-            self.search([('confirmed_date', '<', cutoff)]).unlink()
+        if not table_exists(self.env.cr, self._table):
+            return 0, False
+        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24)
+        expired = Domain.custom(to_sql=lambda table: SQL(
+            '%s < %s AND (%s IS NULL OR %s < %s)', table['confirmed_date'], cutoff,
+            table['last_duplicate_date'], table['last_duplicate_date'], cutoff,
+        ))
+        candidates = self.search(expired, order='confirmed_date', limit=_GC_BATCH_SIZE + 1)
+        batch = candidates[:_GC_BATCH_SIZE]
+        done = len(batch)
+        batch.unlink()
+        return done, len(candidates) > done
+
+    def _offline_metric_window(self, field_name, cutoff):
+        return Domain.custom(to_sql=lambda table: SQL('%s >= %s', table[field_name], cutoff))
 
     def _get_offline_metric_samples(self):
         """Return ledger metric samples with nearest-rank quantiles for reported delays."""
-        cutoff = fields.Datetime.now() - timedelta(hours=24)
-        recent = [('create_date', '>=', cutoff)]
-        applied = recent + [('outcome', 'in', ('applied', 'noop'))]
-        resends = self.search_fetch(applied + [('applied_on_resend', '=', True)], ['create_date', 'client_time'])
+        now = datetime.now(UTC).replace(tzinfo=None)
+        cutoff = now - timedelta(hours=24)
+        recent = self._offline_metric_window('create_date', cutoff)
+        applied = recent & Domain('outcome', 'in', ('applied', 'noop'))
+        query = self._search(applied & Domain('applied_on_resend', '=', True))
+        table = query.table
+        delay = SQL('EXTRACT(EPOCH FROM (%s - %s))::double precision', table['create_date'], table['client_time'])
+        [(resends, delays)] = self.env.execute_query(query.select(
+            SQL('COUNT(*)'),
+            SQL('percentile_disc(%s::double precision[]) WITHIN GROUP (ORDER BY %s)', list(_DELAY_QUANTILES), delay),
+        ))
         [(unconfirmed_count, oldest)] = self._read_group(
             [('confirmed_date', '=', False)], aggregates=['__count', 'create_date:min'],
         )
-        duplicate_operations = self.search_count([('last_duplicate_date', '>=', cutoff)])
-        now = datetime.now(UTC).replace(tzinfo=None)
+        duplicate_operations = self.search_count(self._offline_metric_window('last_duplicate_date', cutoff))
         samples = [
             ('crm_offline_unconfirmed_operations', {}, unconfirmed_count),
             ('crm_offline_oldest_unconfirmed_seconds', {}, max(0, (now - oldest).total_seconds()) if oldest else 0),
-            ('crm_offline_applied_on_resend_24h', {}, len(resends)),
+            ('crm_offline_applied_on_resend_24h', {}, resends),
             ('crm_offline_operations_with_duplicates_24h', {}, duplicate_operations),
         ]
-        samples.extend(
+        applied_groups = self._read_group(applied, ['model_name', 'method'], ['__count'])
+        samples.extend([
             ('crm_offline_applied_24h', {'model': model_name, 'method': method}, count)
-            for model_name, method, count in self._read_group(applied, ['model_name', 'method'], ['__count'])
-        )
+            for model_name, method, count in applied_groups
+        ] or [('crm_offline_applied_24h', {}, 0)])
+        rejected_groups = self._read_group(recent & Domain('outcome', '=', 'rejected'), ['rejection_code'], ['__count'])
+        samples.extend([
+            ('crm_offline_rejected_24h', {'code': code}, count) for code, count in rejected_groups
+        ] or [('crm_offline_rejected_24h', {}, 0)])
         samples.extend(
-            ('crm_offline_rejected_24h', {'code': code}, count)
-            for code, count in self._read_group(recent + [('outcome', '=', 'rejected')], ['rejection_code'], ['__count'])
+            ('crm_offline_reported_delay_seconds', {'quantile': str(quantile)}, delays[index] if delays else 'NaN')
+            for index, quantile in enumerate(_DELAY_QUANTILES)
         )
-        delays = sorted((op.create_date - op.client_time).total_seconds() for op in resends if op.client_time)
-        if delays:
-            samples.extend(
-                ('crm_offline_reported_delay_seconds', {'quantile': str(percentile / 100)},
-                 delays[(len(delays) * percentile - 1) // 100])
-                for percentile in (50, 95, 99)
-            )
         return samples

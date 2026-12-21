@@ -98,9 +98,9 @@ These are the 17 Web paths in the feature delta from the supplied common ancesto
 | `crm.offline.journal` / `crm_offline_journal` | Unique, required `journal` (`varchar(36)`), request `user_id`, integer `settled_through` (starts at zero, only advances). |
 | Both models | `id` primary key and sequence; `create_uid`, `write_uid`, `create_date`, `write_date` cover the request user and server audit time. `user_id` is required and cascades on user deletion; audit-user foreign keys set null. ORM `display_name` is not stored. |
 
-The operation key has a unique constraint; the guard requires a UUID even though the column is nullable. The journal has a separate unique constraint on its ID. Three operation indexes support queries on `(user_id, journal, sequence)`, `confirmed_date` and `create_date`, in addition to the primary and unique indexes. The intent digest covers the request and its effect-bearing context, not the output-only save options. Duplicate receipts filter result IDs by current access; reported client time never sets the lead's business dates.
+The operation key has a unique constraint; the guard requires a UUID even though the column is nullable. The journal has a separate unique constraint on its ID. Beyond the primary and unique indexes, the ledger has three query indexes. They use `(user_id, journal, sequence)` for the watermark, `confirmed_date` for retention and plain `(create_date)` for metrics based on creation time. The duplicate metric scans retained ledger history by `last_duplicate_date`, so it includes recent answers to old operations. The cost grows with retained history. The intent digest covers the request and its effect-bearing context, not the output-only save options. Duplicate receipts filter result IDs by current access; reported client time never sets the lead's business dates.
 
-The fence marks rows confirmed only after the client reports a contiguous settled watermark. Autovacuum deletes rows confirmed **more than** 24 hours ago. Unconfirmed rows have no time-based expiry, and the journal fence survives until its user is deleted. Already settled keys with no remaining operation row are refused as stale.
+The fence marks rows confirmed only after the client reports a contiguous settled watermark. Autovacuum removes at most 1,000 rows per batch. A row qualifies only if confirmation and any latest duplicate answer are both **more than** 24 hours old. Unconfirmed rows have no time-based expiry, and the journal fence survives until its user is deleted. Already settled keys with no remaining operation row are refused as stale.
 
 The [access CSV](../security/ir.access.csv) adds exactly two unified `ir.access` rows: `crm.access_crm_offline_operation_system` and `crm.access_crm_offline_journal_system`. Both grant read only (`r`, no domain) to `base.group_system`. They do not grant create, write or delete, or change business permissions. In the scoped upgrade check, a non-superuser system administrator could inspect the models and read ORM metrics; internal, salesperson, sales manager, portal and public users were denied. The guard writes its own ledger infrastructure but invokes business operations under the authenticated user's ordinary rights.
 
@@ -182,7 +182,9 @@ To audit the Git index, set `$review` to the path of an existing reviewer JSON f
 
 The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Browser Offline emulation, Hoot's controlled RPC and `HttpCase` cursors are not substitutes for normal-process commits during a cut.
 
-### Independent release preconditions
+### Earlier release preconditions
+
+These verdicts describe the full comparisons already recorded. The scoped ledger checks below did not rerun P2 or P3.
 
 | Check | Verdict | Evidence and limit |
 | --- | --- | --- |
@@ -200,6 +202,8 @@ In the narrower demo ACL restore, 383 old grants and 44 lead projections stayed 
 
 **P3 · Existing suite: comparison detail.** Pin → candidate: 882 → 924 Python passes, 8 common failures and 3 → 4 skips; 12,170 → 12,614 successful executed Hoot cases. The inherited `@web/core/autocomplete` case “select option while a search is pending” was absent under both browser presets. The comparison recorded one increased assertion count, unchanged observed fixture loading and positive-run gaps for some module/preset pairs. It identified 30 protected path differences against the pin; inherited differences still count in the comparison. A separate automation route test passed with `base_automation` present; it does not change the compared skip set. Two legacy menu tests timed out in an earlier integration slice; the later versioned-store slice ran both unchanged on the pin and branch. Neither result explains away the actual P3 blockers.
 
+At integration, desktop Hoot failed 5/8 full branch runs; paired runs on the pre-feature base `ee8c13eaa57177845e36b2aee2d8717d013310dd` passed 5/5. Intermittent failures hit the kanban case “[Offline] keep facets name when coming back online”, the list case “[Offline] editable list (create)”, and the tag cases “[Offline] Many2ManyTagsField” and “[Offline] Many2ManyTagsField autopopulated”, followed by “Many2ManyTagsField with color: rendering and edition on desktop”. The store-settlement fix left the pinned tests unchanged; full desktop `@web` passed 4/4 runs with 6,576 cases each, and desktop Hoot also passed 1,568 `@mail` and 182 `@crm` cases. Mobile Hoot passed 4,025 `@web`, 78 `@mail` and 176 `@crm` cases; the CRM module suite passed 185/185, and the regression set had the same eight inherited failures in 941 cases. These runs are integration evidence, not a full P3 pin comparison: the harness rejects the branch because it does not descend from the required pin.
+
 ### Checkpoints and primary gate
 
 | Check | Verdict | Evidence |
@@ -207,7 +211,7 @@ In the narrower demo ACL restore, 383 old grants and 44 lead projections stayed 
 | A · Guard and schema contract | **passed** | 40 server cases and real HTTP distinctions: pin without route (404), branch before update (`not_ready`) and upgraded branch ready. The ready server rejected changed registry/protocol without applying; a valid dispatch committed. |
 | B · Keyed write end to end | **failed** | The gate run saw both mobile errors and a desktop UI test error before the native run timed out. Separate committed mobile resend and healthy desktop save smokes passed. The three earlier Chrome `HttpCase` cases at `ad3144a4c6c24979ef512edd5a53b4109383b82e` also passed; they do not override the gate result or prove committed state. |
 | C · Install, worker and cold bootstrap | **failed** | The runner did not establish a cold start with the required data and fallbacks. A separate Chrome visit verified the public install page, scoped manifest and worker header. Those observations do not prove offline relaunch. |
-| D · Dashboard and signals | **passed** | Local committed observability run at `5b599f38161d309df6b7941f6c0699a0fb11d793`; see F11. |
+| D · Dashboard and signals | **not run** after the ledger schema restoration | The full local observability check passed at `5b599f38161d309df6b7941f6c0699a0fb11d793`. The scoped checks below do not repeat it. |
 | Primary gate: Reconnection invariants | **not run** | B and C did not pass. Of 195 required cells, 195 were not run and zero passed. Eight structural exclusions are outside that denominator. |
 
 A matrix cell represents a real cut or interruption and a normal-server commit check. `N` means required and not run, `—` means structurally excluded, and `·` means not selected for that extra trial. Rows are phone unless a desktop row is listed. Columns: I0 queue during a cut; I1 drop before arrival; I2 roll back while the server waits on the lead lock; I3 lose the committed reply; I4 duplicate concurrent copies; I5 kill Chrome before forwarding and after commit; I6 hold an unanswered request until a later read; I7 kill at first received bytes; I8 refuse intake under quota; I9 seeded flapping.
@@ -271,7 +275,7 @@ I0 excludes V10 and V17 because Form New and the online Lost wizard cannot start
 | F8 · Fail-closed dispatch and compatibility | **unverified** | Checkpoint A proved direct HTTP 404, `not_ready`, `changed` and ready with committed state. The completed browser sequence with pending entries across every server transition was not observed. |
 | F9 · Claimed-model exclusion in the existing queue | **not run** | Hoot exercised claimed/unclaimed rows. No qualifying real Chrome cut-and-reconnect case with both legacy row types was completed. |
 | F10 · Dark mode, right-to-left and translations | **unverified** | Isolated RTL and contrast checks, including a synthetic alternate palette, passed their cases. The Community dark-named bundle still showed light surfaces. No complete Arabic translation export and real-app, both-theme parity and contrast run. |
-| F11 · Observability | **passed** | Real Odoo, Prometheus, Grafana, PostgreSQL and Chrome exercised the listed signals locally. This is not a pass for the reconnection matrix. |
+| F11 · Observability | **not run** after the ledger schema restoration | The historical full local pass, with real Odoo, PostgreSQL, Chrome, Prometheus and Grafana, is described below. Scoped scrape checks do not repeat the browser trace or upgrade transition. |
 
 ### F6 · Install and launch on devices: protocol
 
@@ -284,11 +288,19 @@ I0 excludes V10 and V17 because Form New and the online Lost wizard cannot start
 
 The feature reuses Odoo's JSON logger and `/web/health?db_server_status=1`. It adds correlated browser/guard attempt spans, internal `/crm/offline/ready` and a system-admin bearer route at `/crm/offline/metrics`. Logs carry validated correlation fields, timings and outcomes, not CRM field values. Browser journal traces track acknowledgements and interrupted attempts independently of PostgreSQL effects. No global format change, hosted collector or production dashboard was deployed.
 
+#### Scoped ledger and observability checks
+
+After restoring the plain index, the ledger tests and two metrics HTTP tests passed (12/12) on a private CRM database. The PostgreSQL catalog matched both models' expected definitions, and all indexes were valid. On a 30,003-row fixture, PostgreSQL used `(create_date)` for the creation window and `(confirmed_date)` for the ordered cleanup limit. The duplicate window scanned the table and counted a recent duplicate of an old operation without rounding the cutoff. Autovacuum tests checked batch limits, the remaining-work flag, exact cutoffs and the surviving fence. HTTP tests checked empty and seeded samples, readiness-only output when not ready and separate web liveness.
+
+On the final schema, the scoped live run returned HTTP 200 in all four states (`final-live.log`). Prometheus 3.5.5 and Grafana 12.4.17 matched one readiness sample when not ready and ten samples across eight panels when ready-empty, seeded or after cleanup. The empty ledger returned two unlabeled zero counts and three `NaN` delay values. On the seeded ledger, all three resends counted, including one with no client time. The delay ranks were −2, 7 and 7 seconds. Cleanup returned `(1000, True)` then `(1, False)` and kept the abandoned row, journal fence and old operation with a recent duplicate. An expiry check removed that operation when its latest duplicate aged out; the duplicate count dropped from one to zero. These are not full P2, P3 or D/F11 runs.
+
+#### Historical full D/F11 run
+
 At `5b599f38161d309df6b7941f6c0699a0fb11d793`, the pinned CRM fixture stayed on the same PostgreSQL 16.16 database and scrape target across `odoo-bin -u crm --stop-after-init --no-http`. Odoo ran with `--log-config` set to a private JSON config. Prometheus 3.5.5 scraped before and after the update; Grafana 12.4.17 loaded the shipped dashboard and ran all eight queries through its API. Readiness went from 0 to 1 while web and database liveness stayed healthy. Unconfirmed count and age, applied counts, applied-on-resend, refusals, operations with duplicates and reported delay all matched committed ledger evidence. The reported delay included a −15 s median from the fixture's clock skew. It is not a server latency measure.
 
 After the test killed Chrome 152.0.7977.82 with `SIGKILL`, the same profile reopened. Its trace store marked one attempt interrupted before replay. Client traces joined to guard logs by trace and parent span. The run counted **7 guarded HTTP requests, 9 guard invocations, 3 rollbacks, 2 applies, 1 no-op, 1 committed rejection, 1 committed duplicate answer and 4 delivered acknowledgements**. One request stopped at authentication; invalid metadata produced a guard refusal without echo. Healthy desktop retained its ordinary write and produced no feature trace. No F11 signal was undelivered in that run. The private evidence includes `observability/result.json`, `scrape-before.json`, `scrape-after.json`, `browser.json` and `proxy.json`.
 
-A separate earlier dashboard probe also queried all eight panels on live Odoo and verified datasource binding and populated panels in Chrome. It used a temporary route import and joined six fixture HTTP spans, not browser journal spans. Only the later full run supports D/F11.
+An earlier dashboard probe also queried all eight panels on live Odoo and verified datasource binding and populated panels in Chrome. It used a temporary route import and joined six fixture HTTP spans, not browser journal spans. Only the run at the revision above supports the historical D/F11 verdicts.
 
 ### Supporting runs, not replacements for acceptance
 

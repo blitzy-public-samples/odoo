@@ -12,10 +12,12 @@ import { CRYPTO_ALGO, Crypto } from "@web/core/crypto";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import {
+    getBoundOfflineOwner,
     getOfflineJournal,
     getOfflineMenuVersion,
     OfflineMenuDB,
     registerOnlineOwner,
+    registerPurge,
 } from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
 import { _OriginalIndexedDB as NativeIndexedDB, IndexedDB } from "@web/core/utils/indexed_db";
@@ -312,8 +314,14 @@ async function checkLateReads({ journal, owner, offline, storage, fetch, menu, m
     const search = offline.searchMany2XRecords(MODEL, "");
     const lookup = offline.readMany2XRecords(MODEL, [RECORD]);
     await bothReading.promise;
+    const ownerEnded = Promise.withResolvers();
+    after(registerPurge(ownerEnded.resolve));
+    const channel = new browser.BroadcastChannel("odoo-offline-scope");
     const { owner: next } = await journal.activateOwner(OWNERS[1]);
     expect(next.epoch).not.toBe(owner.epoch);
+    channel.postMessage({ type: "offline_owner_ended", epoch: owner.epoch });
+    expect(await ownerEnded.promise).toBe(owner);
+    expect(getBoundOfflineOwner()).toBe(null);
     const nextMenu = menuStore(next);
     const current = menus("Current owner");
     await storeMenus(nextMenu.store, menuKey, nextMenu.version, current);

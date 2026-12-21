@@ -38,6 +38,7 @@ _LABELS = {
     'operations_with_duplicates_24h': (),
     'reported_delay_seconds': ('quantile',),
 }
+_GROUPED_COUNTS = ('applied_24h', 'rejected_24h')
 _METRICS = '/crm/offline/metrics'
 _ROUTE = '/crm/offline/call_kw/crm.lead/'
 _GUARD = 'odoo.addons.crm.controllers.offline'
@@ -246,9 +247,13 @@ def _series(samples):
         suffix = name.removeprefix(_PREFIX)
         _require(name.startswith(_PREFIX) and suffix in _LABELS, 'Unexpected offline metric family.')
         key = _sample(suffix, labels.items())
-        _require(tuple(sorted(labels)) == tuple(sorted(_LABELS[suffix])), f'{name} has unexpected labels.')
-        _require(key not in result and math.isfinite(float(value)), f'{name} has a duplicate or nonfinite sample.')
-        result[key] = float(value)
+        value = float(value)
+        empty_group = suffix in _GROUPED_COUNTS and not labels and value == 0
+        _require(empty_group or tuple(sorted(labels)) == tuple(sorted(_LABELS[suffix])),
+                 f'{name} has unexpected labels.')
+        valid_value = math.isfinite(value) or (suffix == 'reported_delay_seconds' and math.isnan(value))
+        _require(key not in result and valid_value, f'{name} has a duplicate or invalid sample.')
+        result[key] = value
     return result
 
 
@@ -263,6 +268,7 @@ def _parse_metrics(text):
         labels = dict(re.findall(r'([a-z_]+)="([^"\\]*)"', tags or ''))
         _require(not tags or ','.join(f'{k}="{v}"' for k, v in labels.items()) == tags,
                  f'{name} has invalid or repeated labels.')
+        _require(not math.isnan(float(value)) or value == 'NaN', f'{name} must use canonical NaN.')
         samples.append((name, labels, value))
     return _series(samples)
 
@@ -277,8 +283,11 @@ def _expected_metrics(rows, at):
     counts = Counter(_sample('applied_24h', (('model', r['model_name']), ('method', r['method']))) for r in applied)
     counts.update(_sample('rejected_24h', (('code', r['rejection_code']),)) for r in rows
                   if r['create_date'] >= recent and r['outcome'] == 'rejected')
-    counts.update({_sample('reported_delay_seconds', (('quantile', str(q)),)): delays[math.ceil(q * len(delays)) - 1]
-                   for q in _QUANTILES if delays})
+    for family in _GROUPED_COUNTS:
+        if not any(name == _PREFIX + family for name, _ in counts):
+            counts[_sample(family)] = 0
+    counts.update({_sample('reported_delay_seconds', (('quantile', str(q)),)):
+                   delays[math.ceil(q * len(delays)) - 1] if delays else math.nan for q in _QUANTILES})
     return dict(counts) | {
         _sample('guard_ready'): 1,
         _sample('unconfirmed_operations'): len(unconfirmed),
@@ -292,7 +301,8 @@ def _compare_metrics(actual, expected, *, age_tolerance=0):
     _require(actual.keys() == expected.keys(), 'Metric families or label groups differ from the committed ledger.')
     for key, value in expected.items():
         tolerance = age_tolerance if key == _sample('oldest_unconfirmed_seconds') else 0
-        _require(abs(actual[key] - value) <= tolerance, f'{key[0]} differs from the committed ledger.')
+        matches = math.isnan(actual[key]) if math.isnan(value) else abs(actual[key] - value) <= tolerance
+        _require(matches, f'{key[0]} differs from the committed ledger.')
 
 
 def _ledger_evidence(rows):
@@ -375,8 +385,15 @@ def _dashboard_samples(origin, headers, dashboard, *, through, since, ready):
         _require(not result.get('error'), f'Grafana could not query {expr}.')
         frames[expr] = result['frames']
         for frame in result['frames']:
-            for field, values in zip(frame['schema']['fields'], frame['data']['values']):
-                if field['type'] == 'number' and (present := [value for value in values if value is not None]):
+            entities = frame['data'].get('entities') or []
+            for index, (field, values) in enumerate(zip(frame['schema']['fields'], frame['data']['values'])):
+                if field['type'] != 'number':
+                    continue
+                special = (entities[index] or {}) if index < len(entities) else {}
+                nan_indices = set(special.get('NaN', ()))
+                present = [math.nan if offset in nan_indices else value for offset, value in enumerate(values)
+                           if offset in nan_indices or value is not None]
+                if present:
                     labels = {k: v for k, v in field.get('labels', {}).items() if k not in ('__name__', 'job', 'instance')}
                     samples.append((expr, labels, present[-1]))
     _require(seen == {_PREFIX + k for k in _LABELS}, 'The dashboard does not cover every metric family.')
@@ -719,7 +736,9 @@ def _sample_live(directory, origin, fixtures, database, observer, keys, prom, gr
     now = datetime.now(UTC).replace(tzinfo=None)
     expected = _expected_metrics(rows, now) if ready else {_sample('guard_ready'): 0}
     if ready:
-        _require({name for name, _ in expected} == {_PREFIX + k for k in _LABELS}, 'The committed fixture lacks a metric family.')
+        observed = {name for (name, labels), value in expected.items()
+                    if math.isfinite(value) and (labels or name.removeprefix(_PREFIX) not in _GROUPED_COUNTS)}
+        _require(observed == {_PREFIX + k for k in _LABELS}, 'The committed fixture lacks a metric observation.')
     _compare_metrics(_parse_metrics(text), expected, age_tolerance=2)
 
     def scrape():
@@ -739,7 +758,8 @@ def _sample_live(directory, origin, fixtures, database, observer, keys, prom, gr
     grafana_samples, frames = _dashboard_samples(grafana, headers, dashboard, through=at + 0.02, since=at - 4, ready=ready)
     _compare_metrics(grafana_samples, expected, age_tolerance=3)
     _write_json(directory / f'scrape-{label}.json', {'epoch_seconds': at, 'endpoint': endpoint,
-                'samples': [[name, dict(labels), value] for (name, labels), value in samples.items()],
+                'samples': [[name, dict(labels), 'NaN' if math.isnan(value) else value]
+                            for (name, labels), value in samples.items()],
                 'grafana_frames': frames, 'ledger': _ledger_evidence(rows)})
     if not ready:
         _require(not (directory / 'sql-errors.jsonl').stat().st_size, 'Pre-update readiness logged a SQL error.')

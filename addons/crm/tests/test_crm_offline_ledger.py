@@ -1,7 +1,8 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from unittest import TestCase
+from unittest.mock import patch
 from uuid import uuid4
 
 from psycopg2.errors import UniqueViolation
@@ -115,18 +116,23 @@ class TestCrmOfflineLedger(BaseCommon):
                                  ('res.users', True, 'cascade'))
 
         indexes = self.env.execute_query(SQL('''
-            SELECT i.indisunique, array_agg(a.attname::text ORDER BY k.position)
-            FROM pg_index i
-            CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, position)
-            JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum
-            WHERE i.indrelid = to_regclass(%s) AND i.indisvalid
-                AND i.indpred IS NULL AND i.indexprs IS NULL
-            GROUP BY i.indexrelid, i.indisunique
+            SELECT c.relname, pg_get_indexdef(i.indexrelid), obj_description(i.indexrelid, 'pg_class'), i.indisvalid
+            FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE i.indrelid = to_regclass(%s)
         ''', self.operation._table))
-        self.assertLessEqual({
-            (True, ('key',)), (False, ('user_id', 'journal', 'sequence')),
-            (False, ('confirmed_date',)), (False, ('create_date',)),
-        }, {(unique, tuple(columns)) for unique, columns in indexes})
+        table = self.operation._table
+        expected_indexes = (
+            ('pkey', 'id', True), ('key_unique', 'key', True),
+            ('owner_sequence_idx', 'user_id, journal, sequence', False),
+            ('confirmed_date_idx', 'confirmed_date', False),
+            ('create_date_idx', 'create_date', False),
+        )
+        self.assertEqual(set(indexes), {
+            (f'{table}_{name}', (f'CREATE {"UNIQUE " if unique else ""}INDEX {table}_{name} '
+                                f'ON public.{table} USING btree ({expression})'),
+             None if unique else f'INDEX ({expression})', True)
+            for name, expression, unique in expected_indexes
+        })
 
     def test_unique_keys_across_owners(self):
         operation = self._seed_operation()
@@ -251,6 +257,31 @@ class TestCrmOfflineLedger(BaseCommon):
         self.assertFalse(unconfirmed.confirmed_date)
         self.assertEqual(fence.settled_through, 3)
 
+    def test_autovacuum_batches_only_rows_older_than_both_cutoffs(self):
+        now = datetime(2024, 6, 1, 12, microsecond=500_000)
+        boundary = now - timedelta(hours=24)
+        old = boundary - timedelta(microseconds=1)
+        newest = self._seed_operation(confirmed_date=old)
+        boundary_duplicate = self._seed_operation(confirmed_date=old, last_duplicate_date=boundary)
+        recent_duplicate = self._seed_operation(confirmed_date=old, last_duplicate_date=now)
+        oldest = self._seed_operation(confirmed_date=old - timedelta(seconds=2), last_duplicate_date=old)
+        middle = self._seed_operation(confirmed_date=old - timedelta(seconds=1))
+        ledger = self.operation.sudo()
+
+        with patch('odoo.addons.crm.models.crm_offline_operation._GC_BATCH_SIZE', 2):
+            with self.mock_datetime_and_now(now):
+                self.assertEqual(ledger._gc_confirmed_operations(), (2, True))
+                self.assertFalse((oldest | middle).exists())
+                self.assertEqual((newest | boundary_duplicate | recent_duplicate).exists(),
+                                 newest | boundary_duplicate | recent_duplicate)
+                self.assertEqual(ledger._gc_confirmed_operations(), (1, False))
+                self.assertFalse(newest.exists())
+                self.assertEqual((boundary_duplicate | recent_duplicate).exists(), boundary_duplicate | recent_duplicate)
+            with self.mock_datetime_and_now(now + timedelta(microseconds=1)):
+                self.assertEqual(ledger._gc_confirmed_operations(), (1, False))
+                self.assertFalse(boundary_duplicate.exists())
+                self.assertEqual(recent_duplicate.exists(), recent_duplicate)
+
     def test_purged_key_is_stale_without_reapplying(self):
         journal_id = str(uuid4())
         original = self._envelope(journal_id, 1)
@@ -280,6 +311,51 @@ class TestCrmOfflineLedger(BaseCommon):
         self.assertEqual(self.operation.sudo().search([('journal', '=', journal_id)]), remaining)
         self.assertEqual(remaining.read(list(ledger_state[0])), ledger_state)
         self.assertEqual(fence.read(list(fence_state[0])), fence_state)
+
+    def test_metrics_use_exact_windows_and_access_filtered_nearest_ranks(self):
+        now = datetime(2024, 6, 1, 12, microsecond=500_000)
+        cutoff = now - timedelta(hours=24)
+        oldest = now - timedelta(days=3)
+        edge = cutoff - timedelta(microseconds=1)
+        applied = {'model_name': 'crm.lead', 'method': 'web_save', 'applied_on_resend': True}
+        with self.mock_datetime_and_now(cutoff):
+            for seconds in range(-10, 10):
+                self._seed_operation(**applied, client_time=cutoff - timedelta(seconds=seconds - 0.25))
+            self._seed_operation(**applied, outcome='noop', last_duplicate_date=edge)
+            self._seed_operation(outcome='rejected', rejection_code='unsafe')
+            self._seed_operation(**applied, client_time=cutoff, user_id=self.other_owner.id)
+        with self.mock_datetime_and_now(oldest):
+            self._seed_operation(**applied, client_time=oldest, last_duplicate_date=cutoff)
+        with self.mock_datetime_and_now(edge):
+            self._seed_operation(**applied, client_time=edge, last_duplicate_date=cutoff)
+            self._seed_operation(outcome='rejected', rejection_code='stale')
+        self.env['ir.access'].sudo().create({
+            'name': 'Visible ledger owner',
+            'model_id': self.env['ir.model']._get_id('crm.offline.operation'),
+            'operation': 'r',
+            'domain': repr([('user_id', '=', self.ledger_owner.id)]),
+        })
+
+        with patch('odoo.addons.crm.models.crm_offline_operation.datetime', wraps=datetime) as clock:
+            clock.now.return_value = now.replace(tzinfo=UTC)
+            samples = self.operation.with_user(self.reader)._get_offline_metric_samples()
+        clock.now.assert_called_once_with(UTC)
+        expected = [
+            ('crm_offline_unconfirmed_operations', {}, 25),
+            ('crm_offline_oldest_unconfirmed_seconds', {}, 259200),
+            ('crm_offline_applied_24h', {'model': 'crm.lead', 'method': 'web_save'}, 21),
+            ('crm_offline_applied_on_resend_24h', {}, 21),
+            ('crm_offline_rejected_24h', {'code': 'unsafe'}, 1),
+            ('crm_offline_operations_with_duplicates_24h', {}, 2),
+            ('crm_offline_reported_delay_seconds', {'quantile': '0.5'}, -1.25),
+            ('crm_offline_reported_delay_seconds', {'quantile': '0.95'}, 7.75),
+            ('crm_offline_reported_delay_seconds', {'quantile': '0.99'}, 8.75),
+        ]
+        self.assertEqual(len(samples), len(expected))
+        by_series = {(name, tuple(sorted(labels.items()))): value for name, labels, value in samples}
+        for name, labels, value in expected:
+            with self.subTest(metric=name, labels=labels):
+                self.assertEqual(by_series.get((name, tuple(sorted(labels.items())))), value)
 
     def test_unified_access_grants_only_system_read(self):
         for record, xmlid, key_field in (
