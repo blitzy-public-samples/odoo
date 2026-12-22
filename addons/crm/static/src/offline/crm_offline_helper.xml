@@ -2,7 +2,7 @@
 <templates xml:space="preserve">
     <t t-name="crm.OfflineHelper">
         <div t-if="this.message" class="o_crm_offline_helper card align-items-start gap-2 p-3 text-start">
-            <p class="mb-0" role="status" t-out="window.String(this.message)"/>
+            <p class="mb-0" role="status" t-att-data-crm-offline-action="this.offlineAction" t-out="window.String(this.message)"/>
             <button t-if="this.props.onBack" type="button" class="btn btn-secondary px-3 py-3"
                     data-available-offline="" data-crm-offline-action="recovery"
                     t-on-click="this.goBack" t-out="window.String(this.backLabel)"/>

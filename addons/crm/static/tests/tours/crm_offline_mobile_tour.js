@@ -13,8 +13,7 @@ const QUICK_NAME = ".o_kanban_quick_create .o_field_widget[name='name'] input";
 const LEAD_NAME = ".o_form_renderer .o_field_widget[name='name']";
 const MENU = ".o_burger_menu";
 const MENU_TOGGLE = "button.o_mobile_menu_toggle";
-const MENU_CLOSE = `${MENU} button.o_sidebar_close`;
-const INSTALL = `${MENU} a[data-menu='crm_install'][data-available-offline][data-crm-offline-action='recovery']`;
+const INSTALL = `${MENU} nav a[data-menu='crm_install'][data-available-offline][data-crm-offline-action='recovery']:text(Install CRM)`;
 const INSTALL_URL = "/scoped_app?app_id=crm&path=scoped_app%2Fcrm";
 const OFFLINE = "[data-available-offline]";
 const RECOVERY = `${OFFLINE}[data-crm-offline-action='recovery']`;
@@ -22,6 +21,7 @@ const STATUS = ".o_crm_offline_status";
 const LIVE_STATUS = `${STATUS} [role='status'][aria-live='polite']`;
 const REASONS = `${STATUS} button${RECOVERY}:text(Why are some actions unavailable?)`;
 const SEARCH_REASON = "Search needs a connection.";
+const ROTTING = `${SOURCE} .o_kanban_header .badge.text-bg-danger`;
 const PENDING = ".o_crm_offline_card_status";
 const REVIEW = `[role='dialog'][aria-label='Review']:has(.o_crm_offline_review)`;
 const HELPER = ".o_crm_offline_helper";
@@ -73,10 +73,39 @@ async function tapAnchor() {
     await tap(this.anchor);
 }
 
-function checkInstallLink() {
-    if (this.anchor.getAttribute("href") !== INSTALL_URL || this.anchor.target !== "_blank") {
-        throw new Error("Install CRM must open the scoped install page in a new tab.");
-    }
+function touchInstall(degraded) {
+    return async function () {
+        const link = this.anchor;
+        if (link.getAttribute("href") !== INSTALL_URL || link.target !== "_blank" ||
+            !link.relList.contains("noopener") || link.hasAttribute("role") || link.tabIndex !== 0) {
+            throw new Error("Install CRM must be a native, focusable link to the scoped installer.");
+        }
+        link.scrollIntoView({ block: "nearest" });
+        await waitUntil(() => isCenterReachable(link));
+        checkTapTarget(link);
+        const controller = new AbortController();
+        const { promise, resolve } = Promise.withResolvers();
+        const install = { link, resolve, touches: [] };
+        for (const type of ["touchstart", "touchend"]) {
+            link.addEventListener(type, (event) => {
+                if (event.isTrusted) {
+                    install.touches.push(type);
+                }
+            }, { signal: controller.signal });
+        }
+        link.addEventListener("click", (event) => {
+            install.activated = event.isTrusted && !event.defaultPrevented;
+            if (degraded) {
+                event.preventDefault();
+            }
+        }, { once: true, signal: controller.signal });
+        window.crmOfflineTest.install = install;
+        try {
+            await promise;
+        } finally {
+            controller.abort();
+        }
+    };
 }
 
 function observeTouch(surface) {
@@ -104,6 +133,60 @@ function observeTouch(surface) {
     };
 }
 
+async function clearSearchRefusal() {
+    window.odoo.__WOWL_DEBUG__.root.env.crmOffline.announceReason("");
+    await waitUntil(() => !queryFirst(`${LIVE_STATUS}:contains(${SEARCH_REASON})`));
+}
+
+function rottingRefusal(keyboard) {
+    return {
+        trigger: `${ROTTING}[aria-disabled='true']`,
+        content: keyboard ? "Press Enter on the rotting filter while offline." :
+            "Touch the rotting filter while offline.",
+        async run() {
+            const badge = this.anchor;
+            const group = badge.closest(".o_kanban_group");
+            const evidence = window.crmOfflineTest;
+            const reason = `${LIVE_STATUS}:contains(${SEARCH_REASON})`;
+            const cardTexts = () => Array.from(group.querySelectorAll(".o_kanban_record"),
+                (record) => record.textContent.trim());
+            const descriptions = badge.getAttribute("aria-describedby")?.split(/\s+/) ?? [];
+            const described = descriptions.some((id) =>
+                document.getElementById(id)?.textContent.trim() === SEARCH_REASON);
+            if (!described || badge.title !== "Rotting" || badge.tabIndex !== 0 ||
+                badge.getAttribute("role") !== "button" || badge.textContent.trim() !== "1" ||
+                !queryFirst(card(SOURCE, "Mobile Rotting Lead")) || !queryFirst(card(SOURCE, SAVED_LEAD))) {
+                throw new Error("Expected one rotting lead, a non-rotting result, and a readable refusal reason.");
+            }
+            const filterActive = () => group.classList.contains("o_kanban_group_show_danger");
+            const before = await evidence.snapshot();
+            const results = cardTexts();
+            if (filterActive() || before.keys.length !== 1) {
+                throw new Error("Expected an unfiltered column with one pending edit.");
+            }
+            await clearSearchRefusal();
+            badge.scrollIntoView({ block: "nearest" });
+            await waitUntil(() => isCenterReachable(badge));
+            evidence.rottingTarget = badge;
+            if (keyboard) {
+                badge.focus();
+            }
+            try {
+                await waitUntil(() => queryFirst(`${reason}:contains(1 change waiting to send)`));
+            } finally {
+                evidence.rottingTarget = null;
+            }
+            const after = await evidence.snapshot();
+            if (!group.isConnected || filterActive() || JSON.stringify(results) !== JSON.stringify(cardTexts())) {
+                throw new Error("The rotting refusal changed the filter or results.");
+            }
+            if (JSON.stringify(after.keys) !== JSON.stringify(before.keys)) {
+                throw new Error("The rotting refusal changed the pending edit queue.");
+            }
+        },
+    };
+}
+
 function missingLeadSteps(destination, button, open, restore) {
     return [
         { trigger: card(SOURCE, UNCACHED_LEAD), content: open, run: tapAnchor },
@@ -125,6 +208,13 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
         let finishGesture;
         let reviewColumnLeft;
         return [
+            { trigger: MENU_TOGGLE, content: "Open the mobile menu outside CRM.", run: tapAnchor },
+            { trigger: INSTALL, content: "Touch Install CRM online.", run: touchInstall(false) },
+            {
+                trigger: `body:not(:has(${MENU}))`,
+                content: "Open the CRM team pipeline.",
+                run: () => window.crmOfflineTest.openPipeline(),
+            },
             {
                 trigger: card(SOURCE, DRAG_LEAD),
                 content: "Check the phone pipeline.",
@@ -136,9 +226,6 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     checkLayout(this.anchor.closest(PIPELINE));
                 },
             },
-            { trigger: MENU_TOGGLE, content: "Open the mobile menu.", run: tapAnchor },
-            { trigger: `${INSTALL}:text(Install CRM)`, run: checkInstallLink },
-            { trigger: MENU_CLOSE, content: "Close the mobile menu.", run: tapAnchor },
             {
                 trigger: `body:not(:has(${MENU})) ${card(SOURCE, DRAG_LEAD)}:viewPort`,
                 run() {
@@ -195,6 +282,10 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 },
             },
             { trigger: `${SOURCE}:not(:has(.o_kanban_quick_create))` },
+            {
+                trigger: `${ROTTING}[title='Rotting']:not([role], [tabindex], [data-crm-offline-action])`,
+                content: "Check the stock rotting badge while online.",
+            },
             ...missingLeadSteps(
                 "Go back from the missing lead.",
                 `button${RECOVERY}:text(Back)`,
@@ -241,8 +332,14 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 content: "Open the mobile menu while offline.",
                 run: tapAnchor,
             },
-            { trigger: `${INSTALL}:text(Install CRM)`, run: checkInstallLink },
-            { trigger: `${MENU_CLOSE}${OFFLINE}`, run: tapAnchor },
+            { trigger: INSTALL, content: "Touch Install CRM while offline.", run: touchInstall(true) },
+            rottingRefusal(false),
+            rottingRefusal(true),
+            {
+                trigger: `${LIVE_STATUS}:contains(${SEARCH_REASON})`,
+                content: "Check both rotting refusals before trying the progress filter.",
+                run: clearSearchRefusal,
+            },
             {
                 trigger: `body:not(:has(${MENU})) ${SOURCE} .o_column_progress .o_bar_has_records`,
                 content: "Try a progress filter while offline.",
@@ -267,7 +364,7 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     await press("Enter");
                 },
             },
-            { trigger: `${STATUS} .o_crm_offline_status_reasons li:text(${SEARCH_REASON})` },
+            { trigger: `${STATUS} .o_crm_offline_status_reasons li:has(strong:text(Search:)):has(bdi:text(${SEARCH_REASON}))` },
             {
                 trigger: `${REASONS}[aria-expanded='true']`,
                 content: "Close the reasons by touch.",

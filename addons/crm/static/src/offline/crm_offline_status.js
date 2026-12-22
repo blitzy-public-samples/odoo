@@ -1,33 +1,14 @@
-import { Component, computed, signal, t, useProps } from "@odoo/owl";
+import { Component, computed, signal, t, useEffect, useProps } from "@odoo/owl";
 import { Dropdown } from "@web/core/dropdown/dropdown";
 import { useDropdownState } from "@web/core/dropdown/dropdown_hooks";
 import { useOwnedDialogs, useService } from "@web/core/utils/hooks";
-import { crmOfflineReasons, formatPendingFields, formatQueueStatus } from "./crm_offline_reasons";
+import {
+    crmOfflineReasons,
+    formatControlReasonRow,
+    formatPendingFields,
+    formatQueueStatus,
+} from "./crm_offline_reasons";
 import { CrmOfflineReview } from "./crm_offline_review";
-
-const SCREEN_ACTIONS = {
-    form: [
-        "form_new",
-        "related_create",
-        "form_save",
-        "statusbar_stage",
-        "won",
-        "restore",
-        "lost",
-        "note",
-        "activity_done",
-    ],
-    kanban: [
-        "search",
-        "load_more",
-        "progress_filter",
-        "quick_create",
-        "stage_move",
-        "kanban_priority",
-        "kanban_salesperson",
-    ],
-    list: ["search", "load_more", "list_write"],
-};
 
 export class CrmOfflineStatus extends Component {
     static template = "crm.OfflineStatus";
@@ -39,11 +20,34 @@ export class CrmOfflineStatus extends Component {
     });
     labels = crmOfflineReasons;
     reasonsOpen = signal(false);
+    reasonsRevision = signal(null);
 
     setup() {
         this.ui = useService("ui");
         this.addDialog = useOwnedDialogs({ withScope: true });
         this.reviewDropdown = useDropdownState();
+        useEffect(() => {
+            if (!this.reasonsOpen() || !this.status().canExplain) {
+                return;
+            }
+            const observer = new MutationObserver((mutations) => {
+                if (mutations.some(({ target }) => !target.closest(".o_crm_offline_status"))) {
+                    this.reasonsRevision.set({});
+                }
+            });
+            observer.observe(document.body, {
+                attributes: true,
+                attributeFilter: [
+                    "class", "style", "hidden", "inert", "aria-hidden", "disabled", "role",
+                    "href", "data-available-offline", "data-crm-offline-action",
+                    "data-crm-offline-editor", "data-crm-offline-refusal", "data-crm-offline-refused-kind",
+                    "data-crm-pipeline-view",
+                ],
+                childList: true,
+                subtree: true,
+            });
+            return () => observer.disconnect();
+        });
     }
 
     status = computed(() => {
@@ -78,14 +82,16 @@ export class CrmOfflineStatus extends Component {
         const { leadId, fields } = this.props;
         const labels = new Set();
         for (const entry of this.env.crmOffline.getEntries()) {
-            if (entry.state === "pending" && entry.leadId === leadId) {
-                for (const values of entry.input?.values ?? []) {
-                    for (const field of Object.keys(values)) {
-                        const label = fields?.[field]?.string;
-                        if (label) {
-                            labels.add(label);
-                        }
-                    }
+            if (entry.state !== "pending") {
+                continue;
+            }
+            const pending = entry.leadId === leadId
+                ? Object.keys(entry.input?.values?.[0] ?? {})
+                : entry.targets?.find(({ id }) => id === leadId)?.fields;
+            for (const field of pending ?? []) {
+                const label = fields?.[field]?.string;
+                if (label) {
+                    labels.add(label);
                 }
             }
         }
@@ -93,16 +99,8 @@ export class CrmOfflineStatus extends Component {
     }
 
     unavailableReasons() {
-        const viewType = this.env.config?.viewType;
-        const actions = [
-            ...(SCREEN_ACTIONS[viewType] ?? []),
-            "connection_action",
-            "unavailable_view",
-        ];
-        const reasons = this.env.crmOffline.getUnavailableReasons(
-            actions.map((action) => ({ action }))
-        );
-        return [...new Set(reasons.map(String))];
+        this.reasonsRevision();
+        return this.env.crmOffline.getUnavailableReasons().map(formatControlReasonRow);
     }
 
     toggleReasons() {

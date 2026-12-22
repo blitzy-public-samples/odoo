@@ -1,5 +1,6 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
 from odoo import api, fields, models
@@ -9,6 +10,27 @@ from odoo.tools.sql import table_exists
 
 _GC_BATCH_SIZE = 1000
 _DELAY_QUANTILES = (0.5, 0.95, 0.99)
+
+_offline_create_capture = ContextVar('crm_offline_create_capture', default=None)
+
+
+class CrmLeadOfflineCapture(models.Model):
+    _inherit = 'crm.lead'
+
+    @api.model_create_multi
+    def create(self, vals_list):
+        capture = _offline_create_capture.get()
+        if capture is not None and self._name == 'crm.lead':
+            cursor, values, created_ids = capture
+            if self.env.cr is cursor and len(vals_list) == 1 and vals_list[0] is values:
+                token = _offline_create_capture.set(None)
+                try:
+                    leads = super().create(vals_list)
+                finally:
+                    _offline_create_capture.reset(token)
+                created_ids.extend(leads.ids)
+                return leads
+        return super().create(vals_list)
 
 
 class CrmOfflineOperation(models.Model):

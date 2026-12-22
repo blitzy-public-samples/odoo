@@ -14,4 +14,25 @@
             <t t-else="">$0</t>
         </xpath>
     </t>
+
+    <t t-name="crm.FormStatusBarButtons" t-inherit="web.StatusBarButtons" t-inherit-mode="primary">
+        <xpath expr="//Dropdown[@t-if='otherSlots.length']/button" position="before">
+            <t t-set="crmMoreAvailable" t-value="this.canOpenOffline"/>
+        </xpath>
+        <xpath expr="//Dropdown[@t-if='otherSlots.length']/button" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMoreAvailable and 'recovery'</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMoreAvailable and 'recovery'</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormCogMenu" t-inherit="web.FormCogMenu" t-inherit-mode="primary">
+        <xpath expr="//t[@t-if='item.Component']" position="before">
+            <t t-set="crmController" t-value="this.env.crmFormController"/>
+            <t t-set="crmAction" t-value="crmController?.model.crmOffline.isDegraded() and crmController.crmMenuAction(item)"/>
+        </xpath>
+        <xpath expr="//DropdownItem[@t-else and @onSelected='() => this.onItemSelected(item)']" position="attributes">
+            <attribute name="class">{ [item.class]: !!item.class, 'o_menu_item': true, 'pe-none text-muted opacity-50': crmAction ? !crmController.crmActionAvailable(crmAction) : this.offlinePlugin.isOffline() and !(item.availableOffline and !this.env.model.root.isNew) }</attribute>
+            <attribute name="attrs">crmAction ? { 'data-crm-offline-action': crmAction } : {}</attribute>
+        </xpath>
+    </t>
 </templates>

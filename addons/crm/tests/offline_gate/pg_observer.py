@@ -4,6 +4,7 @@ import hashlib
 import json
 import re
 import time
+from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
@@ -264,6 +265,22 @@ class PgObserver:
             if len(rows) > limit:
                 raise ValueError(f'The {table} sample exceeds {limit} rows.')
             return [json.loads(record['row'], parse_float=Decimal) for record in rows]
+
+    def installed_modules(self):
+        with self._cursor() as cursor:
+            cursor.execute("SELECT name FROM public.ir_module_module WHERE state = 'installed' ORDER BY name")
+            return [row['name'] for row in cursor.fetchall()]
+
+    def committed_rows(self):
+        """Return ordered row multisets for all public tables in one committed snapshot."""
+        with self._cursor() as cursor:
+            tables = {}
+            for table in self._tables(cursor):
+                name = table['name']
+                with cursor.connection.cursor(name='pg_observer_committed') as stream:
+                    stream.execute(self._table_query(name))
+                    tables[name] = Counter(row for (row,) in stream)
+            return tables
 
     def table_checksums(self):
         """Return row counts and SHA-256 sums of all stored columns, without returning their values."""

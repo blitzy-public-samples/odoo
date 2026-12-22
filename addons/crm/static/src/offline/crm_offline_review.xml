@@ -18,11 +18,11 @@
     </t>
 
     <t t-name="crm.OfflineReviewContent">
-        <p t-if="review.guidance" class="mb-0 text-break" t-out="review.guidance"/>
+        <p t-if="review.guidance" dir="auto" class="mb-0 text-break" t-out="review.guidance"/>
         <div t-else="" class="d-flex flex-column gap-3">
-            <p t-if="review.persistence === false" class="mb-0 text-break"
+            <p t-if="review.persistence === false" dir="auto" class="mb-0 text-break"
                t-out="this.labels.persistence_not_granted"/>
-            <p t-if="review.evicted" class="mb-0 text-break" t-out="this.labels.evicted"/>
+            <p t-if="review.evicted" dir="auto" class="mb-0 text-break" t-out="this.labels.evicted"/>
             <ol t-if="review.entries.length"
                 class="o_crm_offline_review_entries list-unstyled d-flex flex-column gap-3 m-0">
                 <li t-foreach="review.entries" t-as="entry" t-key="entry.key"
@@ -35,9 +35,9 @@
                             <time t-att-datetime="entry.dateTime" t-out="entry.timeLabel"/>
                             <span class="fw-semibold" t-out="entry.statusLabel"/>
                         </div>
-                        <p t-if="entry.reasonText" class="m-0" t-out="entry.reasonText"/>
+                        <p t-if="entry.reasonText" dir="auto" class="m-0" t-out="entry.reasonText"/>
                         <div t-if="(entry.state === 'rejected' or entry.state === 'blocked') and entry.inputLines.length">
-                            <p class="fw-semibold m-0">Your input</p>
+                            <p dir="auto" class="fw-semibold m-0">Your input</p>
                             <ul class="list-unstyled m-0">
                                 <li t-foreach="entry.inputLines" t-as="line" t-key="line_index"
                                     class="o_crm_offline_review_input" dir="auto" t-out="window.String(line)"/>
@@ -46,15 +46,18 @@
                     </div>
                     <div t-if="entry.canOpen or entry.canRetry or entry.canDiscard"
                          class="o_crm_offline_review_actions d-flex flex-wrap align-items-center gap-2"
-                         role="group" t-att-aria-label="entry.actionLabel">
+                         role="group" t-att-aria-label="entry.actionLabel"
+                         t-att-aria-busy="entry.busy ? 'true' : 'false'">
                         <button t-if="entry.canOpen" type="button" class="btn btn-secondary text-wrap text-break"
                                 t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                t-att-disabled="entry.busy"
                                 data-available-offline="" data-crm-offline-action="recovery"
                                 t-on-click="() => this.open(entry.key)" t-out="this.labels.open"/>
                         <button t-if="entry.canRetry" type="button" class="btn btn-secondary text-wrap text-break"
                                 t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                t-att-disabled="entry.busy"
                                 data-available-offline="" data-crm-offline-action="recovery"
                                 t-on-click="() => this.tryAgain(entry.key)">
                             <span class="d-block" t-out="this.labels.try_again"/>
@@ -63,12 +66,14 @@
                         <button t-if="entry.canDiscard" type="button" class="btn btn-secondary text-wrap text-break"
                                 t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                                t-att-disabled="entry.busy"
                                 data-available-offline="" data-crm-offline-action="recovery"
                                 t-on-click="() => this.discard(entry.key)" t-out="this.labels.discard"/>
                     </div>
+                    <div role="status" dir="auto" class="text-danger"
+                         t-att-class="{ 'visually-hidden': !entry.error }" t-out="entry.error"/>
                 </li>
             </ol>
-            <p t-else="" class="mb-0 text-break">No changes to review.</p>
         </div>
     </t>
 

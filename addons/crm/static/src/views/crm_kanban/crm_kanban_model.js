@@ -5,6 +5,7 @@ import {
     CRM_OFFLINE_STATUS as S,
 } from "@crm/offline/crm_offline_capabilities";
 import {
+    CRM_OFFLINE_HANDLER,
     getCrmLeadSaveEdits,
     projectCrmSaveValues,
     readCrmSaveChoices,
@@ -264,6 +265,11 @@ export class CrmKanbanModel extends RelationalModel {
             return super._loadData(config, cache || pageCache || undefined);
         }
         this._checkCrmLoad(token);
+        const preserveInsecureRoot =
+            !crm.secureContext && !crm.owner && this.isReady() && !this.crmPipelineMissing;
+        if (preserveInsecureRoot && crm.isDegraded()) {
+            throw retiredCrmLoad;
+        }
         const saved = crm.canUseSavedData() && this.env.searchModel?.getSavedPipeline?.();
         this.crmPipelineMissing = crm.isDegraded() && !saved;
         if (this.crmPipelineMissing) {
@@ -275,6 +281,17 @@ export class CrmKanbanModel extends RelationalModel {
             Object.assign(config, { limit, offset, domain: saved.domain, orderBy: saved.orderBy });
         }
         try {
+            if (
+                config.groupBy[0] === "stage_id" &&
+                crm.canCapture() &&
+                (this.offlinePlugin.keyedSending()?.name === CRM_OFFLINE_HANDLER ||
+                    crm.state.entries.some(({ state }) => state === "pending"))
+            ) {
+                token.stageReplay = await crm.getOverlays(token);
+                if (!this._canRefreshCrmLoad(token) || !crm.isLoadCurrent(token)) {
+                    throw retiredCrmLoad;
+                }
+            }
             const data = await super._loadData(config, cache);
             this._checkCrmLoad(token);
             if (!cache && this._canRefreshCrmLoad(token) && !crm.isDegraded()) {
@@ -290,7 +307,7 @@ export class CrmKanbanModel extends RelationalModel {
             if (!(error instanceof ConnectionLostError) || !crm.isDegraded()) {
                 throw error;
             }
-            if (token.preserveRootOnDisconnect) {
+            if (preserveInsecureRoot || token.preserveRootOnDisconnect) {
                 throw retiredCrmLoad;
             }
             if (this._canRefreshCrmLoad(token)) {
@@ -344,6 +361,12 @@ export class CrmKanbanModel extends RelationalModel {
     _afterCrmLoad(token, { cacheConfirmsRender = false } = {}) {
         if (!token || (cacheConfirmsRender && token.network) || !this._canRefreshCrmLoad(token)) {
             return;
+        }
+        if (token.network && token.stageReplay) {
+            if (this.crmOffline.canCapture()) {
+                this._trackCrmStageReplay(this.root, token.stageReplay);
+            }
+            token.stageReplay = undefined;
         }
         if (token.network && this.crmOffline.canCapture() && this.env.config?.actionId) {
             if (this.crmProjection?.length) {
@@ -483,16 +506,53 @@ export class CrmKanbanModel extends RelationalModel {
             return;
         }
         if (entries.length) {
-            const keys = this._projectCrmEntries(root, entries, choices);
-            if (keys.size) {
-                this.crmReplay = {
-                    keys: new Set([...(replay?.keys ?? []), ...keys]),
-                    epoch: crm.owner.epoch,
-                    companies: user.context.allowed_company_ids,
-                };
-            }
+            this._trackCrmReplay(this._projectCrmEntries(root, entries, choices));
         }
         this._projectCrmRefusals(root, crm.state.entries);
+    }
+
+    _trackCrmStageReplay(root, entries) {
+        const stages = new Map(root.groups.map((group) => [group.value, group]));
+        const records = new Map(root.records.map((record) => [record.resId, record]));
+        const creates = new Set();
+        const keys = new Set();
+        for (const { key, dependency, creates: isCreate, value } of entries) {
+            const { model, method, args, kwargs } = value.request.params;
+            if (model !== LEAD || method !== "web_save") {
+                continue;
+            }
+            const [[id], values] = args;
+            if (isCreate) {
+                if (this._crmCreateTarget(values, kwargs.context, value.pendingStageId, stages)) {
+                    creates.add(key);
+                }
+            } else if ("stage_id" in values) {
+                const record = records.get(id);
+                if (creates.has(dependency)) {
+                    keys.add(dependency);
+                    keys.add(key);
+                } else if (
+                    record &&
+                    record.group.value !== values.stage_id &&
+                    !this.crmOffline.isLeadRevoked(id)
+                ) {
+                    keys.add(key);
+                }
+            }
+        }
+        this._trackCrmReplay(keys);
+    }
+
+    _trackCrmReplay(keys) {
+        if (keys.size) {
+            const replay = this.crmReplay;
+            const previous = replay && this._isCrmReplayScope(replay) ? replay.keys : [];
+            this.crmReplay = {
+                keys: new Set([...previous, ...keys]),
+                epoch: this.crmOffline.owner.epoch,
+                companies: user.context.allowed_company_ids,
+            };
+        }
     }
 
     _isCrmReplayScope(replay) {
@@ -550,6 +610,7 @@ export class CrmKanbanModel extends RelationalModel {
                         entry.key,
                         values,
                         kwargs.context,
+                        entry.value.pendingStageId,
                         stages,
                         layouts,
                         loaded
@@ -571,10 +632,16 @@ export class CrmKanbanModel extends RelationalModel {
         return keys;
     }
 
-    _projectCrmCreate(key, values, context, stages, layouts, loaded) {
+    _crmCreateTarget(values, context, pendingStageId, stages) {
         const team = this.config.context.default_team_id;
-        const target = stages.get(values.stage_id ?? context.default_stage_id);
-        if (!target || (team && team !== context.default_team_id)) {
+        if (!team || team === context.default_team_id) {
+            return stages.get(values.stage_id ?? pendingStageId ?? context.default_stage_id);
+        }
+    }
+
+    _projectCrmCreate(key, values, context, pendingStageId, stages, layouts, loaded) {
+        const target = this._crmCreateTarget(values, context, pendingStageId, stages);
+        if (!target) {
             return;
         }
         const record = target.list._createRecordDatapoint({
@@ -784,7 +851,7 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
             : records.map((record) => record._getChanges({ stage_id: stageValue(target) }));
         const [first] = moves;
         const multi = moves.some((values) => !deepEqual(first, values));
-        const decision = crm.getCapability(
+        const decision = crm.getWriteRoute(
             placeholder ? A.PENDING_STAGE_MOVE : A.STAGE_MOVE,
             this.crmStageMoveFacts(records, target, placeholder, multi)
         );

@@ -1,6 +1,5 @@
-import { Component, xml } from "@odoo/owl";
+import { Component, t, useProps, xml } from "@odoo/owl";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
-import { DropdownItem } from "@web/core/dropdown/dropdown_item";
 import { _t } from "@web/core/l10n/translation";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
@@ -8,44 +7,28 @@ import { useService } from "@web/core/utils/hooks";
 const INSTALL_URL = "/scoped_app?app_id=crm&path=scoped_app%2Fcrm";
 
 class CrmInstallItem extends Component {
-    static components = { DropdownItem };
     static template = xml`
-        <DropdownItem
-            class="'px-0 py-3 text-body text-wrap'"
-            attrs="this.attrs"
-            onSelected="this.openInstallPage"
-            t-out="this.label"
-        />
+        <a class="d-block text-body py-2" t-att-href="this.url" target="_blank" rel="noopener"
+            data-menu="crm_install" data-available-offline="" data-crm-offline-action="recovery"
+            t-on-click.stop="this.onClick" t-out="this.label"/>
     `;
-
-    attrs = {
-        href: INSTALL_URL,
-        target: "_blank",
-        rel: "noopener",
-        "data-menu": "crm_install",
-        "data-available-offline": "",
-        "data-crm-offline-action": "recovery",
-    };
+    props = useProps({ onMenuClicked: t.function().optional() });
+    url = INSTALL_URL;
     label = _t("Install CRM");
 
-    openInstallPage() {
-        window.open(INSTALL_URL, "_blank", "noopener");
+    onClick(ev) {
+        this.props.onMenuClicked?.(ev);
     }
 }
 
 function crmInstallItem() {
     const ui = useService("ui");
     const pwa = useService("pwa");
-    const menu = useService("menu");
     return {
         type: "component",
+        id: "crm_install",
         contentComponent: CrmInstallItem,
-        hide:
-            !ui.isSmall ||
-            !pwa.isSupportedOnBrowser ||
-            pwa.isScopedApp ||
-            isDisplayStandalone() ||
-            menu.getCurrentApp()?.xmlid !== "crm.crm_menu_root",
+        hide: !ui.isSmall || !pwa.isSupportedOnBrowser || isDisplayStandalone(),
         sequence: 66,
     };
 }

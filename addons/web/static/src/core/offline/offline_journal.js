@@ -191,21 +191,46 @@
         );
     }
 
-    function* endScope({ scope, keys }, owner) {
-        yield scope.put({ ...owner, state: "ended" }, ACTIVE);
+    function ownerClock() {
+        return realm.performance.timeOrigin + realm.performance.now();
+    }
+
+    function canJoinShell(record, registryHash, navigationAt) {
+        return record.registryHash === registryHash && navigationAt > (record.joinAfter ?? 0);
+    }
+
+    function* endScope({ scope, keys }, owner, handoff) {
+        yield scope.put({ ...owner, state: "ended", transitionAt: ownerClock(), handoff }, ACTIVE);
         yield scope.delete(prefix("boot", owner.epoch));
         for (const slot of EPOCH_SLOTS) {
             yield keys.delete(keySlot(owner, slot));
         }
     }
 
-    function endOwner(db, expectedEpoch) {
+    function endMatchingOwner(db, matches, handoff) {
         return transact(db, ["scope", "keys"], "readwrite", function* (tables) {
-            const owner = activeOwner(yield tables.scope.get(ACTIVE));
-            if (!owner || owner.epoch !== expectedEpoch) {
+            const record = yield tables.scope.get(ACTIVE);
+            const owner = activeOwner(record);
+            if (!owner || !matches(owner, record)) {
+                return null;
+            }
+            yield* endScope(tables, owner, handoff);
+            return owner;
+        });
+    }
+
+    async function endOwner(db, expectedEpoch, handoff) {
+        return Boolean(await endMatchingOwner(db, (owner) => owner.epoch === expectedEpoch, handoff));
+    }
+
+    function confirmSignOut(db, epoch, allowPending = true) {
+        return transact(db, ["scope"], "readwrite", function* ({ scope }) {
+            const record = yield scope.get(ACTIVE);
+            if (record?.epoch !== epoch || record.state !== "ended" || record.handoff === "signed_out" ||
+                (!allowPending && record.handoff === "logout_pending")) {
                 return false;
             }
-            yield* endScope(tables, owner);
+            yield scope.put({ ...record, handoff: "signed_out" }, ACTIVE);
             return true;
         });
     }
@@ -255,10 +280,11 @@
 
         _owned(owner, stores, mode, work) {
             return transact(this._db, ["scope", ...stores], mode, function* (tables) {
-                if (!sameOwner(activeOwner(yield tables.scope.get(ACTIVE)), owner)) {
+                const record = yield tables.scope.get(ACTIVE);
+                if (!sameOwner(activeOwner(record), owner)) {
                     throw new OfflineJournalError("owner_changed");
                 }
-                return yield* work(tables);
+                return yield* work(tables, record);
             });
         }
 
@@ -460,7 +486,7 @@
             }
         }
 
-        settle(owner, key, { state, reason, resId, withheld }, { rewriteDependency } = {}) {
+        settle(owner, key, { state, reason, resId, withheld, retryable }, { rewriteDependency } = {}) {
             safeCode(reason);
             if (
                 !["retired", "rejected", "paused"].includes(state) ||
@@ -501,7 +527,7 @@
                         yield queue.delete(id);
                         yield* updateWatermark(tables, owner);
                     } else {
-                        yield queue.put({ ...entry, state, reason });
+                        yield queue.put({ ...entry, state, reason, ...(retryable === true && { retryable }) });
                         for (const dependent of dependents) {
                             yield queue.put({
                                 ...dependent,
@@ -572,49 +598,118 @@
             return readActiveOwner(this._db);
         }
 
-        activateOwner({ db, uid }) {
+        getShellOwner(identity, navigationAt) {
+            return transact(this._db, ["scope"], "readonly", function* ({ scope }) {
+                const record = yield scope.get(ACTIVE);
+                const owner = activeOwner(record);
+                return owner?.db === identity.db && owner.uid === identity.uid &&
+                    canJoinShell(record, identity.registryHash, navigationAt) ? owner : null;
+            });
+        }
+
+        activateOwner({ db, uid, registryHash }, navigationAt) {
             if (typeof db !== "string" || !db || !Number.isSafeInteger(uid) || uid <= 0) {
                 throw new OfflineJournalError("invalid_owner");
             }
             return transact(this._db, ["scope", "keys"], "readwrite", function* (tables) {
-                const previous = activeOwner(yield tables.scope.get(ACTIVE));
-                if (previous?.db === db && previous.uid === uid) {
+                const record = yield tables.scope.get(ACTIVE);
+                const previous = activeOwner(record);
+                const sameIdentity = previous?.db === db && previous.uid === uid;
+                const sameShell = sameIdentity && record.registryHash === registryHash;
+                const now = ownerClock();
+                if (record && record.transitionAt === undefined && !sameShell && navigationAt !== undefined) {
+                    yield tables.scope.put({ ...record, transitionAt: now }, ACTIVE);
+                    return { owner: null, previous: null };
+                }
+                const lastChange = Math.max(record?.transitionAt ?? 0, record?.bootAt ?? 0);
+                const after = sameShell ? record.joinAfter ?? 0 : lastChange;
+                if (navigationAt !== undefined && !(navigationAt > after && navigationAt <= now)) {
+                    return { owner: null, previous: null };
+                }
+                const bootAt = navigationAt ?? now;
+                if (sameShell) {
+                    if (record.transitionAt === undefined || bootAt > (record.bootAt ?? 0)) {
+                        yield tables.scope.put({ ...record, transitionAt: record.transitionAt ?? now, bootAt }, ACTIVE);
+                    }
                     return { owner: previous, previous: null };
                 }
-                if (previous) {
+                if (sameIdentity) {
+                    yield tables.scope.delete(prefix("boot", previous.epoch));
+                } else if (previous) {
                     yield* endScope(tables, previous);
                 }
-                const owner = { db, uid, epoch: randomUUID(), state: "active" };
-                yield tables.scope.put(owner, ACTIVE);
-                return { owner, previous };
+                const owner = sameIdentity ? previous : { db, uid, epoch: randomUUID(), state: "active" };
+                yield tables.scope.put({
+                    ...owner,
+                    registryHash,
+                    transitionAt: now,
+                    joinAfter: lastChange,
+                    epochAfter: sameIdentity ? record.epochAfter ?? record.joinAfter ?? 0 : lastChange,
+                    bootAt,
+                }, ACTIVE);
+                return { owner, previous: sameIdentity ? null : previous };
             });
         }
 
-        assertOwner(owner) {
-            return this._owned(owner, [], "readonly", function* () {
+        assertOwner(owner, { snapshot = false } = {}) {
+            const check = (onMatch) => this._owned(owner, [], "readonly", function* () {
+                onMatch?.(true);
                 return true;
             });
+            return snapshot ? new Promise((resolve, reject) => check(resolve).catch(reject)) : check();
         }
 
-        withOwner(owner, work) {
-            return this._owned(owner, [], "readonly", function* () {
+        withOwner(owner, work, registryHash) {
+            return this._owned(owner, [], "readonly", function* (_tables, record) {
+                if (registryHash !== undefined && record.registryHash !== registryHash) {
+                    throw new OfflineJournalError("registry_changed");
+                }
                 return yield work();
             });
         }
 
-        endOwner(expectedEpoch) {
-            return endOwner(this._db, expectedEpoch);
+        endOwner(expectedEpoch, handoff) {
+            return endOwner(this._db, expectedEpoch, handoff);
         }
 
-        setBootReady(owner, scope, ready = true) {
-            return this._owned(owner, [], "readwrite", function* (tables) {
-                const key = ["boot", owner.epoch, scope];
-                yield ready ? tables.scope.put(true, key) : tables.scope.delete(key);
+        endShellOwner({ db, uid }, bootEpoch, navigationAt, handoff) {
+            return endMatchingOwner(this._db, (owner, record) => {
+                if (owner.db !== db || owner.uid !== uid) {
+                    return false;
+                }
+                if (bootEpoch !== null) {
+                    return owner.epoch === bootEpoch;
+                }
+                return navigationAt > (record.epochAfter ?? record.joinAfter ?? 0);
+            }, handoff);
+        }
+
+        getOwnerEnd(epoch) {
+            return transact(this._db, ["scope"], "readonly", function* ({ scope }) {
+                const record = yield scope.get(ACTIVE);
+                if (!record || record.epoch !== epoch) {
+                    return "owner_changed";
+                }
+                return record.state === "ended" ? record.handoff ?? "ended" : null;
             });
         }
 
-        isBootReady(scope, expectedEpoch) {
-            return isBootReady(this._db, scope, expectedEpoch);
+        confirmSignOut(epoch) {
+            return confirmSignOut(this._db, epoch);
+        }
+
+        setBootReady(owner, scope, ready = true, expectedGeneration) {
+            return this._owned(owner, [], "readwrite", function* (tables) {
+                return yield* writeBootReadiness(tables, scope, owner.epoch, ready, expectedGeneration);
+            });
+        }
+
+        async isBootReady(scope, expectedEpoch) {
+            return Boolean(await this.getBootReadiness(scope, expectedEpoch));
+        }
+
+        getBootReadiness(scope, expectedEpoch) {
+            return getBootReadiness(this._db, scope, expectedEpoch);
         }
 
         async getKeys(owner) {
@@ -767,15 +862,32 @@
         }
     }
 
-    function isBootReady(db, scopeName, expectedEpoch) {
+    function getBootReadiness(db, scopeName, expectedEpoch) {
         return transact(db, ["scope"], "readonly", function* ({ scope }) {
-            const owner = activeOwner(yield scope.get(ACTIVE));
-            return Boolean(
-                owner &&
-                    owner.epoch === expectedEpoch &&
-                    (yield scope.get(["boot", owner.epoch, scopeName])) === true,
-            );
+            const record = yield scope.get(ACTIVE);
+            const owner = activeOwner(record);
+            if (owner?.epoch === expectedEpoch) {
+                const ready = yield scope.get(["boot", owner.epoch, scopeName]);
+                if (ready === true || ready?.registryHash === record.registryHash) {
+                    return ready;
+                }
+            }
         });
+    }
+
+    function* writeBootReadiness({ scope }, name, epoch, ready, expectedGeneration) {
+        if (ready && ready !== true && ready.registryHash !== (yield scope.get(ACTIVE)).registryHash) {
+            return false;
+        }
+        const key = ["boot", epoch, name];
+        if (expectedGeneration !== undefined) {
+            const current = yield scope.get(key);
+            if ((current?.generation ?? null) !== expectedGeneration) {
+                return false;
+            }
+        }
+        yield ready ? scope.put(ready, key) : scope.delete(key);
+        return true;
     }
 
     async function openOfflineJournal({ makeCodec, onVersionChange } = {}) {
@@ -810,8 +922,26 @@
         realm.odooOfflineJournal = Object.freeze({
             getActiveOwner: () => workerOperation(readActiveOwner, null),
             isBootReady: (scope, epoch) =>
-                workerOperation((db) => isBootReady(db, scope, epoch), false),
-            endOwner: (epoch) => workerOperation((db) => endOwner(db, epoch), false),
+                workerOperation(async (db) => Boolean(await getBootReadiness(db, scope, epoch)), false),
+            getBootReadiness: (scope, epoch) =>
+                workerOperation((db) => getBootReadiness(db, scope, epoch), null),
+            invalidateBootReadiness: (name, epoch, generation) =>
+                workerOperation((db) => transact(db, ["scope"], "readwrite", function* ({ scope }) {
+                    if (activeOwner(yield scope.get(ACTIVE))?.epoch === epoch) {
+                        return yield* writeBootReadiness({ scope }, name, epoch, false, generation);
+                    }
+                }), false),
+            endOwner: (epoch, handoff) => workerOperation((db) => endOwner(db, epoch, handoff), false),
+            confirmSignOut: (epoch, allowPending) =>
+                workerOperation((db) => confirmSignOut(db, epoch, allowPending), false),
+            isInactiveEpoch: (epoch) =>
+                workerOperation(
+                    (db) => transact(db, ["scope"], "readonly", function* ({ scope }) {
+                        const owner = yield scope.get(ACTIVE);
+                        return Boolean(owner && (owner.epoch !== epoch || owner.state === "ended"));
+                    }),
+                    false,
+                ),
         });
     }
 })(globalThis);

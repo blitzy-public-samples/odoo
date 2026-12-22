@@ -259,6 +259,7 @@ function seedRow(model, label, timeStamp) {
 }
 
 test("The legacy queue hides claimed rows and sends other models in timestamp order", async () => {
+    serverState.db = "";
     const { namespace } = nativeStorage(["offline"]);
     scopedLocks(namespace);
     registerHandler();
@@ -731,7 +732,18 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     await confirmRead(wire);
     const recovered = await wire.take(GUARD);
     expect(inspect(recovered).op).toBe(inspect(lost).op);
-    await turn(plugin, () => recovered.succeed([{ id: 12 }]));
+    const { op, trace: recoveredTrace } = inspect(recovered);
+    await turn(plugin, () => recovered.raw(JSON.stringify({
+        jsonrpc: "2.0", id: lost.body.id, result: [{ id: 12 }],
+    }), 200));
+    expect(wire.received.get(recovered.body.id).error).toBeInstanceOf(ConnectionLostError);
+    expect((await journal.list(owner)).map(({ key, state }) => [key, state])).toEqual([[op, "pending"]]);
+    expect((await journal.listTraces(owner)).find(({ span_id }) => span_id === recoveredTrace.span_id).acknowledged).toBe(false);
+    await confirmRead(wire);
+    const resend = await wire.take(GUARD);
+    expect(inspect(resend)).toMatchObject({ op, resend: true });
+    await turn(plugin, () => resend.succeed([{ id: 12 }]));
+    expect(await journal.list(owner)).toEqual([]);
 
     await checkReviewOutcomes(fixture);
     plugin.setOffline(true);
@@ -742,6 +754,7 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     const interrupted = await previousPage.startTrace(owner, head.key);
     previousPage.close();
     destroyApp();
+    registry.category("offline_handlers").remove(HANDLER);
     registerHandler();
     await makeTestApp();
     plugin = getService(OfflinePlugin);

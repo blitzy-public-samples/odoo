@@ -1,10 +1,12 @@
 import { Component, onMounted, onPatched, onWillUnmount, signal, useEffect, useProps, xml } from "@odoo/owl";
+import { getPopoverForTarget } from "@web/core/popover/popover";
 import { registry } from "@web/core/registry";
 import { useSubEnv } from "@web/owl2/utils";
 import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S } from "@crm/offline/crm_offline_capabilities";
+import { ASSIGN_PICKER, KANBAN_ASSIGN, PENDING_ARTICLE } from "@crm/offline/crm_offline_gate";
 import { CrmOfflineHelper } from "@crm/offline/crm_offline_helper";
 import { crmOfflineReasons, formatSavedPipelineLabel } from "@crm/offline/crm_offline_reasons";
-import { CrmControlPanel } from "@crm/views/crm_control_panel";
+import { CrmControlPanel, withCrmPreloadedViewId } from "@crm/views/crm_control_panel";
 import { CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
 import { CrmKanbanArchParser } from "@crm/views/crm_kanban/crm_kanban_arch_parser";
 import { CrmKanbanRenderer } from "@crm/views/crm_kanban/crm_kanban_renderer";
@@ -27,7 +29,7 @@ class CrmKanbanLayout extends Component {
             </t>
             <t t-set-slot="control-panel-actions">
                 <div t-if="this.kanban?.crmUsesSavedSearch" class="d-flex flex-column gap-2 mw-100 min-w-0">
-                    <span class="text-break" t-out="this.searchUnavailable"/>
+                    <span class="text-break" data-crm-offline-action="search" t-out="this.searchUnavailable"/>
                     <ul t-if="!this.kanban.crmHelperReason and this.kanban.crmSavedSearches.length"
                         class="list-unstyled d-flex flex-wrap gap-2 mb-0">
                         <li t-foreach="this.kanban.crmSavedSearches" t-as="pipeline" t-key="pipeline.teamId">
@@ -71,6 +73,7 @@ class CrmKanbanLayout extends Component {
 
 export const crmKanbanView = {
     ...rottingKanbanView,
+    props: withCrmPreloadedViewId(rottingKanbanView.props),
     ArchParser: CrmKanbanArchParser,
     // Makes it easier to patch
     Controller: class extends rottingKanbanView.Controller {
@@ -82,6 +85,8 @@ export const crmKanbanView = {
 
         crmLoaded = signal(null);
         crmChoices = signal(null);
+        crmSalespeopleSaved = signal(false);
+        crmQuickCreateVisitLoad = signal(null);
 
         setup() {
             const crmOffline = this.env.crmOffline ?? this.env.services?.crm_offline;
@@ -107,6 +112,8 @@ export const crmKanbanView = {
             onWillUnmount(() => clearViewContext?.());
             useEffect(() => this.markOfflineNew());
             useEffect(() => this.loadSavedSearches());
+            useEffect(() => this.loadSavedSalespeople());
+            useEffect(() => this.watchQuickCreateVisits());
         }
 
         get modelParams() {
@@ -220,8 +227,33 @@ export const crmKanbanView = {
             crmOffline.announce("not_saved");
         }
 
+        loadSavedSalespeople() {
+            const { crmOffline } = this.env;
+            this.crmSalespeopleSaved.set(false);
+            if (!crmOffline.canUseSavedData()) {
+                return;
+            }
+            const { generation } = crmOffline;
+            const { readRevision } = crmOffline.state;
+            let active = true;
+            void this.offlinePlugin.searchMany2XRecords("res.users", "").then((people) => {
+                if (active && crmOffline.canUseSavedData() && crmOffline.isCurrent(generation) &&
+                    crmOffline.state.readRevision === readRevision) {
+                    this.crmSalespeopleSaved.set(Boolean(people?.length));
+                    crmOffline.refreshGateControls(KANBAN_ASSIGN);
+                }
+            });
+            return () => { active = false; };
+        }
+
         crmControlFacts(action, target) {
-            if (!this.rootRef()?.contains(target)) {
+            const root = this.rootRef();
+            if (action === A.KANBAN_SALESPERSON && target.closest(ASSIGN_PICKER)) {
+                target = Array.from(root?.querySelectorAll(KANBAN_ASSIGN) ?? []).find(
+                    (trigger) => getPopoverForTarget(trigger)?.contains(target)
+                );
+            }
+            if (!root?.contains(target)) {
                 return;
             }
             if (action === A.SAVED_STATE && target.dataset.crmPipelineTeam !== undefined) {
@@ -244,7 +276,7 @@ export const crmKanbanView = {
             const cardId = target.closest(".o_kanban_record[data-id]")?.dataset.id;
             const record = cardId && root.records.find(({ id }) => id === cardId);
             if (action === A.PENDING_LEAD && record?.crmPlaceholder &&
-                target.matches("button[data-crm-offline-action='pending_lead']")) {
+                target.matches(`${PENDING_ARTICLE},button[data-crm-offline-action='pending_lead']`)) {
                 return { pendingCreate: true, placeholder: record.crmPlaceholder };
             }
             if (!record?.resId || record.crmPlaceholder) {
@@ -259,8 +291,11 @@ export const crmKanbanView = {
                     pendingStateAction: this.env.crmOffline.hasPendingStateAction([record.resId]),
                 };
             }
-            if (action === A.KANBAN_PRIORITY || action === A.KANBAN_SALESPERSON) {
-                return this.crmFieldFacts(record, action === A.KANBAN_PRIORITY ? "priority" : "user_id");
+            if (action === A.KANBAN_SALESPERSON && target.matches(KANBAN_ASSIGN)) {
+                return this.crmSalespersonFacts(record);
+            }
+            if (action === A.KANBAN_PRIORITY) {
+                return this.crmFieldFacts(record, "priority");
             }
         }
 
@@ -270,6 +305,18 @@ export const crmKanbanView = {
                 canWrite: this.model.crmCanEdit && Boolean(record.activeFields[field]) && !record._isReadonly(field),
                 recordKnown: !crmOffline.isLeadRevoked(record.resId),
                 pendingStateAction: crmOffline.hasPendingStateAction([record.resId]),
+            };
+        }
+
+        crmSalespersonFacts(record) {
+            const { crmOffline, searchModel } = this.env;
+            const facts = this.crmFieldFacts(record, "user_id");
+            return {
+                ...facts,
+                recordKnown: facts.recordKnown && crmOffline.canUseSavedData() &&
+                    (searchModel?.getSavedPipeline?.()?.leadIds?.includes(record.resId) ||
+                        crmOffline.state.leadIds.has(record.resId)),
+                salespeopleSaved: Boolean(this.crmSalespeopleSaved() || crmOffline.getPrimedList("salespeople")?.length),
             };
         }
 
@@ -306,7 +353,12 @@ export const crmKanbanView = {
             const field = Object.keys(values).length === 1 && Object.keys(values)[0];
             const action = field === "priority" ? A.KANBAN_PRIORITY : field === "user_id" ? A.KANBAN_SALESPERSON : null;
             const record = action && ids.length === 1 && root?.records.find(({ resId }) => resId === ids[0]);
-            return record ? { ...facts, ...this.crmFieldFacts(record, field), action } : facts;
+            if (!record) {
+                return facts;
+            }
+            const controlFacts = action === A.KANBAN_SALESPERSON && this.crmDegraded
+                ? this.crmSalespersonFacts(record) : this.crmFieldFacts(record, field);
+            return { ...facts, ...controlFacts, action };
         }
 
         get progressBarAggregateFields() {
@@ -353,8 +405,30 @@ export const crmKanbanView = {
             };
         }
 
+        watchQuickCreateVisits() {
+            const load = this.crmDegraded && this.offlinePlugin.getVisitedStatus();
+            if (!load) {
+                return;
+            }
+            let active = true;
+            const refresh = () => {
+                if (active && this.crmDegraded && this.offlinePlugin.getVisitedStatus() === load) {
+                    this.crmQuickCreateVisitLoad.set(load);
+                }
+            };
+            void load.then(refresh, refresh);
+            return () => { active = false; };
+        }
+
         crmQuickCreateDecision(group) {
+            this.crmQuickCreateVisitLoad();
             return this.env.crmOffline.getCapability(A.QUICK_CREATE, this.crmQuickCreateFacts(group?.value));
+        }
+
+        crmQuickAddMarker(group) {
+            if (this.crmQuickCreateDecision(group).status === S.PROTECTED_WRITE) {
+                return A.QUICK_CREATE;
+            }
         }
 
         get isNewButtonAvailableOffline() {

@@ -1,5 +1,6 @@
 import { defineCrmModels } from "@crm/../tests/crm_test_helpers";
-import { crmOfflineReasons } from "@crm/offline/crm_offline_reasons";
+import { CRM_OFFLINE_HANDLER } from "@crm/offline/crm_offline_operations";
+import { crmOfflineReasons, formatSavedAge } from "@crm/offline/crm_offline_reasons";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
 import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
@@ -8,6 +9,8 @@ import {
     animationFrame,
     expect,
     freezeTime,
+    getFixture,
+    globals,
     mockDate,
     mockLocale,
     press,
@@ -16,11 +19,16 @@ import {
     queryRect,
     test,
     waitFor,
+    waitForNone,
+    waitUntil,
 } from "@odoo/hoot";
 import { Component, xml } from "@odoo/owl";
 import {
+    allowTranslations,
     contains,
+    defineActions,
     defineModels,
+    destroyApp,
     fields,
     findComponent,
     getService,
@@ -28,14 +36,22 @@ import {
     makeTestApp,
     mockOffline,
     mountView,
+    mountWebClient,
     mockService,
     mountWithCleanup,
     models,
     onRpc,
     patchWithCleanup,
+    serverState,
 } from "@web/../tests/web_test_helpers";
+import { Crypto, importReadKey } from "@web/core/crypto";
 import { ConnectionLostError, rpcBus } from "@web/core/network/rpc";
 import { RPCCache } from "@web/core/network/rpc_cache";
+import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { getOfflineJournal } from "@web/core/offline/offline_scope";
+import { x2ManyCommands } from "@web/core/orm_plugin";
+import { user } from "@web/core/user";
+import { session } from "@web/session";
 
 const LEAD = "crm.lead";
 const STATUS = ".o_crm_offline_status";
@@ -47,6 +63,7 @@ const DIALOG = ".o-overlay-container .o_dialog [role='dialog'][aria-label='Revie
 const SAVED_AT = "2026-02-04T10:42:00";
 const EARLIER = "2026-02-03T10:42:00";
 const LOCKED = "Sign in again to send your changes";
+const PAUSED = "Sign in again to send your changes.";
 const STORAGE = "This browser may clear saved changes if the device runs low on space.";
 const EVICTED = "Some older leads were removed from this device to free space";
 const NOT_READY = "The server can't receive offline changes yet. They will be sent when it can.";
@@ -66,6 +83,8 @@ class StatusWithBlockedControl extends Component {
 defineCrmModels();
 
 async function startStatus({ scopedApp = false } = {}) {
+    serverState.db = "";
+    patchWithCleanup(window, { indexedDB: undefined });
     mockLocale("en-GB");
     mockDate(SAVED_AT, "Etc/UTC");
     freezeTime();
@@ -116,14 +135,16 @@ function save(key, id, values = { name: "Opportunity" }, details = {}) {
     };
 }
 
-function refusedNote(key, body) {
+function refusedNote(key, noteText, body = noteText) {
     return {
         key,
         state: "rejected",
         reason: "lead_unavailable",
+        retryable: true,
         time: Date.parse(`${SAVED_AT}Z`),
         value: {
             kind: "message_post",
+            noteText,
             request: { params: { thread_id: 9, post_data: { body } } },
         },
     };
@@ -151,6 +172,383 @@ function watchProtectedRequests() {
     after(() => rpcBus.removeEventListener("RPC:REQUEST", listen));
     return routes;
 }
+
+for (const [preset, panel] of [["desktop", MENU], ["mobile", DIALOG]]) {
+    test.tags(preset);
+    test(`Show authorized batch targets, a pending create, and the actual sending row in ${preset} Review`, async () => {
+        const { crm } = await startStatus();
+        const batch = save("batch", 1);
+        Object.assign(batch.value.request.params, {
+            method: "web_save_multi",
+            args: [[1, 2, 3, 4], [{ stage_id: 8 }, { stage_id: 9 }, { stage_id: 8 }, { stage_id: 9 }]],
+        });
+        const blocked = save("blocked", "refused-create", { stage_id: 8 }, {
+            state: "blocked",
+            dependency: "refused-create",
+        });
+        patchWithCleanup(crm, {
+            async readReviewLeads(ids) {
+                expect.step(ids);
+                return new Map([[1, "Orchard"], [4, "Harbor"]]);
+            },
+        });
+        await mountWithCleanup(CrmOfflineStatus, {
+            props: { leadId: 4, fields: { stage_id: { string: "Stage" } } },
+        });
+        crm.state.revokedLeadIds = new Set([2]);
+        crm.state.entries = [batch, save("new", null, { name: "<New opportunity>" }), blocked];
+        await animationFrame();
+        const targets = [1, 3, 4].map((id) => ({ id, fields: ["stage_id"] }));
+        expect(liveMessages()).toInclude("Waiting to send: Stage");
+        expect(crm.getEntries()[0].targets).toEqual(targets);
+        await contains(REVIEW).click();
+        const moved = `${reviewRow(panel, "Move to another stage")}:has(span:text('Orchard and Harbor'))`;
+        const created = reviewRow(panel, "Create an opportunity");
+        await waitFor(moved);
+        expect.verifySteps([[1, 3, 4]]);
+        expect(`${moved} span[dir=auto]`).toHaveText("Orchard and Harbor");
+        expect(`${moved} ${OPEN}, ${created} ${OPEN}`).toHaveCount(0);
+        expect(`${created} span[dir=auto]`).toHaveText("<New opportunity>");
+        expect(panel).toHaveText(/Waits for: Create an opportunity/);
+        expect(`${moved} .fw-semibold`).toHaveText("Waiting to send");
+        crm.offline.keyedSending.set({ name: "other", key: "batch", resend: true });
+        await animationFrame();
+        expect(`${moved} .fw-semibold`).toHaveText("Waiting to send");
+        crm.offline.keyedSending.set({ name: "crm", key: "batch", resend: true });
+        await animationFrame();
+        expect(liveMessages()).toInclude("Sending 1 of 2");
+        expect(`${moved} .fw-semibold`).toHaveText("Sending");
+        expect(`${created} .fw-semibold`).toHaveText("Waiting to send");
+        crm.offline.keyedSending.set(null);
+        await animationFrame();
+        expect(`${moved} .fw-semibold`).toHaveText("Waiting to send");
+
+        const shared = save("shared", 1, { stage_id: 8 });
+        shared.value.request.params.args[0] = [1, 2, 3, 4];
+        crm.state.entries = [shared];
+        await animationFrame();
+        expect(crm.getEntries()[0].targets).toEqual(targets);
+        expect(liveMessages()).toInclude("Waiting to send: Stage");
+    });
+}
+
+test.tags("desktop");
+test("Review keeps rejected selections and authored feedback as plain text", async () => {
+    const { crm } = await startStatus();
+    const feedback = "<p>First &amp; second<br/>Third</p><p>&lt;em&gt;Literal&lt;/em&gt;</p>";
+    const loss = save("loss", 2, {}, {
+        state: "rejected",
+        reason: "lead_unavailable",
+        value: {
+            kind: "lost",
+            request: { params: { lead_ids: [2], lost_reason_id: 7, lost_feedback: feedback } },
+        },
+    });
+    patchWithCleanup(crm, {
+        async readReviewLeads(ids) {
+            expect.step(ids);
+            return new Map();
+        },
+    });
+    await mountPanel();
+    crm.state.entries = [
+        save("edit", 1, {
+            stage_id: 8,
+            user_id: 12,
+            tag_ids: [x2ManyCommands.link(13), x2ManyCommands.unlink(14)],
+        }, { state: "rejected", reason: "refused" }),
+        loss,
+        refusedNote("note", "Note with emphasis", "<p>Wire note with <strong>markup</strong></p>"),
+        refusedNote("wire-only-note", undefined, "<p>Wire-only note</p>"),
+    ];
+    await contains(REVIEW).click();
+    const input = ".o_crm_offline_review_input";
+    expect(queryAllTexts(`${reviewRow(MENU, "Edit a lead")} ${input}`)).toEqual([
+        "Stage: 8", "Salesperson: 12", "Tags: Add 13 and Remove 14",
+    ]);
+    expect(queryAllTexts(`${reviewRow(MENU, "Mark as lost")} ${input}`)).toEqual([
+        "Lost Reason: 7", "First & second", "Third", "<em>Literal</em>",
+    ]);
+    const notes = reviewRow(MENU, "Log a note");
+    expect(notes).toHaveCount(2);
+    expect(queryAllTexts(`${notes} ${input}`)).toEqual(["Note with emphasis"]);
+    expect(`${MENU} ${input} *`).toHaveCount(0);
+    expect(`${MENU} ${OPEN}`).toHaveCount(0);
+    expect.verifySteps([]);
+    expect(loss.value.request.params.lost_feedback).toBe(feedback);
+});
+
+for (const { preset, panel, action, button, message, failure } of [
+    { preset: "desktop", panel: MENU, action: "open", button: OPEN, message: "This lead could not be opened." },
+    { preset: "desktop", panel: MENU, action: "discard", button: DISCARD, message: "This change could not be discarded.", failure: false },
+    { preset: "mobile", panel: DIALOG, action: "retry", button: RETRY, message: "This change still could not be sent.", failure: { refused: true } },
+]) {
+    test.tags(preset);
+    test(`Keep ${action} failures local and prevent repeat input in Review`, async () => {
+        const { crm, scope } = await startStatus();
+        const settlement = Promise.withResolvers();
+        const afterOwnerEnd = Promise.withResolvers();
+        let response = settlement.promise;
+        const attempt = () => {
+            expect.step(action);
+            return response;
+        };
+        patchWithCleanup(crm, { readReviewLeads: async () => new Map([[1, "Orchard"]]) });
+        patchWithCleanup(crm.action, { doAction: attempt });
+        patchWithCleanup(crm.offline, { discardKeyed: attempt, retryKeyed: attempt });
+        await mountWithCleanup(CrmOfflineStatus);
+        crm.state.entries = [
+            save("edit", 1),
+            refusedNote("note", "Own note"),
+        ];
+        await contains(REVIEW).click();
+        const row = reviewRow(panel, action === "open" ? "Edit a lead" : "Log a note");
+        const control = `${row} ${button}`;
+        const feedback = `${row} [role=status]`;
+        const target = await waitFor(control);
+        target.click();
+        target.click();
+        await animationFrame();
+        expect.verifySteps([action]);
+        expect(control).not.toBeEnabled();
+        expect(`${row} [role=group]`).toHaveAttribute("aria-busy", "true");
+        if (action === "open") {
+            settlement.reject(new Error("Navigation failed"));
+        } else {
+            settlement.resolve(failure);
+        }
+        await animationFrame();
+        expect(feedback).toHaveText(message);
+        expect(control).toBeEnabled();
+        expect(`${row} [role=group]`).toHaveAttribute("aria-busy", "false");
+        expect(liveMessages()).not.toInclude(message);
+        if (action === "retry") {
+            expect(crm.isDegraded()).toBe(false);
+            response = afterOwnerEnd.promise;
+            await contains(control).click();
+            expect.verifySteps([action]);
+            expect(feedback).toHaveText("");
+            crm.onOwnerEnded(scope, "versionchange");
+            afterOwnerEnd.resolve(failure);
+            await animationFrame();
+            expect(`${panel} .o_crm_offline_review`).toHaveText(LOCKED);
+            expect(`${panel} [role=status]`).toHaveCount(0);
+        }
+    });
+}
+
+test.tags("mobile");
+test("Keep English Review paragraphs left to right in an RTL dialog", async () => {
+    const setOffline = mockOffline();
+    const { crm } = await startStatus();
+    await mountWithCleanup(CrmOfflineStatus);
+    crm.state.persistence = false;
+    crm.state.evicted = true;
+    await setOffline(true);
+    await contains(REVIEW).click();
+    const dialog = await waitFor(DIALOG);
+    dialog.setAttribute("dir", "rtl");
+    const paragraphs = `${DIALOG} .o_crm_offline_review p`;
+    const expectEnglish = (texts) => {
+        expect(queryAllTexts(paragraphs)).toEqual(texts);
+        for (const text of texts) {
+            const paragraph = `${paragraphs}:text('${text}')`;
+            expect(paragraph).toHaveAttribute("dir", "auto");
+            expect(paragraph).toHaveStyle({ direction: "ltr" });
+        }
+    };
+    expect(dialog).toHaveStyle({ direction: "rtl" });
+    expectEnglish([STORAGE, EVICTED]);
+    expect(`${DIALOG} .o_crm_offline_review_entries`).toHaveCount(0);
+
+    crm.state.entries = [refusedNote("refused", "Own note")];
+    await animationFrame();
+    expectEnglish([STORAGE, EVICTED, "This lead is no longer available to you.", "Your input"]);
+
+    crm.onOwnerEnded(crm.owner, "versionchange");
+    await animationFrame();
+    expectEnglish([LOCKED]);
+});
+
+function isolateReviewStorage() {
+    const factory = window.indexedDB;
+    const { BroadcastChannel } = window;
+    const prefix = `hoot-crm-review-${Reflect.get(globals, "crypto", window).randomUUID()}`;
+    const connections = new Set();
+    const channels = new Set();
+    const names = new Set();
+    patchWithCleanup(window, {
+        BroadcastChannel: class extends BroadcastChannel {
+            constructor(name) {
+                super(`${prefix}-${name}`);
+                channels.add(this);
+            }
+        },
+    });
+    patchWithCleanup(factory, {
+        open(name, ...args) {
+            if (name !== "offline_queue" && name !== "crm_offline") {
+                return super.open(name, ...args);
+            }
+            const localName = `${prefix}-${name}`;
+            const request = super.open(localName, ...args);
+            names.add(localName);
+            request.addEventListener("success", () => connections.add(request.result));
+            return request;
+        },
+    });
+    after(async () => {
+        for (const channel of channels) {
+            channel.close();
+        }
+        for (const connection of connections) {
+            connection.close();
+        }
+        await Promise.all([...names].map((name) => new Promise((resolve, reject) => {
+            const request = factory.deleteDatabase(name);
+            request.onsuccess = resolve;
+            request.onerror = () => reject(request.error);
+            request.onblocked = () => reject(new Error(`Test database is still open: ${name}`));
+        })));
+    });
+}
+
+async function startDurableReview() {
+    isolateReviewStorage();
+    const crypto = Reflect.get(globals, "crypto", window);
+    const readSecret = "31".repeat(32);
+    patchWithCleanup(window, {
+        get crypto() {
+            return crypto;
+        },
+    });
+    freezeTime();
+    patchWithCleanup(session, { browser_cache_secret: readSecret });
+    const setOffline = mockOffline();
+    onRpc("/web/session/get_session_info", () => ({
+        db: session.db,
+        uid: user.userId,
+        is_internal_user: true,
+        registry_hash: session.registry_hash,
+        user_companies: {
+            allowed_companies: Object.fromEntries(serverState.companies.map((c) => [c.id, c])),
+            current_company: serverState.companies[0].id,
+        },
+    }));
+    onRpc("/crm/offline/ready", () => ({
+        ready: true,
+        v: 1,
+        registry_hash: session.registry_hash,
+        access_signature: "review-test",
+        onchange_fields: [],
+        unsafe_paths: [],
+        wrap_key: "42".repeat(32),
+    }));
+    mockService("crm_offline", { isCrmAction: () => true });
+    await makeTestApp();
+    const crm = getService("crm_offline");
+    await crm.initialization;
+    const { offline, owner } = crm;
+    const journal = await getOfflineJournal();
+    after(() => {
+        destroyApp();
+        journal.close();
+    });
+    expect(owner).toMatchObject({ db: session.db, uid: user.userId, state: "active" });
+    const { revision } = await journal.getKeys(owner);
+    expect(await journal.updateKeys(owner, { readKey: await importReadKey(readSecret) }, revision)).toBe(true);
+    expect((await offline.revalidateKeyed(CRM_OFFLINE_HANDLER))?.ready).toBe(true);
+    await setOffline(true);
+    const reader = await openOfflineJournal({ makeCodec: (key) => new Crypto(key) });
+    after(() => reader.close());
+    const read = () => reader.list(owner);
+    async function enqueue(args, dependency) {
+        let entry;
+        expect(await offline.submit(CRM_OFFLINE_HANDLER, {
+            kind: "call_kw",
+            params: {
+                model: LEAD,
+                method: "web_save",
+                args,
+                kwargs: { context: user.context, specification: {} },
+            },
+            dependency,
+            onQueued: (queued) => { entry = queued; },
+        })).toEqual({ queued: true });
+        return entry;
+    }
+    return { crm, journal, owner, read, enqueue };
+}
+
+test.tags("desktop");
+test("Review retries after later journal entries and discards only refused work", async () => {
+    const { crm, journal, owner, read, enqueue } = await startDurableReview();
+    const edit = await enqueue([[1], { name: "Retry this change" }]);
+    const create = await enqueue([[], { name: "Refused opportunity" }]);
+    const move = await enqueue([[create.key], { stage_id: 8 }], create.key);
+    const independent = await enqueue([[2], { priority: "1" }]);
+    for (const entry of [edit, create]) {
+        expect(await journal.settle(owner, entry.key, {
+            state: "rejected",
+            reason: "refused",
+            retryable: true,
+        })).toBe(true);
+    }
+    const entries = await read();
+    expect(entries.map(({ key, state, retryable }) => [key, state, retryable])).toEqual([
+        [edit.key, "rejected", true],
+        [create.key, "rejected", true],
+        [move.key, "blocked", undefined],
+        [independent.key, "pending", undefined],
+    ]);
+    expect(entries[2].dependency).toBe(create.key);
+    await crm.refreshEntries(crm.offline.keyedRevision());
+    await mountPanel();
+    await contains(REVIEW).click();
+    const editRow = reviewRow(MENU, "Edit a lead");
+    const refusedEditRow = `${editRow}:has(.fw-semibold:text('Not sent'))`;
+    const pendingRow = `${editRow}:has(.fw-semibold:text('Waiting to send'))`;
+    const createRow = reviewRow(MENU, "Create an opportunity");
+    const moveRow = reviewRow(MENU, "Move to another stage");
+    await waitFor(pendingRow);
+    for (const row of [refusedEditRow, createRow]) {
+        expect(`${row} ${RETRY}`).toBeEnabled();
+        expect(queryAllTexts(`${row} ${RETRY} span`)).toEqual([
+            "Try again", "Sends after your later changes.",
+        ]);
+        expect(`${row} ${DISCARD}`).toBeEnabled();
+        expect(`${row} ${OPEN}`).toHaveCount(0);
+    }
+    expect(`${moveRow} p:text('Waits for: Create an opportunity')`).toHaveCount(1);
+    expect(`${moveRow} ${DISCARD}`).toBeEnabled();
+    expect(`${moveRow} ${RETRY}, ${moveRow} ${OPEN}`).toHaveCount(0);
+    expect(`${pendingRow} ${RETRY}, ${pendingRow} ${DISCARD}`).toHaveCount(0);
+    expect(await crm.discard(independent.key)).toBe(false);
+    expect(await read()).toEqual(entries);
+
+    await contains(`${refusedEditRow} ${RETRY}`).click();
+    await waitUntil(() => crm.getEntries().length === entries.length + 1);
+    const afterRetry = await read();
+    const retry = afterRetry.at(-1);
+    expect(afterRetry.slice(0, -1)).toEqual(entries);
+    expect(entries.map(({ key }) => key)).not.toInclude(retry.key);
+    expect(retry).toMatchObject({ seq: independent.seq + 1, state: "pending", value: edit.value });
+    expect(retry.retryable).toBe(undefined);
+
+    await contains(`${createRow} ${DISCARD}`).click();
+    await waitForNone(`${createRow}, ${moveRow}`);
+    expect(await read()).toEqual([entries[0], entries[3], retry]);
+
+    expect(await journal.settle(owner, independent.key, { state: "paused", reason: "owner_mismatch" })).toBe(true);
+    await crm.refreshEntries(crm.offline.keyedRevision());
+    await waitForNone(REVIEW);
+    expect(liveMessages()).toEqual(["Sign in as yourself to send these changes."]);
+    expect(`${MENU} ${RETRY}, ${MENU} ${DISCARD}`).toHaveCount(0);
+    expect(await crm.discard(independent.key)).toBe(false);
+    expect(await read()).toEqual([
+        entries[0], { ...entries[3], state: "paused", reason: "owner_mismatch" }, retry,
+    ]);
+});
 
 test.tags("desktop");
 test("Show nothing on healthy desktop until there is a backlog", async () => {
@@ -236,12 +634,13 @@ function makeCache() {
 }
 
 for (const { source, preset, seed, age } of [
-    { source: "ram", preset: "mobile", seed: SAVED_AT, age: "Saved at 10:42" },
-    { source: "disk", preset: "desktop", seed: EARLIER, age: "Saved Tue 10:42" },
+    { source: "ram", preset: "mobile", seed: "2026-02-04T14:07:00", age: "Saved at 14:07" },
+    { source: "disk", preset: "desktop", seed: "2026-02-03T00:05:00", age: "Saved Tue 00:05" },
 ]) {
     test.tags(preset);
     test(`Keep the ${source.toUpperCase()} age until the network confirms the same lead`, async () => {
         const { crm } = await startStatus({ scopedApp: preset === "desktop" });
+        patchWithCleanup(luxon.Settings, { defaultLocale: "en-US" });
         await mountWithCleanup(CrmOfflineStatus);
         const { cache, waitForWrite } = makeCache();
         const result = [{ id: 7, name: "Harbor" }];
@@ -254,7 +653,7 @@ for (const { source, preset, seed, age } of [
             await initialWrite;
             cache.ramCache.invalidate();
         }
-        mockDate("2026-02-04T11:30:00", "Etc/UTC");
+        mockDate("2026-02-04T15:30:00", "Etc/UTC");
         const options = crm.cacheOptions(crm.beginLoad());
         const seen = [];
         const settings = {
@@ -292,6 +691,13 @@ for (const { source, preset, seed, age } of [
         expect(STATUS).toHaveCount(0);
     });
 }
+
+test("Use the saved weekday in the user's locale", () => {
+    allowTranslations();
+    mockDate(SAVED_AT, "Etc/UTC");
+    patchWithCleanup(luxon.Settings, { defaultLocale: "fr-FR" });
+    expect(formatSavedAge(Date.parse(`${EARLIER}Z`))).toBe("Saved mar. 10:42");
+});
 
 test.tags("mobile");
 test("Ignore age reports for a retired load, company scope or owner", async () => {
@@ -337,7 +743,7 @@ test("Keep reasons reachable when a native button is disabled", async () => {
     crm.secureContext = false;
     crm.state.crmLost = true;
     patchWithCleanup(crm, {
-        getUnavailableReasons: () => ["Needs a connection.", "Needs a connection."],
+        getUnavailableReasons: () => [{ kind: "connection_action", reasons: ["needs_connection"] }],
     });
     await mountWithCleanup(StatusWithBlockedControl);
     expect(liveMessages()).toEqual(["Offline mode needs a secure (https) connection."]);
@@ -353,7 +759,8 @@ test("Keep reasons reachable when a native button is disabled", async () => {
     const reasons = `${STATUS} .o_crm_offline_status_reasons > li`;
     expect(reasons).toHaveCount(1);
     expect(reasons).toHaveAttribute("dir", "auto");
-    expect(reasons).toHaveText("Needs a connection.");
+    expect(`${reasons} strong`).toHaveText("Other actions:");
+    expect(`${reasons} bdi`).toHaveText("Needs a connection.");
     crm.announceReason("Needs a connection.");
     await animationFrame();
     expect(LIVE).toHaveAttribute("aria-live", "polite");
@@ -443,7 +850,9 @@ test("Show saved age, reasons and Review in the degraded CRM kanban control pane
     await press("Enter");
     await animationFrame();
     expect(WHY).toHaveAttribute("aria-expanded", "true");
-    expect(`${STATUS} .o_crm_offline_status_reasons li:text('Search needs a connection.')`).toHaveCount(1);
+    const reasons = `${STATUS} .o_crm_offline_status_reasons li`;
+    expect(`${reasons}:has(strong:text('Search:')) bdi`).toHaveText("Search needs a connection.");
+    expect(`${reasons}:has(strong:text('Progress filter:')) bdi`).toHaveText("Search needs a connection.");
     await contains(WHY).click();
 
     expect(REVIEW).toHaveAttribute("aria-haspopup", "dialog");
@@ -547,7 +956,7 @@ test("Refuse the rotting badge filter while the CRM pipeline is degraded", async
 });
 
 test.tags("desktop");
-test("Review authorized leads in the desktop menu and send a retry to the tail", async () => {
+test("Review authorized leads and route actions in the desktop menu", async () => {
     const { crm } = await startStatus();
     const visible = save("visible", 1);
     const hidden = save("hidden", 2, { priority: "1" });
@@ -557,7 +966,8 @@ test("Review authorized leads in the desktop menu and send a retry to the tail",
         state: "blocked",
         dependency: refused.key,
     });
-    const note = refusedNote("note", "<p>&lt;em&gt;My note&lt;/em&gt;</p>");
+    const note = refusedNote("note", "<em>My note</em>", "<p>&lt;em&gt;My note&lt;/em&gt;</p>");
+    const retriedNote = { ...note, key: "new-note", state: "pending", reason: undefined };
     patchWithCleanup(crm, {
         readReviewLeads(ids) {
             expect.step(ids);
@@ -567,8 +977,7 @@ test("Review authorized leads in the desktop menu and send a retry to the tail",
     patchWithCleanup(crm.offline, {
         retryKeyed(handler, key) {
             expect.step([handler, key]);
-            crm.state.entries = crm.state.entries.filter((entry) => entry.key !== key);
-            crm.state.entries.push({ ...note, key: "new-note", state: "pending", reason: undefined });
+            crm.state.entries = [...crm.state.entries, retriedNote];
             return Promise.resolve({ queued: true });
         },
         discardKeyed(handler, key) {
@@ -601,7 +1010,7 @@ test("Review authorized leads in the desktop menu and send a retry to the tail",
     expect(`${visibleRow} ${OPEN}`).toHaveClass("btn btn-secondary");
     expect(`${visibleRow} ${RETRY}, ${visibleRow} ${DISCARD}, ${hiddenRow} button`).toHaveCount(0);
     expect(queryAllTexts(`${blockedRow} p`)).toEqual(["Waits for: Create an opportunity", "Your input"]);
-    expect(`${blockedRow} ${RETRY}, ${refusedRow} ${OPEN}, ${noteRow} ${OPEN}`).toHaveCount(0);
+    expect(`${blockedRow} ${RETRY}, ${refusedRow} ${RETRY}, ${refusedRow} ${OPEN}, ${noteRow} ${OPEN}`).toHaveCount(0);
     expect(`${refusedRow} ${DISCARD}`).toHaveAttribute("data-available-offline");
     const noteInput = `${noteRow} .o_crm_offline_review_input`;
     expect(noteInput).toHaveText("<em>My note</em>");
@@ -612,11 +1021,15 @@ test("Review authorized leads in the desktop menu and send a retry to the tail",
     expect(`${noteRow} ${RETRY}`).toHaveAttribute("data-available-offline");
     expect(`${noteRow} span:text('Sends after your later changes.')`).toHaveCount(1);
     await contains(`${noteRow} ${RETRY}`).click();
-    expect.verifySteps([["crm", "note"], [1, 2, 9]]);
-    expect(`${noteRow} ${RETRY}, ${noteRow} ${DISCARD}`).toHaveCount(0);
-    expect(crm.getEntries().at(-1).key).toBe("new-note");
+    const pendingNote = `${noteRow}:has(span:text('Waiting to send'))`;
+    await waitFor(pendingNote);
+    expect.verifySteps([[CRM_OFFLINE_HANDLER, note.key], [1, 2, 9]]);
+    expect(`${pendingNote} ${RETRY}, ${pendingNote} ${DISCARD}`).toHaveCount(0);
+    expect(`${noteRow}:has(span:text('Not sent')) ${RETRY}`).toHaveCount(1);
+    expect(crm.getEntries().at(-1).key).toBe(retriedNote.key);
     await contains(`${refusedRow} ${DISCARD}`).click();
-    expect.verifySteps([["crm", "create"]]);
+    await waitForNone(`${refusedRow}, ${blockedRow}`);
+    expect.verifySteps([[CRM_OFFLINE_HANDLER, refused.key]]);
     expect(`${refusedRow}, ${blockedRow}`).toHaveCount(0);
 
     const close = `${MENU} button:text('Close')`;
@@ -629,8 +1042,121 @@ test("Review authorized leads in the desktop menu and send a retry to the tail",
     await waitFor(`${visibleRow} ${OPEN}`);
     expect.verifySteps([[1, 2, 9]]);
     await contains(`${visibleRow} ${OPEN}`).click();
+    await waitForNone(MENU);
     expect.verifySteps([[1], [LEAD, 1]]);
     expect(MENU).toHaveCount(0);
+});
+
+for (const input of ["pointer", "keyboard"]) {
+    test.tags("mobile");
+    test(`Open the saved pipeline form from Review by ${input}`, async () => {
+        defineModels([StatusStage, StatusLead]);
+        const actionId = 17;
+        defineActions([{
+            id: actionId,
+            xml_id: "crm.crm_lead_action_pipeline",
+            name: "Pipeline",
+            res_model: LEAD,
+            context: { default_type: "opportunity" },
+            cache: true,
+            views: [[false, "kanban"], [false, "form"]],
+        }]);
+        const setOffline = mockOffline();
+        onRpc(LEAD, "get_views", ({ kwargs }) => {
+            expect.step(kwargs.options.action_id);
+        });
+        const { crm, server } = await startStatus();
+        const [id] = server.env[LEAD].create([{ name: "Harbor" }]);
+        Object.assign(server.env[LEAD]._views, {
+            kanban: `<kanban js_class="crm_kanban">
+                <templates><t t-name="card"><field name="name"/></t></templates>
+            </kanban>`,
+            form: `<form js_class="crm_form"><field name="name"/></form>`,
+        });
+        const webClient = await mountWebClient();
+        await crm.action.doAction(actionId);
+        await contains(".o_kanban_record:text('Harbor')").click();
+        const name = ".o_form_view .o_field_widget[name='name']";
+        await waitFor(`${name} input`);
+        expect(`${name} input`).toHaveValue("Harbor");
+        expect.verifySteps([actionId]);
+        await crm.action.restore();
+        const controller = findComponent(webClient, (c) => c instanceof crmKanbanView.Controller);
+        const search = controller.env.searchModel;
+        const { domain, groupBy } = controller.model.root;
+        const pipeline = {
+            actionId, path: "/odoo/crm", viewType: "kanban", teamId: false,
+            search: search.getCurrentSearch(), searchState: search.exportState(), domain, groupBy,
+            savedAt: Date.now(),
+        };
+        search.state.savedPipeline = { generation: crm.generation, pipeline };
+        const snapshot = {
+            data: { records: [{ id, name: "Harbor" }], specification: { name: {} } },
+            savedAt: Date.now(),
+        };
+        patchWithCleanup(crm, {
+            readSaved(method, args, ...rest) {
+                if (method === "getLead" && args[0] === id && this.canUseSavedData()) {
+                    return Promise.resolve(snapshot);
+                }
+                return super.readSaved(method, args, ...rest);
+            },
+        });
+        crm.state.entries = [save("edit", id)];
+        await setOffline(true);
+        await contains(REVIEW).click();
+        const open = `${DIALOG} ${OPEN}`;
+        await waitFor(open);
+        expect(open).toBeEnabled();
+        expect(`${DIALOG} main`).not.toHaveAttribute("aria-disabled");
+        if (input === "keyboard") {
+            queryOne(open).focus();
+            expect(open).toBeFocused();
+            await press("Enter");
+        } else {
+            await contains(open).click();
+        }
+        await waitFor(name);
+        expect(name).toHaveText("Harbor");
+        await waitForNone(DIALOG);
+        expect(DIALOG).toHaveCount(0);
+        expect(crm.action.currentController.action.id).toBe(actionId);
+        expect(crm.action.currentController.props.resId).toBe(id);
+        expect.verifySteps([]);
+    });
+}
+
+test.tags("desktop");
+test("Status and the Review overlay follow Odoo dark context tokens", async () => {
+    const { crm } = await startStatus();
+    const fixture = getFixture();
+    fixture.style.color = "var(--body-color)";
+    fixture.style.backgroundColor = "var(--body-bg)";
+    await mountPanel();
+    crm.state.entries = [save("waiting", 1)];
+    await contains(REVIEW).click();
+    const panel = `${MENU} .o_crm_offline_review`;
+    const row = reviewRow(MENU, "Edit a lead");
+    await waitFor(row);
+    queryOne(MENU).style.setProperty("--popover-bg", "var(--body-bg)");
+
+    function expectTheme() {
+        const { color, backgroundColor } = getComputedStyle(fixture);
+        const inherited = { color, backgroundColor: "rgba(0, 0, 0, 0)" };
+        expect(STATUS).toHaveStyle(inherited);
+        expect(`${LIVE} > span`).toHaveStyle(inherited);
+        expect(MENU).toHaveStyle({ color, backgroundColor });
+        expect(panel).toHaveStyle(inherited);
+        expect(`${row} strong`).toHaveStyle(inherited);
+        return { color, backgroundColor };
+    }
+
+    const light = expectTheme();
+    fixture.style.setProperty("--body-color", "var(--light)");
+    fixture.style.setProperty("--body-bg", "var(--dark)");
+    const dark = expectTheme();
+    expect(dark.color).not.toBe(light.color);
+    expect(dark.backgroundColor).not.toBe(light.backgroundColor);
 });
 
 test.tags("mobile");
@@ -671,13 +1197,14 @@ test("Hide old lead names, work and storage notices in the mobile review", async
     crm.state.pauseReason = "session_expired";
     fresh.resolve(new Map([[1, "Private lead"]]));
     await animationFrame();
-    expect(liveMessages()).toEqual([LOCKED]);
+    expect(liveMessages()).toEqual([PAUSED]);
     expect(REVIEW).toHaveCount(0);
-    expect(`${DIALOG} .o_crm_offline_review`).toHaveText(LOCKED);
+    expect(`${DIALOG} .o_crm_offline_review`).toHaveText(PAUSED);
     expect(`${DIALOG} .o_crm_offline_review_entry, ${DIALOG} ${OPEN}, ${DIALOG} ${RETRY}, ${DIALOG} ${DISCARD}`).toHaveCount(0);
 
     crm.onOwnerEnded(scope, "versionchange");
     await animationFrame();
+    expect(String(crm.state.reason)).toBe(LOCKED);
     expect(`${DIALOG} .o_crm_offline_review`).toHaveText(LOCKED);
     expect(crm.getEntries()).toEqual([]);
     const close = `${DIALOG} footer button:text('Close')`;

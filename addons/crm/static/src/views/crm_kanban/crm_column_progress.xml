@@ -3,25 +3,12 @@
     <t t-name="crm.ColumnProgress" t-inherit="mail.RottingColumnProgress" t-inherit-mode="primary">
         <xpath expr="//div[hasclass('o_column_progress')]" position="attributes">
             <attribute name="class" remove="w-75" add="w-50" separator=" "/>
-            <attribute name="t-att-class">this.crmProgressFilterBlocked ? 'opacity-50' : (this.offlinePlugin.isOffline() ? 'opacity-50 pe-none' : '')</attribute>
-        </xpath>
-        <xpath expr="//div[hasclass('o_column_progress')]" position="inside">
-            <div t-if="this.crmProgressFilterBlocked and this.props.group.count > 0 and !this.props.progressBar.bars.some(bar => bar.count > 0)"
-                 class="o_bar_has_records w-100 h-100 cursor-pointer" role="button" tabindex="0"
-                 t-att-aria-label="this.offlineProgressFilterLabel" t-on-click="this._refuseOfflineFilter"/>
         </xpath>
 
         <xpath expr="//div[hasclass('progress-bar')]" position="attributes">
-            <attribute name="t-att-tabindex">this.crmProgressFilterBlocked and bar.count > 0 ? 0 : undefined</attribute>
             <attribute name="t-att-data-tooltip">
                 this.getColumnProgressTooltip(bar)
             </attribute>
-        </xpath>
-
-        <xpath expr="//div[@t-on-click='this.onRottingIconClick']" position="attributes">
-            <attribute name="t-att-role">this.crmProgressFilterBlocked ? 'button' : undefined</attribute>
-            <attribute name="t-att-tabindex">this.crmProgressFilterBlocked ? 0 : undefined</attribute>
-            <attribute name="t-att-data-crm-offline-action">this.crmProgressFilterBlocked ? 'progress_filter' : undefined</attribute>
         </xpath>
 
         <AnimatedNumber position="before">

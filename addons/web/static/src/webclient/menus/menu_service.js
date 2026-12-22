@@ -1,19 +1,23 @@
 import { computed, onWillDestroy, signal, t, usePlugin } from "@odoo/owl";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
+    captureOfflineMenuScope,
     getBoundOfflineOwner,
-    getCachedOfflineMenus,
     getOfflineBootEpoch,
+    getOfflineBootGeneration,
     getOfflineMenuVersion,
+    getOfflineWorkerScope,
     invalidateBootReadiness,
-    isOwnerActive,
     OfflineMenuDB,
-    registerPurge,
-    withOfflineOwner,
+    readOfflineMenuCache,
+    readOfflineMenuVersion,
+    registerLocalOwnerEnd,
+    registerOnlineOwner,
+    retainOfflineMenuScope,
+    serializeOfflineMenuKey,
 } from "@web/core/offline/offline_scope";
+import { OverlayPlugin } from "@web/core/overlay/overlay_plugin";
 import { registry } from "@web/core/registry";
-import { user } from "@web/core/user";
-import { session } from "@web/session";
 
 export const menuService = {
     dependencies: ["action"],
@@ -36,7 +40,7 @@ export const menuService = {
          * @param {string | number} menuId
          */
         function getMenu(menuId) {
-            return menusData()[menuId];
+            return menusData()[menuId] ?? (menuId === "root" ? emptyRoot : undefined);
         }
 
         /**
@@ -44,7 +48,7 @@ export const menuService = {
          */
         function setCurrentMenu(menu) {
             menu = typeof menu === "number" ? getMenu(menu) : menu;
-            if (menu && menu.appID !== currentAppId()) {
+            if (!ended && menu && menu.appID !== currentAppId()) {
                 currentAppId.set(menu.appID ?? null);
                 sessionStorage.setItem("menu_id", menu.appID);
                 env.bus.trigger("MENUS:APP-CHANGED");
@@ -54,60 +58,212 @@ export const menuService = {
         const currentAppId = signal(null, {
             type: t.or([t.string(), t.number(), t.literal(null)]),
         });
-        const menusData = signal(null, { type: t.record(t.string()) });
+        const emptyRoot = { children: [] };
+        const menusData = signal({}, { type: t.record(t.string()) });
 
         const table = "menu";
         const debug = usePlugin(DebugModePlugin).isActive();
-        const bootEpoch = getOfflineBootEpoch();
-        const { db } = session;
-        const { userId: uid } = user;
-        const key = JSON.stringify({ debug });
-        const version = bootEpoch === null && db && uid && getOfflineMenuVersion(db, uid);
-        // The version carries ownership so older or other owners' menus are deleted before reads.
-        const menuDB = version ? new OfflineMenuDB(version) : null;
+        const overlay = usePlugin(OverlayPlugin);
+        const offlineBoot = getOfflineBootEpoch() !== null;
+        const key = serializeOfflineMenuKey(debug);
+        const version = getOfflineMenuVersion();
         const loadMenusUrl = `/web/webclient/load_menus`;
-        const initialOwner = getBoundOfflineOwner();
-        let ownerEnded = false;
-        const unregisterPurge = registerPurge((owner) => {
-            if (owner.db === db && owner.uid === uid) {
-                ownerEnded = true;
+        let scopeTask;
+        let scope;
+        let active;
+        let ended = false;
+        let pending;
+        let publishedPayload;
+        let releaseScope;
+        let idleCallback;
+
+        function withholdMenus() {
+            if (ended) {
+                return;
             }
-        });
+            ended = true;
+            pending = undefined;
+            menusData.set({});
+            currentAppId.set(null);
+            sessionStorage.removeItem("menu_id");
+            for (const { props, remove } of overlay.overlays.items()) {
+                if (props.target?.closest?.(".o_navbar_apps_menu, .o_menu_sections")) {
+                    void remove();
+                }
+            }
+            env.bus.trigger("MENUS:APP-CHANGED");
+        }
+
+        const unregister = registerLocalOwnerEnd(withholdMenus);
+        const readyListener = new AbortController();
         onWillDestroy(() => {
-            ownerEnded = true;
-            unregisterPurge();
+            ended = true;
+            pending = undefined;
+            menusData.set({});
+            currentAppId.set(null);
+            readyListener.abort();
+            if (idleCallback !== undefined) {
+                window.cancelIdleCallback(idleCallback);
+            }
+            releaseScope?.();
+            unregister();
         });
 
-        const storedMenus = await menuDB?.read(table, key);
-        if (bootEpoch !== null) {
-            const menus = await getCachedOfflineMenus(debug);
-            if (!menus || !(await isOwnerActive({ db, uid, epoch: bootEpoch }))) {
-                await invalidateBootReadiness();
-                throw new Error("Saved menus are unavailable");
+        function getScope() {
+            releaseScope ??= retainOfflineMenuScope();
+            return (scopeTask ??= captureOfflineMenuScope(readyListener.signal).then((captured) => {
+                scope = captured;
+                active ??= captured.active;
+            }));
+        }
+
+        const cacheVersion = version ? readOfflineMenuVersion().catch(() => undefined) : undefined;
+        const saved = (async () => {
+            const matchingVersion = version && (await cacheVersion) === version;
+            if (!version || ended) {
+                return null;
             }
-            menusData.set(menus);
-        } else if (storedMenus) {
-            fetchMenus().then((res) => {
-                const fetchedMenus = res && JSON.stringify(res);
-                if (ownerEnded || !fetchedMenus || fetchedMenus === storedMenus) {
+            if (matchingVersion) {
+                await getScope();
+            }
+            return matchingVersion && active
+                ? scope.run(active, () => readOfflineMenuCache(debug, active))
+                : !ended && !offlineBoot && readOfflineMenuCache(debug, null);
+        })().catch(() => null);
+
+        async function capturePublishedOwner() {
+            if (!scope && getBoundOfflineOwner() && !ended) {
+                await getScope();
+            }
+            return active;
+        }
+
+        async function publish(work, captured) {
+            const apply = () => {
+                if (!ended) {
+                    work();
+                    return true;
+                }
+                return false;
+            };
+            const done = captured ? await scope.run(captured, apply) : apply();
+            if (!done) {
+                withholdMenus();
+            }
+            return done;
+        }
+
+        async function saveMenus(captured) {
+            const entry = pending;
+            if (!entry || ended || !version) {
+                return;
+            }
+            const previousVersion = await cacheVersion;
+            if (ended || pending !== entry) {
+                return;
+            }
+            const write = () => {
+                if (!ended) {
+                    const menuDB = new OfflineMenuDB(version, {
+                        previousVersion,
+                        epoch: captured?.epoch ?? null,
+                    });
+                    return menuDB.write(table, key, entry);
+                }
+            };
+            if (captured) {
+                pending = undefined;
+                await scope.run(captured, write);
+            } else {
+                await write();
+            }
+        }
+
+        function onWebClientReady() {
+            const bind = async () => {
+                if (ended) {
                     return;
                 }
-                const publish = () => {
-                    if (!ownerEnded) {
-                        menuDB.write(table, key, fetchedMenus);
-                        menusData.set(res);
+                releaseScope ??= retainOfflineMenuScope();
+                const bound = await registerOnlineOwner();
+                if (!ended && bound && (!active || active.epoch === bound.epoch)) {
+                    await getScope();
+                    if (!ended && (!active || active.epoch === bound.epoch)) {
+                        active = bound;
+                        await saveMenus(bound);
+                    } else if (!ended) {
+                        withholdMenus();
+                    }
+                } else if (active) {
+                    withholdMenus();
+                }
+            };
+            if (window.requestIdleCallback) {
+                idleCallback = window.requestIdleCallback(() => void bind().catch(() => null));
+            } else {
+                void bind().catch(() => null);
+            }
+        }
+
+        function publishNetwork(menus, notify, captured) {
+            const payload = menus && JSON.stringify(menus);
+            return publish(() => {
+                if (payload && payload !== publishedPayload) {
+                    menusData.set(menus);
+                    publishedPayload = payload;
+                    pending = payload;
+                    if (notify) {
                         env.bus.trigger("MENUS:APP-CHANGED");
                     }
-                };
-                const owner = initialOwner || getBoundOfflineOwner();
-                return owner ? withOfflineOwner(owner, publish) : publish();
+                }
+            }, captured);
+        }
+
+        function publishSaved(cache, captured) {
+            return publish(() => {
+                menusData.set(cache.menus);
+                publishedPayload = cache.payload;
+            }, captured);
+        }
+
+        if (offlineBoot) {
+            const workerScope = getOfflineWorkerScope();
+            const generation = getOfflineBootGeneration();
+            const cache = await saved;
+            if (!cache?.menus || !(await publishSaved(cache, active))) {
+                if (workerScope && generation) {
+                    await invalidateBootReadiness(workerScope, generation);
+                }
+                throw new Error("Saved menus are unavailable");
+            }
+        } else if (!ended) {
+            env.bus.addEventListener("WEB_CLIENT_READY", onWebClientReady, {
+                once: true,
+                signal: readyListener.signal,
             });
-            menusData.set(JSON.parse(storedMenus));
-        } else {
-            const fetchedMenus = await fetchMenus();
-            menusData.set(fetchedMenus);
-            if (menuDB && fetchedMenus) {
-                menuDB.write(table, key, JSON.stringify(fetchedMenus));
+            const network = fetchMenus().then((menus) => ({ menus }), (error) => ({ error }));
+            const first = await Promise.race([
+                saved.then((cache) => cache?.menus ? { cache } : network),
+                network.then((result) => result.error ? saved.then((cache) => cache?.menus ? { cache } : result) : result),
+            ]);
+            if (first.cache) {
+                const captured = active;
+                await publishSaved(first.cache, captured);
+                void network.then(async ({ menus }) => {
+                    if (menus && !ended) {
+                        await publishNetwork(menus, true, captured);
+                        await saveMenus(captured);
+                    }
+                }).catch(() => null);
+            } else if (!ended) {
+                if (first.error) {
+                    throw first.error;
+                }
+                const captured = await capturePublishedOwner();
+                await publishNetwork(first.menus, false, captured);
+                if (captured) {
+                    void saveMenus(captured).catch(() => null);
+                }
             }
         }
 
@@ -118,18 +274,26 @@ export const menuService = {
             getMenu,
             getMenuAsTree(menuID) {
                 const menu = getMenu(menuID);
-                if (!menu.childrenTree) {
+                if (menu && !menu.childrenTree) {
                     menu.childrenTree = menu.children.map((mid) => this.getMenuAsTree(mid));
                 }
                 return menu;
             },
             async reload() {
-                menusData.set(await fetchMenus(true));
-                env.bus.trigger("MENUS:APP-CHANGED");
+                if (ended || (active && !(await scope.run(active, () => true)))) {
+                    withholdMenus();
+                    return;
+                }
+                const menus = await fetchMenus(true);
+                await publish(() => {
+                    menusData.set(menus);
+                    publishedPayload = JSON.stringify(menus);
+                    env.bus.trigger("MENUS:APP-CHANGED");
+                }, await capturePublishedOwner());
             },
             async selectMenu(menu) {
                 menu = typeof menu === "number" ? getMenu(menu) : menu;
-                if (!menu.actionID) {
+                if (ended || !menu?.actionID) {
                     return;
                 }
                 await action.doAction(menu.actionID, {

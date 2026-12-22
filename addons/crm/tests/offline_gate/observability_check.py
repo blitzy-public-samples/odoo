@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 import math
 import os
 import re
@@ -10,20 +11,23 @@ import secrets
 import shutil
 import subprocess
 import time
-from collections import Counter
-from contextlib import contextmanager
+from collections import Counter, defaultdict
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from importlib import import_module
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import parse_qs, urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 from cdp_client import ChromeSession, DevToolsError, Viewport
 from fixtures import FixtureSpec
 from pg_observer import FixtureLock, PgObserver
-from tcp_proxy import FixtureProxy
+from tcp_proxy import _OP, _REQUEST_TAG, FixtureProxy
+from tcp_proxy import _ROUTE as _GUARDED_ROUTE
 
 __all__ = ['run_observability']
 
@@ -99,7 +103,7 @@ def _auth_params(fixtures, database, role):
     return dict(db=database.name, login=login, password=password)
 
 
-def _session(origin, fixtures, database, role):
+def _session(origin, fixtures, database, role, *, canaries=None):
     status, headers, body = _http(origin, '/web/session/authenticate', payload={
         'jsonrpc': '2.0', 'id': 1, 'params': _auth_params(fixtures, database, role),
     })
@@ -107,6 +111,8 @@ def _session(origin, fixtures, database, role):
              'The fixture account could not sign in.')
     cookie = next((line.split(';', 1)[0] for line in headers.get_all('Set-Cookie', []) if line.startswith('session_id=')), None)
     _require(cookie, 'Odoo did not establish a fixture session.')
+    if canaries is not None:
+        canaries.extend((cookie.partition('=')[2], fixtures.credentials(role)[1]))
     return {'Cookie': cookie}
 
 
@@ -132,9 +138,9 @@ def _wait(probe, what, timeout):
 
 
 @contextmanager
-def _process(command, path, env):
-    with path.open('xb') as log, subprocess.Popen(command, cwd=path.parent, env=env, stdin=subprocess.DEVNULL,
-                                                stdout=log, stderr=subprocess.STDOUT) as process:
+def _process(command, directory, env):
+    with subprocess.Popen(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT) as process:
         try:
             yield process
         finally:
@@ -149,7 +155,8 @@ def _process(command, path, env):
 
 def _await_http(process, origin, path, *, timeout=90):
     def probe():
-        _require(process.poll() is None, f'The service for {path} exited. Check its private log.')
+        status = process.poll()
+        _require(status is None, f'The service for {path} exited with code {status}.')
         try:
             status, _, _ = _http(origin, path)
         except OSError:
@@ -159,22 +166,107 @@ def _await_http(process, origin, path, *, timeout=90):
     _wait(probe, path, timeout)
 
 
-def _log_config(directory):
+_REFUSALS = {'invalid', 'unsupported', 'onchange', 'unsafe', 'stale', 'mismatch', 'state', 'not_ready', 'changed', 'owner'}
+_REJECTIONS = {'AccessDenied', 'AccessError', 'AlreadyDone', 'LockError', 'MissingError', 'NotFound', 'RedirectWarning',
+               'UserError', 'ValidationError'}
+_GUARD_EVENTS = {'applied', 'noop', 'duplicate', 'rolled_back'} | {f'refused:{code}' for code in _REFUSALS} | {
+    f'rejected:{code}' for code in _REJECTIONS
+}
+_ACCESS_ROUTES = {'/web/session/authenticate', '/web/health', '/crm/offline/ready', _METRICS}
+_RETRY_FORMAT = '%s, %s tries left, try again in %.04f sec...'
+_PHYSICAL_REQUEST = re.compile(r'(?:0|[1-9][0-9]{0,11})\.[12]')
+
+
+def _physical_request(values):
+    return values[0] if len(values) == 1 and _PHYSICAL_REQUEST.fullmatch(values[0]) else None
+
+
+def _active_physical_request():
+    request = import_module('odoo.http').request
+    if request and request.httprequest.method == 'POST' and _GUARDED_ROUTE.fullmatch(request.httprequest.path):
+        return _physical_request(request.httprequest.args.getlist(_REQUEST_TAG))
+    return None
+
+
+def _guard_fields(record, database):
+    data = vars(record)
+    if record.msg != 'CRM offline attempt':
+        return {'event': 'unclassified'}
+    guard = {field: data.get(field) for field in _SPAN}
+    if guard['event'] not in _GUARD_EVENTS:
+        guard['event'] = 'unclassified'
+    guard['database'] = database if guard['database'] == database else None
+    for field, width in (('trace_id', 32), ('span_id', 16), ('parent_span_id', 16)):
+        guard[field] = guard[field] if _span_id(guard[field], width) else ''
+    for field in ('operation_key', 'journal'):
+        guard[field] = guard[field] if isinstance(guard[field], str) and _OP.fullmatch(guard[field]) else ''
+    for field in ('sequence', 'user_id', 'duration_ms'):
+        if type(guard[field]) not in (int, float):
+            guard[field] = None
+    for field in ('span_start', 'span_end'):
+        if not isinstance(guard[field], str) or not re.fullmatch(r'[0-9T:.-]{19,26}\+00:00', guard[field]):
+            guard[field] = None
+    kind, model, method = (guard[field] for field in ('route_kind', 'model', 'method'))
+    if kind not in ('call_kw', 'call_button', 'lost', 'message_post'):
+        guard['route_kind'] = ''
+    if not (_GUARDED_ROUTE.fullmatch(f'/crm/offline/{kind}/{model}/{method}') or
+            (kind, model, method) in (('lost', 'crm.lead', 'action_set_lost'), ('message_post', 'crm.lead', 'message_post'))):
+        guard.update(model='', method='')
+    return guard
+
+
+def _access_fields(record):
+    method, _, rest = getattr(record, 'http_request_line', '-').partition(' ')
+    target = rest.partition(' ')[0]
+    route, _, query = target.partition('#')[0].partition('?')
+    guarded = _GUARDED_ROUTE.fullmatch(route)
+    physical = _physical_request(parse_qs(query).get(_REQUEST_TAG, [])) if guarded and method == 'POST' else None
+    status = getattr(record, 'http_response_status', None)
+    return {'method': method if method in ('GET', 'POST', 'HEAD') else 'other',
+            'route': route if route in _ACCESS_ROUTES or guarded else 'other',
+            'status': int(status) if isinstance(status, int) else None, 'physical_request': physical}
+
+
+class _EvidenceFormatter(logging.Formatter):
+    def __init__(self, database):
+        super().__init__()
+        self.database = database
+
+    def format(self, record):
+        if record.name == _GUARD:
+            return json.dumps({'name': _GUARD, 'physical_request': _active_physical_request()} |
+                              _guard_fields(record, self.database))
+        if record.name == _HTTP_LOGGER:
+            return json.dumps({'name': _HTTP_LOGGER} | _access_fields(record))
+        if record.name == _RETRY and record.msg == _RETRY_FORMAT and record.args[0] == 'SERIALIZATION_FAILURE':
+            return json.dumps({'name': _RETRY, 'event': 'serialization_retry', 'physical_request': _active_physical_request()})
+        return json.dumps({'event': 'unclassified'})
+
+
+def _log_environment(env):
+    paths = [str(Path(__file__).resolve().parent)]
+    if env.get('PYTHONPATH'):
+        paths.append(env['PYTHONPATH'])
+    return env | {'PYTHONPATH': os.pathsep.join(paths)}
+
+
+def _log_config(directory, database):
     path = directory / 'logging.json'
     _write_json(path, {
         'version': 1,
         'formatters': {
-            'json': {'()': 'odoo.logging.JSONFormatter'},
-            'sql': {'()': 'odoo.logging.JSONFormatter', 'record_keys': ['name', 'levelname']},
+            'evidence': {'()': 'observability_check._EvidenceFormatter', 'database': database},
+            'counts': {'()': 'odoo.logging.JSONFormatter', 'record_keys': ['levelno', 'created']},
         },
         'handlers': {
-            'console': {'class': 'logging.StreamHandler', 'formatter': 'json'},
+            'warnings': {'class': 'logging.FileHandler', 'filename': str(directory / 'warnings.jsonl'),
+                         'formatter': 'counts'},
             'evidence': {'class': 'logging.FileHandler', 'filename': str(directory / 'events.jsonl'),
-                         'formatter': 'json'},
+                         'formatter': 'evidence'},
             'sql': {'class': 'logging.FileHandler', 'filename': str(directory / 'sql-errors.jsonl'),
-                    'formatter': 'sql'},
+                    'formatter': 'counts'},
         },
-        'root': {'handlers': ['console'], 'level': 'WARNING'},
+        'root': {'handlers': ['warnings'], 'level': 'WARNING'},
         'loggers': {
             name: {'handlers': [handler], 'level': level, 'propagate': False}
             for name, handler, level in ((_GUARD, 'evidence', 'INFO'), (_RETRY, 'evidence', 'INFO'),
@@ -196,10 +288,11 @@ def _shell(fixtures, database, code):
 def _issue_keys(fixtures, database):
     users = database.records['users']
     [keys] = _shell(fixtures, database, f'''import json
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 users = {users!r}
+expiration = datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)
 keys = [env['res.users.apikeys'].with_user(users[role]).sudo()._generate(
-    scope, 'Offline gate', datetime.now() + timedelta(hours=1))
+    scope, 'Offline gate', expiration)
     for role, scope in [('admin', 'rpc'), ('a', 'rpc'), ('admin', 'offline-gate-other')]]
 env.cr.commit()
 print('OBS_RESULT=' + json.dumps(keys))
@@ -317,11 +410,11 @@ def _health(origin):
     return response
 
 
-def _endpoint_checks(origin, fixtures, database, observer, keys, *, ready):
+def _endpoint_checks(origin, fixtures, database, observer, keys, canaries, *, ready):
     _require(observer.readiness()['ready'] == ready, 'Committed table presence differs from expected readiness.')
     if not ready:
         _require(not any(observer.readiness()['tables'].values()), 'The pre-update fixture already has a ledger table.')
-    session = _session(origin, fixtures, database, 'a')
+    session = _session(origin, fixtures, database, 'a', canaries=canaries)
     result = _rpc(origin, '/crm/offline/ready', headers=session).get('result', {})
     _require(result.get('ready') is ready and result.get('v') == 1 and result.get('registry_hash'),
              'The authenticated readiness response did not match table presence.')
@@ -434,7 +527,7 @@ def _join_traces(traces, spans, interrupted_key):
                      'A browser attempt has neither a guard span nor evidence of interruption.')
             interrupted.append(trace['key'])
     _require(interrupted == [interrupted_key], 'The killed browser attempt was not marked interrupted on restart.')
-    return sum(r['acknowledged'] for r in traces)
+    return by_parent
 
 
 def _read_events(directory):
@@ -444,30 +537,139 @@ def _read_events(directory):
 def _guard_spans(events):
     spans = []
     for record in events:
-        if record['name'] != _GUARD:
+        if record.get('name') != _GUARD:
             continue
-        _require(record['message'] == 'CRM offline attempt' and set(_SPAN) <= record.keys(),
+        _require(record.get('event') in _GUARD_EVENTS and set(_SPAN) <= record.keys(),
                  'The guard log lacks structured span fields.')
         span = {field: record[field] for field in _SPAN}
-        _require(_span_id(span['span_id'], 16) and math.isfinite(span['duration_ms']) and span['duration_ms'] >= 0 and
-                 _epoch_ms(span['span_start']) <= _epoch_ms(span['span_end']), 'Invalid guard span timing or ID.')
+        duration_ms, start, end = (span[field] for field in ('duration_ms', 'span_start', 'span_end'))
+        timing_error = 'Invalid guard span timing or ID.'
+        _require(_span_id(span['span_id'], 16) and type(duration_ms) in (int, float) and
+                 isinstance(start, str) and isinstance(end, str), timing_error)
+        try:
+            valid_timing = math.isfinite(duration_ms) and duration_ms >= 0 and _epoch_ms(start) <= _epoch_ms(end)
+        except (ValueError, OverflowError):
+            valid_timing = False
+        _require(valid_timing, timing_error)
         spans.append(span)
     return spans
 
 
-def _count_outcomes(spans, rows, deliveries, acknowledgements, requests, rollbacks):
-    events = Counter(row['event'] for row in spans)
-    committed = Counter(row['outcome'] for row in rows)
-    duplicates = sum(row['duplicate_count'] for row in rows)
-    _require((events['applied'], events['noop'], events['duplicate'], events['rolled_back']) ==
-             (committed['applied'], committed['noop'], duplicates, rollbacks) and rollbacks > 0,
-             'Guard outcomes differ from the committed ledger or observed retries.')
-    _require(events['rejected:MissingError'] == committed['rejected'] == 1, 'The rejection did not commit separately.')
-    _require(sum(events.values()) == requests + rollbacks and deliveries == acknowledgements,
-             'Request, guard invocation or delivered acknowledgement counts disagree.')
-    return dict(requests=requests, invocations=len(spans), applied=committed['applied'], noop=committed['noop'],
-                rejected=committed['rejected'], duplicates=duplicates, rollbacks=rollbacks,
-                delivered=deliveries, acknowledged=acknowledgements)
+_TERMINAL_REPLIES = {'applied': 'result', 'noop': 'result', 'duplicate': 'receipt', 'rejected:MissingError': 'error'}
+_PROBE_REQUESTS = {'0.1', '0.2'}
+
+
+def _server_requests(events):
+    requests = defaultdict(list)
+    for row in events:
+        if row.get('name') in (_GUARD, _RETRY):
+            requests[row.get('physical_request')].append(row)
+        elif row.get('name') == _HTTP_LOGGER and row['method'] == 'POST' and _GUARDED_ROUTE.fullmatch(row['route']):
+            requests[row['physical_request']].append(row)
+    return requests
+
+
+def _correlate_copy(forward, complete, delivery, server):
+    rollbacks = sum(row.get('event') == 'rolled_back' for row in server)
+    _require(len(server) == 2 * rollbacks + 2,
+             'A physical request lacks its terminal guard event, retry marker or HTTP record.')
+    *history, terminal, access = server
+    _require([row.get('event') for row in history] == ['rolled_back', 'serialization_retry'] * rollbacks and
+             all(row['name'] == (_GUARD if i % 2 == 0 else _RETRY) for i, row in enumerate(history)),
+             'A physical guard rollback does not match its native retry marker.')
+    identity = forward.op, forward.trace_id, forward.parent_span_id
+    _require(terminal['name'] == _GUARD and all(
+        (row['operation_key'], row['trace_id'], row['parent_span_id']) == identity for row in history[::2] + [terminal]
+    ), 'A physical request has a guard invocation from another attempt.')
+    outcome = terminal.get('event')
+    _require(outcome in _TERMINAL_REPLIES and access['name'] == _HTTP_LOGGER and access['route'] == forward.route and
+             access['status'] == complete.status == 200 and _TERMINAL_REPLIES[outcome] == complete.reply,
+             'A physical request has no matching native HTTP completion and JSON-RPC reply.')
+    if delivery:
+        _require((delivery.status, delivery.reply) == (complete.status, complete.reply) and
+                 delivery.index > complete.index, 'Proxy delivery does not match the upstream reply.')
+    return dict(physical_request=access['physical_request'], copy=forward.copy, terminal=outcome,
+                guard_spans=[row['span_id'] for row in history[::2] + [terminal]], retries=rollbacks,
+                upstream_reply=complete.reply, delivered=delivery is not None)
+
+
+def _events_by_copy(events, kind, expected):
+    copies = [row for row in events if row.kind == kind]
+    indexed = {row.copy: row for row in copies}
+    _require(len(copies) == len(indexed) and indexed.keys() == expected,
+             f'The attempt does not have the expected proxy {kind} copies.')
+    return indexed
+
+
+def _correlate_attempt(trace, events, server, *, duplicate):
+    received = [row for row in events if row.kind == 'received']
+    _require(len(received) == 1, 'A durable browser attempt does not match one proxy request.')
+    [request] = received
+    _require(all((row.request_id, row.op, row.rpc_id, row.route) ==
+                 (request.request_id, trace['key'], request.rpc_id, request.route) for row in events),
+             'A proxy event does not match its browser operation and request.')
+    interrupted = trace['outcome'] == 'interrupted'
+    physical = set() if interrupted else {1, 2} if duplicate else {1}
+    forwarded = _events_by_copy(events, 'forwarded', physical)
+    complete = _events_by_copy(events, 'upstream_response_complete', physical)
+    delivery = _events_by_copy(events, 'browser_delivery', {1} if trace['acknowledged'] else set())
+    if delivery:
+        outcome = 'lead_unavailable' if delivery[1].reply == 'error' else 'retired'
+        _require(trace['outcome'] == outcome, 'The browser settled the attempt with a different reply outcome.')
+    if interrupted:
+        _require(any(row.kind == 'held' and row.detail == 'hold_before_forward' for row in events),
+                 'The interrupted attempt was not held before forwarding.')
+    copies = []
+    for copy in sorted(physical):
+        _require(received[0].index < forwarded[copy].index < complete[copy].index,
+                 'The proxy reply did not follow the matching request.')
+        native = server.pop(f'{request.request_id}.{copy}', [])
+        copies.append(_correlate_copy(forwarded[copy], complete[copy], delivery.get(copy), native))
+    _require(interrupted or trace['acknowledged'], 'A completed browser attempt did not acknowledge its own reply.')
+    return dict(attempt=trace['attempt'], operation=trace['key'], trace_id=trace['trace_id'],
+                parent_span_id=trace['span_id'], proxy_request=request.request_id, rpc_id=request.rpc_id,
+                outcome=trace['outcome'], acknowledged=trace['acknowledged'], copies=copies)
+
+
+def _correlate_browser(traces, spans, events, proxy_events, *, interrupted, duplicate):
+    parents = _join_traces(traces, spans, interrupted)
+    wire = defaultdict(list)
+    for row in proxy_events:
+        if row.trace_id:
+            wire[row.trace_id, row.parent_span_id].append(row)
+    _require(wire.keys() == parents.keys(), 'Proxy attempts and durable browser parents differ.')
+    server = _server_requests(events)
+    probes = {key: server.pop(key, []) for key in _PROBE_REQUESTS}
+    _require([[row['name'] for row in probes[key]] for key in sorted(probes)] ==
+             [[_HTTP_LOGGER], [_GUARD, _HTTP_LOGGER]] and probes['0.2'][0]['event'] == 'refused:invalid',
+             'The authentication failure or immediate refusal has the wrong native request and guard records.')
+    attempts = [_correlate_attempt(trace, wire[parent], server, duplicate=trace['key'] == duplicate)
+                for parent, trace in parents.items()]
+    _require(not server, 'Native request, guard or retry records are not owned by a physical fixture request.')
+    return attempts
+
+
+def _count_outcomes(attempts, rows):
+    committed = {row['key']: row for row in rows}
+    terminal = defaultdict(Counter)
+    copies = [copy for attempt in attempts for copy in attempt['copies']]
+    for attempt in attempts:
+        for copy in attempt['copies']:
+            terminal[attempt['operation']][copy['terminal']] += 1
+    _require(terminal.keys() == committed.keys(), 'Browser operations and committed ledger keys differ.')
+    for key, row in committed.items():
+        outcome = row['outcome'] if row['outcome'] != 'rejected' else f'rejected:{row["rejection_code"]}'
+        expected = Counter({outcome: 1})
+        if row['duplicate_count']:
+            expected['duplicate'] = row['duplicate_count']
+        _require(terminal[key] == expected, 'Per-operation guard outcomes differ from the committed ledger.')
+    rollbacks = sum(copy['retries'] for copy in copies)
+    counts = Counter(row['outcome'] for row in rows)
+    _require(rollbacks > 0 and counts == {'applied': 2, 'noop': 1, 'rejected': 1},
+             'The fixture lacks a native retry or an expected committed outcome.')
+    return dict(requests=len(copies), invocations=len(copies) + rollbacks, **counts,
+                duplicates=sum(row['duplicate_count'] for row in rows), rollbacks=rollbacks,
+                delivered=sum(copy['delivered'] for copy in copies), acknowledged=sum(row['acknowledged'] for row in attempts))
 
 
 _CRM = 'odoo.__WOWL_DEBUG__?.root?.env?.crmOffline'
@@ -495,7 +697,7 @@ def _open_browser(chrome, fixtures, database):
         }})}}).then(response => response.json()).then(reply => reply.result?.uid)''')
     _require(result == database.records['users']['a'], 'Chrome could not sign in as the fixture rep.')
     # Flush the sign-in cookie before the run can interrupt Chrome.
-    chrome.relaunch()
+    _end_chrome_generation(chrome, chrome.relaunch)
     chrome.navigate(database.records['pipeline'])
     _await_page(chrome, f'Boolean(({_CRM})?.ownerActive && document.querySelector(".o_kanban_renderer"))', 'the CRM pipeline')
 
@@ -554,14 +756,43 @@ def _settled_trace(chrome, key):
                  'the browser acknowledgement', 35)
 
 
+async def _finish_on_cancel(operation):
+    task = asyncio.create_task(operation)
+    try:
+        return await asyncio.shield(task)
+    except asyncio.CancelledError as interrupted:
+        while not task.done():
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled():
+            raise interrupted from task.exception()
+        raise
+
+
+async def _call_browser(callback, *args, **kwargs):
+    return await _finish_on_cancel(asyncio.to_thread(callback, *args, **kwargs))
+
+
+def _end_chrome_generation(chrome, action):
+    owned = chrome.process
+    try:
+        action()
+    finally:
+        if owned is not None and owned.poll() is None:
+            owned.kill()
+            owned.wait()
+
+
 async def _arm_browser(proxy, chrome, params, fault):
     proxy.cut()
-    _require(not await asyncio.to_thread(chrome.evaluate, _PROBE), 'The browser probe crossed the cut link.')
-    await asyncio.to_thread(chrome.wait_for, f'({_CRM}).offline.isOffline()')
-    key = await asyncio.to_thread(_queue_browser, chrome, params)
+    _require(not await _call_browser(chrome.evaluate, _PROBE), 'The browser probe crossed the cut link.')
+    await _call_browser(chrome.wait_for, f'({_CRM}).offline.isOffline()')
+    key = await _call_browser(_queue_browser, chrome, params)
     proxy.arm(_ROUTE + params['method'], key, fault)
     proxy.restore()
-    await asyncio.to_thread(chrome.evaluate, _PROBE)
+    await _call_browser(chrome.evaluate, _PROBE)
     return key
 
 
@@ -575,12 +806,12 @@ async def _exercise_browser(proxy, chrome, database, observer, process):
         key = await _arm_browser(proxy, chrome, applied, 'duplicate')
         keys.append(key)
         await proxy.wait_for('forwarded', op=key, copy=2, timeout=35)
-        await asyncio.to_thread(observer.wait_for_lock, locker, odoo_pid=process.pid, timeout=25)
+        await _finish_on_cancel(asyncio.to_thread(observer.wait_for_lock, locker, odoo_pid=process.pid, timeout=25))
         _require(not observer.ledger(keys=[key]), 'An uncommitted operation was visible outside the guard.')
         lock.connection.commit()
     await proxy.wait_for('upstream_response_complete', op=key, copy=1, timeout=35)
     await proxy.wait_for('upstream_response_complete', op=key, copy=2, timeout=35)
-    await asyncio.to_thread(_settled_trace, chrome, key)
+    await _call_browser(_settled_trace, chrome, key)
     copies = [row for row in proxy.events if row.op == key]
     [committed] = observer.ledger(keys=[key])
     _require(sum(row.kind == 'browser_delivery' for row in copies) == 1 and committed['duplicate_count'] == 1,
@@ -600,72 +831,99 @@ async def _exercise_browser(proxy, chrome, database, observer, process):
         _require(len(rows) == 1 and rows[0]['outcome'] == outcome, f'The committed {outcome} outcome is missing.')
         proxy.release(key)
         await proxy.wait_for('browser_delivery', op=key, timeout=35)
-        await asyncio.to_thread(_settled_trace, chrome, key)
+        await _call_browser(_settled_trace, chrome, key)
 
     key = await _arm_browser(proxy, chrome, _intent('web_save', leads['stage'], database, {'priority': '0'}),
                              'hold_before_forward')
     keys.append(key)
     await proxy.wait_for('held', op=key, timeout=35)
-    started = await asyncio.to_thread(_trace_rows, chrome)
+    started = await _call_browser(_trace_rows, chrome)
     _require(any(r['key'] == key and 'endedAt' not in r for r in started) and not observer.ledger(keys=[key]),
              'The held request did not leave an unsettled browser attempt before server arrival.')
-    await asyncio.to_thread(chrome.kill)
+    await _call_browser(_end_chrome_generation, chrome, chrome.kill)
     proxy.cut()
     proxy.restore()
-    await asyncio.to_thread(chrome.relaunch)
-    await asyncio.to_thread(chrome.navigate, database.records['pipeline'])
-    await asyncio.to_thread(_await_page, chrome, _MOBILE_READY, 'guard readiness after Chrome relaunched')
-    await asyncio.to_thread(_settled_trace, chrome, key)
+    await _call_browser(_end_chrome_generation, chrome, chrome.relaunch)
+    await _call_browser(chrome.navigate, database.records['pipeline'])
+    await _call_browser(_await_page, chrome, _MOBILE_READY, 'guard readiness after Chrome relaunched')
+    await _call_browser(_settled_trace, chrome, key)
     rows = observer.ledger(keys=keys)
-    _require(len(rows) == len(keys) and rows[-1]['key'] == key and rows[-1]['applied_on_resend'],
+    _require(len(rows) == len(keys) and any(row['key'] == key and row['applied_on_resend'] for row in rows),
              'The server did not apply the interrupted change once on retry.')
-    return keys, key, await asyncio.to_thread(_trace_rows, chrome)
+    [updated] = observer.business_snapshot([leads['stage']])['rows']['crm_lead']
+    _require(updated['priority'] == '0', 'The committed resend did not update the fixture lead.')
+    return keys, key, await _call_browser(_trace_rows, chrome)
 
 
-def _request_log(events):
-    return [r for r in events if r['name'] == _HTTP_LOGGER and f'POST {_ROUTE}' in r['message']]
+def _check_log_canaries(directory, canaries):
+    needles = {value.encode() for value in canaries}
+    paths = sorted(set(directory.rglob('*.log')) | set(directory.rglob('*.jsonl')))
+    for path in paths:
+        with path.open('rb') as stream:
+            for line in stream:
+                _require(not any(needle in line for needle in needles), f'Private fixture data reached {path.name}.')
+    return {'files': len(paths), 'canaries': len(needles)}
 
 
-def _refusals(origin, fixtures, database, directory):
-    params = _intent('web_save', database.records['leads']['stage'], database, {'name': 'offline-log-private-fixture'})
-    params['offline'] = {'trace': {'trace_id': 'offline-log-invalid-fixture'}}
-    headers = _session(origin, fixtures, database, 'a')
+def _refusals(origin, fixtures, database, directory, canaries):
+    payload, invalid_trace, target, header = (secrets.token_urlsafe(18) for _ in range(4))
+    canaries.extend((payload, invalid_trace, target, header))
+    params = _intent('web_save', database.records['leads']['stage'], database, {'name': payload})
+    params['offline'] = {'trace': {'trace_id': invalid_trace}}
+    headers = _session(origin, fixtures, database, 'a', canaries=canaries)
+    route = _ROUTE + 'web_save?' + urlencode({'proof': target, _REQUEST_TAG: ''})
     before = len(_guard_spans(_read_events(directory)))
-    expired = _rpc(origin, _ROUTE + 'web_save', params)
+    expired = _rpc(origin, route + '0.1', params, _bearer(header))
     _require(expired.get('error', {}).get('data', {}).get('name', '').endswith('.SessionExpiredException'),
              'The unsigned guarded call did not stop at route authentication.')
     _require(len(_guard_spans(_read_events(directory))) == before, 'Authentication logged an invocation of the guard.')
-    invalid = _rpc(origin, _ROUTE + 'web_save', params, headers)
+    invalid = _rpc(origin, route + '0.2', params, headers | {'X-Fixture-Canary': header})
     _require(invalid.get('error', {}).get('data', {}).get('name', '').endswith('.OfflineOperationRefused'),
              'The invalid envelope was not refused.')
-    raw = (directory / 'events.jsonl').read_text(encoding='utf-8')
-    _require('offline-log-private-fixture' not in raw and 'offline-log-invalid-fixture' not in raw,
-             'The guard echoed invalid metadata or CRM payload.')
     [span] = _guard_spans(_read_events(directory))[before:]
     scrubbed = ('trace_id', 'parent_span_id', 'operation_key', 'journal', 'sequence', 'model', 'method')
     _require(span['event'] == 'refused:invalid' and not any(span[field] for field in scrubbed),
              'An immediate refusal retained unvalidated span metadata.')
 
 
-async def _browser_check(fixtures, directory, database, observer, process, proxy_port, *, chrome_binary=None):
-    async with FixtureProxy(fixtures.http_port, listen_port=proxy_port) as proxy:
-        chrome = ChromeSession(proxy.url, fixtures.run_dir, profile=fixtures.fresh_profile(), chrome=chrome_binary, timeout=90)
+@asynccontextmanager
+async def _capture_browser(fixtures, directory, proxy_port, chrome_binary):
+    proxy = FixtureProxy(fixtures.http_port, listen_port=proxy_port, observe_attempts=True)
+    try:
         try:
-            await asyncio.to_thread(chrome.start)
-            await asyncio.to_thread(_open_browser, chrome, fixtures, database)
-            await asyncio.to_thread(_desktop_write, chrome, database)
-            await asyncio.to_thread(chrome.configure_viewport, Viewport(width=375, height=667, touch=True))
-            await asyncio.to_thread(chrome.reload)
-            await asyncio.to_thread(_await_page, chrome, _MOBILE_READY, 'mobile guard readiness')
-            keys, interrupted, traces = await _exercise_browser(proxy, chrome, database, observer, process)
-            records = await asyncio.to_thread(chrome.network_records, target_type='page')
-            records = [{k: row[k] for k in ('generation', 'request_id', 'state', 'url')}
-                       for row in records if _network_path(row).startswith(_ROUTE)]
-            _write_json(directory / 'browser.json', {'trace': traces, 'requests': records})
+            await _finish_on_cancel(proxy.start())
+            chrome = ChromeSession(proxy.url, fixtures.run_dir, profile=fixtures.fresh_profile(), chrome=chrome_binary, timeout=90)
+            try:
+                await _call_browser(chrome.start)
+                yield proxy, chrome
+            finally:
+                try:
+                    await _call_browser(_end_chrome_generation, chrome, chrome.close)
+                finally:
+                    metadata = chrome.metadata()
+                    fields = ('origin', 'versions', 'launches', 'viewports', 'runtime_exceptions')
+                    _write_json(directory / 'chrome-metadata.json', {field: metadata[field] for field in fields if field in metadata})
         finally:
-            await asyncio.to_thread(chrome.close)
-            _write_json(directory / 'chrome-metadata.json', chrome.metadata())
-            _write_json(directory / 'proxy.json', [asdict(row) for row in proxy.events])
+            await _finish_on_cancel(proxy.close())
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        _write_json(directory / 'browser-interruption.json', {'verdict': 'unverified', 'reason': 'Browser capture interrupted.'})
+        raise
+    finally:
+        _write_json(directory / 'proxy.json', [asdict(row) for row in proxy.events])
+
+
+async def _browser_check(fixtures, directory, database, observer, process, proxy_port, *, chrome_binary=None):
+    async with _capture_browser(fixtures, directory, proxy_port, chrome_binary) as (proxy, chrome):
+        await _call_browser(_open_browser, chrome, fixtures, database)
+        await _call_browser(_desktop_write, chrome, database)
+        await _call_browser(chrome.configure_viewport, Viewport(width=375, height=667, touch=True))
+        await _call_browser(chrome.reload)
+        await _call_browser(_await_page, chrome, _MOBILE_READY, 'mobile guard readiness')
+        keys, interrupted, traces = await _exercise_browser(proxy, chrome, database, observer, process)
+        records = await _call_browser(chrome.network_records, target_type='page')
+        records = [{k: row[k] for k in ('generation', 'request_id', 'state')} | {'route': _network_path(row)}
+                   for row in records if _GUARDED_ROUTE.fullmatch(_network_path(row))]
+        _write_json(directory / 'browser.json', {'trace': traces, 'requests': records})
     events = _read_events(directory)
     spans = _guard_spans(events)
     browser_spans = [span for span in spans if span['operation_key'] in keys]
@@ -677,14 +935,12 @@ async def _browser_check(fixtures, directory, database, observer, process, proxy
         _require((span['journal'], span['sequence'], span['route_kind'], span['model'], span['method']) ==
                  (row['journal'], row['sequence'], row['route_kind'], row['model_name'], row['method']),
                  'Guard operation metadata differs from the committed ledger.')
-    acknowledgements = _join_traces(traces, browser_spans, interrupted)
-    rollbacks = sum(r['name'] == _RETRY and r['message'].startswith('SERIALIZATION_FAILURE,') for r in events)
-    requests = len(_request_log(events)) - 2
-    _require(requests == len(keys) + 1, 'Server request logs lack the expected extra duplicate copy.')
-    counts = _count_outcomes(browser_spans, rows, sum(r['state'] == 'finished' for r in records),
-                             acknowledgements, requests, rollbacks)
+    attempts = _correlate_browser(traces, browser_spans, events, proxy.events, interrupted=interrupted, duplicate=keys[0])
+    _write_json(directory / 'attempts.json', attempts)
+    _write_json(directory / 'browser-ledger.json', _ledger_evidence(rows))
+    counts = _count_outcomes(attempts, rows)
     return counts | {'authentication_failures': 1, 'immediate_refusals': 1,
-                     'total_guard_invocations': len(spans), 'total_http_requests': requests + 2}
+                     'total_guard_invocations': len(spans), 'total_http_requests': counts['requests'] + 2}
 
 
 def _grafana_config(directory, origin):
@@ -695,7 +951,8 @@ def _grafana_config(directory, origin):
         'GF_SECURITY_ADMIN_PASSWORD': value, 'GF_USERS_ALLOW_SIGN_UP': 'false',
         'GF_ANALYTICS_REPORTING_ENABLED': 'false', 'GF_ANALYTICS_CHECK_FOR_UPDATES': 'false',
         'GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES': 'false', 'GF_PLUGINS_PLUGIN_ADMIN_ENABLED': 'false',
-        'GF_PLUGINS_PREINSTALL_DISABLED': 'true', 'GF_LOG_LEVEL': 'warn', 'GOMAXPROCS': '1', 'GOMEMLIMIT': '192MiB',
+        'GF_PLUGINS_PREINSTALL_DISABLED': 'true', 'GF_LOG_LEVEL': 'warn', 'GF_LOG_MODE': 'console',
+        'GOMAXPROCS': '1', 'GOMEMLIMIT': '192MiB',
     }
     for name in ('data', 'logs', 'plugins', 'provisioning'):
         path = directory / f'grafana-{name}'
@@ -706,17 +963,19 @@ def _grafana_config(directory, origin):
     return env, {'Authorization': f'Basic {basic}'}
 
 
+@contextmanager
 def _scrape_config(directory, origin, key):
-    credential = directory / 'metrics.credential'
-    with os.fdopen(os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
-        stream.write(key)
-    config = directory / 'prometheus.json'
-    _write_json(config, {'global': {'scrape_interval': '1s', 'scrape_timeout': '900ms'}, 'scrape_configs': [{
-        'job_name': 'crm-offline', 'metrics_path': _METRICS,
-        'authorization': {'type': 'Bearer', 'credentials_file': str(credential)},
-        'static_configs': [{'targets': [origin.removeprefix('http://')]}],
-    }]})
-    return config, credential
+    with TemporaryDirectory(dir=directory, prefix='scrape-') as owned:
+        credential = Path(owned) / 'metrics.credential'
+        with os.fdopen(os.open(credential, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), 'w') as stream:
+            stream.write(key)
+        config = directory / 'prometheus.json'
+        _write_json(config, {'global': {'scrape_interval': '1s', 'scrape_timeout': '900ms'}, 'scrape_configs': [{
+            'job_name': 'crm-offline', 'metrics_path': _METRICS,
+            'authorization': {'type': 'Bearer', 'credentials_file': str(credential)},
+            'static_configs': [{'targets': [origin.removeprefix('http://')]}],
+        }]})
+        yield config
 
 
 def _version(command, directory, env):
@@ -724,9 +983,9 @@ def _version(command, directory, env):
                                    timeout=15).splitlines()[0]
 
 
-def _sample_live(directory, origin, fixtures, database, observer, keys, prom, grafana, headers, dashboard, *, ready):
+def _sample_live(directory, origin, fixtures, database, observer, keys, prom, grafana, headers, dashboard, canaries, *, ready):
     label = 'after' if ready else 'before'
-    text, endpoint = _endpoint_checks(origin, fixtures, database, observer, keys, ready=ready)
+    text, endpoint = _endpoint_checks(origin, fixtures, database, observer, keys, canaries, ready=ready)
     (directory / f'metrics-{label}.txt').write_text(text, encoding='utf-8')
     rows = observer.ledger(user_id=database.records['users']['a']) if ready else []
     for row in rows:
@@ -777,16 +1036,17 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
     directory.mkdir(mode=0o700)
     result = {'verdict': 'not run', 'checks': dict.fromkeys(('before_update', 'after_update', 'browser'), 'not run')}
     active = 'before_update'
+    canaries = []
     prometheus_binary, grafana_home = Path(prometheus_binary), Path(grafana_home)
     grafana_binary = grafana_home / 'bin' / 'grafana'
     try:
         if not all(os.access(binary, os.X_OK) for binary in (prometheus_binary, grafana_binary)):
             result.update(verdict='skipped', reason='Prometheus or Grafana is not installed. Live signals were not delivered.')
             return result
-        env = fixtures.environment
+        env = _log_environment(fixtures.environment)
         result['versions'] = {'prometheus': _version([str(prometheus_binary), '--version'], directory, env),
                               'grafana': _version([str(grafana_binary), '--version'], directory, env)}
-        db = fixtures.build('observability', FixtureSpec(size='focused'))
+        db = fixtures.build('observability', FixtureSpec(size='focused'), persist_install_log=False)
         result['database'] = db.name
         result['baseline'] = db.evidence['revision']
         result['initial_modules'] = db.evidence['modules']['installed']
@@ -794,42 +1054,46 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
                                                      env=env, text=True, timeout=10).strip()
         observer = PgObserver(db.name, database_oid=fixtures._oids[db.name], **(pg_options or {}))
         keys = _issue_keys(fixtures, db)
+        canaries.extend(keys)
         origin, prom, grafana = (_listen(port) for port in (fixtures.http_port, prometheus_port, grafana_port))
         grafana_env, headers = _grafana_config(directory, grafana)
-        command = fixtures.odoo_command(db.name, '--log-config', str(_log_config(directory)), source=fixtures.repository)
-        upgrade = fixtures.odoo_command(db.name, '-u', 'crm', '--stop-after-init', '--no-http', source=fixtures.repository)
+        canaries.extend((grafana_env['GF_SECURITY_ADMIN_PASSWORD'], headers['Authorization'].split(' ')[1]))
+        log_args = ('--log-config', str(_log_config(directory, db.name)))
+        command = fixtures.odoo_command(db.name, *log_args, source=fixtures.repository)
+        upgrade = fixtures.odoo_command(db.name, *log_args, '-u', 'crm', '--stop-after-init', '--no-http',
+                                        source=fixtures.repository)
         dashboard = json.loads((fixtures.repository / 'addons/crm/doc/offline_dashboard.json').read_text(encoding='utf-8'))
         _require(any(v['name'] == 'prometheus' and v['type'] == 'datasource' and v['query'] == 'prometheus'
                      for v in dashboard['templating']['list']), 'The dashboard lacks the Prometheus datasource variable.')
-        config, credential = _scrape_config(directory, origin, keys[0])
-        try:
+        with _scrape_config(directory, origin, keys[0]) as config:
             prom_command = [str(prometheus_binary), f'--config.file={config}', f'--storage.tsdb.path={directory / "tsdb"}',
                             f'--web.listen-address={prom.removeprefix("http://")}', '--storage.tsdb.retention.time=2h']
             grafana_command = [str(grafana_binary), 'server', '--homepath', str(grafana_home)]
             result['commands'] = {'odoo': command, 'upgrade': upgrade, 'prometheus': prom_command, 'grafana': grafana_command}
-            with (_process(prom_command, directory / 'prometheus.log', env | {'GOMAXPROCS': '1', 'GOMEMLIMIT': '192MiB'}) as p,
-                  _process(grafana_command, directory / 'grafana.log', env | grafana_env) as g):
+            with (_process(prom_command, directory, env | {'GOMAXPROCS': '1', 'GOMEMLIMIT': '192MiB'}) as p,
+                  _process(grafana_command, directory, env | grafana_env) as g):
                 _await_http(p, prom, '/-/ready')
-                _await_http(g, grafana, '/api/health')
+                _await_http(g, grafana, '/api/health', timeout=330)
                 shipped = _install_dashboard(grafana, prom, headers, dashboard)
-                with _process(command, directory / 'odoo-before.log', env) as odoo:
+                with _process(command, directory, env) as odoo:
                     _await_http(odoo, origin, _HEALTH)
-                    before = _sample_live(directory, origin, fixtures, db, observer, keys, prom, grafana, headers, shipped, ready=False)
+                    before = _sample_live(directory, origin, fixtures, db, observer, keys, prom, grafana, headers,
+                                          shipped, canaries, ready=False)
                 result['checks'][active] = 'passed'
                 active = 'after_update'
-                with (directory / 'odoo-upgrade.log').open('xb') as log:
-                    status = subprocess.run(upgrade, cwd=directory, env=env, stdin=subprocess.DEVNULL,
-                                            stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False).returncode
+                status = subprocess.run(upgrade, cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, timeout=300, check=False).returncode
                 _require(status == 0, f'The fixture CRM upgrade exited with code {status}.')
                 _seed_metrics(db, observer)
-                with _process(command, directory / 'odoo-after.log', env) as odoo:
+                with _process(command, directory, env) as odoo:
                     _await_http(odoo, origin, _HEALTH)
-                    after = _sample_live(directory, origin, fixtures, db, observer, keys, prom, grafana, headers, shipped, ready=True)
+                    after = _sample_live(directory, origin, fixtures, db, observer, keys, prom, grafana, headers,
+                                         shipped, canaries, ready=True)
                     _require(before < after and _prom_samples(prom, before) == {_sample('guard_ready'): 0},
                              'Prometheus did not retain the readiness transition for the same target.')
                     result['checks'][active] = 'passed'
                     active = 'browser'
-                    _refusals(origin, fixtures, db, directory)
+                    _refusals(origin, fixtures, db, directory, canaries)
                     chrome_binary = chrome_binary or env.get('ODOO_BROWSER_BIN') or shutil.which('google-chrome')
                     if not chrome_binary or not os.access(chrome_binary, os.X_OK):
                         result['checks'][active] = result['verdict'] = 'skipped'
@@ -837,13 +1101,20 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
                         return result
                     result['counts'] = await _browser_check(fixtures, directory, db, observer, odoo, proxy_port,
                                                             chrome_binary=chrome_binary)
-        finally:
-            credential.unlink()
         result['checks'][active] = result['verdict'] = 'passed'
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        result['checks'][active] = result['verdict'] = 'unverified'
+        result['reason'] = f'Observability capture interrupted during {active}.'
+        raise
     except (AssertionError, LookupError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         result['checks'][active] = result['verdict'] = 'failed'
         result['reason'] = str(exc) if isinstance(exc, _CheckFailed) else f'{type(exc).__name__} in {active}; see private evidence.'
     finally:
+        try:
+            result['log_canaries'] = _check_log_canaries(directory, canaries)
+        except _CheckFailed as exc:
+            result['checks'][active] = result['verdict'] = 'failed'
+            result['reason'] = str(exc)
         result['not_delivered'] = [check for check, verdict in result['checks'].items() if verdict != 'passed']
         _write_json(directory / 'result.json', result)
     return result

@@ -2,13 +2,18 @@ import {
     asyncComputed,
     Component,
     computed,
+    onWillDestroy,
     shallowEqual,
     signal,
     t,
     useEffect,
+    useOnChange,
     useProps,
 } from "@odoo/owl";
+import { parseHTML } from "@html_editor/utils/html";
 import { Dialog } from "@web/core/dialog/dialog";
+import { formatList } from "@web/core/l10n/utils";
+import { canRetryCrmOperation as canRetry } from "./crm_offline_operations";
 import {
     crmOfflineReasons,
     crmOfflineReviewActions,
@@ -23,15 +28,17 @@ function getInputLines(input) {
     if (!input) {
         return [];
     }
+    if (input.noteText) {
+        return input.noteText.split("\n").filter(Boolean);
+    }
     const lostReason = input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
-    const html = input.body || input.lost_feedback;
+    const html = input.lost_feedback;
     if (html) {
-        const template = document.createElement("template");
-        template.innerHTML = html;
-        for (const element of template.content.querySelectorAll("p, div, li, br")) {
+        const fragment = parseHTML(document, html);
+        for (const element of fragment.querySelectorAll("p, div, li, br")) {
             element.after("\n");
         }
-        return [lostReason, ...template.content.textContent.trim().split("\n")].filter(Boolean);
+        return [lostReason, ...fragment.textContent.trim().split("\n")].filter(Boolean);
     }
     if (input.values) {
         return input.values.flatMap((values) =>
@@ -47,10 +54,6 @@ function canDiscard(entry) {
     return entry.state === "rejected" || entry.state === "blocked";
 }
 
-function canRetry(entry) {
-    return entry.state === "rejected" && entry.reason !== "create_withheld";
-}
-
 function actionLabel(entry) {
     return crmOfflineReviewActions[entry?.action];
 }
@@ -64,6 +67,7 @@ export class CrmOfflineReview extends Component {
         close: t.function(),
     });
     modalRef = signal.ref();
+    rowActions = signal(new Map());
     labels = crmOfflineReasons;
 
     setup() {
@@ -74,15 +78,29 @@ export class CrmOfflineReview extends Component {
                 return { guidance: formatQueueStatus(status)[0], entries: [] };
             }
             const entries = offline.getEntries().filter(({ state }) => state !== "paused");
-            return { entries, persistence: status.persistence, evicted: status.evicted };
+            return {
+                entries,
+                persistence: status.persistence,
+                evicted: status.evicted,
+                sendingKey: status.sending?.key,
+            };
         });
+        this.actionScope = computed(
+            () => this.snapshot().guidance || !offline.ownerActive
+                ? []
+                : [offline.owner.epoch, offline.companySelection],
+            { equals: shallowEqual }
+        );
+        const clearActions = () => this.rowActions.set(new Map());
+        useOnChange(() => [this.actionScope()], clearActions, { initialRun: false });
+        onWillDestroy(clearActions);
         this.leadTargets = computed(
             () => ({
                 scope: offline.reviewLeadScope(),
                 ids: [...new Set(
-                    this.snapshot().entries
-                        .filter(({ state, leadId }) => state === "pending" && leadId)
-                        .map(({ leadId }) => leadId)
+                    this.snapshot().entries.flatMap(({ leadId, targets }) =>
+                        leadId ? [leadId] : targets?.map(({ id }) => id) ?? []
+                    )
                 )],
             }),
             { equals: (a, b) => a.scope === b.scope && shallowEqual(a.ids, b.ids) }
@@ -98,25 +116,41 @@ export class CrmOfflineReview extends Component {
     }
 
     review = computed(() => {
-        const { entries, ...status } = this.snapshot();
-        const byKey = new Map(entries.map((entry) => [entry.key, entry]));
+        const { entries, sendingKey, ...status } = this.snapshot();
         const leadResult = this.leadLabels();
         const labels = leadResult?.targets === this.leadTargets() ? leadResult.labels : undefined;
+        const scope = this.actionScope();
+        const actions = this.rowActions();
         return {
             ...status,
             entries: entries.map((entry) => {
-                const { key, state, time, reason, leadId, dependency, input } = entry;
+                const { key, state, time, reason, leadId, targets, blockedBy, input } = entry;
                 const pending = state === "pending";
+                let leadLabel;
+                if (pending) {
+                    if (entry.action === "create") {
+                        leadLabel = input?.values?.[0]?.name;
+                    } else if (targets && labels) {
+                        leadLabel = formatList(targets.map(({ id }) => labels.get(id)).filter(Boolean));
+                    } else {
+                        leadLabel = labels?.get(leadId);
+                    }
+                }
+                const actionState = actions.get(key);
                 return {
                     key,
                     state,
+                    busy: actionState?.scope === scope && actionState.busy,
+                    error: actionState?.scope === scope ? actionState.error : undefined,
                     actionLabel: actionLabel(entry),
                     timeLabel: formatReviewTime(time),
                     dateTime: time == null ? undefined : new Date(time).toISOString(),
-                    statusLabel: pending ? this.labels.pending : this.labels.not_sent,
-                    leadLabel: pending ? labels?.get(leadId) : undefined,
-                    reasonText: state === "blocked"
-                        ? formatBlockedReason(actionLabel(byKey.get(dependency)))
+                    statusLabel: pending
+                        ? (key === sendingKey ? this.labels.sending : this.labels.pending)
+                        : this.labels.not_sent,
+                    leadLabel,
+                    reasonText: blockedBy
+                        ? formatBlockedReason(crmOfflineReviewActions[blockedBy])
                         : reason && getCrmOfflineReason(reason),
                     inputLines: canDiscard(entry) ? getInputLines(input) : [],
                     canOpen: pending && Boolean(labels?.has(leadId)),
@@ -127,34 +161,67 @@ export class CrmOfflineReview extends Component {
         };
     });
 
-    _allowedEntry(key, permission) {
-        const offline = this.env.crmOffline;
-        const { ownerActive, paused } = offline.getStatus();
-        return (
-            ownerActive && !paused &&
-            offline.getEntries().some((entry) => entry.key === key && permission(entry))
+    _setRowAction(key, action) {
+        const actions = new Map(this.rowActions());
+        if (action) {
+            actions.set(key, action);
+        } else {
+            actions.delete(key);
+        }
+        this.rowActions.set(actions);
+    }
+
+    async _runAction(key, permission, execute, error, closeOnSuccess = false) {
+        const scope = this.actionScope();
+        const current = this.rowActions().get(key);
+        const allowed = () => this.env.crmOffline.getEntries().some(
+            (entry) => entry.key === key && permission(entry)
         );
+        if (!scope.length || (current?.scope === scope && current.busy) || !allowed()) {
+            return;
+        }
+        const action = { scope, busy: true };
+        this._setRowAction(key, action);
+        let succeeded;
+        try {
+            succeeded = await execute();
+        } catch {
+            succeeded = false;
+        }
+        if (this.actionScope() !== scope || this.rowActions().get(key) !== action) {
+            return;
+        }
+        this._setRowAction(key, !succeeded && allowed() ? { scope, error } : undefined);
+        if (succeeded && closeOnSuccess) {
+            this.props.close();
+        }
     }
 
     open(key) {
-        if (this._allowedEntry(key, (entry) => entry.state === "pending" && entry.leadId)) {
-            return this.env.crmOffline.openReviewLead(key, this.props.close);
-        }
+        return this._runAction(
+            key,
+            (entry) => entry.state === "pending" && entry.leadId,
+            () => this.env.crmOffline.openReviewLead(key),
+            this.labels.open_failed,
+            true
+        );
     }
 
-    async tryAgain(key) {
-        if (this._allowedEntry(key, canRetry)) {
-            const offline = this.env.crmOffline;
-            const result = await offline.tryAgain(key);
-            if (result.refused && this._allowedEntry(key, canRetry)) {
-                offline.announceReason(this.labels.retry_failed);
-            }
-        }
+    tryAgain(key) {
+        return this._runAction(
+            key,
+            canRetry,
+            async () => !(await this.env.crmOffline.tryAgain(key)).refused,
+            this.labels.retry_failed
+        );
     }
 
     discard(key) {
-        if (this._allowedEntry(key, canDiscard)) {
-            return this.env.crmOffline.discard(key);
-        }
+        return this._runAction(
+            key,
+            canDiscard,
+            () => this.env.crmOffline.discard(key),
+            this.labels.discard_failed
+        );
     }
 }

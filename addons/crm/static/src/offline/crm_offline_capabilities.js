@@ -1,3 +1,5 @@
+import { x2ManyCommands } from "@web/core/orm_plugin";
+
 export const CRM_OFFLINE_STATUS = Object.freeze({
     ONLINE: "online",
     SUPPORTED_READ: "supported_read",
@@ -108,16 +110,18 @@ function scopeRefusal({ secureContext, ownerActive }) {
     return ownerActive ? null : "key_unavailable";
 }
 
-function intakeRefusal(
-    { storageAvailable, strictDurability, keyAvailable, readiness, registryHash },
-    path
-) {
+function storageRefusal({ storageAvailable, strictDurability }) {
     if (!storageAvailable) {
         return "storage_unavailable";
     }
-    if (!strictDurability) {
-        return "durability";
-    }
+    return strictDurability ? null : "durability";
+}
+
+export function getCrmUnsafePathRefusal(readiness, path) {
+    return readiness.unsafe_paths?.includes(path) ? "unsafe" : null;
+}
+
+function previewAssuranceRefusal({ keyAvailable, readiness, registryHash }, path) {
     if (
         !readiness?.ready ||
         readiness.v !== 1 ||
@@ -131,11 +135,8 @@ function intakeRefusal(
     if (!keyAvailable) {
         return "key_unavailable";
     }
-    return readiness.unsafe_paths.includes(path) ? "unsafe" : null;
+    return getCrmUnsafePathRefusal(readiness, path);
 }
-
-const TAG_UNLINK = 3;
-const TAG_LINK = 4;
 
 function isTagDelta(command) {
     if (!Array.isArray(command) || command.length < 2 || command.length > 3) {
@@ -143,9 +144,9 @@ function isTagDelta(command) {
     }
     const [code, id, unused] = command;
     return (
-        (code === TAG_LINK || code === TAG_UNLINK) &&
+        (code === x2ManyCommands.LINK || code === x2ManyCommands.UNLINK) &&
         Number.isInteger(id) &&
-        id > 0 &&
+        id > 0 && id <= 2147483647 &&
         (command.length === 2 || unused === false || unused === 0)
     );
 }
@@ -159,23 +160,26 @@ function fieldRefusal(name, context, { type, value, checkValue, quickCreate } = 
         return "field_unavailable";
     }
     if (context.degraded !== false) {
-        if (context.readiness.onchange_fields.includes(name)) {
+        if (context.readiness.onchange_fields?.includes(name)) {
             return "onchange";
         }
-        if (rule.requires && !context[rule.requires]) {
+        if (context.checkChoices !== false && rule.requires && !context[rule.requires]) {
             return "not_saved";
         }
     }
     return null;
 }
 
-function valuesRefusal(action, context) {
-    for (const [name, value] of Object.entries(context.values ?? {})) {
+export function getCrmSaveValuesRefusal(values, context, { quickCreate, stageOnly } = {}) {
+    if (stageOnly && !(Object.keys(values).length === 1 && Object.hasOwn(values, "stage_id"))) {
+        return "field_unavailable";
+    }
+    for (const [name, value] of Object.entries(values)) {
         const reason = fieldRefusal(name, context, {
             type: context.fieldTypes?.[name] ?? fieldRules.get(name)?.type,
             value,
             checkValue: true,
-            quickCreate: action === A.QUICK_CREATE && context.degraded !== false,
+            quickCreate: quickCreate && context.degraded !== false,
         });
         if (reason) {
             return reason;
@@ -207,7 +211,7 @@ function stateAllows(action, record) {
     }
 }
 
-function actionRefusal(action, rule, context) {
+function actionRefusal(action, rule, context, hasAttachments) {
     const { canWrite, recordKnown, record, groupBy } = context;
     if (action === A.FORM_CREATE && context.degraded !== false) {
         return "needs_connection";
@@ -218,12 +222,16 @@ function actionRefusal(action, rule, context) {
     if (rule.stageGroup && context.degraded !== false && groupBy !== "stage_id") {
         return "not_available";
     }
-    if (rule.textOnly && context.degraded !== false && context.hasAttachments) {
+    if (rule.textOnly && context.degraded !== false && hasAttachments) {
         return "needs_connection";
     }
     if (context.degraded !== false && rule.requires?.some((fact) => !context[fact])) {
         return "not_saved";
     }
+    return null;
+}
+
+function previewFieldRefusal(action, rule, context) {
     if (action === A.FORM_FIELD) {
         return context.fieldReadonly || context.createsRelated
             ? "field_unavailable"
@@ -239,18 +247,27 @@ function actionRefusal(action, rule, context) {
     return null;
 }
 
-function writeRefusal(action, rule, context) {
+function previewWriteRefusal(action, rule, context) {
     const path = action === A.STAGE_MOVE && context.multi ? "crm.lead.web_save_multi" : rule.path;
     return (
         scopeRefusal(context) ||
-        intakeRefusal(context, path) ||
-        actionRefusal(action, rule, context) ||
-        valuesRefusal(action, context)
+        storageRefusal(context) ||
+        previewAssuranceRefusal(context, path) ||
+        actionRefusal(action, rule, context, context.hasAttachments) ||
+        previewFieldRefusal(action, rule, context) ||
+        getCrmSaveValuesRefusal(context.values ?? {}, context, { quickCreate: action === A.QUICK_CREATE })
     );
 }
 
-/** Saved facts must come from the active owner's authorized view and company scope. */
-export function getCrmOfflineCapability(action, context = {}) {
+function routeWriteRefusal(action, rule, context) {
+    return (
+        scopeRefusal(context) ||
+        storageRefusal(context) ||
+        actionRefusal(action, rule, context)
+    );
+}
+
+function decideCapability(action, context, refuseWrite) {
     const rule = writes.get(action);
     const dependentMove = action === A.PENDING_STAGE_MOVE;
     const pendingRead = action === A.PENDING_LEAD;
@@ -281,11 +298,20 @@ export function getCrmOfflineCapability(action, context = {}) {
     if (dependentMove && !context.pendingCreate) {
         return decision(S.UNAVAILABLE, "pending_create");
     }
-    const reason = writeRefusal(action, rule, dependentMove ? { ...context, degraded: true } : context);
+    const reason = refuseWrite(action, rule, dependentMove ? { ...context, degraded: true } : context);
     if (reason) {
         return online ? decision(S.ONLINE) : decision(S.UNAVAILABLE, reason);
     }
     return decision(action === A.STAGE_DRAG ? S.LOCAL : S.PROTECTED_WRITE);
+}
+
+/** Saved facts must come from the active owner's authorized view and company scope. */
+export function getCrmOfflineCapability(action, context = {}) {
+    return decideCapability(action, context, previewWriteRefusal);
+}
+
+export function getCrmOfflineWriteRoute(action, context) {
+    return decideCapability(action, context, routeWriteRefusal);
 }
 
 export function getCrmOfflineFieldDecision(name, context = {}) {

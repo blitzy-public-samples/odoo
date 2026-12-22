@@ -1,25 +1,13 @@
 import { Component, htmlEscape, onMounted, proxy, signal, status, t, usePlugin, useProps } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
-import { OfflinePlugin, OfflineUnavailableError } from "@web/core/offline/offline_plugin";
-import { submitCrmOperation } from "./crm_keyed_orm";
-import { crmOfflineOperations } from "./crm_offline_operations";
+import { OfflinePlugin } from "@web/core/offline/offline_plugin";
+import { getCrmRefusalMessage, submitCrmOperation } from "./crm_keyed_orm";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 
 function closingNote(feedback) {
     return feedback.trim()
         ? `<p>${String(htmlEscape(feedback)).replace(/\r\n?|\n/g, "<br>")}</p>`
         : false;
-}
-
-function refusalMessage(op, error) {
-    if (error instanceof OfflineUnavailableError) {
-        return error.message;
-    }
-    const { reason } = crmOfflineOperations.classify({
-        entry: { value: crmOfflineOperations.prepare(op) },
-        error,
-    });
-    return getCrmOfflineReason(reason);
 }
 
 export class CrmLostOfflineDialog extends Component {
@@ -39,6 +27,7 @@ export class CrmLostOfflineDialog extends Component {
             const title = modal.querySelector(".modal-title");
             title.id = `crm_lost_offline_title_${this.env.dialogData.id}`;
             modal.setAttribute("aria-labelledby", title.id);
+            modal.querySelector(".o_crm_lost_offline_dialog > .modal-body").dataset.crmOfflineAction = "recovery";
         });
     }
 
@@ -92,7 +81,7 @@ export class CrmLostOfflineDialog extends Component {
             if (answer.applied || answer.queued) {
                 await this.props.close();
             } else {
-                this.state.error = refusalMessage(op, answer.error);
+                this.state.error = getCrmRefusalMessage(answer);
             }
         } finally {
             if (status(this) !== "destroyed") {

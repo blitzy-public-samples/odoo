@@ -103,7 +103,8 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
     sortGroupDrop(dataGroupId, params) {
         if (this.usesStageOnlyDrag()) {
-            this.env.crmOffline.announce("not_available");
+            const crm = this.env.crmOffline;
+            crm.announce(crm.isDegraded() ? "needs_connection" : "not_available");
             return;
         }
         return super.sortGroupDrop(dataGroupId, params);

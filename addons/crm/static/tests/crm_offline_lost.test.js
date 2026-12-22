@@ -1,6 +1,7 @@
 import { crmModels } from "@crm/../tests/crm_test_helpers";
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
 import { after, animationFrame, expect, queryOne, test, waitFor, waitUntil } from "@odoo/hoot";
+import { makeErrorFromResponse } from "@web/core/network/rpc";
 import {
     allowTranslations,
     contains,
@@ -20,6 +21,9 @@ import {
 const LEAD = 41;
 const LOST_ACTION = 72;
 const LOST_BUTTON = ".o_form_view .o_statusbar_buttons button:contains(Lost)";
+const MORE = ".o_statusbar_buttons button.dropdown-toggle-split";
+const ACTIONS = ".o_cp_action_menus button.dropdown-toggle";
+const OVERFLOW_LOST = `.o-dropdown--menu button[name="${LOST_ACTION}"]`;
 const OFFLINE_DIALOG = ".o_crm_lost_offline_dialog";
 const OFFLINE_REASON = `${OFFLINE_DIALOG} select[name=lost_reason_id]`;
 const OFFLINE_NOTE = `${OFFLINE_DIALOG} textarea[name=lost_feedback]`;
@@ -38,7 +42,22 @@ const SUBJECT_CONTEXT = {
     active_ids: [LEAD],
     default_lead_ids: [LEAD],
 };
-const ACCESS_ERROR = { exceptionName: "odoo.exceptions.AccessError", message: "Private error" };
+const ACCESS_REFUSAL = {
+    refused: true,
+    error: makeErrorFromResponse({
+        code: 0,
+        message: "Odoo Server Error",
+        data: {
+            name: "odoo.exceptions.AccessError",
+            message: "Private error",
+            arguments: ["Private error"],
+            context: {
+                offline_refusal: { key: crypto.randomUUID(), code: "AccessError", replay: false },
+            },
+        },
+    }),
+    safeMessage: "This lead is no longer available to you.",
+};
 
 class Lead extends models.Model {
     _name = "crm.lead";
@@ -122,7 +141,16 @@ defineActions([
     },
 ]);
 
-async function openLead({ phone = false, ready = true, list = false } = {}) {
+async function openLead({ phone = false, ready = true, list = false, overflow = false, lostRead } = {}) {
+    if (overflow) {
+        patchWithCleanup(Lead._views, {
+            form: Lead._views.form.replace("<header>", `<header>
+                <button name="first_action" string="Other Action" type="object"/>
+                <button name="action_set_won_rainbowman" string="Won" type="object"
+                        invisible="won_status == 'won' or type == 'lead'"/>`),
+        });
+    }
+    patchWithCleanup(window, { indexedDB: undefined });
     allowTranslations();
     mockService("crm_offline", {
         isPhoneOrApp: () => phone,
@@ -132,12 +160,38 @@ async function openLead({ phone = false, ready = true, list = false } = {}) {
         getStore: () => null,
     });
     const calls = [];
+    const registryHash = "lost-dialog-registry";
+    const readiness = {
+        ready,
+        v: 1,
+        registry_hash: registryHash,
+        unsafe_paths: [],
+        onchange_fields: [],
+    };
+    let cut = false;
+    const interruptedReads = [];
+    function onLostRead() {
+        if (cut) {
+            interruptedReads.push(lostRead);
+            return new Response("", { status: 502 });
+        }
+    }
+    onRpc("/crm/offline/ready", () => {
+        calls.push({ route: "/crm/offline/ready" });
+        return readiness;
+    });
     onRpc("/web/action/load", async (request) => {
         const { params } = await request.json();
-        if (Number(params.action_id) === LOST_ACTION) {
+        if (![70, 71].includes(Number(params.action_id))) {
             calls.push({ route: "/web/action/load", params });
+            if (lostRead === "/web/action/load" && Number(params.action_id) === LOST_ACTION) {
+                return onLostRead();
+            }
         }
     });
+    if (lostRead && lostRead !== "/web/action/load") {
+        onRpc(lostRead, onLostRead);
+    }
     const saveRoute = "/web/dataset/call_kw/crm.lead.lost/web_save";
     const applyRoute = "/web/dataset/call_button/crm.lead.lost/action_lost_reason_apply";
     onRpc(saveRoute, async (request) => {
@@ -161,21 +215,15 @@ async function openLead({ phone = false, ready = true, list = false } = {}) {
     await mountWebClient();
     const crm = getService("crm_offline");
     await crm.initialization;
-    const registryHash = "lost-dialog-registry";
-    const readiness = {
-        ready,
-        v: 1,
-        registry_hash: registryHash,
-        unsafe_paths: [],
-        onchange_fields: [],
-        lost_action_id: LOST_ACTION,
-    };
     const accepted = Promise.withResolvers();
-    after(() => accepted.resolve({ refused: true, error: ACCESS_ERROR }));
+    after(() => accepted.resolve(ACCESS_REFUSAL));
     patchWithCleanup(crm.offline, {
         getKeyedReadiness: () => readiness,
         submit(name, op) {
             expect(name).toBe(CRM_OFFLINE_HANDLER);
+            if (!ready) {
+                return super.submit(name, op);
+            }
             calls.push({
                 ...crmOfflineOperations.prepare(op).request,
                 intake: op.intake,
@@ -203,10 +251,12 @@ async function openLead({ phone = false, ready = true, list = false } = {}) {
         calls,
         accepted,
         companies: [...crm.companySelection],
+        interruptedReads,
+        cutWizardRead: () => { cut = true; },
     };
 }
 
-async function degrade(crm, { reasons = true } = {}) {
+function primeLead(crm, reasons = true) {
     crm.state.leadIds = new Set([LEAD]);
     crm.state.lists = reasons
         ? {
@@ -216,6 +266,10 @@ async function degrade(crm, { reasons = true } = {}) {
               ],
           }
         : {};
+}
+
+async function degrade(crm, { reasons = true } = {}) {
+    primeLead(crm, reasons);
     crm.state.crmLost = true;
     crm.syncGate();
     await animationFrame();
@@ -245,6 +299,92 @@ async function selectLeadInList() {
         await contains(`${row} .o_list_record_selector input`).click();
     }
     await contains(".o_cp_action_menus .dropdown-toggle").click();
+}
+
+for (const [menu, trigger, choice] of [
+    ["More", MORE, OVERFLOW_LOST],
+    ["Actions", ACTIONS, ".o-dropdown--menu .o_menu_item:contains(Mark Lost)"],
+]) {
+    test.tags("mobile");
+    test(`Offline Lost from ${menu} leaves its fields enabled and returns focus on cancel`, async () => {
+        const { crm, calls } = await openLead({ phone: true, overflow: true });
+        await degrade(crm);
+        expect(trigger).toBeEnabled();
+        await contains(trigger).click();
+        if (trigger === MORE) {
+            expect('.o-dropdown--menu button[name="action_set_won_rainbowman"]').toBeEnabled();
+        }
+        expect(choice).not.toHaveAttribute("aria-disabled");
+        await contains(choice).click();
+        for (const selector of [OFFLINE_REASON, OFFLINE_NOTE]) {
+            const input = queryOne(selector);
+            expect(input).toBeEnabled();
+            expect(input.closest('[aria-disabled="true"], [inert], [aria-hidden="true"]')).toBe(null);
+        }
+        expect(`${OFFLINE_DIALOG} main`).not.toHaveAttribute("aria-describedby");
+        await contains(OFFLINE_REASON).select("6");
+        await contains(OFFLINE_NOTE).fill(NOTE);
+        await contains(OFFLINE_CANCEL).click();
+        expect(OFFLINE_DIALOG).toHaveCount(0);
+        expect(trigger).toBeFocused();
+        expect(calls).toEqual([]);
+    });
+}
+
+for (const [stage, lostRead, trigger, choice, reasons = true] of [
+    ["loading the action from More", "/web/action/load", MORE, OVERFLOW_LOST],
+    ["loading the action from Actions", "/web/action/load", ACTIONS, ".o-dropdown--menu .o_menu_item:contains(Mark Lost)"],
+    ["loading warmed wizard defaults", "/web/dataset/call_kw/crm.lead.lost/onchange", MORE, OVERFLOW_LOST],
+    ["loading warmed wizard reasons", "/web/dataset/call_kw/crm.lost.reason/name_search", MORE, OVERFLOW_LOST],
+    ["loading the action without saved reasons", "/web/action/load", MORE, OVERFLOW_LOST, false],
+]) {
+    test.tags("mobile");
+    test(`The Lost opening handoff handles connection loss while ${stage}`, async () => {
+        const warmFirst = lostRead !== "/web/action/load";
+        const { crm, calls, accepted, cutWizardRead, interruptedReads } = await openLead({
+            phone: true, overflow: true, lostRead,
+        });
+        primeLead(crm, reasons);
+        if (warmFirst) {
+            await contains(trigger).click();
+            await contains(choice).click();
+            await waitFor(WIZARD_REASON);
+            await contains(WIZARD_CANCEL).click();
+            expect(WIZARD).toHaveCount(0);
+        }
+        await contains(trigger).click();
+        expect(crm.isDegraded()).toBe(false);
+        cutWizardRead();
+        await contains(choice).click();
+        await waitUntil(() => crm.isDegraded());
+        expect(interruptedReads).toInclude(lostRead);
+        if (!reasons) {
+            await waitFor(".o_crm_offline_status_text:contains(Not saved on this device.)");
+            expect(OFFLINE_DIALOG).toHaveCount(0);
+            expect(WIZARD).toHaveCount(0);
+            expect(calls.map(({ route }) => route)).toEqual(["/web/action/load"]);
+            return;
+        }
+        await waitFor(OFFLINE_DIALOG);
+        expect(WIZARD).toHaveCount(0);
+        expect(OFFLINE_DIALOG).toHaveCount(1);
+        expect(calls.map(({ route }) => route)).toEqual(["/web/action/load"]);
+        await contains(OFFLINE_REASON).select("6");
+        await contains(OFFLINE_NOTE).fill(NOTE);
+        await contains(OFFLINE_APPLY).click();
+        expect(calls).toHaveLength(2);
+        expect(calls[1]).toMatchObject({
+            url: "/crm/offline/lost",
+            intake: "offline",
+            params: { lead_ids: [LEAD], lost_reason_id: 6, lost_feedback: `<p>${NOTE}</p>` },
+        });
+        if (trigger === MORE) {
+            expect(calls[1].params.context.screen_lead).toBe("Renewal");
+        }
+        accepted.resolve({ queued: true });
+        await waitUntil(() => !document.querySelector(OFFLINE_DIALOG));
+        expect(trigger).toBeFocused();
+    });
 }
 
 test("Offline Lost waits for the queue and submits one note with the saved reason", async () => {
@@ -315,7 +455,7 @@ test("Offline Lost keeps both inputs when the queue refuses the change", async (
     await contains(OFFLINE_REASON).select("7");
     await contains(OFFLINE_NOTE).fill(NOTE);
     await contains(OFFLINE_APPLY).click();
-    accepted.resolve({ refused: true, error: ACCESS_ERROR });
+    accepted.resolve(ACCESS_REFUSAL);
     const alert = await waitFor(`${OFFLINE_DIALOG} [role=alert]`);
     expect(alert).toHaveText("This lead is no longer available to you.");
     expect(OFFLINE_REASON).toHaveValue("7");
@@ -346,7 +486,7 @@ test("Offline Lost cancels without a write and accepts blank inputs", async () =
 });
 
 for (const [label, setup, reason] of [
-    ["saved reasons are missing", { reasons: false }, "Not available offline."],
+    ["saved reasons are missing", { reasons: false }, "Not saved on this device."],
     ["the guard is not ready", { ready: false }, "The server can't receive offline changes yet."],
 ]) {
     test(`Offline Lost stays unavailable when ${label}`, async () => {
@@ -403,7 +543,7 @@ test("Offline Lost does not submit after its owner ends", async () => {
 for (const [outcome, answer] of [
     ["applies", { applied: true, result: false }],
     ["queues", { queued: true }],
-    ["refuses", { refused: true, error: ACCESS_ERROR }],
+    ["refuses", ACCESS_REFUSAL],
 ]) {
     test.tags("mobile");
     test(`The mobile Lost wizard ${outcome} one intent from its unsaved values`, async () => {
@@ -441,9 +581,10 @@ for (const [outcome, answer] of [
         expect(WIZARD).toHaveCount(1);
         accepted.resolve(answer);
         if (answer.refused) {
-            await waitFor(
+            const notice = await waitFor(
                 ".o_notification_content:contains(This lead is no longer available to you.)"
             );
+            expect(notice).toHaveText("This lead is no longer available to you.");
             expect(WIZARD).toHaveCount(1);
             expect(WIZARD_REASON).toHaveClass("active");
             expect(WIZARD_NOTE).toHaveText(NOTE);

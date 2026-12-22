@@ -87,13 +87,27 @@ class RamCache {
     }
 }
 
-export class RPCCache {
+class RPCReadCache {
     constructor(name, version, secret) {
         this.crypto = new Crypto(secret);
         this.indexedDB = new IndexedDB(name, version + CRYPTO_ALGO);
         this.ramCache = new RamCache();
         this.pendingRequests = {};
-        this.checkSize(); // we want to control the disk space used by Odoo
+    }
+
+    readDisk(table, key, now, onEntry) {
+        return this.indexedDB.read(table, key).then(async (entry) => {
+            if (!entry || entry.expires < now) {
+                return;
+            }
+            let decrypted;
+            try {
+                decrypted = await this.crypto.decrypt(entry.data);
+            } catch {
+                return;
+            }
+            return onEntry(decrypted, entry.timestamp);
+        });
     }
 
     async checkSize() {
@@ -125,6 +139,15 @@ export class RPCCache {
         } = {}
     ) {
         validateSettings({ type, update });
+        if (this.retired) {
+            return Promise.reject(new ConnectionLostError(table));
+        }
+        const copyResult = (result) => {
+            if (this.retired) {
+                throw new ConnectionLostError(table);
+            }
+            return deepCopy(result);
+        };
 
         const ramEntry = !noCache ? this.ramCache.read(table, key) : null;
         const isExpired = ramEntry?.expires && ramEntry?.expires < Date.now();
@@ -150,7 +173,7 @@ export class RPCCache {
                         notifySource(onSource, "network", refreshAt);
                     }
                 }
-                return ramValue.then((result) => deepCopy(result));
+                return ramValue.then(copyResult);
             } else {
                 pendingRequest.invalidated = true;
             }
@@ -172,13 +195,16 @@ export class RPCCache {
                 const resolveCached = (value, source, savedAt) => {
                     resolve(value);
                     fromCacheValue = value;
-                    if (request.refreshAt === undefined) {
+                    if (!this.retired && request.refreshAt === undefined) {
                         entry.savedAt = savedAt;
                         request.sourceCallbacks?.forEach((cb) => notifySource(cb, source, savedAt));
                     }
                 };
                 const onFullfilled = (result) => {
                     resolve(result);
+                    if (this.retired) {
+                        return;
+                    }
                     request.refreshAt = now;
                     request.sourceCallbacks?.forEach((cb) => notifySource(cb, "network", now));
                     // call the pending request callbacks with the result
@@ -196,6 +222,9 @@ export class RPCCache {
                     });
                     if (type === "disk") {
                         this.crypto.encrypt(result).then((encryptedResult) => {
+                            if (this.retired) {
+                                return;
+                            }
                             const diskEntry = {
                                 data: encryptedResult,
                                 timestamp: now,
@@ -214,6 +243,10 @@ export class RPCCache {
                 };
                 const onRejected = async (error) => {
                     await fromCache.promise;
+                    if (this.retired) {
+                        reject(error);
+                        return;
+                    }
                     if (!request.invalidated) {
                         delete this.pendingRequests[requestKey];
                         if (!fromCacheValue) {
@@ -242,25 +275,9 @@ export class RPCCache {
                         fromCache.resolve();
                     });
                 } else if (type === "disk" && !noCache) {
-                    this.indexedDB
-                        .read(table, key)
-                        .then(async (result) => {
-                            if (result) {
-                                if (result.expires < now) {
-                                    return;
-                                }
-                                let decrypted;
-                                try {
-                                    decrypted = await this.crypto.decrypt(result.data);
-                                } catch {
-                                    // Do nothing ! The cryptoKey is probably different.
-                                    // The data will be updated with the new cryptoKey.
-                                    return;
-                                }
-                                resolveCached(decrypted, "disk", result.timestamp);
-                            }
-                        })
-                        .finally(() => fromCache.resolve());
+                    this.readDisk(table, key, now, (data, savedAt) =>
+                        resolveCached(data, "disk", savedAt)
+                    ).finally(() => fromCache.resolve());
                 } else {
                     fromCache.resolve(); // fromCacheValue will remain undefined
                 }
@@ -271,16 +288,51 @@ export class RPCCache {
             notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
         }
 
-        return ramValue.then((result) => deepCopy(result));
+        return ramValue.then(copyResult);
+    }
+
+    async readDiskOnly(table, key, { type = "ram", update = "once", noCache, onSource } = {}) {
+        validateSettings({ type, update });
+        const entry =
+            type === "disk" &&
+            !noCache &&
+            (await this.readDisk(table, key, Date.now(), (data, savedAt) => ({ data, savedAt })));
+        if (!entry || this.retired) {
+            throw new ConnectionLostError(table);
+        }
+        if (onSource) {
+            notifySource(onSource, "disk", entry.savedAt);
+        }
+        return entry.data;
+    }
+
+    retire() {
+        this.retired = true;
+        this.invalidateRAM();
     }
 
     invalidate(tables) {
         this.indexedDB.invalidate(tables);
+        this.invalidateRAM(tables);
+    }
+
+    invalidateRAM(tables) {
         this.ramCache.invalidate(tables);
         // flag the pending requests as invalidated s.t. we don't write their results in caches
         for (const key in this.pendingRequests) {
             this.pendingRequests[key].invalidated = true;
         }
         this.pendingRequests = {};
+    }
+}
+
+export class RPCCache extends RPCReadCache {
+    constructor(name, version, secret) {
+        super(name, version, secret);
+        this.checkSize();
+    }
+
+    static forOfflineBoot(name, version, readKey) {
+        return new RPCReadCache(name, version, readKey);
     }
 }

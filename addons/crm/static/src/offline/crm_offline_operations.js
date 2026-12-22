@@ -1,3 +1,4 @@
+import { getCrmSaveValuesRefusal, getCrmUnsafePathRefusal } from "@crm/offline/crm_offline_capabilities";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { x2ManyCommands } from "@web/core/orm_plugin";
 
@@ -5,6 +6,7 @@ export const CRM_OFFLINE_HANDLER = "crm";
 
 const LEAD = "crm.lead";
 const ACTIVITY = "mail.activity";
+const MESSAGE = "mail.message";
 const CALL_KW_METHODS = new Set([
     "web_save",
     "web_save_multi",
@@ -14,17 +16,12 @@ const CALL_KW_METHODS = new Set([
 ]);
 const BUTTON_METHODS = new Set(["action_set_won_rainbowman", "action_restore"]);
 export const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
-const LEAD_FIELDS = new Set([
-    "stage_id",
-    "user_id",
-    "tag_ids",
-    "email_from",
-    "phone",
-    "priority",
-    "name",
-    "expected_revenue",
-]);
 const PARTNER_FIELDS = { email_from: "partner_email", phone: "partner_phone" };
+const NOTE_ONLINE_ONLY = [
+    "attachment_ids", "attachment_tokens", "partner_ids", "partner_cc_ids",
+    "partner_emails", "partner_cc_emails", "role_ids",
+];
+const INLINE_NOTE_IMAGE = /data:image\/[a-z]+;base64,[a-z0-9+/\n]{3,}=*\n*['"]/i;
 const ACTIONS = {
     web_unlink: "delete",
     action_archive: "archive",
@@ -36,14 +33,13 @@ const ACTIONS = {
     action_feedback: "activity_done",
 };
 const GUARD = "odoo.addons.crm.controllers.offline.";
-const GUARD_REFUSALS = new Set([
-    "state",
-    "onchange",
-    "unsafe",
-    "mismatch",
-    "invalid",
-    "unsupported",
+const RETRYABLE_GUARD_REFUSALS = new Set(["state", "onchange", "unsafe"]);
+const NONRETRYABLE_GUARD_REFUSALS = new Set(["mismatch", "invalid", "unsupported"]);
+const SETTLED_POLICY_REFUSALS = new Set(["invalid", "unsupported", "onchange", "unsafe"]);
+const BUSINESS_REFUSALS = new Set([
+    "AccessDenied", "AccessError", "LockError", "MissingError", "NotFound", "RedirectWarning", "UserError", "ValidationError",
 ]);
+const PENDING = { state: "pending", reason: "server_error" };
 
 function matches({ kind, params, activityThread }) {
     if (kind === "lost") {
@@ -74,9 +70,12 @@ function augmentedExpect({ forcedFields, shown }, values) {
     const expect = {};
     for (const [field, partnerField] of Object.entries(PARTNER_FIELDS)) {
         if (forcedFields.includes(field) && Object.hasOwn(values, field)) {
-            expect[field] = shown[field] ?? values[field];
-            if (Object.hasOwn(shown, partnerField)) {
-                expect[partnerField] = shown[partnerField] === false ? "" : shown[partnerField];
+            const lead = shown[field] ?? values[field];
+            const partner = shown[partnerField] === false ? "" : shown[partnerField];
+            const comparable = typeof lead === "string" && lead.length <= 254;
+            expect[field] = comparable ? lead : "";
+            if (comparable && typeof partner === "string" && partner.length <= 254) {
+                expect[partnerField] = partner;
             }
         }
     }
@@ -94,7 +93,7 @@ function prepare(op) {
     if (!matches(op)) {
         return;
     }
-    const { kind, params, dependency, augmentation, activityThread } = op;
+    const { kind, params, dependency, augmentation, activityThread, pendingStageId } = op;
     if (kind === "lost") {
         const { lead_ids, lost_reason_id, lost_feedback, context } = params;
         return {
@@ -111,7 +110,11 @@ function prepare(op) {
         };
     }
     if (kind === "message_post") {
-        return { kind, request: { url: "/crm/offline/message_post", params } };
+        return {
+            kind,
+            request: { url: "/crm/offline/message_post", params },
+            ...(op.noteText !== undefined && { noteText: op.noteText }),
+        };
     }
     const { model, method, args, kwargs } = params;
     const save = model === LEAD && method === "web_save";
@@ -137,7 +140,7 @@ function prepare(op) {
             url: `/crm/offline/${kind}/${model}/${method}`,
             params: { model, method, args, kwargs },
         },
-        ...(creates && { creates }),
+        ...(creates && { creates, ...(pendingStageId && { pendingStageId }) }),
         ...(dependency && { dependency }),
         ...(expect && { expect }),
         ...(model === ACTIVITY && { activityLeadId: activityThread.id }),
@@ -259,51 +262,50 @@ function operationPath({ kind, request: { params } }) {
     return `${params.model}.${params.method}`;
 }
 
-function areSupportedValues(values) {
-    return (
-        Object.keys(values).every((field) => LEAD_FIELDS.has(field)) &&
-        (!Object.hasOwn(values, "tag_ids") ||
-            (Array.isArray(values.tag_ids) &&
-                values.tag_ids.every(
-                    (command) =>
-                        command?.[0] === x2ManyCommands.LINK ||
-                        command?.[0] === x2ManyCommands.UNLINK
-                )))
-    );
+function validateIntake({ kind, request: { params } }) {
+    if (kind === "call_kw" && SAVE_METHODS.has(params.method) && !isRecord(params.kwargs?.specification)) {
+        return getCrmOfflineReason("unsupported");
+    }
 }
 
-function checkEligibility(value, assurance, intake) {
-    if (!assurance?.ready) {
-        return getCrmOfflineReason("not_ready");
+function hasOnlineOnlyInput(kind, params) {
+    if (kind === "lost") {
+        return params.lead_ids.length !== 1;
     }
-    if (assurance.unsafe_paths?.includes(operationPath(value))) {
-        return getCrmOfflineReason("unsafe");
+    if (kind === "message_post") {
+        return INLINE_NOTE_IMAGE.test(params.post_data.body ?? "") || NOTE_ONLINE_ONLY.some((key) => {
+            const values = params.post_data[key] ?? [];
+            return !Array.isArray(values) || values.length > 0;
+        });
+    }
+    return Boolean(params.kwargs?.attachment_ids?.length || params.kwargs?.attachment_tokens?.length);
+}
+
+function checkEligibility(value, assurance, intake, policy) {
+    const intakeReason = policy?.keyAvailable === false
+        ? "key_unavailable"
+        : getCrmUnsafePathRefusal(assurance, operationPath(value));
+    if (intakeReason) {
+        return getCrmOfflineReason(intakeReason);
     }
     const {
         kind,
         request: { params },
     } = value;
-    const payload = kind === "message_post" ? params.post_data : params.kwargs;
-    if (
-        intake === "offline" &&
-        (payload?.attachment_ids?.length || payload?.attachment_tokens?.length)
-    ) {
+    if (intake === "offline" && hasOnlineOnlyInput(kind, params)) {
         return getCrmOfflineReason("needs_connection");
     }
     if (kind === "call_kw" && SAVE_METHODS.has(params.method)) {
         const [ids, data] = params.args;
         const values = params.method === "web_save" ? [data] : data;
+        const { quickCreate, ...choices } = policy ?? {};
+        const context = { ...choices, readiness: assurance, degraded: intake === "offline", checkChoices: Boolean(policy) };
         const stageOnly = ids.length > 1 || params.method === "web_save_multi";
-        if (values.some((vals) => (stageOnly ? !isStageMove(vals) : !areSupportedValues(vals)))) {
-            return getCrmOfflineReason("field_unavailable");
-        }
-        if (
-            intake === "offline" &&
-            assurance.onchange_fields?.some((field) =>
-                values.some((vals) => Object.hasOwn(vals, field))
-            )
-        ) {
-            return getCrmOfflineReason("onchange");
+        for (const vals of values) {
+            const reason = getCrmSaveValuesRefusal(vals, context, { quickCreate, stageOnly });
+            if (reason) {
+                return getCrmOfflineReason(reason);
+            }
         }
     }
 }
@@ -324,58 +326,157 @@ function rewriteDependency(value, createKey, realId) {
     };
 }
 
-function classifyError(entry, error) {
-    const code = error.data?.arguments?.[0];
-    switch (error.exceptionName) {
-        case `${GUARD}OfflineGuardUnavailable`:
-            return { state: "unavailable", reason: code === "changed" ? "changed" : "not_ready" };
-        case `${GUARD}OfflineOwnerMismatch`:
-            return { state: "paused", reason: "owner_mismatch" };
-        case `${GUARD}OfflineOperationRefused`:
-            return code === "stale"
-                ? { state: "retired", reason: "stale" }
-                : { state: "rejected", reason: GUARD_REFUSALS.has(code) ? code : "server_error" };
-        case "odoo.exceptions.MissingError":
-        case "odoo.exceptions.AccessError":
-            return {
-                state: "rejected",
-                reason:
-                    entry.value.request.params.model === ACTIVITY
-                        ? "activity_unavailable"
-                        : "lead_unavailable",
-                businessError: error,
-            };
-        case "werkzeug.exceptions.NotFound":
-            return {
-                state: "rejected",
-                reason: entry.value.kind === "message_post" ? "lead_unavailable" : "server_error",
-            };
-        case "odoo.exceptions.UserError":
-        case "odoo.exceptions.ValidationError":
-            return { state: "rejected", reason: "refused", businessError: error };
-        default:
-            return { state: "rejected", reason: "server_error" };
+function businessFailureReason(entry, code) {
+    if (code === "MissingError" || code === "AccessError" || code === "AccessDenied") {
+        return entry.value.request.params.model === ACTIVITY ? "activity_unavailable" : "lead_unavailable";
     }
+    if (code === "NotFound") {
+        return entry.value.kind === "message_post" ? "lead_unavailable" : "server_error";
+    }
+    return "refused";
 }
 
-function classify({ entry, error, result }) {
+function classifyError(entry, error) {
+    const { arguments: args, context } = error.data ?? {};
+    const argument = args?.[0];
+    const proof = context?.offline_refusal;
+    if (error.code !== (proof?.code === "NotFound" ? 404 : 0)) {
+        return PENDING;
+    }
+    if (error.exceptionName === `${GUARD}OfflineGuardUnavailable`) {
+        return { state: "unavailable", reason: argument === "changed" ? "changed" : "not_ready" };
+    }
+    if (error.exceptionName === `${GUARD}OfflineOwnerMismatch`) {
+        return { state: "paused", reason: "owner_mismatch" };
+    }
+    const guardError = error.exceptionName === `${GUARD}OfflineOperationRefused`;
+    if (!isRecord(proof) || Object.keys(proof).length !== 3 || proof.key !== entry.key ||
+        typeof proof.replay !== "boolean") {
+        return guardError && !proof && !context?.crm_offline_settled && !context?.crm_offline_rejection &&
+            (argument === "onchange" || argument === "unsafe")
+            ? { state: "unavailable", reason: argument }
+            : PENDING;
+    }
+    const { code, replay } = proof;
+    if (guardError || context.crm_offline_rejection === "guard") {
+        if (argument !== code) {
+            return PENDING;
+        }
+        if (code === "stale") {
+            return { state: "retired", reason: "stale" };
+        }
+        if (context.crm_offline_settled === true) {
+            return replay && !context.crm_offline_rejection && SETTLED_POLICY_REFUSALS.has(code)
+                ? { state: "retired", reason: "policy_settled", withheld: true }
+                : PENDING;
+        }
+        const retryable = RETRYABLE_GUARD_REFUSALS.has(code);
+        return retryable || NONRETRYABLE_GUARD_REFUSALS.has(code)
+            ? { state: "rejected", reason: code, retryable }
+            : PENDING;
+    }
+    if (BUSINESS_REFUSALS.has(code)) {
+        return {
+            state: "rejected",
+            reason: businessFailureReason(entry, code),
+            retryable: true,
+            ...(!replay && { businessError: error }),
+        };
+    }
+    return PENDING;
+}
+
+function isRecord(result) {
+    return Boolean(result) && typeof result === "object" && !Array.isArray(result);
+}
+
+function isId(id) {
+    return Number.isInteger(id) && id > 0 && id <= 2147483647;
+}
+
+function classifyReceipt(entry, receipt) {
+    const { kind, request: { params } } = entry.value;
+    const returnsMessage = kind === "message_post" || params.model === ACTIVITY;
+    const ids = receipt?.res_ids?.[returnsMessage ? MESSAGE : LEAD];
+    const targets = !returnsMessage && !entry.creates && (params.lead_ids ?? params.args[0]);
+    const count = targets ? targets.length : 1;
+    if (!isRecord(receipt) || Object.keys(receipt).length !== 3 || receipt.key !== entry.key ||
+        !isRecord(receipt.res_ids) || Object.keys(receipt.res_ids).length !== 1 ||
+        typeof receipt.withheld !== "boolean" || !Array.isArray(ids) || !ids.every(isId) ||
+        new Set(ids).size !== ids.length || (targets && !ids.every((id) => targets.includes(id))) ||
+        (receipt.withheld ? ids.length >= count : ids.length !== count)) {
+        return PENDING;
+    }
+    return (entry.creates || kind === "message_post") && ids.length
+        ? { state: "retired", resId: ids[0] }
+        : { state: "retired", withheld: receipt.withheld };
+}
+
+function classifySave(entry, result, resend) {
+    const { args, kwargs } = entry.value.request.params;
+    const nextId = !resend && kwargs.next_id;
+    const targets = nextId ? [nextId] : args[0];
+    const fields = resend ? [] : Object.keys(kwargs.specification ?? {});
+    if (!Array.isArray(result) || result.length !== (targets.length || 1) ||
+        !result.every((record, index) => isRecord(record) && isId(record.id) &&
+            (!targets.length || record.id === targets[index]) && fields.every((field) => Object.hasOwn(record, field)))) {
+        return PENDING;
+    }
+    return entry.creates && !nextId ? { state: "retired", resId: result[0].id } : { state: "retired" };
+}
+
+function isPostedNote(result, { thread_model, thread_id }) {
+    const rows = result?.store_data?.[MESSAGE];
+    return isRecord(result) && isRecord(result.store_data) && isId(result.message_id) &&
+        Array.isArray(rows) && rows.some((row) => row?.id === result.message_id &&
+            row.model === thread_model && row.res_id === thread_id);
+}
+
+function classify({ entry, error, result, resend, status }) {
+    if (!entry?.key) {
+        return PENDING;
+    }
+    if (status !== undefined && status !== 200) {
+        return PENDING;
+    }
     if (error) {
         return classifyError(entry, error);
     }
-    const { params } = entry.value.request;
-    const receipt = result?.offline_applied;
-    if (receipt) {
-        const resId = entry.creates ? receipt.res_ids?.[LEAD]?.[0] : undefined;
-        return receipt.withheld || (entry.creates && !resId)
-            ? { state: "retired", withheld: true }
-            : { state: "retired", ...(resId && { resId }) };
+    if (isRecord(result) && Object.hasOwn(result, "offline_applied")) {
+        return Object.keys(result).length === 1 ? classifyReceipt(entry, result.offline_applied) : PENDING;
+    }
+    const { kind, request: { params } } = entry.value;
+    if (SAVE_METHODS.has(params.method)) {
+        return classifySave(entry, result, resend);
     }
     if (params.model === ACTIVITY && result === false) {
-        return { state: "rejected", reason: "activity_already_done" };
+        return { state: "rejected", reason: "activity_already_done", retryable: true };
     }
-    // A save-and-next result identifies the next lead, not the one just created.
-    const resId = entry.creates && !params.kwargs.next_id ? result?.[0]?.id : undefined;
-    return { state: "retired", ...(resId && { resId }) };
+    if (kind === "message_post") {
+        return isPostedNote(result, params) ? { state: "retired", resId: result.message_id } : PENDING;
+    }
+    const valid = kind === "lost" || params.method === "action_restore"
+        ? result === false
+        : params.method === "action_set_won_rainbowman"
+        ? result === false || (isRecord(result) && result.effect?.type === "rainbow_man" && typeof result.effect.message === "string")
+        : params.method === "web_unlink"
+        ? result === true
+        : params.model === ACTIVITY
+        ? isId(result)
+        : ["action_archive", "action_unarchive"].includes(params.method) && result === null;
+    return valid ? { state: "retired" } : PENDING;
+}
+
+function retirementDetails({ value }, result) {
+    if (value.kind !== "message_post") {
+        return;
+    }
+    const receipt = result?.offline_applied;
+    const messageId = receipt ? receipt.res_ids?.[MESSAGE]?.[0] : result?.message_id;
+    if (isId(messageId)) {
+        const { context, thread_id: leadId } = value.request.params;
+        return { leadId, messageId, companies: context.allowed_company_ids };
+    }
 }
 
 function describe({ creates, state, time, reason, value }) {
@@ -391,6 +492,8 @@ function describe({ creates, state, time, reason, value }) {
             : params.model === ACTIVITY
             ? [value.activityLeadId]
             : args[0]);
+    const pending = state === "pending";
+    const batch = pending && ids.length > 1;
     let action = ACTIONS[method];
     let input;
     if (kind === "lost") {
@@ -398,34 +501,58 @@ function describe({ creates, state, time, reason, value }) {
         input = { lost_reason_id: params.lost_reason_id, lost_feedback: params.lost_feedback };
     } else if (kind === "message_post") {
         action = "note";
-        input = { body: params.post_data.body };
+        input = { noteText: value.noteText };
     } else if (method === "action_feedback") {
         input = { feedback: kwargs.feedback };
     } else if (SAVE_METHODS.has(method)) {
         const values = method === "web_save" ? [args[1]] : args[1];
         action = creates ? "create" : values.every(isStageMove) ? "move" : "edit";
-        input = {
-            values: values.map((vals) =>
-                Object.fromEntries(
-                    Object.entries(vals).filter(
-                        ([field]) => !Object.hasOwn(value.expect ?? {}, field)
+        if (!batch) {
+            input = {
+                values: values.map((vals) =>
+                    Object.fromEntries(
+                        Object.entries(vals).filter(
+                            ([field]) => !Object.hasOwn(value.expect ?? {}, field)
+                        )
                     )
-                )
-            ),
-        };
+                ),
+            };
+        }
     }
-    const leadId =
-        state === "pending" && ids.length === 1 && typeof ids[0] === "number" ? ids[0] : undefined;
-    return { action, time, state, reason, leadId, input };
+    const leadId = pending && ids.length === 1 && typeof ids[0] === "number" ? ids[0] : undefined;
+    return {
+        action,
+        time,
+        state,
+        reason,
+        leadId,
+        input: batch ? undefined : input,
+        ...(batch && {
+            targets: SAVE_METHODS.has(method)
+                ? Array.from(getCrmLeadSaveEdits(value, () => true), ([id, patch]) => ({
+                      id,
+                      fields: Object.keys(patch),
+                  }))
+                : ids.map((id) => ({ id, fields: [] })),
+        }),
+        ...(state === "blocked" && { blockedBy: "create" }),
+    };
+}
+
+export function canRetryCrmOperation({ state, retryable }) {
+    return state === "rejected" && retryable === true;
 }
 
 export const crmOfflineOperations = {
     legacyExcludedModels: [LEAD],
+    canRetry: canRetryCrmOperation,
     matches,
     prepare,
+    validateIntake,
     checkEligibility,
     rewriteDependency,
     classify,
+    retirementDetails,
     describe,
     reason: (code) => getCrmOfflineReason(code === "not_ready" ? "guard_unavailable" : code),
 };

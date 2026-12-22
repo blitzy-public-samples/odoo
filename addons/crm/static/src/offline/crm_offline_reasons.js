@@ -1,5 +1,8 @@
-import { formatDate, formatDateTime, today, toLocaleDateTimeString } from "@web/core/l10n/dates";
+import { formatDate, formatDateTime, today } from "@web/core/l10n/dates";
 import { _t } from "@web/core/l10n/translation";
+import { formatList } from "@web/core/l10n/utils";
+import { x2ManyCommands } from "@web/core/orm_plugin";
+import { CRM_OFFLINE_ACTIONS as A } from "./crm_offline_capabilities";
 
 const { DateTime, Settings } = luxon;
 const connectedOnly = _t("This change has to be made while connected.");
@@ -21,7 +24,8 @@ export const crmOfflineReasons = Object.freeze({
     unprotected_write: _t(
         "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online."
     ),
-    session_expired: _t("Sign in again to send your changes"),
+    session_expired: _t("Sign in again to send your changes."),
+    owner_ended: _t("Sign in again to send your changes"),
     check_identity: _t("Confirm your identity to send your changes."),
     owner_mismatch: _t("Sign in as yourself to send these changes."),
     lead_unavailable: _t("This lead is no longer available to you."),
@@ -36,10 +40,12 @@ export const crmOfflineReasons = Object.freeze({
     unsupported: serverError,
     server_error: serverError,
     create_withheld: _t("The new opportunity is no longer available to you."),
-    blocked: _t("Waits for a change that could not be sent."),
     retry_at_tail: _t("Sends after your later changes."),
     retry_failed: _t("This change still could not be sent."),
+    open_failed: _t("This lead could not be opened."),
+    discard_failed: _t("This change could not be discarded."),
     pending: _t("Waiting to send"),
+    sending: _t("Sending"),
     not_sent: _t("Not sent"),
     pending_state_action: _t("A change to this lead is waiting to be sent"),
     pending_create: _t("Available after this opportunity is sent."),
@@ -83,7 +89,7 @@ export function formatSavedAge(savedAt) {
         return "";
     }
     const saved = DateTime.fromMillis(savedAt);
-    const time = toLocaleDateTimeString(saved, { showDate: false });
+    const time = saved.toFormat("HH:mm");
     if (saved.hasSame(today(), "day")) {
         return _t("Saved at %s", time);
     }
@@ -104,6 +110,43 @@ export const crmOfflineReviewActions = Object.freeze({
     activity_done: _t("Mark an activity done"),
 });
 
+const controlLabels = new Map([
+    [A.SAVED_STATE, _t("Navigation")],
+    [A.TEAM, _t("Sales Team")],
+    [A.LEAD, _t("Open lead")],
+    [A.PENDING_LEAD, _t("Pending opportunity")],
+    [A.FORM_FIELD, _t("Edit fields")],
+    [A.FORM_SAVE, _t("Save")],
+    [A.STATUSBAR_STAGE, _t("Stage")],
+    [A.KANBAN_PRIORITY, _t("Priority")],
+    [A.KANBAN_SALESPERSON, _t("Salesperson")],
+    [A.QUICK_CREATE, _t("Quick Create")],
+    [A.WON, _t("Won")],
+    [A.RESTORE, _t("Restore")],
+    [A.LOST, _t("Lost")],
+    [A.ARCHIVE, _t("Archive")],
+    [A.UNARCHIVE, _t("Unarchive")],
+    [A.DELETE, _t("Delete")],
+    [A.NOTE, _t("Log note")],
+    [A.ACTIVITY_DONE, _t("Mark Done")],
+    [A.FORM_NEW, _t("New")],
+    [A.LIST_WRITE, _t("Edit in list")],
+    [A.SEARCH, _t("Search")],
+    [A.LOAD_MORE, _t("Load more")],
+    [A.PROGRESS_FILTER, crmOfflineReasons.progress_filter],
+    [A.RELATED_CREATE, _t("Create related records")],
+    [A.UNAVAILABLE_VIEW, _t("Switch view")],
+]);
+
+export function formatControlReasonRow({ kind, reasons }) {
+    const label = controlLabels.get(kind) ?? _t("Other actions");
+    return {
+        kind,
+        label: _t("%s:", label),
+        reasons: [...new Set(reasons.map((reason) => String(getCrmOfflineReason(reason))))],
+    };
+}
+
 const reviewFieldLabels = {
     stage_id: _t("Stage"),
     user_id: _t("Salesperson"),
@@ -121,11 +164,20 @@ export function formatReviewField(field, value) {
     if (!label) {
         return "";
     }
-    if (["stage_id", "user_id", "tag_ids", "lost_reason_id"].includes(field)) {
-        return label;
-    }
     if (value === false || value === "") {
         return _t("Cleared: %s", label);
+    }
+    if (field === "tag_ids") {
+        const delta = value.map(([command, id]) => command === x2ManyCommands.LINK
+            ? _t("Add %s", formatCount(id))
+            : _t("Remove %s", formatCount(id))
+        );
+        if (!delta.length) {
+            return "";
+        }
+        value = formatList(delta);
+    } else if (["stage_id", "user_id", "lost_reason_id"].includes(field)) {
+        value = formatCount(value);
     }
     return _t("%(field)s: %(value)s", { field: label, value });
 }
@@ -153,7 +205,7 @@ export function formatPendingFields(fieldLabels) {
 }
 
 export function formatBlockedReason(actionLabel) {
-    return actionLabel ? _t("Waits for: %s", actionLabel) : crmOfflineReasons.blocked;
+    return _t("Waits for: %s", actionLabel);
 }
 
 export function formatUnsavedCount(count) {
@@ -162,12 +214,14 @@ export function formatUnsavedCount(count) {
 
 // Counts are for the active owner only; a paused owner gets guidance without counts.
 export function formatQueueStatus({ pending = 0, rejected = 0, sending, paused, ownerActive = true }) {
-    if (!ownerActive || paused) {
-        const reason =
-            ownerActive && (paused === "check_identity" || paused === "owner_mismatch")
-                ? paused
-                : "session_expired";
-        return [crmOfflineReasons[reason]];
+    if (!ownerActive) {
+        return [crmOfflineReasons.owner_ended];
+    }
+    if (paused === "check_identity" || paused === "owner_mismatch") {
+        return [crmOfflineReasons[paused]];
+    }
+    if (paused) {
+        return [crmOfflineReasons.session_expired];
     }
     const labels = [];
     if (sending) {

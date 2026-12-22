@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import threading
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -159,6 +160,10 @@ class FixtureDatabase:
         return self.evidence['records']
 
 
+class FixtureEvidenceError(RuntimeError):
+    """The fixture could not provide the expected database evidence."""
+
+
 class GateFixtures:
     """Keep seed databases, browser profiles and evidence separate from the checkout."""
 
@@ -204,8 +209,11 @@ class GateFixtures:
     def credentials(self, role):
         return ('admin' if role == 'admin' else f'offline-gate-{role}', self._passwords[role])
 
+    def _postgres_command(self, program, *args):
+        return [*self._pg_command, program, '--no-password', *args]
+
     def _postgres(self, program, *args, **kwargs):
-        return subprocess.run([*self._pg_command, program, '--no-password', *args],
+        return subprocess.run(self._postgres_command(program, *args),
                               cwd=self.run_dir, env=self._env, check=True, **kwargs)
 
     def _oid(self, name):
@@ -287,13 +295,13 @@ class GateFixtures:
         if result.returncode:
             exception_names = re.findall(r'^([A-Za-z_][\w.]*(?:Error|Exception|Violation)):', result.stderr, re.MULTILINE)
             kind = exception_names[-1] if exception_names else f'exit {result.returncode}'
-            raise RuntimeError(f'Odoo fixture operation {operation} failed in {name}: {kind}.')
+            raise FixtureEvidenceError(f'Odoo fixture operation {operation} failed in {name}: {kind}.')
         for line in result.stdout.splitlines():
             if line.startswith(RESULT):
                 return json.loads(line.removeprefix(RESULT))
-        raise RuntimeError(f'Odoo fixture operation {operation} returned no evidence in {name}.')
+        raise FixtureEvidenceError(f'Odoo fixture operation {operation} returned no evidence in {name}.')
 
-    def build(self, label, spec):
+    def build(self, label, spec, *, persist_install_log=True):
         root = self.export_pin()
         inventory = module_inventory(root, spec)
         if spec.preset == 'gate' and self.webhook is None:
@@ -306,7 +314,8 @@ class GateFixtures:
         command = self.odoo_command(name, *args)
         evidence = {'database': name, 'revision': PIN, 'spec': asdict(spec), 'modules': inventory,
                     'install_command': command}
-        with (self.run_dir / f'{label}-install.log').open('x') as log:
+        output = (self.run_dir / f'{label}-install.log').open('x') if persist_install_log else nullcontext(subprocess.DEVNULL)
+        with output as log:
             result = subprocess.run(command, cwd=root, env=self._env, stdout=log, stderr=subprocess.STDOUT, check=False)
         evidence['install_exit'] = result.returncode
         self._write_evidence(label, evidence)
@@ -317,7 +326,7 @@ class GateFixtures:
         evidence.update(modules=inventory | modules, missing_modules=missing, missing_demo=missing_demo)
         self._write_evidence(label, evidence)
         if missing or missing_demo:
-            raise RuntimeError(f'Missing fixture add-ons or demo data in {name}; see {label}.json.')
+            raise FixtureEvidenceError(f'Missing fixture add-ons or demo data in {name}; see {label}.json.')
         roles = ('a', 'b') if spec.owner == 'primary' else ('c',)
         evidence['records'] = self._shell(name, 'seed', spec=asdict(spec),
                                           identities={r: self.credentials(r) for r in (*roles, 'manager', 'admin')},
@@ -326,7 +335,7 @@ class GateFixtures:
         evidence['snapshot'] = self.snapshot(database)
         self._write_evidence(label, evidence)
         if evidence['snapshot']['leads'] != spec.lead_count:
-            raise RuntimeError(f'The seed in {name} does not have {spec.lead_count} fixture leads.')
+            raise FixtureEvidenceError(f'The seed in {name} does not have {spec.lead_count} fixture leads.')
         self.databases[name] = database
         return database
 
@@ -356,18 +365,35 @@ class GateFixtures:
         shutil.copytree(database.filestore, destination / 'filestore')
         return destination
 
-    def restore(self, dump, label):
+    def restore(self, dump, label, *, restore_record=None):
         if dump not in self._dumps or dump.resolve() != dump:
             message = 'That dump does not belong to this fixture run.'
             raise ValueError(message)
         original = self._dumps[dump]
         name = self._new_database(label)
-        with (dump / 'postgres.dump').open('rb') as stream:
-            self._postgres('pg_restore', '--exit-on-error', '--no-owner', '-d', name, stdin=stream)
-        restored = FixtureDatabase(name, self._data_dir(), original.spec, original.evidence | {'database': name})
+        argv = self._postgres_command('pg_restore', '--exit-on-error', '--no-owner', '-d', name)
+        restore = {'argv': argv, 'cwd': str(self.run_dir), 'stdin': str(dump / 'postgres.dump'),
+                   'exit': None, 'filestore': str(dump / 'filestore')}
+        if restore_record is None:
+            output = nullcontext()
+        else:
+            log = restore_record.with_suffix('.log')
+            restore['log'] = str(log)
+            output = log.open('xb')
+        with output as log, (dump / 'postgres.dump').open('rb') as stream:
+            if restore_record is not None:
+                self._write_evidence(restore_record.with_suffix(''), restore)
+            result = subprocess.run(argv, cwd=self.run_dir, env=self._env, check=False, stdin=stream,
+                                    stdout=log, stderr=subprocess.STDOUT if log else None)
+        restore['exit'] = result.returncode
+        if restore_record is not None:
+            self._write_evidence(restore_record.with_suffix(''), restore)
+        result.check_returncode()
+        restored = FixtureDatabase(name, self._data_dir(), original.spec,
+                                   original.evidence | {'database': name, 'restore': restore})
         shutil.copytree(dump / 'filestore', restored.filestore)
         if self.snapshot(restored) != original.evidence['snapshot']:
-            raise RuntimeError(f'The restored fixture in {name} differs from its seed.')
+            raise FixtureEvidenceError(f'The restored fixture in {name} differs from its seed.')
         self.databases[name] = restored
         return restored
 

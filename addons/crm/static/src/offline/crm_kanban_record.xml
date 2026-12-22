@@ -36,7 +36,7 @@
     </t>
 
     <t t-name="crm.PendingKanbanLeadDialog">
-        <Dialog title.translate="New opportunity" size="'sm'">
+        <Dialog title.translate="New opportunity" size="'sm'" modalRef="this.modalRef">
             <t t-set="pendingLead" t-value="this.pendingLead()"/>
             <t t-if="pendingLead">
                 <p class="fw-bold text-break mb-2"><bdi t-out="pendingLead.name"/></p>
@@ -47,12 +47,26 @@
                         <dd><bdi t-out="field.value"/></dd>
                     </t>
                 </dl>
+                <fieldset t-if="pendingLead.targets.length" class="mb-3">
+                    <legend class="float-none fs-6 mb-2">Move to stage</legend>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button t-foreach="pendingLead.targets" t-as="target" t-key="target.id"
+                            type="button" class="btn btn-secondary py-3 py-md-2 text-break"
+                            data-available-offline="" data-crm-offline-action="recovery"
+                            t-att-aria-disabled="this.moving() ? 'true' : undefined"
+                            t-on-click="(ev) => this.moveToStage(target.id, ev.currentTarget)">
+                            <bdi t-out="target.displayName"/>
+                        </button>
+                    </div>
+                </fieldset>
+                <div role="status" t-out="this.refusal()"/>
                 <p class="mb-0" t-out="this.reasons.pending_create"/>
             </t>
-            <p t-else="" role="status" class="mb-0" t-out="this.reasons.lead_unavailable"/>
+            <p t-elif="this.props.isPending()" role="status" class="mb-0" t-out="this.reasons.lead_unavailable"/>
             <t t-set-slot="footer">
                 <button type="button" class="btn btn-secondary" data-available-offline=""
-                    data-crm-offline-action="recovery" t-on-click="this.props.close" t-out="this.reasons.back"/>
+                    data-crm-offline-action="recovery" t-ref="this.backRef"
+                    t-on-click="this.props.close" t-out="this.reasons.back"/>
             </t>
         </Dialog>
     </t>

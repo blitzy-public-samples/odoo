@@ -1,4 +1,5 @@
-import { after, animationFrame, expect, globals, test } from "@odoo/hoot";
+import { after, animationFrame, expect, globals, mockLocation, test } from "@odoo/hoot";
+import { EventBus } from "@odoo/owl";
 import {
     getService,
     makeTestApp,
@@ -10,19 +11,18 @@ import {
 import { browser } from "@web/core/browser/browser";
 import { CRYPTO_ALGO, Crypto } from "@web/core/crypto";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
+import { rpc, rpcBus } from "@web/core/network/rpc";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
-import {
-    getBoundOfflineOwner,
-    getOfflineJournal,
-    getOfflineMenuVersion,
-    OfflineMenuDB,
-    registerOnlineOwner,
-    registerPurge,
-} from "@web/core/offline/offline_scope";
+import * as offlineScope from "@web/core/offline/offline_scope";
+import { Registry } from "@web/core/registry";
 import { user } from "@web/core/user";
-import { _OriginalIndexedDB as NativeIndexedDB, IndexedDB } from "@web/core/utils/indexed_db";
+import {
+    _OriginalIndexedDB as NativeIndexedDB,
+    VERSION_KEY,
+    VERSION_TABLE,
+} from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
-import { menuService } from "@web/webclient/menus/menu_service";
+import "@web/webclient/menus/menu_service";
 
 const ACTION = 42;
 const RECORD = 17;
@@ -69,20 +69,14 @@ function setupStores({ db, uid }) {
     serverState.db = db;
     serverState.userId = uid;
     mockService("action", () => ({}));
-    mockService("menu", menuService.start);
+    mockService("menu", () => ({}));
     const crypto = Object.getOwnPropertyDescriptor(globals, "crypto").get.call(window);
     const suffix = crypto.randomUUID();
     const names = new Map([
         ["offline_queue", `hoot-scope-journal-${suffix}`],
         ["webclient_menu", `hoot-scope-menu-${suffix}`],
+        ["offline", `hoot-scope-facts-${suffix}`],
     ]);
-    const wrapper = Object.getPrototypeOf(OfflineMenuDB);
-    Object.setPrototypeOf(OfflineMenuDB, NativeIndexedDB);
-    Object.setPrototypeOf(OfflineMenuDB.prototype, NativeIndexedDB.prototype);
-    after(() => {
-        Object.setPrototypeOf(OfflineMenuDB, wrapper);
-        Object.setPrototypeOf(OfflineMenuDB.prototype, wrapper.prototype);
-    });
     patchWithCleanup(browser, {
         get crypto() {
             return crypto;
@@ -112,10 +106,13 @@ function setupStores({ db, uid }) {
             await requestDone(browser.indexedDB.deleteDatabase(name));
         }
     });
+    return (name) => names.get(name);
 }
 
 function searchValue(label) {
-    return { saved: { count: 1, search: { key: "saved", label } } };
+    const domain = JSON.stringify([["name", "ilike", label]]);
+    const facets = [{ groupId: 1, type: "filter", values: [label], separator: "or", domain }];
+    return { saved: { count: 1, search: { key: "saved", facets, domain, groupBys: [] } } };
 }
 
 async function readVisited(offline) {
@@ -130,18 +127,23 @@ test("Saved CRM data stays within the active owner and company scope", async () 
         { id: 1, name: "First", currency_id: 1 },
         { id: 2, name: "Second", currency_id: 1 },
     ];
-    setupStores(identity);
-    const journal = await getOfflineJournal();
-    after(() => journal.close());
+    const databaseName = setupStores(identity);
+    const journal = await openJournal();
     const foreignOwners = [];
     for (const { db, uid, label } of otherIdentities) {
         const { owner } = await journal.activateOwner({ db, uid });
         foreignOwners.push({ ...owner, label });
     }
-    const owner = await registerOnlineOwner();
+    const responseStart = browser.performance.now();
+    patchWithCleanup(browser.performance, {
+        getEntriesByType(type) {
+            return type === "navigation" ? [{ responseStart }] : super.getEntriesByType(type);
+        },
+    });
+    const owner = await offlineScope.registerOnlineOwner();
     expect(owner).toMatchObject({ db: identity.db, uid: identity.uid, state: "active" });
     await user.activateCompanies([1, 2], { reload: false, includeChildCompanies: false });
-    const storage = new IndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
+    const storage = new NativeIndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
     const codec = new Crypto(session.browser_cache_secret);
     const legacyName = await codec.encrypt("Legacy choice");
     const legacySearchKey = JSON.stringify({
@@ -170,18 +172,9 @@ test("Saved CRM data stays within the active owner and company scope", async () 
     }
     await storage.write(`many2x_${MODEL}`, RECORD, legacyName);
 
-    const { store, version } = menuStore(owner);
-    const menuKey = JSON.stringify({ debug: false });
-    const initialMenus = menus("First owner");
-    await storeMenus(store, menuKey, version, initialMenus);
-    const fetch = holdMenuFetch();
-    const app = await makeTestApp();
-    await fetch.requested;
-    const menu = getService("menu");
-    expect(menu.getMenu(RECORD).name).toBe("First owner");
-    app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
-    expect.verifySteps(["fetch menus"]);
+    await makeTestApp();
     const offline = getService(OfflinePlugin);
+    offline._idb = storage;
     await readVisited(offline);
     expect(offline.isAvailableOffline(ACTION)).toBe(false);
     expect(await offline.getAvailableSearches(ACTION, "list")).toEqual([]);
@@ -267,35 +260,76 @@ test("Saved CRM data stays within the active owner and company scope", async () 
         "Legacy choice"
     );
 
-    await checkPendingChoiceWrite({ journal, owner, offline, table, choice });
-    await checkLateReads({ journal, owner, offline, storage, fetch, menu, menuKey });
+    await checkPendingChoiceWrite({ journal, owner, offline, table, storage, codec });
+    await checkClearCaches(offline, databaseName("offline"), saved.saved.search, choice);
+    await offline.cacheMany2XSearch(MODEL, choice);
+    await checkLateReads({ journal, owner, offline, storage });
 });
 
-async function checkPendingChoiceWrite({ journal, owner, offline, table, choice }) {
+async function checkPendingChoiceWrite({ journal, owner, offline, table, storage, codec }) {
+    const choice = { id: OTHER_RECORD, display_name: "Choice saved during boot readiness" };
+    expect(await storage.read(table, choice.id)).toBe(undefined);
     const writing = Promise.withResolvers();
     const release = Promise.withResolvers();
     after(() => release.resolve());
-    patchWithCleanup(IndexedDB.prototype, {
-        async write(name, ...args) {
-            const saved = super.write(name, ...args);
-            if (name === table) {
+    patchWithCleanup(NativeIndexedDB.prototype, {
+        async _write(db, name, rows) {
+            if (
+                this === storage && name === table && rows.some(({ key }) => key === choice.id)
+            ) {
                 writing.resolve();
                 await release.promise;
             }
-            return saved;
+            return super._write(db, name, rows);
         },
     });
 
-    const saving = offline.cacheMany2XSearch(MODEL, choice);
+    const saving = offline.cacheMany2XSearch(MODEL, [choice]);
     await writing.promise;
-    await journal.setBootReady(owner, "/odoo");
-    expect(await journal.isBootReady("/odoo", owner.epoch)).toBe(true);
-    release.resolve();
-    await saving;
-    expect(await offline.readMany2XRecords(MODEL, [RECORD])).toEqual(choice);
+    const ready = { generation: "test-generation", registryHash: session.registry_hash, resources: [] };
+    try {
+        expect(await journal.setBootReady(owner, "/odoo", ready)).toBe(true);
+        expect(await journal.getBootReadiness("/odoo", owner.epoch)).toEqual(ready);
+    } finally {
+        release.resolve();
+        await saving;
+    }
+    const encrypted = await storage.read(table, choice.id);
+    expect(encrypted.ciphertext).toBeInstanceOf(ArrayBuffer);
+    expect(await codec.decrypt(encrypted)).toBe(choice.display_name);
+    expect(await offline.readMany2XRecords(MODEL, [choice.id])).toEqual([choice]);
 }
 
-async function checkLateReads({ journal, owner, offline, storage, fetch, menu, menuKey }) {
+async function checkClearCaches(offline, databaseName, search, choices) {
+    expect(offline.isAvailableOffline(ACTION, "form", RECORD)).toBe(true);
+    expect(await offline.getAvailableSearches(ACTION, "list")).toEqual([search]);
+    expect(await offline.searchMany2XRecords(MODEL, choices[0].display_name)).toEqual(choices);
+
+    const cleared = Promise.withResolvers();
+    patchWithCleanup(IDBObjectStore.prototype, {
+        clear() {
+            const request = super.clear();
+            if (this.transaction.db.name === databaseName) {
+                this.transaction.addEventListener("complete", cleared.resolve, { once: true });
+            }
+            return request;
+        },
+    });
+    rpcBus.trigger("CLEAR-CACHES");
+    await cleared.promise;
+    await readVisited(offline);
+
+    expect(offline.isAvailableOffline(ACTION)).toBe(false);
+    expect(Boolean(offline.isAvailableOffline(ACTION, "form", RECORD))).toBe(false);
+    expect(await offline.getAvailableSearches(ACTION, "list")).toEqual([]);
+    expect(await offline.searchMany2XRecords(MODEL, "")).toEqual([]);
+    expect(await offline.readMany2XRecords(MODEL, [RECORD, OTHER_RECORD])).toEqual([
+        { id: RECORD, display_name: undefined },
+        { id: OTHER_RECORD, display_name: undefined },
+    ]);
+}
+
+async function checkLateReads({ journal, owner, offline, storage }) {
     const companies = user.context.allowed_company_ids;
     const bothReading = Promise.withResolvers();
     const release = Promise.withResolvers();
@@ -315,29 +349,19 @@ async function checkLateReads({ journal, owner, offline, storage, fetch, menu, m
     const lookup = offline.readMany2XRecords(MODEL, [RECORD]);
     await bothReading.promise;
     const ownerEnded = Promise.withResolvers();
-    after(registerPurge(ownerEnded.resolve));
+    after(offlineScope.registerPurge(ownerEnded.resolve));
     const channel = new browser.BroadcastChannel("odoo-offline-scope");
     const { owner: next } = await journal.activateOwner(OWNERS[1]);
     expect(next.epoch).not.toBe(owner.epoch);
     channel.postMessage({ type: "offline_owner_ended", epoch: owner.epoch });
     expect(await ownerEnded.promise).toBe(owner);
-    expect(getBoundOfflineOwner()).toBe(null);
-    const nextMenu = menuStore(next);
-    const current = menus("Current owner");
-    await storeMenus(nextMenu.store, menuKey, nextMenu.version, current);
-    const late = menus("Late reply from first owner");
-    fetch.reply(late);
+    expect(offlineScope.getBoundOfflineOwner()).toBe(null);
     release.resolve();
     expect(await search).toBe(undefined);
     expect(await lookup).toBe(undefined);
     expect(await storage.getAllEntries(many2xTable(next, companies))).toEqual([]);
     expect(await offline.searchMany2XRecords(MODEL, "")).toBe(undefined);
     expect(await offline.readMany2XRecords(MODEL, [RECORD])).toBe(undefined);
-    await animationFrame();
-    expect(menu.getMenu(RECORD)).not.toEqual(late[RECORD]);
-    expect(await nextMenu.store.getAllEntries(TABLE)).toEqual([
-        { key: menuKey, value: { version: nextMenu.version, menus: JSON.stringify(current) } },
-    ]);
     expect.verifySteps(["decrypt old choice", "decrypt old choice"]);
 }
 
@@ -353,26 +377,89 @@ function holdMenuFetch() {
     return { requested: requested.promise, reply: response.resolve };
 }
 
-function watchMenuWrites() {
+function watchMenuWrites(OfflineMenuDB) {
     const done = Promise.withResolvers();
     patchWithCleanup(OfflineMenuDB.prototype, {
         async write(...args) {
-            await super.write(...args);
             expect.step("store menus");
+            await super.write(...args);
             done.resolve();
         },
     });
     return done.promise;
 }
 
-function menuStore({ db, uid }) {
-    const version = getOfflineMenuVersion(db, uid);
-    const store = new NativeIndexedDB("webclient_menu", version);
-    return { store, version };
+function menuVersion({ db, uid }, registryHash = session.registry_hash) {
+    return JSON.stringify([registryHash, db, uid]);
 }
 
-async function storeMenus(store, key, version, value) {
-    await store.write(TABLE, key, { version, menus: JSON.stringify(value) });
+function menuStore(version) {
+    return new NativeIndexedDB("webclient_menu", version);
+}
+
+function menuKey(debug = false) {
+    return JSON.stringify({ debug });
+}
+
+function menuStamp({ epoch }, registryHash = session.registry_hash) {
+    return { epoch, registryHash };
+}
+
+async function storeMenus(store, key, owner, value, registryHash) {
+    await store.write(TABLE, key, JSON.stringify(value));
+    await store.write(VERSION_TABLE, key, menuStamp(owner, registryHash));
+}
+
+async function expectStoredMenus(store, key, owner, value) {
+    expect(await store.read(VERSION_TABLE, VERSION_KEY)).toBe(menuVersion(owner));
+    expect(await store.read(VERSION_TABLE, key)).toEqual(menuStamp(owner));
+    expect(await store.read(TABLE, key)).toBe(JSON.stringify(value));
+}
+
+async function openJournal(scope = offlineScope) {
+    const journal = await scope.getOfflineJournal();
+    after(() => journal.close());
+    return journal;
+}
+
+function pageModule(name, overrides) {
+    const { loader } = odoo;
+    return loader.factories
+        .get(name)
+        .fn((dependency) => overrides[dependency] ?? loader.require(dependency));
+}
+
+function menuPage(wrapStart = (start) => start) {
+    const overrides = { "@web/core/registry": { registry: new Registry() } };
+    const responseStart = browser.performance.now();
+    const performance = {
+        timeOrigin: browser.performance.timeOrigin,
+        getEntriesByType: () => [{ responseStart }],
+    };
+    const scope = pageModule("@web/core/offline/offline_scope", {
+        ...overrides,
+        "@web/core/browser/browser": {
+            browser: new Proxy(browser, {
+                get(target, key) {
+                    if (key === "performance") {
+                        return performance;
+                    }
+                    if (key === "addEventListener") {
+                        return target.addEventListener.bind(target);
+                    }
+                    return key === "location" ? mockLocation : Reflect.get(target, key, target);
+                },
+            }),
+        },
+        "@web/core/network/rpc": { rpc, rpcBus: new EventBus() },
+        "@web/core/utils/indexed_db": { IndexedDB: NativeIndexedDB, VERSION_KEY, VERSION_TABLE },
+    });
+    const { menuService } = pageModule("@web/webclient/menus/menu_service", {
+        ...overrides,
+        "@web/core/offline/offline_scope": scope,
+    });
+    mockService("menu", wrapStart(menuService.start));
+    return scope;
 }
 
 for (const [index, identity] of OWNERS.entries()) {
@@ -380,15 +467,18 @@ for (const [index, identity] of OWNERS.entries()) {
         const debug = index === 2;
         serverState.debug = debug ? "assets" : "";
         setupStores(identity);
-        const { store, version } = menuStore(identity);
-        const key = JSON.stringify({ debug });
-        const otherKey = JSON.stringify({ debug: !debug });
+        const scope = menuPage();
+        await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const store = menuStore(menuVersion(owner));
+        const key = menuKey(debug);
+        const otherKey = menuKey(!debug);
         const cached = menus(identity.label);
         const other = menus("Other debug mode");
-        await storeMenus(store, key, version, cached);
-        await storeMenus(store, otherKey, version, other);
+        await storeMenus(store, key, owner, cached);
+        await storeMenus(store, otherKey, owner, other);
         const fetch = holdMenuFetch();
-        const stored = watchMenuWrites();
+        const stored = watchMenuWrites(scope.OfflineMenuDB);
         const app = await makeTestApp();
         await fetch.requested;
         const menu = getService("menu");
@@ -407,37 +497,63 @@ for (const [index, identity] of OWNERS.entries()) {
         }
         expect(menu.getMenu(RECORD)).toEqual(refreshed[RECORD]);
         expect(menu.getApps()).toEqual([refreshed[RECORD]]);
-        expect(await store.read(TABLE, key)).toEqual({
-            version,
-            menus: JSON.stringify(refreshed),
-        });
-        expect(await store.read(TABLE, otherKey)).toEqual({
-            version,
-            menus: JSON.stringify(other),
-        });
+        await expectStoredMenus(store, key, owner, refreshed);
+        await expectStoredMenus(store, otherKey, owner, other);
         expect.verifySteps(changed ? ["menus changed", "store menus"] : []);
     });
 }
 
-for (const [label, foreign] of [
-    ["another user", OWNERS[1]],
-    ["another database", OWNERS[2]],
-    ["the legacy cache", null],
+for (const [label, foreign, debug, oldRegistry] of [
+    ["another user", OWNERS[1], false],
+    ["another database", OWNERS[2], false],
+    ["another debug mode", OWNERS[0], true],
+    ["another registry", OWNERS[0], false, "older-registry"],
+    ["an ended epoch", OWNERS[0], false],
+    ["the legacy cache", null, false],
 ]) {
     test(`Menus wait for the network instead of using ${label}`, async () => {
-        setupStores(OWNERS[0]);
-        const { store, version } = menuStore(OWNERS[0]);
-        const key = JSON.stringify({ debug: false });
-        const wrong = JSON.stringify(menus("Not this owner"));
-        const entry = foreign
-            ? {
-                  menus: wrong,
-                  version: getOfflineMenuVersion(foreign.db, foreign.uid),
-              }
-            : wrong;
-        await store.write(TABLE, key, entry);
+        const [identity] = OWNERS;
+        const databaseName = setupStores(identity);
+        const journal = await openJournal(menuPage());
+        const registryHash = oldRegistry ?? session.registry_hash;
+        const foreignOwner = foreign && (await journal.activateOwner({ ...foreign, registryHash })).owner;
+        if (foreign === identity && !debug && !oldRegistry) {
+            await journal.endOwner(foreignOwner.epoch);
+        }
+        await journal.activateOwner({ ...identity, registryHash: session.registry_hash });
+        const scope = menuPage();
+        await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const previousVersion = foreignOwner ? menuVersion(foreignOwner, registryHash) : session.registry_hash;
+        const store = menuStore(previousVersion);
+        const key = menuKey();
+        const foreignKey = menuKey(debug);
+        const wrong = menus("Other partition");
+        if (foreignOwner) {
+            await storeMenus(store, foreignKey, foreignOwner, wrong, registryHash);
+        } else {
+            await store.write(TABLE, foreignKey, JSON.stringify(wrong));
+        }
+        const replaceVersion = previousVersion !== menuVersion(owner);
+        if (replaceVersion && foreignOwner) {
+            await storeMenus(store, menuKey(true), foreignOwner, wrong, registryHash);
+        } else if (replaceVersion) {
+            await store.write(TABLE, menuKey(true), JSON.stringify(wrong));
+        }
+        const reads = [];
+        patchWithCleanup(IDBObjectStore.prototype, {
+            get(key) {
+                if (
+                    this.transaction.db.name === databaseName("webclient_menu") &&
+                    this.name === TABLE
+                ) {
+                    reads.push(key);
+                }
+                return super.get(key);
+            },
+        });
         const fetch = holdMenuFetch();
-        const stored = watchMenuWrites();
+        const stored = watchMenuWrites(scope.OfflineMenuDB);
         let mounted = false;
         const mounting = makeTestApp().then((app) => {
             mounted = true;
@@ -446,14 +562,179 @@ for (const [label, foreign] of [
         await fetch.requested;
         await animationFrame();
         expect(mounted).toBe(false);
-        expect(await store.read(TABLE, key)).toEqual(entry);
-        fetch.reply(menus("Online"));
+        expect(reads).toEqual([]);
+        expect(await store.read(TABLE, foreignKey)).toBe(JSON.stringify(wrong));
+
+        const online = menus("Online");
+        fetch.reply(online);
         await mounting;
         await stored;
-        expect(getService("menu").getApps()).toEqual([menus("Online")[RECORD]]);
-        expect(await store.getAllEntries(TABLE)).toEqual([
-            { key, value: { version, menus: JSON.stringify(menus("Online")) } },
-        ]);
+        expect(getService("menu").getApps()).toEqual([online[RECORD]]);
+        await expectStoredMenus(store, key, owner, online);
+        if (replaceVersion) {
+            expect(await store.read(TABLE, menuKey(true))).toBe(undefined);
+            expect(await store.read(VERSION_TABLE, menuKey(true))).toBe(undefined);
+        } else if (debug) {
+            await expectStoredMenus(store, foreignKey, owner, wrong);
+        }
         expect.verifySteps(["fetch menus", "store menus"]);
+    });
+}
+
+test("Fresh authorized menus mount without opening the owner journal", async () => {
+    const databaseName = setupStores(OWNERS[0]);
+    menuPage();
+    let journalOpens = 0;
+    patchWithCleanup(browser.indexedDB, {
+        open(name, ...args) {
+            journalOpens += Number(name === "offline_queue" || name === databaseName("offline_queue"));
+            return super.open(name, ...args);
+        },
+    });
+    const fresh = menus("Authorized network menu");
+    const fetch = holdMenuFetch();
+    const mounting = makeTestApp();
+    await fetch.requested;
+    fetch.reply(fresh);
+    await mounting;
+    expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+    expect(journalOpens).toBe(0);
+    expect.verifySteps(["fetch menus"]);
+});
+
+test("A prebound menu is withheld before its pending refresh answers", async () => {
+    const [identity] = OWNERS;
+    setupStores(identity);
+    const writer = menuPage();
+    await openJournal(writer);
+    const owner = await writer.registerOnlineOwner();
+    const scope = menuPage();
+    await openJournal(scope);
+    const store = menuStore(menuVersion(owner));
+    const cached = menus("Previous owner");
+    await storeMenus(store, menuKey(), owner, cached);
+    const fetch = holdMenuFetch();
+    const app = await makeTestApp();
+    await fetch.requested;
+    const menu = getService("menu");
+    expect(scope.getBoundOfflineOwner()).toBe(null);
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
+    const withheld = Promise.withResolvers();
+    app.env.bus.addEventListener("MENUS:APP-CHANGED", withheld.resolve, { once: true });
+    await writer.endOfflineOwner();
+    await withheld.promise;
+    expect(menu.getAll()).toEqual([]);
+    expect(menu.getApps()).toEqual([]);
+    expect(menu.getMenuAsTree(RECORD)).toBe(undefined);
+    fetch.reply(menus("Late response"));
+    await animationFrame();
+    expect(menu.getApps()).toEqual([]);
+    expect(await store.read(TABLE, menuKey())).toBe(undefined);
+    expect.verifySteps(["fetch menus"]);
+});
+
+for (const newer of [false, true]) {
+    test(`Missing marked menus ${newer ? "preserve the newer" : "invalidate only the matching"} readiness generation`, async () => {
+        setupStores(OWNERS[0]);
+        mockLocation.assign("/odoo");
+        const scope = menuPage((start) => async (...args) => {
+            await expect(start(...args)).rejects.toThrow("Saved menus are unavailable");
+            return {};
+        });
+        const journal = await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const ready = { generation: "marked-menu-generation", registryHash: session.registry_hash, resources: [] };
+        const latest = newer ? { ...ready, generation: "next-menu-generation" } : ready;
+        await journal.setBootReady(owner, "/odoo", latest, null);
+        await journal.setBootReady(owner, "/scoped_app/crm", ready, null);
+        for (const [key, value] of [
+            ["data-odoo-offline-epoch", owner.epoch],
+            ["data-odoo-offline-generation", ready.generation],
+        ]) {
+            document.documentElement.setAttribute(key, value);
+            after(() => document.documentElement.removeAttribute(key));
+        }
+        onRpc("/web/webclient/load_menus", () => expect.step("Unexpected menu request"));
+        await makeTestApp();
+        expect(await journal.getBootReadiness("/odoo", owner.epoch)).toEqual(newer ? latest : undefined);
+        expect(await journal.getBootReadiness("/scoped_app/crm", owner.epoch)).toEqual(ready);
+        expect.verifySteps([]);
+    });
+}
+
+test("A menu reload cannot publish after its captured owner ends", async () => {
+    const [identity] = OWNERS;
+    setupStores(identity);
+    const scope = menuPage();
+    const journal = await openJournal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const initial = menus("Previous owner");
+    patchWithCleanup(odoo, { loadMenusPromise: Promise.resolve(initial) });
+    const fetch = holdMenuFetch();
+    await makeTestApp();
+    const menu = getService("menu");
+    expect(menu.getApps()).toEqual([initial[RECORD]]);
+    const reloading = menu.reload();
+    await fetch.requested;
+    expect(await journal.endOwner(owner.epoch)).toBe(true);
+    const { owner: successor } = await journal.activateOwner({ ...identity, registryHash: session.registry_hash });
+    const current = menus("Successor epoch");
+    const store = menuStore(menuVersion(successor));
+    await storeMenus(store, menuKey(), successor, current);
+    fetch.reply(menus("Late reload"));
+    await reloading;
+    expect(menu.getAll()).toEqual([]);
+    expect(menu.getCurrentApp()).toBe(null);
+    await expectStoredMenus(store, menuKey(), successor, current);
+    expect.verifySteps(["fetch menus"]);
+});
+
+for (const cached of [true, false]) {
+    test(`A stale ${cached ? "cache-hit" : "cache-miss"} menu response cannot publish or write`, async () => {
+        const [identity, otherIdentity] = OWNERS;
+        setupStores(identity);
+        const scope = menuPage();
+        const journal = await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const store = menuStore(menuVersion(owner));
+        const key = menuKey();
+        const initial = menus("Previous epoch");
+        if (cached) {
+            await storeMenus(store, key, owner, initial);
+        } else {
+            expect(await store.read(TABLE, key)).toBe(undefined);
+        }
+        const fetch = holdMenuFetch();
+        watchMenuWrites(scope.OfflineMenuDB);
+        const mounting = makeTestApp();
+        await fetch.requested;
+        const withheld = Promise.withResolvers();
+        if (cached) {
+            const app = await mounting;
+            const menu = getService("menu");
+            expect(menu.getApps()).toEqual([initial[RECORD]]);
+            app.env.bus.addEventListener(
+                "MENUS:APP-CHANGED",
+                () => withheld.resolve(menu.getApps()),
+                { once: true }
+            );
+        }
+        await journal.activateOwner({ ...otherIdentity, registryHash: session.registry_hash });
+        const { owner: successor } = await journal.activateOwner({
+            ...identity,
+            registryHash: session.registry_hash,
+        });
+        expect(successor.epoch).not.toBe(owner.epoch);
+        const current = menus("Successor epoch");
+        await storeMenus(store, key, successor, current);
+
+        fetch.reply(menus("Late response"));
+        const published = cached
+            ? await withheld.promise
+            : await mounting.then(() => getService("menu").getApps());
+        expect(published).toEqual([]);
+        expect(getService("menu").getMenu(RECORD)).toBe(undefined);
+        await expectStoredMenus(store, key, successor, current);
+        expect.verifySteps(["fetch menus"]);
     });
 }

@@ -5,10 +5,12 @@ from __future__ import annotations
 import base64
 import fcntl
 import hashlib
+import hmac
 import itertools
 import json
 import os
 import re
+import secrets
 import shutil
 import stat
 import subprocess
@@ -16,6 +18,7 @@ import time
 from collections import defaultdict
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from html.parser import HTMLParser
 from importlib.metadata import version
 from pathlib import Path
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
@@ -43,10 +46,91 @@ _INPUT_VALUE = re.compile(r'''(\bvalue=)["'][^"']*["']''', re.I)
 _SESSION_INFO = re.compile(r'(odoo\.__session_info__\s*=\s*)')
 _ODOO_PATH = re.compile(r'/(?:odoo|web|mail|crm|scoped_app)(?:/[\w.@%+~/-]*)?\Z')
 _SAFE_HEADERS = ('content-type', 'content-length', 'cache-control', 'service-worker-allowed')
+_NETWORK_BUFFERS = {'maxTotalBufferSize': 32 * 1024 * 1024, 'maxResourceBufferSize': 8 * 1024 * 1024,
+                    'maxPostDataSize': 1024 * 1024}
+_IMMUTABLE_FONT = re.compile(r'/web/assets/[0-9a-f]+/[^/]+\.woff2?')
 _TARGET_TYPES = ('page', 'service_worker', 'worker', 'shared_worker')
 _BOOT_SCOPES = ('/odoo', '/scoped_app/crm')
 _WORKER_KEY = '/.odoo-offline-worker/v1/'
 _QUOTA_DB = 'crm_gate_quota_probe'
+
+DEPLOY_BUNDLE = re.compile(r'^(/web/assets/)[0-9a-f]+(/web\.assets_web(?:_dark)?(?:\.rtl)?(?:\.autoprefixed)?\.min\.(?:js|css))$')
+_EQUALITY_KEY = secrets.token_bytes(32)
+_HTML_LEAVES = re.compile(
+    r'''(?:\bodoo\s*\.\s*[\w$]*(?:csrf|token|secret)[\w$]*\s*=\s*|'''
+    r'''\b(?:csrf_token|session_id)\s*:\s*|'''
+    r'''<input\b(?=[^>]*\bname=["']csrf_token["'])[^>]*?\bvalue=)(["'])([^"']*)\1''', re.I,
+)
+_ASSET_ATTRIBUTE = re.compile(r'''\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''')
+
+
+class _HtmlBundleReferences(HTMLParser):
+    def __init__(self, text):
+        super().__init__(convert_charrefs=False)
+        self.offsets = [0, *(match.end() for match in re.finditer(r'\n', text))]
+        self.sections = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, _attrs):
+        attribute = {'script': 'src', 'link': 'href'}.get(tag)
+        if attribute is None:
+            return
+        for match in _ASSET_ATTRIBUTE.finditer(self.get_starttag_text()):
+            if match[1].lower() != attribute:
+                continue
+            slot = match.lastindex
+            if DEPLOY_BUNDLE.fullmatch(match[slot]):
+                line, column = self.getpos()
+                offset = self.offsets[line - 1] + column
+                self.sections.append((offset + match.start(slot), offset + match.end(slot), 'asset', match[slot]))
+
+
+def equality_token(value):
+    """Return a run-local equality token without retaining the underlying text."""
+    return hmac.digest(_EQUALITY_KEY, value.encode() if isinstance(value, str) else value, 'sha256').hex()
+
+
+def _unique_json_object(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        message = 'Duplicate object keys prevent a structural comparison.'
+        raise ValueError(message)
+    return result
+
+
+def _parity_json(value, protected=False):
+    if isinstance(value, dict):
+        return {equality_token(key) if protected or _SECRET_VALUE.search(key) else key:
+                _parity_json(item, protected or bool(_SECRET_FIELD.search(key))) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_parity_json(item, protected) for item in value]
+    if isinstance(value, str):
+        return equality_token(value)
+    return {type(value).__name__: equality_token(json.dumps(value))} if protected and value is not None else value
+
+
+def _parity_html(text):
+    sections = [(m.start(2), m.end(2), 'leaf', equality_token(m[2])) for m in _HTML_LEAVES.finditer(text)]
+    sections.extend(_HtmlBundleReferences(text).sections)
+    if shell := _SESSION_INFO.search(text):
+        start = len(text) - len(text[shell.end():].lstrip())
+        try:
+            value, end = json.JSONDecoder(object_pairs_hook=_unique_json_object).raw_decode(text, start)
+        except ValueError:
+            return {'kind': 'html', 'observed': False}
+        sections = [section for section in sections if not start <= section[0] < end]
+        sections.append((start, end, 'session', _parity_json(value)))
+    tokens, cursor = [], 0
+    for start, end, kind, value in sorted(sections):
+        tokens.append({'literal': equality_token(text[cursor:start])})
+        tokens.append({kind: value})
+        cursor = end
+    tokens.append({'literal': equality_token(text[cursor:])})
+    return {'kind': 'html', 'parts': tokens}
+
+
+class ChromeStartupError(RuntimeError):
+    """Chrome could not start with its fixture profile or DevTools socket."""
 
 
 class DevToolsError(RuntimeError):
@@ -71,14 +155,17 @@ def _digest(value):
     return {'sha256': hashlib.sha256(data).hexdigest()}
 
 
-def _safe_url(url, origin):
+def _safe_url(url, origin, *, parity=False):
     parsed = urlsplit(url)
     path = parsed.path
+    if parity and parsed.scheme == 'data':
+        return {'inline': True, 'token': equality_token(url)}
     if f'{parsed.scheme}://{parsed.netloc}' != origin:
-        return {'other_origin': True, 'scheme': parsed.scheme}
+        return {'other_origin': True, 'scheme': parsed.scheme, **({'token': equality_token(url)} if parity else {})}
+    known_path = _ODOO_PATH.fullmatch(path) or (parity and re.fullmatch(r'/(?:bus/|discuss/|\w+/static/)[\w.@%+~/-]+', path))
     return {
-        'path': path if _ODOO_PATH.fullmatch(path) and not _SECRET_VALUE.search(unquote(path)) else _digest(path),
-        'query': [[key, '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(value)]
+        'path': path if known_path and not _SECRET_VALUE.search(unquote(path)) else _digest(path),
+        'query': [[key, equality_token(value) if parity else '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(value)]
                   for key, value in parse_qsl(parsed.query, keep_blank_values=True)],
     }
 
@@ -94,9 +181,20 @@ def _safe_json(value):
     return value
 
 
-def _safe_body(text, *, encoded=False, form=False):
+def _safe_body(text, *, encoded=False, form=False, parity=False):
     if encoded:
-        return {'kind': 'binary', **_digest(base64.b64decode(text))}
+        data = base64.b64decode(text)
+        return {'kind': 'binary', **({'token': equality_token(data)} if parity else _digest(data))}
+    if parity:
+        if form:
+            return {'kind': 'form', 'value': [[key, equality_token(value)]
+                                              for key, value in parse_qsl(text, keep_blank_values=True)]}
+        try:
+            return {'kind': 'json', 'value': _parity_json(json.loads(text, object_pairs_hook=_unique_json_object))}
+        except ValueError:
+            if text.lstrip().startswith('<'):
+                return _parity_html(text)
+            return {'kind': 'text', 'token': equality_token(text)}
     if form:
         return {'kind': 'form', 'value': [
             [key, '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(value)]
@@ -169,6 +267,12 @@ class ChromeSession:
         self._storage_events = []
         self._errors = []
         self._target_viewport = {}
+        self.parity_capture = False
+        self._parity_probe = ''
+        self.parity_events = []
+        self._trace_complete = False
+        self._compiles = []
+        self._launches = []
         self._versions = {'websocket-client': version('websocket-client')}
         self.page = None
 
@@ -191,7 +295,7 @@ class ChromeSession:
         except OSError:
             os.close(fd)
             message = 'This browser profile is already in use.'
-            raise RuntimeError(message) from None
+            raise ChromeStartupError(message) from None
         self._profile_lock = fd
 
     def start(self):
@@ -223,6 +327,7 @@ class ChromeSession:
         _private_dir(temp_dir)
         env.update(HOME=str(self.profile), XDG_CONFIG_HOME=str(self.profile),
                    TMPDIR=temp_dir.name, DBUS_SESSION_BUS_ADDRESS='/dev/null')
+        self._launches.append({'argv': args, 'cwd': str(self.profile)})
         self.process = subprocess.Popen(
             args, cwd=self.profile, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -235,6 +340,8 @@ class ChromeSession:
         self._generation += 1
         self._ids = itertools.count(1)
         self._pending, self._targets, self._sessions, self._requests = {}, {}, {}, {}
+        self._page_frames, self._page_contexts = {}, defaultdict(dict)
+        self._font_keys, self._font_bodies = {}, defaultdict(set)
         self._capture_failures = defaultdict(set)
         self._versions.update(self._call('Browser.getVersion'))
         self._call('Target.setAutoAttach', self._auto_attach())
@@ -251,7 +358,7 @@ class ChromeSession:
                     return int(parts[0]), parts[1]
             time.sleep(0.05)
         message = 'Chrome did not open its loopback DevTools socket.'
-        raise RuntimeError(message)
+        raise ChromeStartupError(message)
 
     @staticmethod
     def _auto_attach(types=_TARGET_TYPES):
@@ -305,8 +412,11 @@ class ChromeSession:
         if method == 'Target.attachedToTarget':
             self._attach(params)
         elif method == 'Target.detachedFromTarget':
-            target = self._sessions.pop(params['sessionId'], None)
-            if target and self._targets[target]['session'] == params['sessionId']:
+            detached = params['sessionId']
+            self._page_frames.pop(detached, None)
+            self._page_contexts.pop(detached, None)
+            target = self._sessions.pop(detached, None)
+            if target and self._targets[target]['session'] == detached:
                 self._targets[target]['attached'] = False
         elif method.startswith('Network.') and session in self._sessions:
             self._network_event(session, method, params)
@@ -315,6 +425,56 @@ class ChromeSession:
             self._storage_event(session, method, params)
         elif method == 'Runtime.exceptionThrown' and session in self._sessions:
             self._errors.append({'target': self._sessions[session], 'timestamp': params['timestamp']})
+        elif method == 'Runtime.bindingCalled' and params['name'] == '__crmGateEvent' and session in self._sessions:
+            event = json.loads(params['payload'])
+            target = self._targets[self._sessions[session]]
+            event.update(target_id=target['id'], target_type=target['kind'], target_url=target['url'])
+            if target['kind'] == 'page':
+                frame = self._page_frames.get(session, {})
+                document = self._page_contexts[session].get(params['executionContextId'])
+                event.update(target_url=frame.get('url', target['url']),
+                             page_document=document if document == frame.get('document') else None)
+            if 'urls' in event:
+                event['urls'] = [_safe_url(url, self.origin, parity=True) for url in event['urls']]
+            for key in ('operation', 'epoch', 'request'):
+                if key in event:
+                    value = event.pop(key)
+                    if isinstance(value, str):
+                        event[key] = equality_token(value)
+            if event.get('scope') not in (None, '/odoo', '/scoped_app/crm'):
+                event['scope'] = None
+            self.parity_events.append(event)
+        elif method == 'Tracing.dataCollected':
+            for item in params['value']:
+                data = item.get('args', {}).get('data', {})
+                if item['name'] == 'v8.compile' and item.get('ph') == 'X' and data.get('url'):
+                    self._compiles.append((_safe_url(data['url'], self.origin, parity=True), item['dur'] / 1000))
+        elif method == 'Tracing.tracingComplete':
+            self._trace_complete = not params.get('dataLossOccurred', False)
+        elif session in self._page_frames:
+            self._page_event(session, method, params)
+
+    def _set_page_frame(self, session, frame):
+        self._page_frames[session] = {'id': frame['id'], 'document': frame['loaderId'],
+                                      'url': _safe_url(frame['url'], self.origin)}
+
+    def _page_event(self, session, method, params):
+        frame = self._page_frames[session]
+        contexts = self._page_contexts[session]
+        if method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
+            self._set_page_frame(session, params['frame'])
+        elif method == 'Page.navigatedWithinDocument' and params['frameId'] == frame['id']:
+            frame['url'] = _safe_url(params['url'], self.origin)
+        elif method == 'Runtime.executionContextCreated':
+            context = params['context']
+            details = context.get('auxData', {})
+            if (details.get('isDefault') and details.get('frameId') == frame['id']
+                    and context['origin'] == self.origin and 'path' in frame['url']):
+                contexts[context['id']] = frame['document']
+        elif method == 'Runtime.executionContextDestroyed':
+            contexts.pop(params['executionContextId'], None)
+        elif method == 'Runtime.executionContextsCleared':
+            contexts.clear()
 
     def _attach(self, params):
         info, session = params['targetInfo'], params['sessionId']
@@ -322,6 +482,8 @@ class ChromeSession:
         self._sessions[session] = target
         self._targets[target] = {'id': target, 'session': session, 'kind': kind, 'attached': True,
                                  'url': _safe_url(info['url'], self.origin), 'network_enabled': False}
+        if kind in ('worker', 'shared_worker'):
+            self._targets[target]['script_url'] = _safe_url(info['url'], self.origin, parity=self.parity_capture)
 
         def configure(method, arguments=None):
             def finished(reply):
@@ -331,10 +493,11 @@ class ChromeSession:
                     self._targets[target]['network_enabled'] = True
             self._send(method, arguments or {}, session, finished)
 
-        configure('Network.enable', {'maxTotalBufferSize': 32 * 1024 * 1024,
-                                     'maxResourceBufferSize': 8 * 1024 * 1024,
-                                     'maxPostDataSize': 1024 * 1024})
+        configure('Network.enable', _NETWORK_BUFFERS)
         configure('Runtime.enable')
+        if self._parity_probe and kind == 'service_worker' and self._targets[target]['url'].get('path') == '/web/service-worker.js':
+            configure('Runtime.addBinding', {'name': '__crmGateEvent'})
+            configure('Runtime.evaluate', {'expression': self._parity_probe})
         if kind == 'page':
             configure('Target.setAutoAttach', self._auto_attach(('worker', 'shared_worker')))
         if params['waitingForDebugger']:
@@ -370,35 +533,88 @@ class ChromeSession:
         target = self._sessions[session]
         request = (session, params.get('requestId'))
         if method == 'Network.requestWillBeSent':
+            self._font_keys.pop(request, None)
             if previous := self._requests.get(request):
-                self._response(previous, params['redirectResponse'])
-                previous.update(state='redirect', ended=params['timestamp'], body={'observed': False, 'reason': 'redirect'})
+                response = params['redirectResponse']
+                self._response(previous, response)
+                previous.update(state='redirect', ended=params['timestamp'])
+                if self.parity_capture:
+                    self._redirect_body(previous, response)
+                else:
+                    previous['body'] = {'observed': False, 'reason': 'redirect'}
             data = params['request']
-            url = _safe_url(data['url'], self.origin)
+            url = _safe_url(data['url'], self.origin, parity=self.parity_capture)
             row = dict(generation=self._generation, target=target, target_type=self._targets[target]['kind'],
                        request_id=request[1], method=data['method'], url=url, started=params['timestamp'],
                        resource_type=params.get('type'), state='started')
+            if self.parity_capture:
+                row['wall_time_ms'] = params['wallTime'] * 1000
+                row['target_url'] = self._targets[target]['url']
+                if row['target_type'] == 'page':
+                    frame = self._page_frames.get(session, {})
+                    row['target_url'] = _safe_url(params['documentURL'], self.origin)
+                    row['page_document'] = (params['loaderId'] if frame and params.get('frameId') == frame['id']
+                                            and 'path' in row['target_url'] else None)
             self._network.append(row)
             self._requests[request] = row
             if 'other_origin' not in url and data.get('hasPostData'):
                 mime = next((v for k, v in data.get('headers', {}).items() if k.lower() == 'content-type'), '')
                 form = mime.split(';')[0].lower() == 'application/x-www-form-urlencoded'
                 if 'postData' in data:
-                    row['post'] = _safe_body(data['postData'], form=form)
+                    row['post'] = _safe_body(data['postData'], form=form, parity=self.parity_capture)
                 else:
                     self._network_body('Network.getRequestPostData', request, row, 'post', 'postData', form=form)
-        elif (row := self._requests.get(request)) is not None:
-            if method == 'Network.responseReceived':
-                self._response(row, params['response'])
+        else:
+            row = self._requests.get(request)
+            if row is None and method in ('Network.responseReceived', 'Network.loadingFailed'):
+                row = self._worker_script_request(request, target, params.get('response'))
+            if row is None:
+                return
+            if method == 'Network.requestServedFromCache':
+                row['from_memory'] = True
+            elif method == 'Network.responseReceived':
+                response = params['response']
+                self._response(row, response)
+                if self.parity_capture and (key := self._font_key(row, response)) is not None:
+                    self._font_keys[request] = key
             elif method == 'Network.loadingFinished':
                 row.update(state='finished', ended=params['timestamp'], encoded_bytes=params['encodedDataLength'])
-                if 'other_origin' not in row['url'] and row.get('status') not in (204, 205, 304) and row['method'] != 'HEAD':
+                if not {'other_origin', 'inline'}.intersection(row['url']) and row.get('status') not in (204, 205, 304) and row['method'] != 'HEAD':
                     self._network_body('Network.getResponseBody', request, row, 'body', 'body')
             elif method == 'Network.loadingFailed':
+                self._font_keys.pop(request, None)
                 row.update(state='failed', ended=params['timestamp'], canceled=params.get('canceled', False))
                 error = params.get('errorText', '')
                 if re.fullmatch(r'net::ERR_[A-Z_0-9]+', error):
                     row['network_error'] = error
+
+    def _worker_script_request(self, request, target, response):
+        worker = self._targets[target]
+        url = worker.get('script_url')
+        if request[1] != target or url is None:
+            return None
+        if response and _safe_url(response['url'], self.origin, parity=self.parity_capture) != url:
+            return None
+        # Chrome starts a worker's main script on the creator and finishes it on the worker.
+        creators = [row for (session, ident), row in self._requests.items()
+                    if session != request[0] and ident == target and row['target_type'] == 'page'
+                    and row['state'] == 'started' and row['url'] == url]
+        if len(creators) != 1:
+            return None
+        self._requests[request] = creators[0]
+        return creators[0]
+
+    @staticmethod
+    def _font_key(row, response):
+        path = row['url'].get('path')
+        if (row['resource_type'] != 'Font' or not isinstance(path, str) or not _IMMUTABLE_FONT.fullmatch(path)
+                or row['method'] != 'GET' or row['status'] != 200 or not response.get('responseTime')
+                or 'immutable' not in row['headers'].get('cache-control', '').lower().replace(' ', '').split(',')):
+            return None
+        etag = next((value for key, value in response['headers'].items() if key.lower() == 'etag'), '')
+        return (row['target'], json.dumps(row['url'], sort_keys=True), response['responseTime'], etag,
+                row['from_worker'], response.get('serviceWorkerResponseSource'), response.get('cacheStorageCacheName'),
+                tuple(sorted(row['headers'].items())))
 
     @staticmethod
     def _response(row, response):
@@ -407,15 +623,40 @@ class ChromeSession:
                    from_disk=response.get('fromDiskCache', False),
                    headers={key: headers[key] for key in _SAFE_HEADERS if key in headers})
 
+    @staticmethod
+    def _redirect_body(row, response):
+        body = row.get('body', {})
+        if body.get('kind') and body.get('observed') is not False:
+            return
+        headers = {key.lower(): value for key, value in response.get('headers', {}).items()}
+        empty = (row['method'] == 'HEAD' or row['status'] == 304
+                 or (headers.get('content-length') == '0' and 'transfer-encoding' not in headers))
+        if empty:
+            row['body'] = _safe_body('', parity=True)
+        else:
+            row['body'] = {'observed': False, 'reason': 'DevTools does not expose the followed redirect body'}
+
     def _network_body(self, method, request, row, field, prop, *, form=False):
         row[field] = {'observed': False, 'reason': 'awaiting DevTools'}
 
+        font = self._font_keys.pop(request, None) if field == 'body' else None
+
         def finish(reply):
+            if field == 'body' and row['state'] == 'redirect':
+                return
             if 'error' in reply:
-                row[field] = {'observed': False, 'reason': 'DevTools did not return the body'}
+                tokens = self._font_bodies.get(font, ())
+                if row.get('from_memory') and row['encoded_bytes'] == 0 and len(tokens) == 1:
+                    row[field] = {'kind': 'binary', 'token': next(iter(tokens))}
+                    row['body_source'] = 'same immutable memory-cache response'
+                else:
+                    row[field] = {'observed': False, 'reason': 'DevTools did not return the body'}
             else:
                 result = reply['result']
-                row[field] = _safe_body(result[prop], encoded=result.get('base64Encoded', False), form=form)
+                row[field] = _safe_body(result[prop], encoded=result.get('base64Encoded', False),
+                                        form=form, parity=self.parity_capture)
+                if font is not None and row[field]['kind'] == 'binary':
+                    self._font_bodies[font].add(row[field]['token'])
         self._send(method, {'requestId': request[1]}, request[0], finish)
 
     def network_records(self, *, target_type=None, since=0):
@@ -451,6 +692,25 @@ class ChromeSession:
         }, target)
         self.configure_viewport(self.viewport, target=target)
         return target
+
+    def install_parity_probe(self, script):
+        self.parity_capture = True
+        self._parity_probe = script
+        frame = self._page_call('Page.getFrameTree')['frameTree']['frame']
+        self._set_page_frame(self._session(None), frame)
+        self._page_call('Network.enable', _NETWORK_BUFFERS | {'enableDurableMessages': True})
+        self._page_call('Runtime.addBinding', {'name': '__crmGateEvent'})
+        self._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': script})
+
+    def trace_bundle_boot(self):
+        self._trace_complete = None
+        self._compiles.clear()
+        self._call('Tracing.start', {'traceConfig': {'includedCategories': ['devtools.timeline', 'v8']}})
+
+    def bundle_compile_events(self):
+        self._call('Tracing.end')
+        self._until(lambda: self._trace_complete is not None, 'collecting bundle compile events')
+        return list(self._compiles) if self._trace_complete else []
 
     def new_tab(self, *, context=None):
         args = {'url': 'about:blank'}
@@ -489,6 +749,7 @@ class ChromeSession:
     def _fixture_url(self, path):
         url = urljoin(self.origin, path)
         if _fixture_origin(url) != self.origin:
+
             message = 'The URL must belong to this fixture.'
             raise ValueError(message)
         return url
@@ -598,7 +859,7 @@ class ChromeSession:
 
     def performance(self, *, target=None):
         page = self.evaluate('''({
-            now: performance.now(),
+            now: performance.now(), time_origin: performance.timeOrigin,
             navigation: performance.getEntriesByType('navigation').map(entry => ({
                 duration: entry.duration, domComplete: entry.domComplete, loadEventEnd: entry.loadEventEnd,
                 domContentLoaded: entry.domContentLoadedEventEnd,
@@ -648,7 +909,7 @@ class ChromeSession:
 
     def metadata(self):
         return {
-            'versions': dict(self._versions), 'origin': self.origin,
+            'versions': dict(self._versions), 'origin': self.origin, 'launches': list(self._launches),
             'viewports': dict(getattr(self, '_target_viewport', {})), 'pwa': dict(self._pwa),
             'device_installation': 'unverified', 'connectivity': 'Use the fixture proxy for real cuts.',
             'acknowledgements': 'Browser replies and journal acknowledgements do not prove database commits.',
@@ -679,7 +940,24 @@ class ChromeSession:
                     row['url'] = _safe_url(row['url'], self.origin)
         return snapshot
 
-    def remove_boot_input(self, kind, *, scope='/scoped_app/crm', asset=None, debug=False, target=None):
+    def boot_inputs(self, scope, *, target=None):
+        if scope not in _BOOT_SCOPES:
+            message = 'Choose a fixture worker scope.'
+            raise ValueError(message)
+        return self._storage_probe(_BOOT_CACHE_HELPERS + '''
+            const {scope} = params;
+            const owner = await withDB('offline_queue', db => read(db, 'scope', s => s.get(activeKey)));
+            if (owner?.state !== 'active') return null;
+            const boot = await publishedBoot(owner, scope);
+            if (!boot) return null;
+            const {cache, name, prefix, generation, resources} = boot;
+            const present = await Promise.all(resources.map(url => cache.match(prefix + encodeURIComponent(url))));
+            if (!present.every(Boolean)) return null;
+            return {epoch: owner.epoch, uid: owner.uid, scope, cache: name, generation,
+                    resource_count: present.length, assets: resources.map(url => new URL(url).pathname)};
+        ''', target=target, scope=scope, prefix=_WORKER_KEY)
+
+    def remove_boot_input(self, kind, *, scope='/scoped_app/crm', asset=None, generation=None, debug=False, target=None):
         if scope not in _BOOT_SCOPES or kind not in ('menus', 'readiness', 'worker_readiness', 'bundle'):
             message = 'Choose a named boot input and fixture worker scope.'
             raise ValueError(message)
@@ -687,8 +965,8 @@ class ChromeSession:
             message = 'Choose the saved bundle URL to remove.'
             raise ValueError(message)
         asset = self._fixture_url(asset) if asset is not None else None
-        return self._storage_probe('''
-            const {kind, scope, asset, debug} = params;
+        return self._storage_probe(_BOOT_CACHE_HELPERS + '''
+            const {kind, scope, asset, generation, debug} = params;
             const owner = await withDB('offline_queue', db => read(db, 'scope', s => s.get(activeKey)));
             if (owner?.state !== 'active') return {observed: false, removed: 0};
             const erase = (db, table, key) => {
@@ -702,9 +980,11 @@ class ChromeSession:
             };
             let removed;
             if (kind === 'menus') {
-                removed = await withDB('webclient_menu', db => has(db, 'menu') && erase(db, 'menu', JSON.stringify({debug})));
+                const {db, uid} = owner;
+                const key = JSON.stringify({debug, db, uid});
+                removed = await withDB('webclient_menu', dbHandle => has(dbHandle, 'menu') && erase(dbHandle, 'menu', key));
             } else if (kind === 'worker_readiness') {
-                removed = await withDB('offline_queue', db => erase(db, 'scope', ['boot', owner.epoch, scope]));
+                removed = await withDB('offline_queue', db => erase(db, 'scope', bootKey(owner, scope)));
             } else if (kind === 'readiness') {
                 removed = await withDB('crm_offline', async db => {
                     const prefix = [owner.db, owner.uid, owner.epoch];
@@ -715,12 +995,15 @@ class ChromeSession:
                     return counts.reduce((sum, count) => sum + count, 0);
                 });
             } else {
-                const name = scope === '/odoo' ? 'odoo-sw-cache' : `odoo-sw-cache:${scope}`;
-                const url = `${location.origin}${params.prefix}${owner.epoch}/asset/${encodeURIComponent(asset)}`;
-                removed = await caches.has(name) && await (await caches.open(name)).delete(url);
+                const boot = await publishedBoot(owner, scope);
+                if (boot && (generation === null || boot.generation === generation)) {
+                    const candidates = boot.resources.filter(url => url.split('?')[0] === asset);
+                    const url = boot.resources.includes(asset) ? asset : candidates.length === 1 ? candidates[0] : null;
+                    removed = url && await boot.cache.delete(boot.prefix + encodeURIComponent(url));
+                }
             }
             return {observed: true, removed: Number(removed ?? 0)};
-        ''', target=target, kind=kind, scope=scope, asset=asset, debug=debug, prefix=_WORKER_KEY)
+        ''', target=target, kind=kind, scope=scope, asset=asset, generation=generation, debug=debug, prefix=_WORKER_KEY)
 
     def seed_legacy_row(self, model, record_id, *, name, uid, companies, target=None):
         if model not in ('crm.lead', 'res.partner') or record_id < 1:
@@ -833,6 +1116,28 @@ const read = (db, store, fn) => has(db, store) ? request(fn(db.transaction(store
 const project = (row, fields) => Object.fromEntries(fields.filter(field => field in row).map(field => [field, row[field]]));
 const activeKey = ['active'];
 const matchesOwner = (row, owner) => owner?.state === 'active' && row.db === owner.db && row.uid === owner.uid;
+'''
+
+_BOOT_CACHE_HELPERS = '''
+const bootKey = (owner, scope) => ['boot', owner.epoch, scope];
+const publishedBoot = async (owner, scope) => {
+    const ready = await withDB('offline_queue', db => read(db, 'scope', s => s.get(bootKey(owner, scope))));
+    const {generation, registryHash, resources} = ready ?? {};
+    const name = scope === '/odoo' ? 'odoo-sw-cache' : `odoo-sw-cache:${scope}`;
+    if (typeof generation !== 'string' || !generation || registryHash !== owner.registryHash ||
+            !Array.isArray(resources) || !resources.length || new Set(resources).size !== resources.length ||
+            !(await caches.has(name))) return null;
+    const cache = await caches.open(name);
+    const prefix = `${location.origin}${params.prefix}${owner.epoch}/generation/${encodeURIComponent(generation)}/`;
+    const manifest = await (await cache.match(prefix))?.json().catch(() => null);
+    if (!manifest || manifest.epoch !== owner.epoch || manifest.generation !== generation || manifest.scope !== scope ||
+            manifest.db !== owner.db || manifest.uid !== owner.uid || manifest.registryHash !== registryHash ||
+            !Array.isArray(manifest.resources) || manifest.resources.length !== resources.length ||
+            !resources.every((url, i) => url === manifest.resources[i]) || !Array.isArray(manifest.headers) ||
+            typeof manifest.html !== 'string' || !manifest.html.includes(`data-odoo-offline-epoch="${owner.epoch}"`) ||
+            !manifest.html.includes(`data-odoo-offline-generation="${generation}"`)) return null;
+    return {cache, name, prefix, generation, resources};
+};
 '''
 
 _STORAGE_SNAPSHOT = '''

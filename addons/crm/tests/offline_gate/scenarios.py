@@ -475,7 +475,8 @@ def _ordinary_action(ui, variant, *, offline):
             ui.lost(offline and variant.id == 'V16')
         case 'V18':
             ui.click('.o-mail-Chatter-logNote')
-            ui.edit('.o-mail-Composer [contenteditable=true], textarea.o-mail-Composer-input', 'Fixture offline note')
+            ui.edit('.o-mail-Composer [contenteditable=true], textarea.o-mail-Composer-input',
+                    'Fixture offline note :smile: & <em>literal</em>')
             ui.click('.o-mail-Composer-send')
         case 'V19':
             ui.click('.o-mail-Activity-markDone')
@@ -907,22 +908,8 @@ async def run_primary(open_target, *, checkpoint_b, checkpoint_c, probes=None):
 _SCOPE = '/scoped_app/crm'
 _INSTALL_PAGE = '/scoped_app?app_id=crm&path=scoped_app%2Fcrm'
 _WORKER_PATH = '/crm/offline/service-worker.js'
-_CACHE_NAMES = {'/odoo': 'odoo-sw-cache', _SCOPE: 'odoo-sw-cache:/scoped_app/crm'}
 _OFFLINE_PAGE = 'You are offline'
 _BOOT_PAGE = "The CRM can't open offline on this device yet. Open it once while connected."
-
-
-def _boot_inputs(chrome, scope, tab=None):
-    evidence = chrome.storage_snapshot(target=tab)
-    journal = evidence['indexeddb']['journal'] or {}
-    owner = journal.get('owner') or {}
-    cache = evidence['caches']['entries'].get(_CACHE_NAMES[scope], [])
-    owned = [row for row in cache if row.get('epoch') == owner.get('epoch')]
-    kinds = {row['kind'] for row in owned}
-    if scope not in journal.get('boot', ()) or not {'boot', 'asset'} <= kinds:
-        return None
-    return {'epoch': owner['epoch'], 'uid': owner['uid'], 'scope': scope, 'cache': _CACHE_NAMES[scope],
-            'assets': [row['url']['path'] for row in owned if row['kind'] == 'asset' and 'path' in row['url']]}
 
 
 def _controlled(ui, scope):
@@ -935,16 +922,14 @@ def _controlled(ui, scope):
     }})()''')
 
 
-async def _warm_worker(ui, path, scope):
-    await asyncio.to_thread(ui.open, path, _PIPELINE)
+async def _warm_worker(ui, scope):
+    await asyncio.to_thread(ui.visible, _PIPELINE)
     await asyncio.to_thread(ui.wait, f'''(async () => Boolean(
         (await navigator.serviceWorker.getRegistrations()).some(reg =>
             new URL(reg.scope).pathname === {json.dumps(scope)} && reg.active)))()''')
-    await asyncio.to_thread(ui.chrome.reload, target=ui.tab)
-    await asyncio.to_thread(ui.visible, _PIPELINE)
     await _eventually(lambda: _controlled(ui, scope), timeout=25, reason='The expected worker did not control the page.')
-    return await _eventually(lambda: _boot_inputs(ui.chrome, scope, ui.tab), timeout=40,
-                             reason='The controlled pipeline did not persist all boot inputs.')
+    return await _eventually(lambda: ui.chrome.boot_inputs(scope, target=ui.tab), timeout=40,
+                             reason='The first pipeline visit did not publish a complete boot generation.')
 
 
 async def _open_scoped(target, root):
@@ -996,14 +981,18 @@ async def _fallback(ui, path, *, menu=False, redirect=False):
 async def _checkpoint_target(target):
     root = _Ui(target, MOBILE)
     await asyncio.to_thread(root.login, root.records['action_owners']['default'])
-    root_inputs = await _warm_worker(root, root.records['pipeline'], '/odoo')
+    root_inputs = await _warm_worker(root, '/odoo')
     app = await _open_scoped(target, root)
-    scoped_inputs = await _warm_worker(app, _SCOPE, _SCOPE)
+    scoped_inputs = await _warm_worker(app, _SCOPE)
     _require(root_inputs['epoch'] == scoped_inputs['epoch'], 'The scoped and root workers did not bind the same owner.')
     try:
         target.proxy.cut()
         await asyncio.to_thread(app.open, _SCOPE, _PIPELINE)
         await asyncio.to_thread(app.visible, _LIVE, 'Saved')
+        boot = await asyncio.to_thread(app.evaluate, '''[document.documentElement.dataset.odooOfflineEpoch,
+                                                       document.documentElement.dataset.odooOfflineGeneration]''')
+        _require(boot == [scoped_inputs['epoch'], scoped_inputs['generation']],
+                 'The offline pipeline did not use the generation published on its first connected visit.')
         await _fallback(app, _SCOPE + '?db=offline_gate_other_database')
     finally:
         target.proxy.restore()
@@ -1042,7 +1031,7 @@ def _pipeline_state(ui):
 async def _f1_root(target):
     ui = _Ui(target, DESKTOP)
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
-    await _warm_worker(ui, ui.records['pipeline'], '/odoo')
+    await _warm_worker(ui, '/odoo')
     await asyncio.to_thread(ui.click, '.o_cp_team_switcher')
     await asyncio.to_thread(ui.click, '.crm_team_switcher_dropdown .dropdown-item', 'Offline Gate Sales Team')
     await asyncio.to_thread(ui.visible, '.o_cp_team_switcher', 'Offline Gate Sales Team')
@@ -1086,12 +1075,12 @@ async def _f1_root(target):
 async def _f1_boot_input(target, kind):
     ui = _Ui(target, DESKTOP)
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
-    boot = await _warm_worker(ui, ui.records['pipeline'], '/odoo')
+    boot = await _warm_worker(ui, '/odoo')
     options = {'scope': '/odoo'}
     if kind == 'bundle':
         bundles = [path for path in boot['assets'] if path.startswith('/web/assets/') and path.endswith('.js')]
         _require(bundles, 'No boot script was captured in the worker cache.')
-        options['asset'] = bundles[0]
+        options.update(asset=bundles[0], generation=boot['generation'])
     removed = await asyncio.to_thread(target.chrome.remove_boot_input, kind, **options)
     _require(removed['observed'] and removed['removed'] >= 1, 'The selected boot input was not removed.')
     target.proxy.cut()
@@ -1189,7 +1178,7 @@ async def _f4_pending(target):
 async def _f7_root_logout(target, identity):
     ui = _Ui(target, DESKTOP)
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
-    boot = await _warm_worker(ui, ui.records['pipeline'], '/odoo')
+    boot = await _warm_worker(ui, '/odoo')
     chrome = target.chrome
     tab = await asyncio.to_thread(chrome.new_tab)
     other = _Ui(target, DESKTOP, tab)

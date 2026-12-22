@@ -19,6 +19,9 @@ _ROUTE = re.compile(
     r'|mail\.activity[/.]action_feedback)|call_button/crm\.lead[/.]action_(?:set_won_rainbowman|restore))',
 )
 _OP = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
+_TRACE_ID = re.compile(r'(?!0{32})[0-9a-f]{32}')
+_PARENT_SPAN = re.compile(r'(?!0{16})[0-9a-f]{16}')
+_REQUEST_TAG = 'crm_gate_request'
 _FAULTS = {'pass', 'drop_before_forward', 'drop_after_reply', 'hold_before_forward', 'hold_reply', 'duplicate'}
 
 
@@ -35,6 +38,19 @@ class ProxyEvent:
     copy: int | None = None
     status: int | None = None
     detail: str | None = None
+    trace_id: str | None = None
+    parent_span_id: str | None = None
+    rpc_id: int | None = None
+    reply: str | None = None
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    route: str
+    op: str
+    trace_id: str
+    parent_span_id: str
+    rpc_id: int
 
 
 @dataclass(frozen=True)
@@ -124,13 +140,43 @@ async def _body(reader, size):
             return
 
 
-def _matches(body, fault):
+def _offline_rpc(body):
     try:
         data = json.loads(body)
-        return (data['jsonrpc'] == '2.0' and data['method'] == 'call' and type(data['id']) is int
-                and data['params']['offline']['op'] == fault.op)
+        envelope = data['params']['offline']
+        if data['jsonrpc'] == '2.0' and data['method'] == 'call' and type(data['id']) is int and isinstance(envelope, dict):
+            return data['id'], envelope
     except (ValueError, TypeError, KeyError, RecursionError):
-        return False
+        pass
+    return None, {}
+
+
+def _observed_attempt(route, rpc_id, envelope):
+    trace = envelope.get('trace')
+    if not isinstance(trace, dict) or rpc_id is None or not 0 <= rpc_id <= 2**53 - 1:
+        return None
+    op, trace_id, span = envelope.get('op'), trace.get('trace_id'), trace.get('span_id')
+    if all(isinstance(value, str) and pattern.fullmatch(value)
+           for value, pattern in ((op, _OP), (trace_id, _TRACE_ID), (span, _PARENT_SPAN))):
+        return _Attempt(route, op, trace_id, span, rpc_id)
+    return None
+
+
+def _classified_reply(body, attempt):
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return 'unmatched'
+    if (not isinstance(data, dict) or data.get('jsonrpc') != '2.0' or type(data.get('id')) is not int
+            or data['id'] != attempt.rpc_id or ('result' in data) == ('error' in data)):
+        return 'unmatched'
+    if 'error' in data:
+        return 'error' if isinstance(data['error'], dict) else 'unmatched'
+    result = data['result']
+    if isinstance(result, dict) and 'offline_applied' in result:
+        receipt = result['offline_applied']
+        return 'receipt' if isinstance(receipt, dict) and receipt.get('key') == attempt.op else 'unmatched'
+    return 'result'
 
 
 def _reset(writer):
@@ -162,9 +208,10 @@ class _Shape:
 class FixtureProxy:
     """Link one browser fixture to one loopback Odoo server on the caller's event loop."""
 
-    def __init__(self, upstream_port: int, *, listen_port: int = 0):
+    def __init__(self, upstream_port: int, *, listen_port: int = 0, observe_attempts: bool = False):
         self._upstream_port = upstream_port
         self._listen_port = listen_port
+        self._observe_attempts = observe_attempts
         self._server = None
         self._cut = False
         self._writers = set()
@@ -298,9 +345,12 @@ class FixtureProxy:
                 cursor = len(self._events)
                 await self._changed.wait()
 
-    def _emit(self, kind, request_id=None, fault=None, **fields):
+    def _emit(self, kind, request_id=None, fault=None, *, attempt=None, **fields):
+        source = attempt or fault
+        if attempt:
+            fields.update(trace_id=attempt.trace_id, parent_span_id=attempt.parent_span_id, rpc_id=attempt.rpc_id)
         self._events.append(ProxyEvent(len(self._events) + 1, monotonic(), kind, request_id,
-                                      route=fault.route if fault else None, op=fault.op if fault else None, **fields))
+                                      route=source.route if source else None, op=source.op if source else None, **fields))
         self._changed.set()
         self._changed = asyncio.Event()
 
@@ -325,12 +375,12 @@ class FixtureProxy:
         self._writers.discard(writer)
         writer.close()
 
-    async def _hold(self, request_id, fault):
+    async def _hold(self, request_id, fault, *, attempt=None, copy=None):
         gate = self._holds[fault.op] = asyncio.Event()
-        self._emit('held', request_id, fault, detail=fault.kind)
+        self._emit('held', request_id, fault, attempt=attempt, copy=copy, detail=fault.kind)
         try:
             await gate.wait()
-            self._emit('released', request_id, fault, detail=fault.kind)
+            self._emit('released', request_id, fault, attempt=attempt, copy=copy, detail=fault.kind)
         finally:
             del self._holds[fault.op]
 
@@ -353,8 +403,11 @@ class FixtureProxy:
     async def _candidate(self, reader, size, method, target, headers):
         armed = self._armed
         media_type = headers.get(b'content-type', [b''])[0].split(b';', 1)[0].strip().lower()
-        if not armed or method != b'POST' or target != armed.route.encode() or media_type != b'application/json':
-            return None, None
+        route = target.decode('ascii', errors='replace')
+        observe = self._observe_attempts and _ROUTE.fullmatch(route)
+        match = armed and route == armed.route
+        if not (match or observe) or method != b'POST' or media_type != b'application/json':
+            return None, None, None
         raw = bytearray()
         decoded = bytearray() if size == -1 else raw
         async for data, payload in _body(reader, size):
@@ -364,10 +417,12 @@ class FixtureProxy:
                 raise _FramingError(message)
             if size == -1:
                 decoded.extend(payload)
-        if self._armed is armed and _matches(decoded, armed):
+        rpc_id, envelope = _offline_rpc(decoded)
+        fault = None
+        if match and self._armed is armed and envelope.get('op') == armed.op:
             self._armed = None
-            return raw, armed
-        return raw, None
+            fault = armed
+        return raw, fault, _observed_attempt(route, rpc_id, envelope) if observe else None
 
     async def _client(self, reader, writer):
         while True:
@@ -386,9 +441,9 @@ class FixtureProxy:
                 self._emit('browser_disconnected', request_id)
                 return
 
-    def _record_framing(self, request_id, fault, copy, exc):
+    def _record_framing(self, request_id, fault, copy, exc, *, attempt=None):
         detail = str(exc) if isinstance(exc, _FramingError) else 'Incomplete or oversized HTTP framing.'
-        self._emit('framing_error', request_id, fault, copy=copy, detail=detail)
+        self._emit('framing_error', request_id, fault, attempt=attempt, copy=copy, detail=detail)
 
     async def _request(self, reader, writer, request_id, head):
         raw, start, headers = head
@@ -403,20 +458,21 @@ class FixtureProxy:
         size = _body_size(headers, 0)
         connection = _connection(headers)
         websocket = b'upgrade' in connection and headers.get(b'upgrade', [b''])[0].lower() == b'websocket'
-        buffered, fault = await self._candidate(reader, size, method, target, headers)
+        buffered, fault, attempt = await self._candidate(reader, size, method, target, headers)
+        if fault or attempt:
+            self._emit('received', request_id, fault, attempt=attempt)
         if fault:
-            self._emit('received', request_id, fault)
             if fault.kind == 'drop_before_forward':
-                self._emit('dropped', request_id, fault, detail=fault.kind)
+                self._emit('dropped', request_id, fault, attempt=attempt, detail=fault.kind)
                 _reset(writer)
                 return False
             if fault.kind == 'hold_before_forward':
-                await self._hold(request_id, fault)
+                await self._hold(request_id, fault, attempt=attempt)
         elif self._shape and self._shape.random.random() < self._shape.loss:
-            self._emit('dropped', request_id, detail='seeded_loss')
+            self._emit('dropped', request_id, attempt=attempt, detail='seeded_loss')
             _reset(writer)
             return False
-        request = (raw, method, size, buffered, websocket)
+        request = (raw, method, size, buffered, websocket, attempt)
         primary = self._exchange(request, request_id, fault, 1, reader, writer)
         if fault and fault.kind == 'duplicate':
             async with asyncio.TaskGroup() as copies:
@@ -430,7 +486,10 @@ class FixtureProxy:
         return reusable and b'close' not in connection
 
     async def _exchange(self, request, request_id, fault, copy, reader, writer):
-        raw, method, size, buffered, websocket = request
+        raw, method, size, buffered, websocket, attempt = request
+        if attempt:
+            target = f'{attempt.route}?{_REQUEST_TAG}={request_id}.{copy}'.encode('ascii')
+            raw = b'POST ' + target + b' HTTP/1.1\r\n' + raw.split(b'\r\n', 1)[1]
         upstream = None
         try:
             await self._latency()
@@ -442,14 +501,15 @@ class FixtureProxy:
             else:
                 async for data, _ in _body(reader, size):
                     await self._write(upstream, data, 'up')
-            if not fault:
+            if not fault and not attempt:
                 self._emit('received', request_id)
-            self._emit('forwarded', request_id, fault, copy=copy)
-            return await self._reply(response, upstream, reader, writer, method, websocket, request_id, fault, copy)
+            self._emit('forwarded', request_id, fault, attempt=attempt, copy=copy)
+            return await self._reply(response, upstream, reader, writer, method, websocket, request_id, fault, copy,
+                                     attempt=attempt)
         except (_FramingError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
-            self._record_framing(request_id, fault, copy, exc)
+            self._record_framing(request_id, fault, copy, exc, attempt=attempt)
         except OSError:
-            self._emit('upstream_disconnected', request_id, fault, copy=copy)
+            self._emit('upstream_disconnected', request_id, fault, attempt=attempt, copy=copy)
         finally:
             if upstream is not None:
                 self._close_writer(upstream)
@@ -472,11 +532,12 @@ class FixtureProxy:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _reply(self, response, upstream, reader, writer, method, websocket, request_id, fault, copy):
+    async def _reply(self, response, upstream, reader, writer, method, websocket, request_id, fault, copy, *, attempt=None):
         mode = fault.kind if fault else None
         held = bytearray() if mode == 'hold_reply' else None
         deliver = writer is not None and mode != 'drop_after_reply'
         started = False
+        fields = {'copy': copy, 'attempt': attempt}
 
         async def send(data):
             nonlocal deliver, started
@@ -493,7 +554,7 @@ class FixtureProxy:
                 except OSError:
                     deliver = False
             if not deliver:
-                self._emit('browser_disconnected', request_id, fault, copy=copy)
+                self._emit('browser_disconnected', request_id, fault, **fields)
 
         async def output(data):
             if held is None:
@@ -531,18 +592,25 @@ class FixtureProxy:
             await output(raw)
         size = 0 if method == b'HEAD' or status in (204, 304) else _body_size(headers, None)
         await output(raw)
-        async for data, _ in _body(response, size):
+        body = bytearray() if attempt else None
+        async for data, payload in _body(response, size):
+            if body is not None:
+                if len(body) + len(payload) <= _ARMED_LIMIT:
+                    body.extend(payload)
+                else:
+                    body = None
             await output(data)
-        self._emit('upstream_response_complete', request_id, fault, copy=copy, status=status)
+        reply = (_classified_reply(body, attempt) if body is not None else 'unmatched') if attempt else None
+        self._emit('upstream_response_complete', request_id, fault, status=status, reply=reply, **fields)
         if mode == 'drop_after_reply':
-            self._emit('dropped', request_id, fault, copy=copy, status=status, detail=mode)
+            self._emit('dropped', request_id, fault, status=status, detail=mode, **fields)
             _reset(writer)
             return False
         if held is not None:
-            await self._hold(request_id, fault)
+            await self._hold(request_id, fault, attempt=attempt, copy=copy if attempt else None)
             await send(held)
         if deliver:
-            self._emit('browser_delivery', request_id, fault, copy=copy, status=status)
+            self._emit('browser_delivery', request_id, fault, status=status, reply=reply, **fields)
         connection = _connection(headers)
         return deliver and size is not None and b'close' not in connection and (
             version == b'HTTP/1.1' or b'keep-alive' in connection

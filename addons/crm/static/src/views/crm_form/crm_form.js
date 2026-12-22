@@ -1,4 +1,4 @@
-import { effect as observe, markRaw, markup, onMounted, onWillDestroy, onWillUnmount, proxy, useListener } from "@odoo/owl";
+import { effect as observe, markRaw, markup, onMounted, onWillDestroy, onWillUnmount, proxy, status, useListener } from "@odoo/owl";
 import { makeCrmButtonRpc, makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
 import { CrmLostOfflineDialog } from "@crm/offline/crm_lost_offline_dialog";
 import {
@@ -24,13 +24,33 @@ import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
 import { shallowEqual } from "@web/core/utils/arrays";
+import { deepEqual, pick } from "@web/core/utils/objects";
 import { FetchRecordError } from "@web/model/relational_model/errors";
+import { useSubEnv } from "@web/owl2/utils";
 import { formView } from "@web/views/form/form_view";
+import { provideViewButtonHandler, useViewButtonHandler } from "@web/views/view_button/view_button_hook";
 
 const LEAD = "crm.lead";
 const PIPELINE = "crm.crm_lead_action_pipeline";
 const MOBILE_BACK = "button.o_back_button[data-available-offline]";
+const ACTIONS_TOGGLE = ".o_cp_action_menus button.dropdown-toggle";
+const lostHeaderTrigger = (name) =>
+    `.o_statusbar_buttons button[name="${CSS.escape(name)}"], .o_statusbar_buttons .dropdown-toggle-split`;
+
+function lostButtonContext(clickParams, evalContext) {
+    return makeContext([makeContext([clickParams.context], evalContext), clickParams.buttonContext]);
+}
 const retiredLoad = new Error("CRM form load retired");
+const crmFormInputs = new WeakMap();
+const scoringFields = new Set(["automated_probability", "probability"]);
+const partnerSyncFields = [
+    ["email_from", "email", "partner_email_update"],
+    ["phone", "phone", "partner_phone_update"],
+];
+
+function partnerSnapshotSource(lead) {
+    return [lead.partner_id?.id, lead.email_from, lead.phone];
+}
 const stateActions = { archive: A.ARCHIVE, unarchive: A.UNARCHIVE, delete: A.DELETE };
 const stateActionClass = (action) => `o_crm_offline_${action}`;
 
@@ -42,15 +62,63 @@ function leadReadDenied(error) {
 }
 
 class CrmFormRecord extends formView.Model.Record {
+    _setData(data) {
+        super._setData(...arguments);
+        const { model } = this;
+        if (this.config.isRoot && this.resModel === LEAD && data?.id && data.id === this.resId) {
+            model.captureCrmPartnerSnapshot(model.crmFormLoad, data.id, this._values, this.context);
+        }
+    }
+
+    _applyChanges(changes) {
+        const undo = super._applyChanges(...arguments);
+        if (!this.model.crmOffline) {
+            return undo;
+        }
+        const previous = crmFormInputs.get(this._changes) ?? new Set();
+        crmFormInputs.set(this._changes, new Set([...previous, ...Object.keys(changes)]));
+        return () => {
+            undo();
+            crmFormInputs.set(this._changes, previous);
+        };
+    }
+
+    _addSavePoint() {
+        super._addSavePoint(...arguments);
+        this._savePoint.crmInputs = crmFormInputs.get(this._changes);
+    }
+
+    _discard() {
+        const inputs = this._savePoint?.crmInputs;
+        super._discard(...arguments);
+        if (inputs) {
+            crmFormInputs.set(this._changes, inputs);
+        }
+    }
+
+    protectedSaveValues(values) {
+        const inputs = crmFormInputs.get(this._changes) ?? new Set();
+        const recordValues = this._getChanges();
+        const defaults = this.isNew && this._getChanges({});
+        const readiness = this.model.offlinePlugin.getKeyedReadiness(CRM_OFFLINE_HANDLER);
+        const hasCustomOnchange = readiness?.onchange_fields?.some((field) => inputs.has(field));
+        return Object.fromEntries(Object.entries(values).filter(([field, value]) => {
+            if (inputs.has(field) || !deepEqual(value, recordValues[field])) {
+                return true;
+            }
+            if (scoringFields.has(field) && !hasCustomOnchange) {
+                return false;
+            }
+            return !defaults || !deepEqual(value, defaults[field]);
+        }));
+    }
+
     _augmentPartnerFields() {
         const { _changes: changes, _values: values } = this;
         const partner = values.partner_id;
         const shown = { partner_id: partner?.id };
         const forcedFields = [];
-        for (const [field, partnerField, flag] of [
-            ["email_from", "email", "partner_email_update"],
-            ["phone", "phone", "partner_phone_update"],
-        ]) {
+        for (const [field, partnerField, flag] of partnerSyncFields) {
             const sync = changes[flag] === undefined ? values[flag] : changes[flag];
             if (sync && changes[field] === undefined && values[field]) {
                 forcedFields.push(field);
@@ -61,14 +129,19 @@ class CrmFormRecord extends formView.Model.Record {
                 changes[field] = values[field];
             }
         }
-        return { forcedFields, shown };
+        return { forcedFields, shown, source: forcedFields.length && partnerSnapshotSource(values) };
+    }
+
+    _isUrgentBeaconSave() {
+        const { env, useSendBeaconToSaveUrgently, _urgentSave } = this.model;
+        return _urgentSave && useSendBeaconToSaveUrgently && !env.inDialog;
     }
 
     _refuseUrgentBeacon() {
-        const { crmOffline: crm, env, useSendBeaconToSaveUrgently, _urgentSave } = this.model;
-        if (!_urgentSave || !useSendBeaconToSaveUrgently || env.inDialog) {
+        if (!this._isUrgentBeaconSave()) {
             return false;
         }
+        const { crmOffline: crm } = this.model;
         const owner = crm?.ownerActive && crm.owner;
         const blocked = crm?.isDegraded() ||
             (owner && browser.localStorage.getItem(`crm_offline_busy:${owner.db}:${owner.uid}`) !== null);
@@ -82,6 +155,10 @@ class CrmFormRecord extends formView.Model.Record {
         const { model } = this;
         if (this.isNew && model.crmFormState?.pendingCreate) {
             return true;
+        }
+        if (this._isUrgentBeaconSave() && model.crmOffline?.isPhoneOrApp() &&
+            !this.isNew && !Object.keys(this._getChanges()).length) {
+            return super._save(...arguments);
         }
         const augmentation = this._augmentPartnerFields();
         const changeStage = "stage_id" in this._changes && this._values.stage_id !== this.data.stage_id;
@@ -98,6 +175,7 @@ class CrmFormRecord extends formView.Model.Record {
                 const load = model.startCrmFormLoad(this.resId);
                 load.authorized = true;
                 load.pending = false;
+                model.captureCrmPartnerSnapshot(load, this.resId, this._values, this.context);
             }
             if (result && changeStage && !save.queued && !model.crmOffline?.isDegraded()) {
                 await checkRainbowmanMessage(model.orm, model.effect, this.resId);
@@ -122,7 +200,7 @@ class CrmFormRecord extends formView.Model.Record {
             model._closeUrgentSaveNotification?.();
             model._closeUrgentSaveNotification = model.notification.add(
                 _t(
-                    `Heads up! Your recent changes cannot be saved automatically while you are offline. Please click the %(uploadIcon)s button now to ensure your work is saved before you exit this tab.`,
+                    "Heads up! Your recent changes cannot be saved automatically while you are offline. Please click the %(uploadIcon)s button now to ensure your work is saved before you exit this tab.",
                     { uploadIcon: markup`<i class="oi oi-fw" data-icon="cloud_upload"></i>` }
                 ),
                 { sticky: true }
@@ -160,8 +238,13 @@ class CrmFormRecord extends formView.Model.Record {
                 const facts = this.model.crmFieldFacts(this, name, value);
                 const decision = crm.getFieldDecision(name, facts);
                 if (decision.status !== S.PROTECTED_WRITE) {
-                    crm.announce(decision.reason);
-                    throw new OfflineUnavailableError(getCrmOfflineReason(decision.reason));
+                    const keepUrgentDraft = this._isUrgentBeaconSave() && crm.isPhoneOrApp() &&
+                        crm.ownerActive && facts.canWrite &&
+                        ["char", "float", "integer", "monetary", "text"].includes(facts.fieldType);
+                    if (!keepUrgentDraft) {
+                        crm.announce(decision.reason);
+                        throw new OfflineUnavailableError(getCrmOfflineReason(decision.reason));
+                    }
                 }
             }
             return super._update(changes, { ...options, withoutOnchange: true });
@@ -188,13 +271,9 @@ class CrmFormModel extends formView.Model {
         this.crmLoadConfigs = markRaw(new WeakMap());
         this.orm = makeCrmKeyedOrm(this.orm, this, {
             crmOffline,
-            getAugmentation: ({ args }) => {
-                const save = this.crmSave;
-                if (save?.resId && args[0][0] === save.resId && save.augmentation.forcedFields.length) {
-                    return save.augmentation;
-                }
-            },
+            prepareFormSave: (params, options) => this.prepareCrmFormSave(params, options),
         });
+        onWillDestroy(() => this.releaseCrmPartnerWait?.());
         const rpc = this.orm.rpc;
         this.orm.rpc = (url, params, settings) => {
             const load = this.crmLoadOptions.get(settings?.cache);
@@ -212,7 +291,7 @@ class CrmFormModel extends formView.Model {
         useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => {
             const load = this.crmFormLoad;
             if (load?.id && (!this.isCrmFormLoadCurrent(load) || load.withheld)) {
-                void this.reloadCrmLead(load);
+                void this.reloadCrmLead(load, { mergeDraft: true });
             }
         });
         let previousLead;
@@ -256,6 +335,95 @@ class CrmFormModel extends formView.Model {
         }));
     }
 
+    prepareCrmFormSave(params, { degraded }) {
+        const save = this.crmSave;
+        const [ids, values] = params.args;
+        if (!save || save.record !== this.root || ids.length !== Number(Boolean(save.resId)) ||
+            ids[0] !== (save.resId || undefined)) {
+            return;
+        }
+        const { forcedFields, shown, source } = save.augmentation;
+        const protectedValues = save.record.protectedSaveValues(values);
+        const current = () => this.getCrmPartnerSnapshot(save.record);
+        const snapshot = forcedFields.length ? current() : undefined;
+        const matches = snapshot && shallowEqual(snapshot.source, source);
+        const prepare = (useSnapshot) => {
+            const partnerValues = useSnapshot && matches && current() === snapshot && snapshot.values;
+            return {
+                params: { ...params, args: [ids, protectedValues] },
+                augmentation: forcedFields.length && { forcedFields, shown: { ...partnerValues, ...shown } },
+                pendingStageId: !save.resId && (values.stage_id || undefined),
+            };
+        };
+        if (!degraded && matches && snapshot.pending && partnerSyncFields.some(([field, partnerField]) =>
+            forcedFields.includes(field) && Object.hasOwn(protectedValues, field) &&
+            !Object.hasOwn(shown, `partner_${partnerField}`) && snapshot.fields.includes(partnerField))) {
+            return { waitForSnapshot: this.waitForCrmPartnerSnapshot(save.record, snapshot), prepare };
+        }
+        return prepare(true);
+    }
+
+    captureCrmPartnerSnapshot(load, id, lead, context) {
+        const crm = this.crmOffline;
+        if (load?.id !== id || !load.authorized || load.saved || !crm.isPhoneOrApp() ||
+            crm.isDegraded() || !this.canPaintCrmLead(load) || !this.isCrmFormLoadCurrent(load)) {
+            return;
+        }
+        const source = partnerSnapshotSource(lead);
+        if (load.partnerSnapshot) {
+            if (shallowEqual(load.partnerSnapshot.source, source)) {
+                return;
+            }
+            this.releaseCrmPartnerWait?.();
+            delete load.partnerSnapshot;
+        }
+        const [partnerId] = source;
+        const fields = partnerId && partnerSyncFields
+            .filter(([field, partnerField]) => lead[field] && !Object.hasOwn(lead.partner_id, partnerField))
+            .map(([, partnerField]) => partnerField);
+        if (!fields?.length) {
+            return;
+        }
+        const snapshot = { source, fields };
+        load.partnerSnapshot = snapshot;
+        snapshot.pending = this.orm.silent.read("res.partner", [partnerId], fields, { context })
+            .catch(() => [])
+            .then((records) => {
+                snapshot.pending = undefined;
+                const partner = records?.[0];
+                if (partner?.id === partnerId && !crm.isDegraded() && load.partnerSnapshot === snapshot &&
+                    this.isCrmFormLoadCurrent(load) && this.canPaintCrmLead(load)) {
+                    snapshot.values = Object.fromEntries(fields.map((field) => [`partner_${field}`, partner[field]]));
+                }
+            });
+    }
+
+    getCrmPartnerSnapshot(record) {
+        const load = this.crmFormLoad;
+        const snapshot = load?.partnerSnapshot;
+        if (record === this.root && load?.id === record.resId && snapshot &&
+            this.isCrmFormLoadCurrent(load) && this.canPaintCrmLead(load) &&
+            shallowEqual(snapshot.source, partnerSnapshotSource(record._values))) {
+            return snapshot;
+        }
+    }
+
+    waitForCrmPartnerSnapshot(record, snapshot) {
+        const crm = this.crmOffline;
+        const interrupted = Promise.withResolvers();
+        this.releaseCrmPartnerWait = interrupted.resolve;
+        const stop = observe(() => {
+            crm.state.readRevision;
+            if (crm.isDegraded() || !crm.isPhoneOrApp() || this.getCrmPartnerSnapshot(record) !== snapshot) {
+                interrupted.resolve(false);
+            }
+        });
+        return Promise.race([snapshot.pending.then(() => true), interrupted.promise]).finally(() => {
+            stop();
+            this.releaseCrmPartnerWait = undefined;
+        });
+    }
+
     async refreshCrmFieldChoices(revision) {
         const crm = this.crmOffline;
         const load = this.crmFormLoad;
@@ -271,21 +439,46 @@ class CrmFormModel extends formView.Model {
         }
     }
 
-    async reloadCrmLead(load, { keepEdits = false } = {}) {
+    async reloadCrmLead(load, { keepEdits = false, mergeDraft = false } = {}) {
         await this.mutex.getUnlockedDef();
         if (!this.crmIsAlive() || !load || this.crmFormLoad !== load || this.crmOffline.isLeadRevoked(load.id)) {
             return;
         }
-        if (keepEdits && this.root?.dirty) {
+        const record = this.root;
+        if (keepEdits && record?.dirty) {
             return;
         }
-        await this.load({ resId: load.id });
+        if (mergeDraft && record?.dirty && record.resId === load.id) {
+            try {
+                await this._updateConfig(record.config, {}, {
+                    commit: (values) => {
+                        const refreshed = this.crmFormLoad;
+                        const keepChanges = record.dirty && values.id === record.resId &&
+                            refreshed.authorized && !refreshed.saved && this.canPaintCrmLead(refreshed);
+                        const text = keepChanges && pick(record._textValues, ...Object.keys(record._changes));
+                        record._setData(values, { keepChanges });
+                        if (keepChanges) {
+                            Object.assign(record._textValues, text);
+                            record._setEvalContext();
+                            record.dirty = true;
+                        }
+                    },
+                });
+            } catch (error) {
+                if (error !== retiredLoad) {
+                    throw error;
+                }
+            }
+        } else {
+            await this.load({ resId: load.id });
+        }
         if (this.crmIsAlive()) {
             this.notify();
         }
     }
 
     startCrmFormLoad(id) {
+        this.releaseCrmPartnerWait?.();
         const token = this.crmOffline.beginLoad("view");
         const load = markRaw({ id, token, pending: true });
         this.crmFormLoad = load;
@@ -366,6 +559,7 @@ class CrmFormModel extends formView.Model {
                     if (load.specification && this.isCrmFormLoadCurrent(load)) {
                         void crm.capture("saveLead", [load.id, { specification: load.specification, records }], load.token, load.source?.savedAt);
                     }
+                    this.captureCrmPartnerSnapshot(load, load.id, latest, config.context);
                     if (recovering) {
                         this.notify();
                     }
@@ -607,8 +801,97 @@ class CrmFormField extends formView.Renderer.components.Field {
     }
 }
 
+class CrmFormCompiler extends formView.Compiler {
+    compileHeader(...args) {
+        const header = super.compileHeader(...args);
+        for (const slot of header.querySelectorAll("StatusBarButtons > t[t-set-slot]")) {
+            const button = slot.firstElementChild;
+            if (button?.tagName === "ViewButton" && button.hasAttribute("clickParams")) {
+                const clickParams = button.getAttribute("clickParams");
+                const disabled = button.getAttribute("disabled") || "false";
+                slot.setAttribute("crmActionButton", `{ clickParams: ${clickParams}, disabled: ${disabled} }`);
+            }
+        }
+        return header;
+    }
+}
+
+class CrmFormStatusBarButtons extends formView.Renderer.components.StatusBarButtons {
+    static template = "crm.FormStatusBarButtons";
+
+    get canOpenOffline() {
+        return this.env.crmFormController?.model.crmOffline.isDegraded() &&
+            this.visibleSlotNames.slice(1).some((slot) => this.offlineSlotAction(slot));
+    }
+
+    offlineSlotAction(slot) {
+        const controller = this.env.crmFormController;
+        if (!controller?.model.crmOffline.isDegraded()) {
+            return;
+        }
+        const button = this.props.slots[slot].crmActionButton;
+        const action = button && !button.disabled && controller.crmHeaderAction(button.clickParams);
+        if (action && controller.crmActionAvailable(action)) {
+            return action;
+        }
+    }
+
+    selectOfflineSlot({ currentTarget }) {
+        const button = currentTarget.querySelector("button[data-crm-offline-action]");
+        if (button && button.dataset.crmOfflineAction === currentTarget.dataset.crmOfflineAction) {
+            button.click();
+        }
+    }
+}
+
 class CrmFormRenderer extends formView.Renderer {
-    static components = { ...formView.Renderer.components, Field: CrmFormField };
+    static components = {
+        ...formView.Renderer.components,
+        Field: CrmFormField,
+        StatusBarButtons: CrmFormStatusBarButtons,
+    };
+
+    setup() {
+        super.setup();
+        const controller = this.env.crmFormController;
+        const crm = controller?.model.crmOffline;
+        if (!crm) {
+            return;
+        }
+        const handleButton = useViewButtonHandler();
+        provideViewButtonHandler((params) => {
+            const { clickParams, getResParams } = params;
+            if (crm.isDegraded() || !crm.isPhoneOrApp() || controller.crmHeaderAction(clickParams) !== A.LOST) {
+                return handleButton(params);
+            }
+            return controller.withMobileLostHandoff(lostHeaderTrigger(clickParams.name), (opening) =>
+                handleButton({
+                    ...params,
+                    getResParams() {
+                        const resParams = getResParams();
+                        opening(() => lostButtonContext(clickParams, resParams.evalContext));
+                        return resParams;
+                    },
+                })
+            );
+        });
+    }
+}
+
+class CrmFormCogMenu extends formView.Controller.components.CogMenu {
+    static template = "crm.FormCogMenu";
+
+    executeAction(action) {
+        const controller = this.env.crmFormController;
+        if (controller?.model.crmOffline.isPhoneOrApp() &&
+            controller.crmHeaderAction({ type: "action", name: action.id }) === A.LOST) {
+            return controller.withMobileLostHandoff(ACTIONS_TOGGLE, (opening) => {
+                opening(() => ({}));
+                return super.executeAction(action);
+            });
+        }
+        return super.executeAction(action);
+    }
 }
 
 class CrmOfflineHelper extends OfflineHelper {
@@ -633,13 +916,19 @@ class CrmFormConfirmation extends ConfirmationDialog {
 
 class CrmFormController extends formView.Controller {
     static template = "crm.FormView";
-    static components = { ...formView.Controller.components, CrmOfflineStatus, CrmOfflineHelper };
+    static components = {
+        ...formView.Controller.components,
+        CogMenu: CrmFormCogMenu,
+        CrmOfflineStatus,
+        CrmOfflineHelper,
+    };
 
     setup() {
         super.setup();
         if (!this.model.crmOffline) {
             return;
         }
+        useSubEnv({ crmFormController: this });
         this.model.crmCanEdit = () => this.canEdit && !this.props.readonly;
         useListener(() => this.ui.isSmall ? document.body : null, "click",
             (event) => this.onOfflineBreadcrumbBack(event), { capture: true });
@@ -792,24 +1081,70 @@ class CrmFormController extends formView.Controller {
         return this.env.config.historyBack();
     }
 
-    crmHeaderAction({ name, type, special }) {
-        if (!special && type === "object") {
-            if (name === "action_set_won_rainbowman") {
-                return A.WON;
-            }
-            if (name === "action_restore") {
-                return A.RESTORE;
-            }
+    crmHeaderAction(clickParams) {
+        return this.model.crmOffline.leadHeaderAction(clickParams, this.model.root);
+    }
+
+    crmMenuAction(item) {
+        if (!item.callback) {
+            return this.crmHeaderAction({ type: "action", name: item.action?.id });
         }
-        const lostId = this.offlinePlugin.getKeyedReadiness(CRM_OFFLINE_HANDLER)?.lost_action_id;
-        if (!special && type === "action" && lostId && String(name) === String(lostId)) {
-            return A.LOST;
+        return Object.hasOwn(stateActions, item.key) ? stateActions[item.key] : undefined;
+    }
+
+    crmActionAvailable(action) {
+        return this.model.crmOffline.getCapability(action, this.crmActionFacts(action)).status === S.PROTECTED_WRITE;
+    }
+
+    openOfflineLost(record, context, trigger) {
+        const controller = this.actionService.currentController;
+        this.dialogService.add(CrmLostOfflineDialog, {
+            leadId: record.resId,
+            context: makeContext([user.context, record.context, context]),
+        }, {
+            onClose: () => {
+                if (status(this) === "mounted" && record === this.model.root &&
+                    controller === this.actionService.currentController) {
+                    this.rootRef()?.querySelector(trigger)?.focus({ preventScroll: true });
+                }
+            },
+        });
+    }
+
+    async withMobileLostHandoff(trigger, openWizard) {
+        const { crmOffline: crm, root: record } = this.model;
+        const generation = crm.generation;
+        const controller = this.actionService.currentController;
+        const isCurrent = () => status(this) === "mounted" && record === this.model.root &&
+            controller === this.actionService.currentController && crm.isCurrent(generation);
+        let getContext;
+        let failedToOpen = false;
+        try {
+            await openWizard((openingContext) => { getContext = openingContext; });
+        } catch (error) {
+            if (!getContext || !crm.isDegraded() ||
+                !(error instanceof ConnectionLostError || error?.cause instanceof ConnectionLostError)) {
+                throw error;
+            }
+            failedToOpen = true;
+        }
+        if (!getContext || !crm.isDegraded() || !isCurrent()) {
+            return;
+        }
+        if (!failedToOpen) {
+            await this.actionService.doAction({ type: "ir.actions.act_window_close", infos: { noReload: true } });
+        }
+        if (crm.isDegraded() && isCurrent() && this.canExecuteCrmAction(A.LOST)) {
+            this.openOfflineLost(record, getContext(), trigger);
         }
     }
 
-    canExecuteCrmAction(action) {
+    canExecuteCrmAction(action, { beforeSave = false } = {}) {
         const crm = this.model.crmOffline;
-        const decision = crm.getCapability(action, this.crmActionFacts(action));
+        const facts = this.crmActionFacts(action);
+        const decision = action === A.LOST || (beforeSave && crm.isDegraded())
+            ? crm.getCapability(action, facts)
+            : crm.getWriteRoute(action, facts);
         if (decision.status === S.UNAVAILABLE) {
             crm.announce(decision.reason);
             return false;
@@ -822,9 +1157,11 @@ class CrmFormController extends formView.Controller {
         if (!crm || clickParams.special === "cancel") {
             return super.beforeExecuteActionButton(clickParams);
         }
-        const action = this.crmHeaderAction(clickParams);
-        if ((action || crm.isDegraded()) &&
-            !this.canExecuteCrmAction(action ?? (clickParams.special === "save" ? A.FORM_SAVE : A.CONNECTION_ACTION))) {
+        const action = crm.leadHeaderAction(clickParams, record);
+        if ((action || crm.isDegraded()) && !this.canExecuteCrmAction(
+            action ?? (clickParams.special === "save" ? A.FORM_SAVE : A.CONNECTION_ACTION),
+            { beforeSave: Boolean(action) }
+        )) {
             return false;
         }
         const saved = await super.beforeExecuteActionButton(clickParams);
@@ -835,13 +1172,12 @@ class CrmFormController extends formView.Controller {
             return false;
         }
         if (action === A.LOST && crm.isDegraded()) {
-            const buttonContext = makeContext([clickParams.context], record.evalContext);
-            const context = makeContext([user.context, record.context, buttonContext, clickParams.buttonContext]);
-            this.dialogService.add(CrmLostOfflineDialog, { leadId: record.resId, context });
+            this.openOfflineLost(
+                record, lostButtonContext(clickParams, record.evalContext), lostHeaderTrigger(clickParams.name)
+            );
             return false;
         }
-        if ((action === A.WON || action === A.RESTORE) &&
-            crm.getCapability(action, this.model.crmRecordFacts()).status === S.PROTECTED_WRITE) {
+        if ((action === A.WON || action === A.RESTORE) && (crm.isPhoneOrApp() || crm.isDegraded())) {
             clickParams.buttonRpc = makeCrmButtonRpc(crm, this.offlinePlugin);
         }
         return saved;
@@ -869,25 +1205,36 @@ class CrmFormController extends formView.Controller {
 
     getStaticActionMenuItems() {
         const items = super.getStaticActionMenuItems();
-        const crm = this.model.crmOffline;
-        if (crm?.isDegraded()) {
-            for (const [name, action] of Object.entries(stateActions)) {
-                const item = items[name];
-                item.availableOffline = crm.getCapability(action, this.crmActionFacts(action)).status === S.PROTECTED_WRITE;
-                item.class = [item.class, stateActionClass(action)].filter(Boolean).join(" ");
-            }
-            items.archive.callback = () => this.dialogService.add(CrmFormConfirmation, this.archiveDialogProps);
-        }
+        const { callback } = items.archive;
+        items.archive.callback = (...args) => this.model.crmOffline?.isDegraded()
+            ? this.dialogService.add(CrmFormConfirmation, this.archiveDialogProps)
+            : callback(...args);
         return items;
     }
 
     async shouldExecuteAction(item) {
         const crm = this.model.crmOffline;
-        const action = item.callback && stateActions[item.key];
-        if (crm && (action || crm.isDegraded()) && !this.canExecuteCrmAction(action ?? A.CONNECTION_ACTION)) {
+        const action = crm && this.crmMenuAction(item);
+        if (crm && ((action && action !== A.LOST) || crm.isDegraded()) && !this.canExecuteCrmAction(
+            action ?? A.CONNECTION_ACTION,
+            { beforeSave: Boolean(action && !item.skipSave) }
+        )) {
             return false;
         }
-        return super.shouldExecuteAction(item);
+        if (action !== A.LOST) {
+            return super.shouldExecuteAction(item);
+        }
+        const record = this.model.root;
+        if (!(await super.shouldExecuteAction(item)) || record !== this.model.root) {
+            return false;
+        }
+        if (!crm.isDegraded()) {
+            return true;
+        }
+        if (this.canExecuteCrmAction(action)) {
+            this.openOfflineLost(record, {}, ACTIONS_TOGGLE);
+        }
+        return false;
     }
 
     crmConfirmationProps(props, action, defaultClass) {
@@ -928,4 +1275,5 @@ registry.category("views").add("crm_form", {
     Model: CrmFormModel,
     Controller: CrmFormController,
     Renderer: CrmFormRenderer,
+    Compiler: CrmFormCompiler,
 });

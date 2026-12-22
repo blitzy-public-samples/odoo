@@ -32,8 +32,14 @@ if __name__ == '__main__':
 
 from cdp_client import ChromeSession, Viewport
 from fixtures import PIN, FixtureSpec, GateFixtures
-from observability_check import _log_config, run_observability
-from parity import SAMPLES, ParityTarget, run_p1
+from observability_check import _log_config, _log_environment, run_observability
+from parity import (
+    SAMPLES,
+    ParitySetupFailure,
+    ParityTarget,
+    measure_phone_costs,
+    run_p1,
+)
 from pg_observer import PgObserver
 from scenarios import (
     COVERAGE,
@@ -173,17 +179,18 @@ class _Target:
         self.origin = f'http://127.0.0.1:{fixtures.http_port}'
         self.process = self.proxy = self.chrome = None
         self.commands = []
-        logging = _log_config(directory)
+        logging = _log_config(directory, database.name)
         self.command = fixtures.odoo_command(database.name, '--log-config', str(logging), source=source)
         options = '-c client_connection_check_interval=100ms'
         if sql:
             options += ' -c log_statement=all'
-        self.env = fixtures.environment | {'PGOPTIONS': options}
+        self.env = _log_environment(fixtures.environment) | {'PGOPTIONS': options}
         self.started_at = datetime.now(UTC).isoformat()
 
     def spawn(self):
         path = self.directory / f'server-{len(self.commands)}.log'
-        self.commands.append({'argv': self.command, 'log': path.name, 'pgoptions': self.env['PGOPTIONS']})
+        self.commands.append({'argv': self.command, 'cwd': str(self.directory), 'log': path.name,
+                              'pgoptions': self.env['PGOPTIONS']})
         _write(self.directory / 'commands.json', self.commands)
         with path.open('xb') as log:
             self.process = subprocess.Popen(self.command, cwd=self.directory, env=self.env, stdin=subprocess.DEVNULL,
@@ -227,8 +234,7 @@ class _Target:
         log = self.directory / 'events.jsonl'
         records = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         events = Counter(row.get('event') for row in records if row.get('operation_key') == key)
-        retry = any(row.get('name') == 'odoo.http' and row.get('message', '').startswith('SERIALIZATION_FAILURE,')
-                    for row in records)
+        retry = any(row.get('name') == 'odoo.http' and row.get('event') == 'serialization_retry' for row in records)
         routes = [event.route for event in self.proxy.events if event.op == key and event.kind == 'forwarded']
         return {'applied_and_duplicate': events['applied'] == events['duplicate'] == 1,
                 'serialization_retry': retry and len(routes) >= 2 and len(set(routes)) == 1}
@@ -275,10 +281,14 @@ class _Runtime:
     def observer(self, fixtures, database):
         return PgObserver(database.name, database_oid=fixtures._oids[database.name], **self.database_options)
 
-    def target(self, fixtures, database, label, *, branch=True, sql=False):
+    def target_directory(self, fixtures, label):
         self.count += 1
         directory = fixtures.run_dir / f'{self.count:04}-{label}'
         directory.mkdir(mode=0o700)
+        return directory
+
+    def target(self, fixtures, database, label, *, branch=True, sql=False, directory=None):
+        directory = directory or self.target_directory(fixtures, label)
         source = fixtures.repository if branch else fixtures.export_pin()
         target = _Target(fixtures, database, self.observer(fixtures, database), source, directory, sql=sql)
         _write(directory / 'target.json', {'database': database.name, 'oid': fixtures._oids[database.name],
@@ -289,10 +299,12 @@ class _Runtime:
     def upgrade(self, fixtures, database, directory):
         command = fixtures.odoo_command(database.name, '-u', 'crm', '--stop-after-init', '--no-http',
                                         source=fixtures.repository)
+        evidence = {'argv': command, 'cwd': str(directory), 'log': 'upgrade.log'}
+        _write(directory / 'upgrade.json', evidence)
         with (directory / 'upgrade.log').open('xb') as log:
             result = subprocess.run(command, cwd=directory, env=fixtures.environment, stdin=subprocess.DEVNULL,
                                     stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False)
-        _write(directory / 'upgrade.json', {'argv': command, 'exit': result.returncode})
+        _write(directory / 'upgrade.json', evidence | {'exit': result.returncode})
         result.check_returncode()
 
     def restore(self, fixtures, dump):
@@ -317,14 +329,27 @@ class _Runtime:
         _write(target.directory / 'network.json', target.chrome.network_records())
 
     @contextmanager
-    def direct_browser(self, target, viewport):
+    def direct_browser(self, target, viewport, *, stage=None):
         try:
-            target.start()
+            if stage is not None:
+                stage('server')
+            try:
+                target.start()
+            except EvidenceFailure as error:
+                if stage is None:
+                    raise
+                raise ParitySetupFailure(str(error)) from error
+            if stage is not None:
+                stage('browser')
             target.chrome = self.chrome_session(target, viewport, target.origin)
-            with target.chrome as chrome:
-                try:
-                    yield chrome
-                finally:
+            try:
+                with target.chrome as chrome:
+                    try:
+                        yield chrome
+                    finally:
+                        self.browser_evidence(target)
+            finally:
+                if stage is not None and not (target.directory / 'browser.json').is_file():
                     self.browser_evidence(target)
         finally:
             try:
@@ -381,28 +406,69 @@ class _Runtime:
             dumps = {}
 
             @contextmanager
-            def open_target(preset, arm, round, sample, *, dark, language):
+            def opened_target(preset, arm, label, *, viewport, language, sql, attempt):
+                branch = arm == 'branch'
+                revision = self.revision if branch else PIN
+                seed_label = f'{preset}_seed'
+                spec = FixtureSpec(preset=preset, size='large', seed=SEED)
+                source = fixtures.repository if branch else fixtures.pinned_root
+                attempt.update(pin=PIN, revision=revision, source=str(source), label=label, machine=self.directory.name,
+                               viewport=[viewport.width, viewport.height], touch=viewport.touch, fixture_spec=asdict(spec))
+                directory = self.target_directory(fixtures, label)
+                artifacts = {'attempt': 'attempt.json', 'target': 'target.json', 'server': 'commands.json',
+                             'browser': 'browser.json', 'network': 'network.json', 'restore_record': 'restore.json',
+                             'restore_log': 'restore.log', 'logging': 'logging.json', 'server_events': 'events.jsonl',
+                             'server_sql_errors': 'sql-errors.jsonl'}
+                if branch:
+                    artifacts.update(upgrade='upgrade.json', upgrade_log='upgrade.log')
+                if language != 'en':
+                    artifacts.update(language='language.json', language_log='language.log')
+                records = {key: str(directory / path) for key, path in artifacts.items()}
+                records.update(seed=str(fixtures.run_dir / f'{seed_label}.json'),
+                               seed_log=str(fixtures.run_dir / f'{seed_label}-install.log'))
+                attempt['commands'] = records
+
+                def stage(phase):
+                    attempt['phase'] = phase
+                    _write(directory / 'attempt.json', attempt)
+
+                stage('fixture')
                 if preset not in dumps:
-                    seed = fixtures.build(f'{preset}_seed', FixtureSpec(preset=preset, size='large', seed=SEED))
-                    dumps[preset] = fixtures.dump(seed)
+                    dumps[preset] = fixtures.dump(fixtures.build(seed_label, spec))
                 dump = dumps[preset]
-                database = self.restore(fixtures, dump)
-                label = f'{preset}-{arm}-{round}-{sample}-{language}-{"dark" if dark else "light"}'
-                target = self.target(fixtures, database, label, branch=arm == 'branch', sql=True)
+                label_db = f'target_{self.count}'
+                attempt.update(fixture=dump.name, database=f'{fixtures.namespace}_{label_db}')
+                stage('restore')
+                database = fixtures.restore(dump, label_db, restore_record=directory / 'restore.json')
                 try:
-                    if arm == 'branch':
-                        self.upgrade(fixtures, database, target.directory)
+                    stage('target')
+                    target = self.target(fixtures, database, label, branch=branch, sql=sql, directory=directory)
+                    options = (*fixtures._odoo_options, '--workers=0', '--max-cron-threads=0', target.env['PGOPTIONS'])
+                    attempt.update(server_options=options, modules=database.evidence['modules']['installed'])
+                    if branch:
+                        stage('upgrade')
+                        self.upgrade(fixtures, database, directory)
                     if language != 'en':
+                        stage('language')
                         self.install_language(target, language)
-                    with self.direct_browser(target, DESKTOP) as chrome:
+                    with self.direct_browser(target, viewport, stage=stage) as chrome:
+                        stage('runtime')
                         yield ParityTarget(fixtures, database, chrome, target.observer, target.sql_statements,
-                                           self.revision if arm == 'branch' else PIN, dump.name,
-                                           tuple(fixtures._odoo_options) + ('--workers=0', '--max-cron-threads=0',
-                                                                           target.env['PGOPTIONS']), self.directory.name, label)
+                                           revision, dump.name, options, self.directory.name, label, records)
                 finally:
                     self.release(fixtures, database)
 
-            return run_p1(fixtures.run_dir / 'results', open_target, seed=SEED,
+            def open_target(preset, arm, round, sample, *, dark, language, attempt):
+                label = f'{preset}-{arm}-{round}-{sample}-{language}-{"dark" if dark else "light"}'
+                return opened_target(preset, arm, label, viewport=replace(DESKTOP, dark=dark), language=language,
+                                     sql=round < 0, attempt=attempt)
+
+            def supplemental(preset):
+                with opened_target(preset, 'branch', f'{preset}-phone-costs', viewport=MOBILE,
+                                   language='en', sql=True, attempt={}) as target:
+                    return measure_phone_costs(target, _Ui(target, viewport=MOBILE))
+
+            return run_p1(fixtures.run_dir / 'results', open_target, seed=SEED, supplemental=supplemental,
                           render_variants=((True, 'en'), (False, 'ar_001'), (True, 'ar_001')))
 
     @staticmethod

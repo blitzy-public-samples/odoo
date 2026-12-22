@@ -3,6 +3,11 @@
     <t t-inherit="mail.Chatter" t-inherit-mode="extension">
         <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="before">
             <t t-set="crmHistory" t-value="this.crmOfflineHistory?.()"/>
+            <div t-if="crmHistory?.withheld" class="px-3 py-2 small" role="status">
+                <t t-if="crmHistory.withheld === 'unavailable'">This lead is no longer available to you.</t>
+                <t t-elif="crmHistory.withheld === 'restoring'">Loading saved history…</t>
+                <t t-else="">Checking access and refreshing history…</t>
+            </div>
         </xpath>
         <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="attributes">
             <attribute name="t-if">!crmHistory?.withheld</attribute>
@@ -22,18 +27,34 @@
             </div>
         </xpath>
         <xpath expr="//SearchMessageResult" position="before">
-            <div t-if="crmHistory?.token and (crmHistory.missing or crmHistory.gaps.length)"
-                 class="d-flex flex-column gap-2 px-2 py-1">
-                <CrmOfflineHelper t-if="crmHistory.missing" reason="'missing_history'" token="crmHistory.token"/>
-                <t t-else="">
-                    <CrmOfflineHelper t-foreach="crmHistory.gaps" t-as="gap" t-key="gap.lower"
-                                      reason="'history_gap'" token="crmHistory.token"/>
-                </t>
+            <div t-if="crmHistory?.missing" class="px-2 py-1">
+                <CrmOfflineHelper reason="'missing_history'" token="crmHistory.token"/>
             </div>
         </xpath>
         <xpath expr="//Thread[@order]" position="attributes">
-            <attribute name="showEmptyMessage">!(crmHistory?.missing or crmHistory?.gaps.length)</attribute>
+            <attribute name="showEmptyMessage">!(crmHistory?.missing or crmHistory?.gaps?.length)</attribute>
         </xpath>
+    </t>
+
+    <t t-inherit="mail.Thread" t-inherit-mode="extension">
+        <xpath expr="//t[@t-set='messages']" position="after">
+            <t t-set="crmTimeline" t-value="this.crmOfflineTimeline(messages)"/>
+        </xpath>
+        <xpath expr="//t[@t-foreach='messages']/t[@t-set='prevMsg']" position="before">
+            <t t-foreach="crmTimeline?.before.get(msg.id) || []" t-as="gap" t-key="gap.lower" t-call="crm.OfflineHistoryGap"/>
+        </xpath>
+        <xpath expr="//t[@t-foreach='messages']" position="after">
+            <t t-foreach="crmTimeline?.end || []" t-as="gap" t-key="gap.lower" t-call="crm.OfflineHistoryGap"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Thread-empty')]" position="inside">
+            <t t-foreach="this.crmOfflineTimeline([])?.end || []" t-as="gap" t-key="gap.lower" t-call="crm.OfflineHistoryGap"/>
+        </xpath>
+    </t>
+
+    <t t-name="crm.OfflineHistoryGap">
+        <p class="o_crm_offline_helper o_crm_offline_history_gap card m-2 mb-0 p-3 text-start" role="status">
+            Older messages aren't saved on this device.
+        </p>
     </t>
 
     <t t-inherit="mail.Message.pendingStatus" t-inherit-mode="extension">

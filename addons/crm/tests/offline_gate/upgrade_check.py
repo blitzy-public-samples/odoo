@@ -18,18 +18,40 @@ from psycopg2 import Error as PostgresError
 _OPERATION = 'crm_offline_operation'
 _JOURNAL = 'crm_offline_journal'
 _MODELS = {_OPERATION: 'CRM Offline Operation', _JOURNAL: 'CRM Offline Journal'}
-_AUDIT = {'id': 'integer', 'create_uid': 'integer', 'write_uid': 'integer',
-          'create_date': 'timestamp without time zone', 'write_date': 'timestamp without time zone'}
 _CHAR = 'character varying'
+_DATETIME = 'timestamp without time zone'
+_AUDIT_USERS = {'create_uid': ('integer', 'Created by'), 'write_uid': ('integer', 'Last Updated by')}
+_AUDIT_DATES = {'create_date': (_DATETIME, 'Created on'), 'write_date': (_DATETIME, 'Last Updated on')}
 _COLUMNS = {
-    _OPERATION: _AUDIT | {
-        'key': f'{_CHAR}(36)', 'user_id': 'integer', 'journal': f'{_CHAR}(36)', 'sequence': 'integer',
-        'fingerprint': f'{_CHAR}(64)', 'route_kind': _CHAR, 'model_name': _CHAR, 'method': _CHAR,
-        'outcome': _CHAR, 'rejection_code': _CHAR, 'res_ids': 'jsonb', 'applied_on_resend': 'boolean',
-        'client_time': _AUDIT['create_date'], 'duplicate_count': 'integer',
-        'last_duplicate_date': _AUDIT['create_date'], 'confirmed_date': _AUDIT['create_date'],
+    _OPERATION: {
+        'id': ('integer', None),
+        'user_id': ('integer', 'Owner'),
+        'sequence': ('integer', 'Sequence'),
+        'duplicate_count': ('integer', 'Duplicate Answers'),
+        **_AUDIT_USERS,
+        'key': (f'{_CHAR}(36)', 'Operation Key'),
+        'journal': (f'{_CHAR}(36)', 'Journal'),
+        'fingerprint': (f'{_CHAR}(64)', 'Fingerprint'),
+        'route_kind': (_CHAR, 'Request Type'),
+        'model_name': (_CHAR, 'Model'),
+        'method': (_CHAR, 'Method'),
+        'outcome': (_CHAR, 'Outcome'),
+        'rejection_code': (_CHAR, 'Rejection Code'),
+        'res_ids': ('jsonb', 'Record IDs'),
+        'applied_on_resend': ('boolean', 'Applied on Resend'),
+        'client_time': (_DATETIME, 'Reported Time'),
+        'last_duplicate_date': (_DATETIME, 'Last Duplicate Answer'),
+        'confirmed_date': (_DATETIME, 'Confirmed On'),
+        **_AUDIT_DATES,
     },
-    _JOURNAL: _AUDIT | {'journal': f'{_CHAR}(36)', 'user_id': 'integer', 'settled_through': 'integer'},
+    _JOURNAL: {
+        'id': ('integer', None),
+        'user_id': ('integer', 'User'),
+        'settled_through': ('integer', 'Settled Through'),
+        **_AUDIT_USERS,
+        'journal': (f'{_CHAR}(36)', 'Journal'),
+        **_AUDIT_DATES,
+    },
 }
 _UNIQUE = {_OPERATION: 'key', _JOURNAL: 'journal'}
 _INDEXES = {'owner_sequence_idx': 'user_id, journal, sequence',
@@ -42,6 +64,7 @@ _CHOICES = {
 _METADATA = ('ir_model', 'ir_model_fields', 'ir_model_fields_selection', 'ir_model_constraint', 'ir_model_data', 'ir_access')
 _PRESETS = ('crm', 'dependents')
 _CHECKS = ('upgrade', 'data', 'relationships', 'filestore', 'schema', 'metadata', 'smoke')
+_UPGRADE_TIMEOUT = 300
 _HEADER = re.compile(r'^--\n-- Name: (.+); Type: (.+); Schema: (.+); Owner: (.*)\n--\n', re.MULTILINE)
 _LOG = re.compile(r'^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d[,\.]\d+ \d+ (\w+) \S+ (.*)$')
 _STAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?')
@@ -161,28 +184,45 @@ def _indexes(table):
     }
 
 
-def _new_catalog(catalog, table):
+def _required_columns(table):
+    return {'id', 'user_id', 'journal'} if table == _JOURNAL else {'id', 'user_id'}
+
+
+def _new_catalog(table):
     sequence = f'{table}_id_seq'
-    required = {'id', 'user_id'} | ({'journal'} if table == _JOURNAL else set())
-    columns = {row['name']: (row['type'], row['not_null'], row['default'], row['identity'], row['generated'])
-               for row in catalog['columns'] if row['table'] == table}
-    constraints = {row['name']: (row['type'], row['definition']) for row in catalog['constraints']
-                   if row['table'] == table and row['validated']}
-    indexes = {row['name']: (row['definition'], row['constraint'], row['comment']) if row['valid'] else None
-               for row in catalog['indexes'] if row['table'] == table}
-    sequences = [{key: value for key, value in row.items() if key not in ('name', 'comment')}
-                 for row in catalog['sequences'] if row['name'] == sequence]
-    table_rows = [row for row in catalog['tables'] if row['name'] == table]
-    expected_columns = {name: (kind, name in required, f"nextval('public.{sequence}'::regclass)" if name == 'id' else None, '', '')
-                        for name, kind in _COLUMNS[table].items()}
+    required = _required_columns(table)
+    unique = _UNIQUE[table]
     return {
-        'table': table_rows == [{'name': table, 'kind': 'r', 'comment': _MODELS[table]}],
-        'columns': columns == expected_columns,
-        'constraints': constraints == _constraints(table),
-        'indexes': indexes == _indexes(table),
-        'sequence': sequences == [{'type': 'integer', 'start_value': 1, 'min_value': 1, 'max_value': 2147483647,
-                                   'increment_by': 1, 'cycle': False, 'cache_size': 1}],
+        'tables': {(table,): {'kind': 'r', 'comment': _MODELS[table]}},
+        'columns': {
+            (table, name): {'type': kind, 'not_null': name in required, 'position': position,
+                            'default': f"nextval('public.{sequence}'::regclass)" if name == 'id' else None,
+                            'identity': '', 'generated': '', 'comment': label}
+            for position, (name, (kind, label)) in enumerate(_COLUMNS[table].items(), start=1)
+        },
+        'constraints': {
+            (table, name): {'type': kind, 'definition': definition, 'validated': True,
+                            'comment': f'UNIQUE({unique})' if kind == 'u' else None}
+            for name, (kind, definition) in _constraints(table).items()
+        },
+        'indexes': {
+            (table, name): {'definition': definition, 'constraint': constraint, 'comment': comment, 'valid': True}
+            for name, (definition, constraint, comment) in _indexes(table).items()
+        },
+        'sequences': {(sequence,): {'type': 'integer', 'start_value': 1, 'min_value': 1, 'max_value': 2147483647,
+                                    'increment_by': 1, 'cycle': False, 'cache_size': 1, 'comment': None}},
     }
+
+
+def _catalog_objects(catalog):
+    return {kind: {(row['table'], row['name']) if 'table' in row else (row['name'],):
+                   {key: value for key, value in row.items() if key not in ('table', 'name')}
+                   for row in rows} for kind, rows in catalog.items()}
+
+
+def _catalog_differences(expected, actual):
+    return {kind: sorted(name for name in rows.keys() | actual[kind].keys() if rows.get(name) != actual[kind].get(name))
+            for kind, rows in expected.items()}
 
 
 def _dump_sections(text):
@@ -196,16 +236,16 @@ def _dump_sections(text):
     return result
 
 
-def _dump_additions(catalog, owner):
+def _dump_additions(owner):
     sections = {}
     role = owner if re.fullmatch(r'[a-z_][a-z_0-9]*', owner) else '"' + owner.replace('"', '""') + '"'
     for table, description in _MODELS.items():
         relation = f'public.{table}'
         sequence = f'{table}_id_seq'
         full_sequence = f'public.{sequence}'
-        columns = sorted((row for row in catalog['columns'] if row['table'] == table), key=lambda row: row['position'])
-        definitions = ',\n'.join(f'    {row["name"]} {row["type"]}' + (' NOT NULL' if row['not_null'] else '')
-                                  for row in columns)
+        required = _required_columns(table)
+        definitions = ',\n'.join(f'    {name} {kind}' + (' NOT NULL' if name in required else '')
+                                  for name, (kind, _) in _COLUMNS[table].items())
         sections[table, 'TABLE'] = f'CREATE TABLE {relation} (\n{definitions}\n);\n\n\nALTER TABLE {relation} OWNER TO {role};'
         sections[sequence, 'SEQUENCE'] = (f'CREATE SEQUENCE {full_sequence}\n    AS integer\n    START WITH 1\n'
                                          '    INCREMENT BY 1\n    NO MINVALUE\n    NO MAXVALUE\n    CACHE 1;\n\n\n'
@@ -214,8 +254,8 @@ def _dump_additions(catalog, owner):
         sections[f'{table} id', 'DEFAULT'] = (f'ALTER TABLE ONLY {relation} ALTER COLUMN id '
                                               f"SET DEFAULT nextval('{full_sequence}'::regclass);")
         comments = {f'TABLE {table}': (f'TABLE {relation}', description)}
-        comments.update({f'COLUMN {table}.{row["name"]}': (f'COLUMN {relation}.{row["name"]}', row['comment'])
-                         for row in columns if row.get('comment')})
+        comments.update({f'COLUMN {table}.{name}': (f'COLUMN {relation}.{name}', label)
+                         for name, (_, label) in _COLUMNS[table].items() if label is not None})
         unique = _UNIQUE[table]
         key = f'{table}_{unique}_unique'
         comments[f'CONSTRAINT {key} ON {table}'] = (f'CONSTRAINT {key} ON {relation}', f'UNIQUE({unique})')
@@ -235,16 +275,29 @@ def _dump_additions(catalog, owner):
 def _schema(dumps, catalogs):
     left, control, branch = map(_dump_sections, dumps)
     owner = next((header[3] for header, _ in left if header[:3] == ('crm_lead', 'TABLE', 'public')), '')
-    objects = {table: _new_catalog(catalogs[2], table) for table in _MODELS}
     added = branch - left
-    expected = _dump_additions(catalogs[2], owner)
+    expected = _dump_additions(owner)
     missing = [list(header) for header, _ in (left - branch)]
     extra = [list(header) for header, _ in (added - expected)]
     absent = [list(header) for header, _ in (expected - added)]
-    return _check(bool(owner) and left == control and not (missing or extra or absent) and
-                  all(all(checks.values()) for checks in objects.values()), control_match=left == control,
+    baseline_catalog, control_catalog, branch_catalog = map(_catalog_objects, catalogs)
+    operation_catalog = _new_catalog(_OPERATION)
+    journal_catalog = _new_catalog(_JOURNAL)
+    expected_catalog = {kind: rows | operation_catalog[kind] | journal_catalog[kind]
+                        for kind, rows in baseline_catalog.items()}
+    mismatches = {'control': _catalog_differences(baseline_catalog, control_catalog),
+                  'branch': _catalog_differences(expected_catalog, branch_catalog)}
+    objects = {table: {
+        'table': (table,) not in mismatches['branch']['tables'],
+        'sequence': (f'{table}_id_seq',) not in mismatches['branch']['sequences'],
+        **{kind: not any(parent == table for parent, _ in mismatches['branch'][kind])
+           for kind in ('columns', 'constraints', 'indexes')},
+    } for table in _MODELS}
+    control_match = left == control and not any(mismatches['control'].values())
+    return _check(bool(owner) and control_match and not (missing or extra or absent) and
+                  not any(mismatches['branch'].values()), control_match=control_match,
                   missing=sorted(missing), unexpected=sorted(extra), missing_additions=sorted(absent),
-                  additions=sorted({header for header, _ in added}), catalog=objects)
+                  additions=sorted({header for header, _ in added}), catalog=objects, catalog_mismatches=mismatches)
 
 
 def _registry_rows(observers, checksums):
@@ -395,10 +448,14 @@ def _log_errors(path, source):
     return entries
 
 
+def _upgrade_exited_zero(arm):
+    return arm['exit_code'] == 0 and 'timeout_seconds' not in arm
+
+
 def _upgrade_check(arms, errors):
     left, control, branch = errors
     unexplained = branch - (left & control)
-    return _check(all(arm['exit_code'] == 0 for arm in arms) and not unexplained,
+    return _check(all(map(_upgrade_exited_zero, arms)) and not unexplained,
                   errors=[sum(entries.values()) for entries in errors],
                   unexplained=[{'level': entry[0], 'sha256': _row_checksums(entry)['sha256'], 'count': count}
                                for entry, count in sorted(unexplained.items())])
@@ -417,14 +474,22 @@ def _run_upgrade(fixtures, database, source, revision, directory, arm):
     command = fixtures.odoo_command(database.name, '-u', 'crm', '--stop-after-init', source=source)
     path = directory / f'{arm}-upgrade.log'
     started = datetime.now(UTC).replace(tzinfo=None, microsecond=0).isoformat()
-    with path.open('xb') as log:
-        result = subprocess.run(command, cwd=source, env=fixtures.environment, stdin=subprocess.DEVNULL,
-                                stdout=log, stderr=subprocess.STDOUT, check=False)
+    timeout = {}
+    with path.open('xb') as log, subprocess.Popen(
+        command, cwd=source, env=fixtures.environment, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+    ) as process:
+        try:
+            process.wait(timeout=_UPGRADE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            timeout['timeout_seconds'] = _UPGRADE_TIMEOUT
     finished = datetime.now(UTC).replace(tzinfo=None).isoformat()
     with path.open(encoding='utf-8', errors='replace') as log:
         version = next((match[1] for line in log if (match := re.search(r'\bOdoo version ([\w.+~-]+)', line))), None)
     return {'database': database.name, 'revision': revision, 'command': _command_record(command),
-            'log': str(path), 'exit_code': result.returncode, 'odoo_version': version, 'utc_window': [started, finished]}, _log_errors(path, source)
+            'log': str(path), 'exit_code': process.returncode, 'odoo_version': version, 'utc_window': [started, finished],
+            **timeout}, _log_errors(path, source)
 
 
 def _schema_dump(fixtures, database, directory, arm):
@@ -533,7 +598,7 @@ def _fixture(directory, fixtures, seed, observer, open_smoke, revision):
             arms.append(result)
             errors.append(logs)
         checks['upgrade'] = _upgrade_check(arms, errors)
-        if all(arm['exit_code'] == 0 for arm in arms):
+        if all(map(_upgrade_exited_zero, arms)):
             installed = _compare(fixtures, databases, [observer(database) for database in databases], directory, checks,
                                  [arm['utc_window'] for arm in arms])
             for arm, modules in zip(arms, installed):
@@ -552,7 +617,7 @@ def _fixture(directory, fixtures, seed, observer, open_smoke, revision):
 def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None):
     """Compare isolated CRM upgrades with two pinned controls and retain private evidence.
 
-    :param run_dir: Unused evidence directory outside the checkout.
+    :param run_dir: New private directory for upgrade evidence, outside the checkout.
     :param fixtures: Owner of the pinned seeds and test processes.
     :param seeds: Mapping of crm and dependents to pinned fixture databases.
     :param observer: Factory for a committed PostgreSQL observer for each restore.
@@ -575,6 +640,7 @@ def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None):
     dump_version = subprocess.check_output([*fixtures._pg_command, 'pg_dump', '--version'],
                                            cwd=fixtures.run_dir, env=fixtures.environment, text=True).strip()
     _write(directory, 'plan.json', {'pin': PIN, 'revision': revision, 'postgres': postgres, 'pg_dump': dump_version,
+                                    'upgrade_timeout_seconds': _UPGRADE_TIMEOUT,
                                     'mask_scope': 'Matching row IDs and observed audit and engine clock cells within each upgrade window.'})
     configurations = {preset: _fixture(directory / preset, fixtures, seeds[preset], observer, open_smoke, revision)
                       for preset in _PRESETS}

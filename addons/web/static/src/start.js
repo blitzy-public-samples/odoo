@@ -1,27 +1,216 @@
-import { whenReady } from "@odoo/owl";
+import { useApp, whenReady } from "@odoo/owl";
 import { hasTouch } from "@web/core/browser/feature_detection";
 import { localization } from "@web/core/l10n/localization";
+import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
+import { ConnectionLostError, rpc } from "@web/core/network/rpc";
+import { isRPCCacheDisabled, RPCCache } from "@web/core/network/rpc_cache";
 import {
+    captureOnlineOwner,
+    fallbackTranslation,
     getOfflineBootEpoch,
     getReadKey,
-    registerOnlineOwner,
+    invalidateBootReadiness,
+    isOwnerActive,
+    navigateAfterOfflineSignOut,
+    registerLocalOwnerEnd,
     renderOfflineBootFallback,
+    retryOfflineLogout,
     runOfflineBootChecks,
 } from "@web/core/offline/offline_scope";
+import { services } from "@web/core/services";
 import { user } from "@web/core/user";
+import { mountComponent } from "@web/env";
 import { session } from "@web/session";
 import { _t } from "./core/l10n/translation";
-import { rpc } from "./core/network/rpc";
-import { isRPCCacheDisabled, RPCCache } from "./core/network/rpc_cache";
-import { mountComponent } from "./env";
 
-// Chrome iOS wraps some text nodes (like measures, email...)
-// with a `<chrome_annotation>` tag, which breaks OWL rendering.
-// This meta tag allows to disable this behavior.
-const chromeMetaTag = document.createElement("meta");
-chromeMetaTag.setAttribute("name", "chrome");
-chromeMetaTag.setAttribute("content", "nointentdetection");
-document.head.appendChild(chromeMetaTag);
+let currentMount;
+
+function renderOwnerEndRecovery(reason) {
+    const main = document.createElement("main");
+    main.className = "container d-flex flex-column align-items-start gap-3 py-4 text-break";
+    const heading = document.createElement("h1");
+    heading.className = "h4 mb-0";
+    heading.textContent = fallbackTranslation(null, _t("Odoo is locked in this tab."));
+    const recovery = document.createElement("button");
+    recovery.type = "button";
+    recovery.className = "btn btn-primary btn-lg";
+    recovery.setAttribute("data-available-offline", "");
+    if (reason === "owner_changed") {
+        recovery.textContent = fallbackTranslation(null, _t("Open Odoo"));
+        recovery.addEventListener("click", () => window.location.assign("/odoo"));
+    } else {
+        recovery.textContent = fallbackTranslation(null, reason === "session_expired" ? _t("Sign in") : _t("Retry logout"));
+        recovery.addEventListener("click", async () => {
+            recovery.disabled = true;
+            try {
+                if ((await retryOfflineLogout()) === "owner_changed" && main.isConnected) {
+                    renderOwnerEndRecovery("owner_changed");
+                }
+            } finally {
+                recovery.disabled = false;
+            }
+        });
+    }
+    main.append(heading, recovery);
+    document.body.replaceChildren(main);
+}
+
+export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
+    const mount = (currentMount = {});
+    const config = { name: "Odoo Web Client" };
+    let app;
+    let mounted;
+    let cache;
+    let ended = false;
+    const ownerEnd = Promise.withResolvers();
+    function destroyClient() {
+        const instance = app ?? mounted?.app;
+        if (instance && !instance.destroyed) {
+            instance.destroy();
+        }
+        if (mounted && odoo.__WOWL_DEBUG__?.root === mounted.root) {
+            delete odoo.__WOWL_DEBUG__;
+        }
+    }
+    const unregister = registerLocalOwnerEnd((reason) => {
+        ended = true;
+        ownerEnd.resolve(false);
+        cache?.retire();
+        if (currentMount === mount) {
+            rpc.setCache(null);
+            odoo.isReady = false;
+        }
+        destroyClient();
+        const isCurrent = () => currentMount === mount;
+        if (isCurrent() && ["owner_changed", "logout_pending", "session_expired"].includes(reason)) {
+            void navigateAfterOfflineSignOut(isCurrent);
+            if (document.body) {
+                renderOwnerEndRecovery(reason);
+            } else {
+                void whenReady().then(() => isCurrent() && renderOwnerEndRecovery(reason));
+            }
+        }
+    });
+    if (epoch === null) {
+        if (!ended && window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
+            cache = new RPCCache("rpc", session.registry_hash, session.browser_cache_secret);
+            rpc.setCache(cache);
+        }
+        try {
+            await whenReady();
+            if (!ended) {
+                mounted = await mountComponent(Webclient, document.body, config);
+            }
+        } catch (error) {
+            unregister();
+            if (!ended) {
+                throw error;
+            }
+        }
+        if (ended) {
+            destroyClient();
+            return null;
+        }
+        return mounted;
+    }
+
+    odoo.loadMenusPromise?.catch(() => null);
+    odoo.loadMenusPromise = null;
+    await whenReady();
+
+    let bootInputs;
+    const useTranslations = (inputs) => (bootInputs = inputs);
+    async function prepareDiskCache() {
+        if (!cache) {
+            const readKey = await getReadKey();
+            if (ended || currentMount !== mount || !readKey) {
+                return false;
+            }
+            cache = RPCCache.forOfflineBoot("rpc", session.registry_hash, readKey);
+            rpc.setCache({
+                read: (table, key, _fallback, settings) => cache.readDiskOnly(table, key, settings),
+                invalidate: (tables) => cache.invalidate(tables),
+            });
+        }
+        return true;
+    }
+    async function readRouteRpc(url, params, settings) {
+        if (!(await prepareDiskCache()) || ended || currentMount !== mount) {
+            throw new ConnectionLostError(url);
+        }
+        return rpc(url, params, settings);
+    }
+    async function mountMarkedClient() {
+        if (!ended && window.isSecureContext && !isRPCCacheDisabled()) {
+            if (
+                (await runOfflineBootChecks({ useTranslations, readRouteRpc })) &&
+                bootInputs && (await prepareDiskCache()) && !ended && currentMount === mount
+            ) {
+                const { translations } = bootInputs;
+                class OfflineLocalization extends LocalizationPlugin {
+                    static id = LocalizationPlugin.id;
+                    localizationDB = { read: async () => translations };
+
+                    setup() {
+                        app = useApp();
+                        super.setup();
+                    }
+
+                    async fetchTranslations() {
+                        return translations;
+                    }
+                }
+
+                const route = Promise.withResolvers();
+                let loadingRoute;
+                let booting = true;
+                class OfflineWebClient extends Webclient {
+                    loadRouterState() {
+                        if (!booting) {
+                            return super.loadRouterState();
+                        }
+                        return (loadingRoute ??= Promise.resolve()
+                            .then(() => super.loadRouterState())
+                            .then(
+                                () => route.resolve(true),
+                                () => route.resolve(false)
+                            ));
+                    }
+                }
+
+                mounted = await mountComponent(OfflineWebClient, document.body, {
+                    ...config,
+                    plugins: services.items().map((plugin) =>
+                        plugin.id === LocalizationPlugin.id ? OfflineLocalization : plugin
+                    ),
+                });
+                if (
+                    (await Promise.race([route.promise, ownerEnd.promise])) &&
+                    (await isOwnerActive(epoch)) && !ended && currentMount === mount
+                ) {
+                    rpc.setCache(cache);
+                    booting = false;
+                    return mounted;
+                }
+            }
+        }
+    }
+    const result = await mountMarkedClient().catch(() => null);
+    if (result) {
+        return result;
+    }
+    unregister();
+    if (!ended && bootInputs) {
+        await invalidateBootReadiness(bootInputs.scope, bootInputs.generation);
+    }
+    cache?.retire();
+    destroyClient();
+    if (!ended && currentMount === mount) {
+        rpc.setCache(null);
+        await renderOfflineBootFallback();
+    }
+    return null;
+}
 
 /**
  * Function to start a webclient.
@@ -32,6 +221,12 @@ document.head.appendChild(chromeMetaTag);
  * @param {import("@odoo/owl").ComponentConstructor} Webclient
  */
 export async function startWebClient(Webclient) {
+    // Chrome iOS wraps text in <chrome_annotation> nodes that break Owl rendering.
+    const chromeMetaTag = document.createElement("meta");
+    chromeMetaTag.setAttribute("name", "chrome");
+    chromeMetaTag.setAttribute("content", "nointentdetection");
+    document.head.appendChild(chromeMetaTag);
+
     odoo.info = {
         db: session.db,
         server_version: session.server_version,
@@ -40,36 +235,13 @@ export async function startWebClient(Webclient) {
     };
     odoo.isReady = false;
 
-    const offlineBoot = getOfflineBootEpoch() !== null;
-    if (offlineBoot) {
-        odoo.loadMenusPromise?.catch(() => null);
-        odoo.loadMenusPromise = null;
-    } else if (window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
-        rpc.setCache(new RPCCache("rpc", session.registry_hash, session.browser_cache_secret));
+    const epoch = getOfflineBootEpoch();
+    const offlineBoot = epoch !== null;
+    if (!offlineBoot) {
+        void captureOnlineOwner();
     }
-
-    await whenReady();
-    if (offlineBoot) {
-        if (!window.isSecureContext || isRPCCacheDisabled() || !(await runOfflineBootChecks())) {
-            return renderOfflineBootFallback();
-        }
-        const readKey = await getReadKey();
-        if (!readKey) {
-            return renderOfflineBootFallback();
-        }
-        rpc.setCache(new RPCCache("rpc", session.registry_hash, readKey));
-    }
-
-    const mounting = mountComponent(Webclient, document.body, { name: "Odoo Web Client" });
-    if (offlineBoot) {
-        try {
-            await mounting;
-        } catch {
-            rpc.setCache(null);
-            return renderOfflineBootFallback();
-        }
-    } else {
-        await mounting;
+    if (!(await mountWebClient(Webclient, epoch))) {
+        return;
     }
 
     if (!window.isSecureContext) {
@@ -95,11 +267,4 @@ export async function startWebClient(Webclient) {
     }
     // delete odoo.debug; // FIXME: some legacy code rely on this
     odoo.isReady = true;
-    if (!offlineBoot && window.isSecureContext) {
-        if (window.requestIdleCallback) {
-            window.requestIdleCallback(registerOnlineOwner);
-        } else {
-            void registerOnlineOwner();
-        }
-    }
 }

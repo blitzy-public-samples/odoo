@@ -1,8 +1,10 @@
+import { providePlugins, usePlugin } from "@odoo/owl";
+import { rpc } from "@web/core/network/rpc";
+import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
-import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { useService } from "@web/core/utils/hooks";
 import { formView } from "@web/views/form/form_view";
-import { submitCrmOperation } from "./crm_keyed_orm";
-import { crmOfflineOperations } from "./crm_offline_operations";
+import { getCrmRefusalMessage, submitCrmOperation } from "./crm_keyed_orm";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 
 function isLeadFormOrigin(controller, context) {
@@ -28,18 +30,39 @@ function lostIntent(record, context) {
     };
 }
 
-function refusalMessage(op, error) {
-    if (error instanceof OfflineUnavailableError) {
-        return error.message;
-    }
-    const { reason } = crmOfflineOperations.classify({
-        entry: { value: crmOfflineOperations.prepare(op) },
-        error,
-    });
-    return getCrmOfflineReason(reason);
+function refusalAction(message) {
+    return {
+        type: "ir.actions.client",
+        tag: "display_notification",
+        params: { type: "warning", message },
+    };
+}
+
+class CrmLeadLostWizardOrm extends ORM {
+    static id = ORM.id;
+
+    rpc = (url, params, settings) => {
+        if ((params.model === "crm.lead.lost" && params.method === "onchange") ||
+            (params.model === "crm.lost.reason" && params.method === "name_search")) {
+            return rpc(url, params, { ...settings, cache: false });
+        }
+        return rpc(url, params, settings);
+    };
 }
 
 class CrmLeadLostFormController extends formView.Controller {
+    setup() {
+        const liveOpening = this.env.inDialog && this.env.crmOffline?.isPhoneOrApp() &&
+            isLeadFormOrigin(useService("action").currentController, this.props.context);
+        if (liveOpening) {
+            providePlugins([CrmLeadLostWizardOrm]);
+        }
+        super.setup();
+        if (liveOpening) {
+            this.model.orm = usePlugin(ORM);
+        }
+    }
+
     async beforeExecuteActionButton(clickParams) {
         if (clickParams.special || clickParams.name !== "action_lost_reason_apply") {
             return super.beforeExecuteActionButton(clickParams);
@@ -51,29 +74,21 @@ class CrmLeadLostFormController extends formView.Controller {
             this.env.inDialog &&
             isLeadFormOrigin(this.actionService.currentController, record.context);
         if (fromLeadForm && crmOffline?.isPhoneOrApp()) {
-            const decision = crmOffline.getWriteDecision(lostIntent(record, record.context));
-            if (decision.status === "protected_write") {
-                if (!(await record.checkValidity({ displayNotification: true }))) {
-                    return false;
-                }
-                // The button forward receives the evaluated context without saving the wizard.
-                clickParams.buttonRpc = async (_url, { kwargs: { context } }) => {
-                    const op = lostIntent(record, context);
-                    const answer = await submitCrmOperation(crmOffline, this.offlinePlugin, op);
-                    if (answer.applied || answer.queued) {
-                        return answer.queued ? false : answer.result;
+            if (!(await record.checkValidity({ displayNotification: true }))) {
+                return false;
+            }
+            clickParams.buttonRpc = async (url, params) => {
+                const send = async () => {
+                    if ((await super.beforeExecuteActionButton(clickParams)) === false) {
+                        return refusalAction(getCrmOfflineReason("change_not_saved"));
                     }
-                    return {
-                        type: "ir.actions.client",
-                        tag: "display_notification",
-                        params: { type: "warning", message: refusalMessage(op, answer.error) },
-                    };
+                    return rpc(url, { ...params, args: [[record.resId], ...params.args.slice(1)] });
                 };
-                return true;
-            }
-            if (decision.status === "unavailable") {
-                return this.refuseLost(decision.message ?? getCrmOfflineReason(decision.reason));
-            }
+                const op = lostIntent(record, params.kwargs.context);
+                const answer = await submitCrmOperation(crmOffline, this.offlinePlugin, op, { send });
+                return answer.refused ? refusalAction(getCrmRefusalMessage(answer)) : answer.result;
+            };
+            return true;
         }
         if (degraded) {
             return this.refuseLost(

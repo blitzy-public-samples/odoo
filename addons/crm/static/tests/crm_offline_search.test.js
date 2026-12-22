@@ -3,7 +3,8 @@ import { getCrmOfflineBootNotice } from "@crm/offline/crm_offline_boot_check";
 import { openCrmOfflineStore } from "@crm/offline/crm_offline_store";
 import { CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
 import { CrmSearchModel } from "@crm/views/crm_search_model";
-import { after, animationFrame, before, expect, globals, queryAllTexts, test, waitFor, waitUntil } from "@odoo/hoot";
+import { after, animationFrame, before, expect, globals, queryAllTexts, queryOne, test, waitFor, waitUntil } from "@odoo/hoot";
+import { mockFetch } from "@odoo/hoot-mock";
 import {
     clickKanbanLoadMore,
     contains,
@@ -25,10 +26,16 @@ import {
     switchView,
 } from "@web/../tests/web_test_helpers";
 import { browser, location } from "@web/core/browser/browser";
+import { Crypto, CRYPTO_ALGO } from "@web/core/crypto";
+import { rpc } from "@web/core/network/rpc";
+import { RPCCache } from "@web/core/network/rpc_cache";
+import { getReadKey } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
+import { IndexedDB } from "@web/core/utils/indexed_db";
 import { WebClient } from "@web/webclient/webclient";
 
 const ACTION = 1;
+const LIST_VIEW_ID = 42;
 const PIPELINE = "crm.crm_lead_action_pipeline";
 const PATH = "/odoo/crm";
 const LEGACY_TEAM = "crm.switcher_team_id";
@@ -78,7 +85,11 @@ class Lead extends models.Model {
             <kanban js_class="crm_kanban" default_group_by="stage_id" default_order="name desc" limit="2">
                 <templates><t t-name="card"><field name="name"/></t></templates>
             </kanban>`,
-        list: `<list js_class="crm_list" default_order="name desc" limit="2"><field name="name"/></list>`,
+        [`list,${LIST_VIEW_ID}`]: `
+            <list js_class="crm_list" default_order="name desc" limit="2">
+                <field name="name"/>
+                <field name="team_id" optional="hide"/>
+            </list>`,
         form: `<form js_class="crm_form"><field name="name"/></form>`,
         search: `<search><field name="name"/><filter name="quotes" string="Quotes" domain="[('name', 'ilike', 'Quote')]"/></search>`,
     };
@@ -191,7 +202,8 @@ async function setupPipeline() {
         reads,
         search: () => search,
         kanban: () => kanban,
-        open: (viewType, options) => action.doAction(ACTION, { clearBreadcrumbs: true, viewType, ...options }),
+        open: (viewType, options, actionRequest = ACTION) =>
+            action.doAction(actionRequest, { clearBreadcrumbs: true, viewType, ...options }),
         async capture(run, matches = () => true) {
             const capture = Promise.withResolvers();
             acceptCapture = (pipeline) => {
@@ -391,6 +403,10 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
         selector = ".o_cp_switch_buttons .o-dropdown-item:text('List')";
     }
     const unsaved = await waitFor(selector);
+    expect(unsaved).not.toHaveAttribute("data-available-offline");
+    expect(unsaved).toHaveAttribute("data-crm-pipeline-view", "list");
+    unsaved.focus();
+    expect(unsaved).toBeFocused();
     const queries = h.requests.filter(({ method }) => method === PAGE_READ).length;
     unsaved.click();
     await animationFrame();
@@ -403,7 +419,7 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
 
     h.goOnline();
     await animationFrame();
-    if (isSmall && unsaved.isConnected) {
+    if (isSmall && document.querySelector(".o_cp_switch_buttons .o-dropdown-item")) {
         await contains(".o_cp_switch_buttons .dropdown-toggle").click();
     }
     await h.capture(() => switchView("list"));
@@ -423,7 +439,11 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
     await h.capture(() => switchView("kanban"), ({ viewType }) => viewType === "kanban");
     h.goOffline();
     await animationFrame();
-    await switchView("list");
+    if (isSmall) {
+        await contains(".o_cp_switch_buttons .dropdown-toggle").click();
+    }
+    expect(selector).toHaveAttribute("data-available-offline");
+    await contains(selector).click();
     await waitFor(".o_data_row td[name='name']:text('Quote C')");
     expect(h.search().getSavedPipeline()).toEqual(saved);
     expect(queryAllTexts(".o_data_row td[name='name']")).toEqual(names);
@@ -432,6 +452,110 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
         expect(getPagerLimit()).toBe(6);
     }
     expect(".o_crm_offline_status_text").toHaveText(/Saved/);
+});
+
+test("Check the stock leave veto before fetching insecure Pipeline view metadata", async () => {
+    onRpc("crm.lead", "get_views", () => expect.step("get_views"));
+    const h = await setupPipeline();
+    h.crm.secureContext = false;
+    h.crm.owner = null;
+    rpc.setCache(null);
+    await h.open("kanban");
+    expect.verifySteps(["get_views"]);
+
+    const panel = queryOne(".o_kanban_view .o_control_panel");
+    const { bus } = h.kanban().env;
+    const veto = ({ detail }) => detail.push(() => {
+        expect.step("beforeLeave");
+        return false;
+    });
+    bus.addEventListener("CLEAR-UNCOMMITTED-CHANGES", veto);
+    after(() => bus.removeEventListener("CLEAR-UNCOMMITTED-CHANGES", veto));
+    await switchView("list");
+    await animationFrame();
+
+    expect.verifySteps(["beforeLeave"]);
+    expect(queryOne(".o_kanban_view .o_control_panel")).toBe(panel);
+    expect(".o_list_view").toHaveCount(0);
+    expect(location.pathname).toBe(PATH);
+});
+
+test("Keep saved optional List columns when switching to the resolved view on insecure HTTP", async () => {
+    const requests = [];
+    onRpc("crm.lead", "get_views", ({ kwargs }) => {
+        requests.push(kwargs.views);
+    });
+    const h = await setupPipeline();
+    rpc.setCache(null);
+    await h.open("kanban");
+    await switchView("list");
+    await waitFor(".o_list_view th[data-name='name']");
+    const optionalColumn = ".o_list_view th[data-name='team_id']";
+    expect(optionalColumn).toHaveCount(0);
+    expect(h.search().env.config.viewId).toBe(LIST_VIEW_ID);
+    await contains(".o_optional_columns button").click();
+    await contains(".o_optional_columns_dropdown [name='team_id']").click();
+    expect(optionalColumn).toHaveCount(1);
+    const storageKey = `optional_fields,crm.lead,list,${LIST_VIEW_ID},name,team_id`;
+    expect(browser.localStorage.getItem(storageKey)).toBe("team_id");
+
+    await switchView("kanban");
+    await waitFor(".o_kanban_view .o_control_panel");
+    h.crm.secureContext = false;
+    h.crm.owner = null;
+    const before = requests.length;
+    await switchView("list");
+    await waitFor(".o_list_view th[data-name='name']");
+
+    expect(requests.slice(before)).toEqual([[[false, "kanban"], [false, "list"], [false, "form"], [false, "search"]]]);
+    expect(h.search().env.config.viewId).toBe(LIST_VIEW_ID);
+    expect(optionalColumn).toHaveCount(1);
+});
+
+test("Keep the insecure pipeline status mounted when switching views loses get_views", async () => {
+    const h = await setupPipeline();
+    const { crm } = h;
+    crm.secureContext = false;
+    crm.owner = null;
+    patchWithCleanup(crm.offline, { revalidateKeyed: async () => null });
+    rpc.setCache(null);
+    await h.open("kanban");
+    const controlPanel = queryOne(".o_kanban_view .o_control_panel");
+    const cards = getKanbanRecordTexts();
+    const newButton = ".o_kanban_view .o-kanban-button-new";
+    const live = ".o_crm_offline_status [role=status][aria-live=polite]";
+    expect(live).toHaveCount(0);
+    expect(newButton).toBeEnabled();
+
+    const views = "/web/dataset/call_kw/crm.lead/get_views";
+    const probe = "/web/webclient/version_info";
+    const calls = [];
+    mockFetch((url) => {
+        calls.push(url);
+        if (url === probe) {
+            return { result: true };
+        }
+        throw new Error();
+    });
+    await switchView("list");
+    await waitFor(`${live}:text('Offline mode needs a secure (https) connection.')`);
+    expect(queryOne(".o_kanban_view .o_control_panel")).toBe(controlPanel);
+    expect(".o_list_view").toHaveCount(0);
+    expect(newButton).not.toBeEnabled();
+    expect(calls).toEqual([views]);
+    expect(crm.getCapability("form_create", { canWrite: true }).reason).toBe("insecure_context");
+    expect(h.requests).not.toInclude("/crm/offline/ready");
+
+    expect(crm.offline.isOffline()).toBe(true);
+    await crm.offline.checkConnection();
+    await animationFrame();
+    expect(calls).toEqual([views, probe]);
+    expect(crm.offline.isOffline()).toBe(false);
+    expect(crm.isDegraded()).toBe(false);
+    expect(live).toHaveCount(0);
+    expect(newButton).toBeEnabled();
+    expect(queryOne(".o_kanban_view .o_control_panel")).toBe(controlPanel);
+    expect(getKanbanRecordTexts()).toEqual(cards);
 });
 
 test("Use only saved teams and restore trusted facets from the helper", async () => {
@@ -526,34 +650,127 @@ test("Show a saved empty pipeline with its age, then show the helper after clear
     expect(".o_crm_offline_helper nav a").toHaveCount(0);
 });
 
-test("Redirect an unsaved CRM URL to the saved pipeline during boot checks", async () => {
-    const h = await setupPipeline();
-    await h.capture(() => h.open("kanban"));
-    const owner = h.crm.owner;
-    const context = { owner, scope: "/odoo", registryHash: "test-registry", resources: [], getCompanyIds: () => [1] };
-    expect(await h.store.saveReadiness({ ...context, epoch: owner.epoch })).toBe(true);
-    const root = document.documentElement;
-    root.setAttribute("data-odoo-offline-epoch", owner.epoch);
-    after(() => root.removeAttribute("data-odoo-offline-epoch"));
-    // Hoot's history mock cannot change the native URL that the boot check reads.
-    const history = Reflect.get(globals, "history", window);
-    const original = { state: history.state, url: browser.location.href };
-    const unsaved = `${PATH}/999?debug=assets&view_type=form`;
-    history.replaceState(original.state, "", unsaved);
-    browser.history.replaceState(null, "", unsaved);
-    const bootCheck = registry.category("offline_boot_checks").get("crm");
-    try {
-        expect(await bootCheck({ ...context, owner: { ...owner, epoch: "stale-epoch" } })).toBe(false);
-        expect(location.pathname).toBe(`${PATH}/999`);
-        expect(await bootCheck(context)).toBe(true);
-    } finally {
-        history.replaceState(original.state, "", original.url);
+async function warmRouteCache(registryHash) {
+    const name = "crm-search-rpc";
+    const key = await getReadKey();
+    const codec = new Crypto(key);
+    const disk = new IndexedDB(name, registryHash + CRYPTO_ALGO);
+    const cache = RPCCache.forOfflineBoot(name, registryHash, key);
+    const routeSlots = new Map();
+    rpc.setCache({
+        async read(table, key, fallback, settings) {
+            if (!["/web/action/load", "get_views"].includes(table)) {
+                return cache.read(table, key, fallback, settings);
+            }
+            const result = await fallback();
+            const timestamp = Date.now();
+            const entry = { data: await codec.encrypt(result), timestamp, expires: timestamp + 60000 };
+            await disk.write(table, key, entry);
+            routeSlots.set(table, { key, entry });
+            return result;
+        },
+        invalidate: (tables) => cache.invalidate(tables),
+    });
+    after(() => rpc.setCache(null));
+    return async (missing) => {
+        if (missing) {
+            const { key, entry } = routeSlots.get(missing);
+            const request = JSON.parse(key);
+            if (missing === "/web/action/load") {
+                request.params.context.allowed_company_ids = [999];
+            } else {
+                request.params.kwargs.options.mobile = !request.params.kwargs.options.mobile;
+            }
+            await disk.write(missing, JSON.stringify(request), entry);
+            await disk.delete(missing, key);
+        }
+        const cache = RPCCache.forOfflineBoot(name, registryHash, await getReadKey());
+        rpc.setCache({
+            read: (table, key, _fallback, settings) => cache.readDiskOnly(table, key, settings),
+            invalidate: (tables) => cache.invalidate(tables),
+        });
+    };
+}
+
+for (const { title, request, warm, effective, missing, form, team, bothViewports } of [
+    {
+        title: "Redirect an unsaved CRM URL to the saved pipeline during boot checks",
+        request: `${PATH}/999?debug=assets&view_type=form`,
+        warm: "crm",
+        effective: `${PATH}?debug=assets&view_type=kanban`,
+        bothViewports: true,
+    },
+    {
+        title: "Use the saved action alias and selected team during boot checks",
+        request: PATH,
+        warm: ACTION,
+        effective: `/odoo/action-${ACTION}?view_type=kanban`,
+        team: "South",
+    },
+    {
+        title: "Use the pipeline's preloaded views for a saved lead under the XML ID alias",
+        request: `/odoo/action-${PIPELINE}/1`,
+        warm: PIPELINE,
+        effective: `/odoo/action-${PIPELINE}/1`,
+        form: true,
+    },
+    {
+        title: "Reject an action slot saved for a different company before boot",
+        request: PATH,
+        warm: "crm",
+        missing: "/web/action/load",
+    },
+    {
+        title: "Reject a view slot saved for a different viewport before boot",
+        request: `${PATH}/999`,
+        warm: "crm",
+        missing: "get_views",
+    },
+]) {
+    if (!bothViewports) {
+        test.tags("desktop");
     }
-    expect(location.pathname).toBe(PATH);
-    expect(location.search).toBe("?debug=assets&view_type=kanban");
-    expect(String(getCrmOfflineBootNotice(owner))).toBe("That page isn't saved on this device.");
-    expect(getCrmOfflineBootNotice({ ...owner, epoch: "stale-epoch" })).toBe("");
-});
+    test(title, async () => {
+        const h = await setupPipeline();
+        const owner = h.crm.owner;
+        const registryHash = "test-registry";
+        const finishCapture = await warmRouteCache(registryHash);
+        await h.capture(() => h.open("kanban", {}, warm));
+        if (team) {
+            await h.capture(() => selectTeam(team), ({ teamId }) => teamId === 2);
+        }
+        if (form) {
+            expect(await h.store.saveLead(1, { records: [{ id: 1, name: "Quote A" }] })).toBe(true);
+        }
+        await finishCapture(missing);
+        const context = {
+            owner, scope: "/odoo", registryHash, resources: [], getCompanyIds: () => [1], readRouteRpc: rpc,
+        };
+        expect(await h.store.saveReadiness({ ...context, epoch: owner.epoch })).toBe(true);
+        const root = document.documentElement;
+        root.setAttribute("data-odoo-offline-epoch", owner.epoch);
+        after(() => root.removeAttribute("data-odoo-offline-epoch"));
+        // Hoot's history mock cannot change the native URL that the boot check reads.
+        const history = Reflect.get(globals, "history", window);
+        const original = { state: history.state, url: Reflect.get(globals, "location", window).href };
+        history.replaceState(original.state, "", request);
+        browser.history.replaceState(null, "", request);
+        const bootCheck = registry.category("offline_boot_checks").get("crm");
+        try {
+            expect(await bootCheck({ ...context, owner: { ...owner, epoch: "stale-epoch" } })).toBe(false);
+            expect(location.pathname + location.search).toBe(request);
+            expect(await bootCheck(context)).toBe(!missing);
+            const expected = new URL(effective ?? request, original.url);
+            expect(location.pathname).toBe(expected.pathname);
+            expect(location.search).toBe(expected.search);
+        } finally {
+            history.replaceState(original.state, "", original.url);
+        }
+        expect(String(getCrmOfflineBootNotice(owner))).toBe(effective?.includes("debug=assets")
+            ? "That page isn't saved on this device." : "");
+        expect(getCrmOfflineBootNotice({ ...owner, epoch: "stale-epoch" })).toBe("");
+    });
+}
 
 test.tags("desktop");
 test("Keep online team defaults and ordinary requests across pipeline views", async () => {

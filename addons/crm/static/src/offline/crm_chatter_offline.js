@@ -1,16 +1,26 @@
+import "@mail/chatter/web/chatter_patch";
 import { Chatter } from "@mail/chatter/web_portal_project/chatter";
 import { Activity } from "@mail/core/common/activity_model";
+import { Composer } from "@mail/core/common/composer";
 import { Store } from "@mail/core/common/store_service";
+import { SUGGESTION_DELIMITERS } from "@mail/core/common/suggestion_hook";
+import { Thread as MailThread } from "@mail/core/common/thread";
 import { Thread } from "@mail/core/common/thread_model";
 import "@mail/core/web/activity_model_patch";
-import { status, useListener, useOnChange } from "@odoo/owl";
-import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
+import { htmlEscape, markRaw, markup, signal, status, useListener, useOnChange } from "@odoo/owl";
+import { browser } from "@web/core/browser/browser";
+import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
+import { ConnectionLostError, rpc } from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { user } from "@web/core/user";
+import { htmlJoin, htmlReplace, isHtmlEmpty, isMarkup } from "@web/core/utils/html";
+import { escapeRegExp } from "@web/core/utils/strings";
 import { patch } from "@web/core/utils/patch";
 import { makeCrmKeyedOrm, submitCrmOperation } from "./crm_keyed_orm";
 import { CrmOfflineHelper } from "./crm_offline_helper";
-import { crmOfflineOperations } from "./crm_offline_operations";
+import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "./crm_offline_operations";
 import { formatSavedAge, getCrmOfflineReason } from "./crm_offline_reasons";
+import { nextHistoryRequestOrder } from "./crm_offline_store";
 
 const LEAD = "crm.lead";
 const THREAD = "mail.thread";
@@ -57,6 +67,10 @@ const RELATED_MODELS = {
     "res.users": { partner_id: "res.partner" },
 };
 const pendingNotes = new WeakMap();
+const queuedNoteCallbacks = new WeakSet();
+const submittingNotes = new WeakSet();
+const composerNoteTexts = new WeakMap();
+const noteTextsByRequest = new WeakMap();
 
 function relationIds(value) {
     if (!Array.isArray(value)) {
@@ -148,16 +162,6 @@ function isSavedThread(crm, id) {
     return crm?.canUseSavedData() && !crm.isLeadRevoked(id);
 }
 
-function historyLoad(crm, id, part) {
-    return crm.beginLoad(`history:${id}:${part}`);
-}
-
-function reportAge(crm, token, savedAt) {
-    if (savedAt != null) {
-        crm.cacheOptions(token).onSource({ source: "disk", savedAt });
-    }
-}
-
 function insertSavedRows(store, model, rows) {
     for (const { related, ...row } of rows) {
         store.insert({ ...related, [model]: [row] }, { broadcast: false });
@@ -176,7 +180,7 @@ function restoreActivities(store, thread, activities) {
 }
 
 async function restoreThread(store, crm, id, requestList = []) {
-    const token = historyLoad(crm, id, "metadata");
+    const token = crm.beginHistoryLoad(id);
     const history = isSavedThread(crm, id) && (await crm.readSaved("getHistory", [id], token));
     if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return;
@@ -192,6 +196,9 @@ async function restoreThread(store, crm, id, requestList = []) {
     const existing = store[THREAD].get(data);
     if (requestList.includes("activities")) {
         data.activities = restoreActivities(store, existing, history?.activities?.value ?? []);
+        if (existing) {
+            existing.crmOfflineActivities = undefined;
+        }
     }
     if (!history) {
         return;
@@ -219,9 +226,9 @@ function savedMessagePage(messages, { before, after, around, limit }) {
 
 async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {} } = {}) {
     const id = thread.id;
-    const token = historyLoad(crm, id, "messages");
+    const token = crm.beginHistoryLoad(id);
     const history = isSavedThread(crm, id) && (await crm.readSaved("getHistory", [id], token));
-    if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
+    if (!thread.exists() || !crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return { messages: [] };
     }
     const windows = history?.windows ?? [];
@@ -237,73 +244,158 @@ async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {}
     );
     const savedAt = ages.length ? Math.min(...ages.map(({ savedAt }) => savedAt)) : undefined;
     insertSavedRows(thread.store, MESSAGE, rows);
-    reportAge(crm, token, savedAt);
-    thread.crmOfflineHistoryState = { token, missing: !windows.length, gaps };
+    thread.crmOfflineHistoryState = {
+        token,
+        savedAt,
+        missing: !windows.length,
+        gaps,
+        oldest: history?.messages?.at(-1)?.id,
+        newest: history?.messages?.[0]?.id,
+    };
     return { messages: rows.map(({ id }) => thread.store[MESSAGE].get(id)) };
 }
 
-function captureEntries(crm, requests) {
-    return requests.flatMap(([name, params, requestId]) => {
-        if (
-            params?.thread_model !== LEAD ||
-            !(params.thread_id > 0) ||
-            crm.isLeadRevoked(params.thread_id)
-        ) {
-            return [];
+const historyRequests = new WeakMap();
+const historyReplies = new WeakMap();
+
+function isCrmHistoryRequest(name, params) {
+    return (
+        (name === THREAD || name === THREAD_MESSAGES) &&
+        params?.thread_model === LEAD &&
+        params.thread_id > 0
+    );
+}
+
+function leadOfRow(model, row) {
+    if (model === THREAD) {
+        return row.model === LEAD ? row.id : undefined;
+    }
+    if ((row.res_model ?? row.model ?? row.thread?.model) === LEAD) {
+        return row.res_id ?? row.thread?.id;
+    }
+}
+
+function fenceHistoryReply(store, data, requests, retired) {
+    if (retired.length === requests.length) {
+        return {};
+    }
+    const retiredLeads = new Set(retired.map(([, params]) => params.thread_id));
+    const retiredRequests = new Set(retired.map(([, , id]) => id));
+    const responses = (data.DataResponse ?? []).filter(({ id }) => !retiredRequests.has(id));
+    const retiredMessages = new Set(
+        (data.DataResponse ?? [])
+            .filter(({ id }) => retiredRequests.has(id))
+            .flatMap(({ messages }) => relationIds(messages))
+    );
+    const rowsByModel = Object.entries(data).filter(([, rows]) => Array.isArray(rows));
+    const directlyRetired = (model, row) =>
+        retiredLeads.has(leadOfRow(model, row)) ||
+        (model === MESSAGE && retiredMessages.has(row.id));
+    const relatedTo = (model, row, visited, skip) => {
+        if (visited.has(row) || skip(model, row)) {
+            return;
         }
-        const id = params.thread_id;
-        if (name === THREAD) {
-            const token = historyLoad(crm, id, "metadata");
-            return [
-                {
-                    id,
-                    token,
-                    project: (data) => captureChatterMetadata(data, id, params.request_list),
-                },
-            ];
+        visited.add(row);
+        const relations = new Map([
+            ...Object.entries(RELATED_MODELS[model] ?? {}),
+            ...(store[model]?._?.fieldsTargetModel ?? []),
+        ]);
+        for (const [field, target] of relations) {
+            if (!Array.isArray(data[target]) || !row[field]) {
+                continue;
+            }
+            const keyOf = (ref) =>
+                target === THREAD ? `${ref?.model}:${ref?.id}` : ref?.id ?? ref;
+            const refs = new Set(relationIds(row[field]).map(keyOf));
+            for (const candidate of data[target]) {
+                if (refs.has(keyOf(candidate))) {
+                    relatedTo(target, candidate, visited, skip);
+                }
+            }
         }
-        if (name === THREAD_MESSAGES && isUnfiltered(params.fetch_params)) {
-            const token = historyLoad(crm, id, "messages");
-            return [
-                {
-                    id,
-                    token,
-                    project: (data) =>
-                        captureChatterWindow(data, id, requestId, params.fetch_params),
-                },
-            ];
+    };
+    const stale = new Set();
+    const live = new Set();
+    for (const [model, rows] of rowsByModel) {
+        for (const row of rows) {
+            if (directlyRetired(model, row) || (model === "DataResponse" && retiredRequests.has(row.id))) {
+                relatedTo(model, row, stale, () => false);
+            }
         }
-        return [];
+    }
+    for (const [model, rows] of rowsByModel) {
+        for (const row of rows) {
+            if (model !== "DataResponse" && !stale.has(row)) {
+                relatedTo(model, row, live, directlyRetired);
+            }
+        }
+    }
+    for (const response of responses) {
+        relatedTo("DataResponse", response, live, directlyRetired);
+    }
+    for (const request of requests) {
+        if (!Array.isArray(request) || retired.includes(request)) {
+            continue;
+        }
+        const [name, params] = request;
+        const model = name === "avatar_card" ? params?.model : name;
+        if (!Array.isArray(data[model])) {
+            continue;
+        }
+        for (const row of data[model]) {
+            if (row.id === params?.id || params?.ids?.includes(row.id)) {
+                relatedTo(model, row, live, directlyRetired);
+            }
+        }
+    }
+    const result = { ...data };
+    for (const [model, rows] of rowsByModel) {
+        result[model] = rows.filter((row) => !stale.has(row) || live.has(row));
+    }
+    const removedMessages = new Set(
+        (data[MESSAGE] ?? []).filter((row) => stale.has(row) && !live.has(row)).map(({ id }) => id)
+    );
+    result.DataResponse = responses.map((row) => {
+        const ids = relationIds(row.messages);
+        return ids.some((id) => removedMessages.has(id))
+            ? { ...row, messages: ids.filter((id) => !removedMessages.has(id)) }
+            : row;
     });
+    return result;
 }
 
 function offlineRefusal(reason) {
     return new OfflineUnavailableError(getCrmOfflineReason(reason));
 }
 
-function noteText(body) {
-    const template = document.createElement("template");
-    template.innerHTML = String(body ?? "");
-    for (const line of template.content.querySelectorAll("br, p, div, li")) {
-        line.after("\n");
+function normalizeColdNote(body) {
+    body = htmlEscape(body);
+    for (const [codepoints, ...aliases] of JSON.parse(COLD_NOTE_EMOJIS)) {
+        for (const alias of aliases) {
+            const source = htmlEscape(alias);
+            if (body.includes(source)) {
+                const match = new RegExp(`(\\s|^)(${escapeRegExp(source)})(?=\\s|$|<)`, "g");
+                body = htmlReplace(body, match, (_, prefix) => prefix + codepoints);
+            }
+        }
     }
-    return template.content.textContent.trim();
+    return body;
 }
 
-function showPendingNote(thread, key, body, state, tempId) {
+function showPendingNote(thread, key, text, state) {
     const notes = pendingNotes.get(thread) ?? new Map();
     pendingNotes.set(thread, notes);
     let pending = notes.get(key);
     if (!pending) {
         const { store } = thread;
         const message = store[MESSAGE].insert({
-            id: tempId ?? store.getNextTemporaryId(),
+            id: store.getNextTemporaryId(),
             model: LEAD,
             res_id: thread.id,
             message_type: "comment",
             subtype_id: store.mt_note,
             author_id: store.self,
-            body: noteText(body),
+            body: htmlJoin((text ?? "").split("\n"), markup`<br/>`),
             isPending: true,
             thread,
         });
@@ -328,50 +420,36 @@ function canShowPending(thread, crm) {
     );
 }
 
-async function replacePendingNote(thread, crm, pending) {
-    if (!pending.messageId) {
-        return thread.fetchNewMessages();
-    }
-    const { messages } = await thread.fetchMessagesData({
-        fetchParams: { around: pending.messageId, limit: 2 },
-    });
-    const message = messages.find(({ id }) => id === pending.messageId);
-    if (message && canShowPending(thread, crm)) {
-        thread.addOrReplaceMessage(message);
+async function fetchRetiredNote(thread, messageId, isCurrent) {
+    try {
+        const { messages } = await thread.fetchMessagesData({
+            fetchParams: { around: messageId, limit: 2 },
+        });
+        const message = messages.find((message) => message.id === messageId);
+        if (message && isCurrent()) {
+            thread.addOrReplaceMessage(message);
+        }
+    } catch (error) {
+        if (!(error instanceof ConnectionLostError) && isCurrent()) {
+            throw error;
+        }
     }
 }
 
-function syncPendingNotes(thread, crm, active, entries) {
-    for (const entry of entries) {
-        const displayed = pendingNotes.get(thread)?.has(entry.key);
-        if (
-            entry.action === "note" &&
-            entry.state !== "paused" &&
-            (entry.leadId === thread.id || displayed)
-        ) {
-            const state = entry.state === "pending" ? "pending" : "not_sent";
-            showPendingNote(thread, entry.key, entry.input.body, state).observed = true;
-        }
+function syncPendingNotes(thread, entries) {
+    for (const { key, state, text } of entries) {
+        showPendingNote(thread, key, text, state === "pending" ? "pending" : "not_sent");
     }
     const notes = pendingNotes.get(thread);
     const keys = new Set(entries.map(({ key }) => key));
-    for (const [key, pending] of notes ?? []) {
-        if (keys.has(key) || (active && !pending.observed && !pending.messageId)) {
+    for (const [key, { message }] of notes ?? []) {
+        if (keys.has(key)) {
             continue;
         }
-        const { message } = pending;
-        const wasWaiting = message.crmOfflineNoteState === "pending";
         thread.transientMessages.delete(message);
         thread.messages.delete(message);
         message.delete();
         notes.delete(key);
-        if (active && wasWaiting && !crm.isDegraded()) {
-            void replacePendingNote(thread, crm, pending).catch((error) => {
-                if (!(error instanceof ConnectionLostError) && canShowPending(thread, crm)) {
-                    throw error;
-                }
-            });
-        }
     }
 }
 
@@ -406,25 +484,35 @@ patch(Thread.prototype, {
 });
 
 patch(Store.prototype, {
-    fetchStoreData(name, params) {
+    fetchStoreData(name, params, options) {
         const { crmOffline: crm } = this.env;
-        if (
-            name === THREAD &&
-            params?.thread_model === LEAD &&
-            params.thread_id > 0 &&
-            crm?.isDegraded()
-        ) {
-            return restoreThread(this, crm, params.thread_id, params.request_list).then(
-                () => undefined
-            );
+        if (!crm || !isCrmHistoryRequest(name, params)) {
+            return super.fetchStoreData(...arguments);
         }
-        return super.fetchStoreData(...arguments);
+        const id = params.thread_id;
+        if (crm.isDegraded()) {
+            return name === THREAD
+                ? restoreThread(this, crm, id, params.request_list).then(() => undefined)
+                : Promise.resolve({ count: 0, messages: [] });
+        }
+        const request = markRaw({ ...params });
+        const token = crm.beginHistoryLoad(id);
+        if (name === THREAD_MESSAGES && isUnfiltered(params.fetch_params)) {
+            token.requestOrder = nextHistoryRequestOrder();
+        }
+        historyRequests.set(request, token);
+        return super.fetchStoreData(name, request, options);
     },
 
-    projectCrmChatter(name, data, id, params, requestId) {
-        return name === THREAD
-            ? captureChatterMetadata(data, id, params.request_list)
-            : captureChatterWindow(data, id, requestId, params.fetch_params);
+    projectCrmChatter(name, data, id, params, requestId, requestOrder) {
+        if (name === THREAD) {
+            return captureChatterMetadata(data, id, params.request_list);
+        }
+        const payload = captureChatterWindow(data, id, requestId, params.fetch_params);
+        if (payload) {
+            payload.window.requestOrder = requestOrder;
+        }
+        return payload;
     },
 
     crmChatterWriteFacts({ kind, params, activityThread }, history) {
@@ -458,24 +546,134 @@ patch(Store.prototype, {
 
     _fetchStoreDataRpc(fetchParams) {
         const { crmOffline: crm } = this.env;
-        const captures = crm?.canCapture()
-            ? captureEntries(crm, fetchParams.filter(Array.isArray))
-            : [];
-        const response = super._fetchStoreDataRpc(...arguments);
-        if (!captures.length) {
-            return response;
+        const requests = crm && fetchParams.filter((request) => historyRequests.has(request[1]));
+        if (!requests?.length) {
+            return super._fetchStoreDataRpc(...arguments);
+        }
+        const sent = fetchParams.filter(([, params]) => {
+            const token = historyRequests.get(params);
+            return !token || crm.isLoadCurrent(token);
+        });
+        let xhr;
+        let response;
+        if (
+            crm.canCapture() &&
+            sent.some(([, params]) => historyRequests.has(params) && isUnfiltered(params.fetch_params))
+        ) {
+            xhr = new browser.XMLHttpRequest();
+            response = rpc(
+                "/mail/store",
+                { fetch_params: sent, context: user.context },
+                { silent: this.fetchSilent, xhr }
+            );
+        } else {
+            response = sent.length ? super._fetchStoreDataRpc(sent) : Promise.resolve({});
         }
         return response.then((data) => {
-            const savedAt = Date.now();
-            for (const { id, token, project } of captures) {
-                const payload = crm.isLoadCurrent(token) && project(data);
-                if (payload && !crm.isLeadRevoked(id)) {
-                    // Mail insertion can replace response relations with live model records.
-                    void crm.capture("saveHistory", [id, structuredClone(payload)], token, savedAt);
-                }
-            }
+            historyReplies.set(data, { requests, sent, xhr, savedAt: Date.now() });
             return data;
         });
+    },
+
+    insert(data, options) {
+        const batch = historyReplies.get(data);
+        if (!batch) {
+            return super.insert(...arguments);
+        }
+        historyReplies.delete(data);
+        const { crmOffline: crm } = this.env;
+        const { requests, sent, xhr, savedAt } = batch;
+        const sentRetired = requests.filter(
+            (request) => sent.includes(request) && !crm.isLoadCurrent(historyRequests.get(request[1]))
+        );
+        const delivered = sentRetired.length ? fenceHistoryReply(this, data, sent, sentRetired) : data;
+        const empty = requests.flatMap(([, , id]) =>
+            id !== undefined && !delivered.DataResponse?.some((row) => row.id === id)
+                ? [{ id, _resolve: true, count: 0, messages: [] }]
+                : []
+        );
+        const result = super.insert(
+            empty.length
+                ? { ...delivered, DataResponse: [...(delivered.DataResponse ?? []), ...empty] }
+                : delivered,
+            options
+        );
+        if (xhr && crm.canCapture()) {
+            let source;
+            for (const [name, params, requestId] of requests) {
+                const token = historyRequests.get(params);
+                if (!crm.isLoadCurrent(token) || !isUnfiltered(params.fetch_params)) {
+                    continue;
+                }
+                void crm.capture(
+                    "saveHistory",
+                    () => {
+                        source ??= JSON.parse(xhr.responseText).result;
+                        const payload = this.projectCrmChatter(
+                            name,
+                            source,
+                            token.historyId,
+                            params,
+                            requestId,
+                            token.requestOrder
+                        );
+                        return payload && [token.historyId, payload];
+                    },
+                    token,
+                    savedAt
+                );
+            }
+        }
+        return result;
+    },
+
+    async getMessagePostParams({ body, postData, thread }) {
+        const { crmOffline: crm } = this.env;
+        if (thread.model !== LEAD || !postData.isNote || !crm) {
+            return super.getMessagePostParams(...arguments);
+        }
+        const degraded = crm.isDegraded();
+        if (!degraded && !crm.isPhoneOrApp()) {
+            return super.getMessagePostParams(...arguments);
+        }
+        const params = degraded && !emojiLoader.loaded
+            ? this.getColdCrmNotePostParams(body, postData, thread)
+            : await super.getMessagePostParams(...arguments);
+        const text = composerNoteTexts.get(postData) ?? (typeof body === "string" ? body.trim() : undefined);
+        if (text !== undefined) {
+            noteTextsByRequest.set(params, text);
+        }
+        return params;
+    },
+
+    getColdCrmNotePostParams(body, postData, thread) {
+        const { attachments, cannedResponseIds, emailAddSignature, mentionedPartners, mentionedRoles, subject } =
+            postData;
+        if (attachments.length) {
+            throw offlineRefusal("connection_action");
+        }
+        const mentions = this.getMentionsFromText(body, { mentionedPartners, mentionedRoles, thread });
+        const params = {
+            thread_id: thread.id,
+            thread_model: thread.model,
+            post_data: {
+                body: normalizeColdNote(body),
+                email_add_signature: emailAddSignature,
+                message_type: "comment",
+                subtype_xmlid: "mail.mt_note",
+                subject,
+                partner_ids: mentions?.partners.map(({ id }) => id) ?? [],
+                ...(mentions?.roles.length && { role_ids: mentions.roles.map(({ id }) => id) }),
+            },
+            ...(cannedResponseIds?.length && { canned_response_ids: cannedResponseIds }),
+        };
+        this.fillPartnersMentionToken(params.post_data);
+        for (const field of ["partner_ids", "partner_ids_mention_token"]) {
+            if (!Object.keys(params.post_data[field]).length) {
+                delete params.post_data[field];
+            }
+        }
+        return params;
     },
 
     async doMessagePost(params) {
@@ -494,25 +692,219 @@ patch(Store.prototype, {
                 throw error;
             }
         }
+        op.noteText = noteTextsByRequest.get(params);
         return this.messagePostMutex.exec(async () => {
-            const thread = this[THREAD].get({ model: LEAD, id: params.thread_id });
             const answer = await submitCrmOperation(crm, crm.offline, op, {
                 send: () => rpc(NOTE_ROUTE, params, { silent: true }),
             });
             if (answer.refused) {
                 throw answer.error;
             }
-            if (answer.queued && answer.entry && canShowPending(thread, crm)) {
-                showPendingNote(
-                    thread,
-                    answer.entry.key,
-                    params.post_data.body,
-                    "pending",
-                    params.context.temporary_id
-                );
-            }
             return answer.result;
         });
+    },
+});
+
+const activitySubmissions = new WeakSet();
+
+function pendingActivityEntries(entries, leadId, offline) {
+    const pending = new Map();
+    for (const { key, state, value } of entries) {
+        if (
+            state === "pending" &&
+            value.activityLeadId === leadId &&
+            !offline?.isKeyedFirstAttempt(key)
+        ) {
+            pending.set(key, value.request.params.args[0][0]);
+        }
+    }
+    return pending;
+}
+
+function hasPendingActivity(entries, activity) {
+    return (
+        entries.length > 0 &&
+        [...pendingActivityEntries(entries, activity.res_id).values()].includes(activity.id)
+    );
+}
+
+function crmDraftService(component) {
+    return component.crmDraftThread && component.env.crmOffline;
+}
+
+function crmDraftScope(component, crm) {
+    const thread = component.crmDraftThread;
+    const generation = crm.generation;
+    const revision = crm.state.readRevision;
+    return {
+        id: thread.id,
+        isCurrent: () =>
+            thread.exists() &&
+            crm.isCurrent(generation) &&
+            crm.state.readRevision === revision &&
+            !crm.historyClear &&
+            crm.canReadNoteThread(thread),
+        getStore: () => crm.getStore(),
+    };
+}
+
+async function accessCrmDraft(scope, method, ...args) {
+    if (!scope.isCurrent()) {
+        return;
+    }
+    const store = await scope.getStore();
+    if (scope.isCurrent()) {
+        return store?.[method](scope.id, ...args, { isCurrent: scope.isCurrent });
+    }
+}
+
+patch(Composer.prototype, {
+    setup() {
+        super.setup(...arguments);
+        const { thread, message } = this.props.composer;
+        if (this.env.inChatter && this.env.crmOffline && thread?.model === LEAD && !message) {
+            this.crmDraftThread = thread;
+        }
+    },
+
+    get navigableListProps() {
+        const props = super.navigableListProps;
+        if (
+            this.props.type === "note" && crmDraftService(this)?.isDegraded() &&
+            this.suggestion.detection.delimiter === SUGGESTION_DELIMITERS.EMOJI && !emojiLoader.loaded
+        ) {
+            props.isLoading = false;
+        }
+        return props;
+    },
+
+    saveContent() {
+        const crm = crmDraftService(this);
+        if (!crm) {
+            return super.saveContent(...arguments);
+        }
+        const { composer } = this.props;
+        const { active, isFullComposerOpen } = this.state;
+        if (!active || (composer.restoredFromFullComposer && !isFullComposerOpen)) {
+            return;
+        }
+        const scope = crmDraftScope(this, crm);
+        const save = ({ composerHtml, emailAddSignature, replyToMessageId }, fromFullComposer) =>
+            isHtmlEmpty(composerHtml)
+                ? accessCrmDraft(scope, "deleteChatterDraft")
+                : accessCrmDraft(scope, "saveChatterDraft", {
+                      composerHtml: isMarkup(composerHtml)
+                          ? ["markup", String(composerHtml)]
+                          : composerHtml,
+                      emailAddSignature,
+                      replyToMessageId,
+                      fromFullComposer,
+                  });
+        if (isFullComposerOpen) {
+            let saving;
+            this.fullComposerBus.trigger("SAVE_CONTENT", {
+                onSaveContent: (draft) => (saving = save(draft, true)),
+            });
+            return saving;
+        }
+        return save({
+            composerHtml: composer.composerHtml,
+            emailAddSignature: true,
+            replyToMessageId: composer.replyToMessage?.id,
+        }, false);
+    },
+
+    async restoreContent() {
+        const crm = crmDraftService(this);
+        if (!crm) {
+            return super.restoreContent(...arguments);
+        }
+        const { composer } = this.props;
+        const { composerHtml } = composer;
+        const scope = crmDraftScope(this, crm);
+        const draft = await accessCrmDraft(scope, "getChatterDraft");
+        if (
+            !draft || status(this) === "destroyed" || !scope.isCurrent() ||
+            this.props.composer !== composer || composer.composerHtml !== composerHtml
+        ) {
+            return;
+        }
+        composer.restoredFromFullComposer = draft.fromFullComposer;
+        composer.emailAddSignature = draft.emailAddSignature;
+        composer.composerHtml = draft.composerHtml;
+        if (Number.isInteger(draft.replyToMessageId) && !composer.replyToMessage) {
+            composer.replyToMessage = this.store[MESSAGE].insert(draft.replyToMessageId);
+        }
+    },
+
+    async processMessage(callback) {
+        const crm = crmDraftService(this);
+        if (
+            this.props.type !== "note" ||
+            !(crm?.isDegraded() || crm?.isPhoneOrApp()) ||
+            !this.state.active
+        ) {
+            return super.processMessage(...arguments);
+        }
+        const scope = crmDraftScope(this, crm);
+        const saving = this.saveContent();
+        submittingNotes.add(this);
+        let submitted = false;
+        try {
+            return await super.processMessage(async (body) => {
+                await saving;
+                if (!scope.isCurrent()) {
+                    throw offlineRefusal("not_available");
+                }
+                await callback(body);
+                submitted = true;
+            });
+        } catch (error) {
+            if (status(this) !== "destroyed") {
+                this.state.active = true;
+                this.ref()?.focus();
+            }
+            if (error instanceof OfflineUnavailableError) {
+                this.notification.add(error.message, { type: "warning" });
+                return;
+            }
+            throw error;
+        } finally {
+            submittingNotes.delete(this);
+            if (submitted) {
+                await accessCrmDraft(scope, "deleteChatterDraft");
+            }
+        }
+    },
+
+    _sendMessage(body, postData) {
+        const crm = crmDraftService(this);
+        if (postData.isNote && (crm?.isDegraded() || crm?.isPhoneOrApp())) {
+            composerNoteTexts.set(postData, this.props.composer.composerText.trim());
+        }
+        const { crmOffline, inChatter } = this.env;
+        const isCrmChatterNote = crmOffline && inChatter && this.webComposerProps?.withMessageFields &&
+            this.thread?.model === LEAD && postData.isNote;
+        const sending = super._sendMessage(...arguments);
+        if (!isCrmChatterNote) {
+            return sending;
+        }
+        return sending.then((message) => {
+            if (!message) {
+                queuedNoteCallbacks.add(inChatter);
+            }
+            return message;
+        });
+    },
+
+    async deleteSavedContent() {
+        const crm = crmDraftService(this);
+        if (!crm) {
+            return super.deleteSavedContent(...arguments);
+        }
+        if (!submittingNotes.has(this)) {
+            await accessCrmDraft(crmDraftScope(this, crm), "deleteChatterDraft");
+        }
     },
 });
 
@@ -525,6 +917,12 @@ patch(Activity.prototype, {
         if (this.res_model !== LEAD || !crm) {
             return super.markAsDone(...arguments);
         }
+        if (
+            activitySubmissions.has(this) ||
+            (crm.ownerActive && hasPendingActivity(crm.state.entries, this))
+        ) {
+            return;
+        }
         if (!crm.isDegraded() && !crm.isPhoneOrApp()) {
             try {
                 return await super.markAsDone(...arguments);
@@ -535,34 +933,65 @@ patch(Activity.prototype, {
                 throw error;
             }
         }
-        const activityThread = { model: LEAD, id: this.res_id };
-        const keyedOrm = makeCrmKeyedOrm(
-            orm,
-            { offlinePlugin: crm.offline },
-            { crmOffline: crm, activityThread }
-        );
-        const answer = await keyedOrm.call(ACTIVITY, "action_feedback", [[this.id]], {
-            attachment_ids: attachmentIds,
-            feedback: this.feedback,
-        });
-        if (answer.refused) {
-            throw answer.error;
+        const feedback = this.feedback;
+        activitySubmissions.add(this);
+        try {
+            if (crm.isDegraded() && crm.ownerActive) {
+                const generation = crm.generation;
+                const entries = await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER);
+                if (!crm.isCurrent(generation)) {
+                    throw offlineRefusal("not_available");
+                }
+                if (hasPendingActivity(entries, this)) {
+                    return;
+                }
+            }
+            const activityThread = { model: LEAD, id: this.res_id };
+            const keyedOrm = makeCrmKeyedOrm(
+                orm,
+                { offlinePlugin: crm.offline },
+                { crmOffline: crm, activityThread }
+            );
+            const answer = await keyedOrm.call(ACTIVITY, "action_feedback", [[this.id]], {
+                attachment_ids: attachmentIds,
+                feedback,
+            });
+            if (answer.refused) {
+                throw answer.error;
+            }
+            if (answer.queued) {
+                if (answer.entry) {
+                    await crm.refreshEntries(crm.offline.keyedRevision());
+                }
+                return;
+            }
+            if (!answer.unprotected && answer.result === false) {
+                throw offlineRefusal("activity_already_done");
+            }
+            this.store.activityBroadcastChannel?.postMessage({
+                type: "RELOAD_CHATTER",
+                payload: activityThread,
+            });
+        } finally {
+            activitySubmissions.delete(this);
         }
-        if (answer.queued) {
-            return;
-        }
-        if (answer.result === false) {
-            throw offlineRefusal("activity_already_done");
-        }
-        this.store.activityBroadcastChannel?.postMessage({
-            type: "RELOAD_CHATTER",
-            payload: activityThread,
-        });
     },
 });
 
 Chatter.components.CrmOfflineHelper = CrmOfflineHelper;
 patch(Chatter.prototype, {
+    get hasParentReloadOnMessagePosted() {
+        return !queuedNoteCallbacks.has(this.state) && super.hasParentReloadOnMessagePosted;
+    },
+
+    onPostCallback() {
+        try {
+            return super.onPostCallback(...arguments);
+        } finally {
+            queuedNoteCallbacks.delete(this.state);
+        }
+    },
+
     setup() {
         super.setup(...arguments);
         const { crmOffline: crm } = this.env;
@@ -570,23 +999,45 @@ patch(Chatter.prototype, {
             return;
         }
         let pendingActivities;
+        this.crmHistoryRefreshRequest = signal(null);
+        this.crmHistoryReplacement = signal(null);
+        this.crmHistoryRestoring = signal(null);
+        this.crmOfflineActivityRefresh = signal(null);
         useOnChange(
             () => {
                 const thread = this.thread();
                 const active = canShowPending(thread, crm);
-                return [thread, active, active ? crm.state.entries : null];
+                return [
+                    thread,
+                    active ? crm.state.entries : null,
+                    active && !crm.isDegraded(),
+                    active && crm.state.entries.length ? crm.offline.keyedRevision() : null,
+                ];
             },
-            (thread, active) => {
-                const entries = active ? crm.getEntries() : [];
-                syncPendingNotes(thread, crm, active, entries);
-                if (active) {
+            (thread, entries, online) => {
+                if (pendingActivities?.thread !== thread) {
+                    pendingActivities = undefined;
+                    this.crmOfflineActivityRefresh.set(null);
+                }
+                if (entries) {
                     pendingActivities = this.syncOfflineActivities(
-                        thread,
-                        entries,
-                        pendingActivities
+                        thread, entries, pendingActivities, online
                     );
                 }
             }
+        );
+        useOnChange(
+            () => {
+                const thread = this.thread();
+                const readable = crm.canReadNoteThread(thread);
+                return [
+                    thread,
+                    readable,
+                    readable ? crm.state.entries : null,
+                    readable && crm.state.entries.length ? crm.offline.keyedRevision() : null,
+                ];
+            },
+            (thread) => syncPendingNotes(thread, crm.getThreadNotes(thread))
         );
         useOnChange(
             () => [crm.canUseSavedData()],
@@ -598,69 +1049,170 @@ patch(Chatter.prototype, {
             },
             { initialRun: false }
         );
-        useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => {
-            queueMicrotask(() => {
-                const id = this.threadId();
-                if (
-                    status(this) === "destroyed" ||
-                    this.threadModel() !== LEAD ||
-                    !id ||
-                    !crm.canCapture() ||
-                    crm.isLeadRevoked(id)
-                ) {
-                    return;
+        useOnChange(
+            () => {
+                const id = this.threadModel() === LEAD && this.threadId();
+                const request = this.crmHistoryRefreshRequest();
+                const online = id && !crm.isDegraded() && !crm.state.checking && !crm.state.awaitingScope;
+                const thread = online && !request && this.thread();
+                const saved = thread?.model === LEAD && thread.id === id &&
+                    (thread.crmOfflineHistoryState || thread.crmOfflineActivities);
+                return [id, request, online, Boolean(saved)];
+            },
+            (id, request, online, saved) => {
+                if (request && online && request.id === id) {
+                    queueMicrotask(() => this.replaceCrmHistory(request));
+                } else if ((request && request.id !== id) || saved) {
+                    queueMicrotask(() => {
+                        if (status(this) === "destroyed" || this.crmHistoryRefreshRequest() !== request) {
+                            return;
+                        }
+                        if (request && (this.threadModel() !== LEAD || request.id !== this.threadId())) {
+                            this.crmHistoryRefreshRequest.set(null);
+                        } else if (saved && this.threadId() === id && this.threadModel() === LEAD) {
+                            this.crmHistoryRefreshRequest.set({ id });
+                        }
+                    });
                 }
-                const thread = this.thread();
-                if (!thread?.exists()) {
-                    this.changeThread(LEAD, id);
+            }
+        );
+        const refreshHistory = ({ detail, type }) => {
+            const id = this.threadId();
+            if (this.threadModel() === LEAD && id && (!detail?.ids || detail.ids.includes(id))) {
+                const request = markRaw({ id });
+                this.crmHistoryRefreshRequest.set(request);
+                if (type !== "CRM_OFFLINE:REVALIDATED" && crm.canUseSavedData()) {
+                    queueMicrotask(() => this.replaceCrmHistory(request, { saved: true }));
                 }
-                if (thread?.exists() || this.env.chatter?.fetchThreadData === false) {
-                    void this.load(this.thread(), this.initialRequestList);
-                }
-            });
-        });
-        useListener(rpcBus, "RPC:RESPONSE", ({ detail }) => {
-            const params = detail.data?.params;
-            const thread = this.thread();
-            if (
-                params?.thread_model !== LEAD ||
-                params.thread_id !== thread?.id ||
-                !canShowPending(thread, crm)
-            ) {
+            }
+        };
+        useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", refreshHistory);
+        useListener(this.env.bus, "CRM_OFFLINE:READ_DATA_INVALIDATED", refreshHistory);
+        useListener(this.env.bus, "CRM_OFFLINE:HISTORY_INVALIDATED", refreshHistory);
+        this.crmRetiredNotes = new Map();
+        useListener(this.env.bus, "CRM_OFFLINE:NOTE_RETIRED", ({ detail }) => {
+            if (this.threadModel() !== LEAD || this.threadId() !== detail.leadId) {
                 return;
             }
-            const key = params.offline?.op;
-            const pending = key && pendingNotes.get(thread)?.get(key);
-            if (pending && detail.result) {
-                const receipt = detail.result.offline_applied;
-                pending.messageId =
-                    receipt?.key === key
-                        ? receipt.res_ids?.[MESSAGE]?.[0]
-                        : detail.result.message_id;
+            this.crmRetiredNotes.set(detail.messageId, detail);
+            if (this.crmHistoryRefreshRequest()?.id !== detail.leadId) {
+                this.fetchCrmRetiredNotes(this.thread());
             }
         });
     },
 
-    syncOfflineActivities(thread, entries, previous) {
+    fetchCrmRetiredNotes(thread) {
         const { crmOffline: crm } = this.env;
-        const pending = entries
-            .filter(
-                ({ action, leadId, state }) =>
-                    action === "activity_done" && leadId === thread.id && state === "pending"
-            )
-            .map(({ key }) => key);
-        if (
-            !crm.isDegraded() &&
-            previous?.id === thread.id &&
-            previous.pending.some((key) => !entries.some((entry) => entry.key === key))
-        ) {
-            this.store.activityBroadcastChannel?.postMessage({
-                type: "RELOAD_CHATTER",
-                payload: { model: LEAD, id: thread.id },
-            });
-            void this.load(thread, this.initialRequestList);
+        for (const [messageId, { leadId, generation }] of this.crmRetiredNotes) {
+            this.crmRetiredNotes.delete(messageId);
+            const isCurrent = () =>
+                status(this) !== "destroyed" &&
+                this.thread()?.eq(thread) && thread?.id === leadId &&
+                crm.canReadNoteThread(thread) && !crm.isDegraded() && crm.isCurrent(generation);
+            if (isCurrent() && !thread.messages.some(({ id }) => id === messageId)) {
+                void fetchRetiredNote(thread, messageId, isCurrent);
+            }
         }
-        return { id: thread.id, pending };
+    },
+
+    get activities() {
+        const activities = super.activities;
+        const { crmOffline: crm } = this.env;
+        const thread = this.thread();
+        if (!activities.length || !canShowPending(thread, crm)) {
+            return activities;
+        }
+        const entries = crm.state.entries;
+        const refresh = this.crmOfflineActivityRefresh();
+        const refreshingIds = refresh?.thread === thread ? refresh.ids : null;
+        if (!entries.length && !refreshingIds) {
+            return activities;
+        }
+        const pending = new Set(pendingActivityEntries(entries, thread.id, crm.offline).values());
+        return activities.filter((activity) => !pending.has(activity.id) && !refreshingIds?.has(activity.id));
+    },
+
+    syncOfflineActivities(thread, entries, previous, online) {
+        const { crmOffline: crm } = this.env;
+        const pending = pendingActivityEntries(entries, thread.id, crm.offline);
+        const settled = [...(previous?.pending ?? [])]
+            .filter(([key]) => !pending.has(key))
+            .map(([, id]) => id);
+        const currentRefresh = this.crmOfflineActivityRefresh();
+        if (settled.length || (online && currentRefresh?.deferred)) {
+            const ids = new Set([...(currentRefresh?.ids ?? []), ...settled]);
+            const refresh = { thread, ids, deferred: !online };
+            this.crmOfflineActivityRefresh.set(refresh);
+            if (online) {
+                this.store.activityBroadcastChannel?.postMessage({
+                    type: "RELOAD_CHATTER",
+                    payload: { model: LEAD, id: thread.id },
+                });
+                void this.load(thread, this.initialRequestList).then(() => {
+                    if (this.crmOfflineActivityRefresh() === refresh) {
+                        this.crmOfflineActivityRefresh.set(
+                            crm.isDegraded() ? { ...refresh, deferred: true } : null
+                        );
+                    }
+                });
+            }
+        }
+        return { thread, pending };
+    },
+
+    async replaceCrmHistory(request, { saved = false } = {}) {
+        const { crmOffline: crm } = this.env;
+        const { id } = request;
+        if (
+            status(this) === "destroyed" || this.crmHistoryRefreshRequest() !== request ||
+            this.threadModel() !== LEAD || this.threadId() !== id ||
+            (saved ? !crm.canUseSavedData() : crm.isDegraded())
+        ) {
+            return;
+        }
+        const token = crm.beginHistoryLoad(id);
+        if (!crm.isLoadCurrent(token)) {
+            return;
+        }
+        this.closeSearch();
+        if (saved) {
+            this.changeThread(LEAD, id);
+            await this.load(this.thread(), this.initialRequestList);
+            return;
+        }
+        this.crmHistoryReplacement.set(token);
+        if (this.thread()?.exists()) {
+            crm.dropMail([id]);
+        }
+        this.changeThread(LEAD, id);
+        const thread = this.thread();
+        try {
+            const [messages] = await Promise.all([
+                thread.fetchMessages({ routeParams: this.messageFetchRouteParams }),
+                this.load(thread, this.requestList),
+            ]);
+            if (
+                this.crmHistoryRefreshRequest() === request && this.crmHistoryReplacement() === token &&
+                this.thread()?.eq(thread) && crm.isLoadCurrent(token) && !crm.isDegraded()
+            ) {
+                thread.messages = messages;
+                thread.loadOlder = messages.length === thread.initialFetchLimit;
+                thread.loadNewer = false;
+                thread._enrichMessagesWithTransient();
+                thread.crmOfflineHistoryState = undefined;
+                thread.crmOfflineActivities = undefined;
+                this.crmHistoryRefreshRequest.set(null);
+                this.fetchCrmRetiredNotes(thread);
+            }
+        } catch (error) {
+            if (!(error instanceof ConnectionLostError)) {
+                throw error;
+            }
+        } finally {
+            if (this.crmHistoryReplacement() === token) {
+                this.crmHistoryReplacement.set(null);
+            }
+        }
     },
 
     async load(thread, requestList) {
@@ -677,29 +1229,35 @@ patch(Chatter.prototype, {
                 }
             }
         }
-        if (!this.thread()?.eq(thread)) {
+        const isMounted = () =>
+            status(this) !== "destroyed" && thread.exists() && this.thread()?.eq(thread);
+        if (!isMounted()) {
             return;
         }
-        await restoreThread(this.store, crm, thread.id, requestList);
-        if (
-            !this.thread()?.eq(thread) ||
-            !requestList.includes("messages") ||
-            !isSavedThread(crm, thread.id)
-        ) {
-            return;
+        const loadsMessages = requestList.includes("messages");
+        const token = crm.beginHistoryLoad(thread.id);
+        if (loadsMessages) {
+            this.crmHistoryRestoring.set(token);
         }
-        const messages = await thread.fetchMessages({ routeParams: this.messageFetchRouteParams });
-        const token = thread.crmOfflineHistoryState?.token;
-        if (
-            this.thread()?.eq(thread) &&
-            token &&
-            crm.isLoadCurrent(token) &&
-            isSavedThread(crm, thread.id)
-        ) {
-            thread.messages = messages;
-            thread.loadOlder = messages.length === thread.initialFetchLimit;
-            thread.loadNewer = false;
-            thread._enrichMessagesWithTransient();
+        try {
+            await restoreThread(this.store, crm, thread.id, requestList);
+            if (!isMounted() || !loadsMessages || !isSavedThread(crm, thread.id)) {
+                return;
+            }
+            const messages = await thread.fetchMessages({ routeParams: this.messageFetchRouteParams });
+            if (
+                isMounted() && this.crmHistoryRestoring() === token &&
+                crm.isLoadCurrent(token) && isSavedThread(crm, thread.id)
+            ) {
+                thread.messages = messages;
+                thread.loadOlder = messages.length === thread.initialFetchLimit;
+                thread.loadNewer = false;
+                thread._enrichMessagesWithTransient();
+            }
+        } finally {
+            if (this.crmHistoryRestoring() === token) {
+                this.crmHistoryRestoring.set(null);
+            }
         }
     },
 
@@ -710,26 +1268,489 @@ patch(Chatter.prototype, {
             return;
         }
         const history = thread.crmOfflineHistoryState;
+        const activities = thread.crmOfflineActivities;
+        if (crm.isLeadRevoked(thread.id) || (!crm.isDegraded() && thread.hasReadAccess === false)) {
+            return { withheld: "unavailable" };
+        }
         if (
-            crm.isLeadRevoked(thread.id) ||
-            (history && (crm.state.checking || crm.state.awaitingScope))
+            crm.state.checking ||
+            crm.state.awaitingScope ||
+            this.crmHistoryReplacement()?.historyId === thread.id ||
+            (!crm.isDegraded() && (this.crmHistoryRefreshRequest()?.id === thread.id || history || activities)) ||
+            (crm.isDegraded() && !isSavedThread(crm, thread.id))
         ) {
-            return { withheld: true, gaps: [] };
+            return { withheld: "refreshing" };
         }
         if (!crm.isDegraded()) {
             return;
         }
-        if (!isSavedThread(crm, thread.id)) {
-            return { withheld: true, gaps: [] };
+        if (this.crmHistoryRestoring()?.historyId === thread.id) {
+            return { withheld: "restoring" };
         }
-        const activities = thread.crmOfflineActivities;
         const activityAge =
             activities && crm.isLoadCurrent(activities.token)
                 ? formatSavedAge(activities.savedAt)
                 : "";
         if (!history || !crm.isLoadCurrent(history.token)) {
-            return { gaps: [], activityAge };
+            return { missing: true, activityAge, token: crm.beginHistoryLoad(thread.id) };
         }
-        return { ...history, age: crm.savedAge(history.token.channel), activityAge };
+        return { ...history, age: formatSavedAge(history.savedAt), activityAge };
     },
 });
+
+patch(MailThread.prototype, {
+    crmOfflineTimeline(messages) {
+        const { crmOffline: crm } = this.env;
+        const { thread, order } = this.props;
+        if (!this.env.inChatter || order !== "desc" || !crm?.isDegraded() || thread.model !== LEAD) {
+            return;
+        }
+        const history = thread.crmOfflineHistoryState;
+        if (!history?.gaps.length || history.missing || !crm.isLoadCurrent(history.token)) {
+            return;
+        }
+        const visible = messages.filter(
+            ({ persistent, isNotification, notificationHidden }) =>
+                persistent && !(isNotification && notificationHidden)
+        );
+        const before = new Map();
+        const end = [];
+        let index = 0;
+        for (let i = history.gaps.length - 1; i >= 0; i--) {
+            const gap = history.gaps[i];
+            while (visible[index]?.id > gap.upper) {
+                index++;
+            }
+            if (visible[index]) {
+                if (index || visible[0].id === history.newest) {
+                    const id = visible[index].id;
+                    if (!before.has(id)) {
+                        before.set(id, []);
+                    }
+                    before.get(id).push(gap);
+                }
+            } else if (!visible.length || visible.at(-1).id === history.oldest) {
+                end.push(gap);
+            }
+        }
+        return { before, end };
+    },
+});
+
+/**
+ * UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
+ *
+ * See Terms of Use <https://www.unicode.org/copyright.html>
+ * for definitions of Unicode Inc.’s Data Files and Software.
+ *
+ * NOTICE TO USER: Carefully read the following legal agreement.
+ * BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
+ * DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
+ * YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+ * TERMS AND CONDITIONS OF THIS AGREEMENT.
+ * IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
+ * THE DATA FILES OR SOFTWARE.
+ *
+ * COPYRIGHT AND PERMISSION NOTICE
+ *
+ * Copyright © 1991-2022 Unicode, Inc. All rights reserved.
+ * Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
+ *
+ * Permission is hereby granted, free of charge, to any person obtaining
+ * a copy of the Unicode data files and any associated documentation
+ * (the "Data Files") or Unicode software and any associated documentation
+ * (the "Software") to deal in the Data Files or Software
+ * without restriction, including without limitation the rights to use,
+ * copy, modify, merge, publish, distribute, and/or sell copies of
+ * the Data Files or Software, and to permit persons to whom the Data Files
+ * or Software are furnished to do so, provided that either
+ * (a) this copyright and permission notice appear with all copies
+ * of the Data Files or Software, or
+ * (b) this copyright and permission notice appear in associated
+ * Documentation.
+ *
+ * THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+ * ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+ * WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+ * NONINFRINGEMENT OF THIRD PARTY RIGHTS.
+ * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
+ * NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
+ * DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+ * DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+ * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
+ * PERFORMANCE OF THE DATA FILES OR SOFTWARE.
+ *
+ * Except as contained in this notice, the name of a copyright holder
+ * shall not be used in advertising or otherwise to promote the sale,
+ * use or other dealings in these Data Files or Software without prior
+ * written authorization of the copyright holder.
+ */
+// Ordered shortcode and emoticon projection of web’s canonical emoji data.
+const COLD_NOTE_EMOJIS = `[["😀",":grinning:"],["😃",":smiley:",":D",":-D","=D"],["😄",":smile:"],["😁",":grin:"],["😆",":laughing:","xD","XD"],
+    ["😅",":sweat_smile:"],["🤣",":rofl:"],["😂",":joy:",":jpp:","x'D"],["🙂",":slight_smile:"],["🙃",":upside_down:"],
+    ["😉",":wink:",";)",";-)"],["😊",":smiling_face_with_smiling_eyes:",":)",":-)","=)",":]"],
+    ["😇",":innocent:",":halo:","o:)"],["🥰",":smiling_face_with_hearts:"],["😍",":heart_eyes:",":heart_eyes"],
+    ["🤩",":star_struck:"],["😘",":kissing_heart:",":*",":-*"],["😗",":kissing:"],["😚",":kissing_closed_eyes:"],
+    ["😙",":kissing_smiling_eyes:"],["😋",":yum:"],["😛",":stuck_out_tongue:",":p",":P",":-p",":-P","=P"],
+    ["😜",":stuck_out_tongue_winking_eye:",";p",";P"],["🤪",":zany:"],
+    ["😝",":stuck_out_tongue_closed_eyes:","xp","xP"],["🤑",":money_mouth:"],["🤗",":hugging_face:"],
+    ["🤭",":hand_over_mouth:"],["🤫",":shush:"],["🤔",":thinking:"],["🤐",":zipper_mouth:"],
+    ["🤨",":raised_eyebrow:",":skeptic:"],["😐",":neutral:",":|",":-|"],["😑",":expressionless:"],["😶",":no_mouth:"],
+    ["😏",":smirk:"],["😒",":unamused_face:"],["🙄",":face_with_rolling_eyes:"],["😬",":grimacing_face:"],
+    ["🤥",":lying_face:"],["😌",":relieved_face:"],["😔",":pensive_face:"],["😪",":sleepy_face:"],
+    ["🤤",":drooling_face:"],["😴",":sleeping_face:"],["😷",":face_with_medical_mask:"],
+    ["🤒",":face_with_thermometer:"],["🤕",":face_with_head-bandage:"],["🤢",":nauseated_face:"],
+    ["🤮",":face_vomiting:"],["🤧",":sneezing_face:"],["🥵",":hot_face:"],["🥶",":cold_face:"],["🥴",":woozy_face:"],
+    ["😵",":face_with_crossed-out_eyes:"],["🤯",":exploding_head:"],["🤠",":cowboy_hat_face:"],
+    ["🥳",":partying_face:"],["😎",":smiling_face_with_sunglasses:","8)","B-)","8-)"],["🤓",":nerd_face:"],
+    ["🧐",":face_with_monocle:"],["😕",":confused_face:",":/",":-/"],["😟",":worried_face:"],
+    ["🙁",":slightly_frowning_face:"],["😮",":face_with_open_mouth:"],["😯",":hushed_face:"],
+    ["😲",":astonished_face:",":O",":-O",":o",":-o"],["😳",":flushed_face:","o_o"],["🥺",":pleading_face:"],
+    ["😦",":frowning_face_with_open_mouth:"],["😧",":anguished_face:"],["😨",":fearful_face:",":'o"],
+    ["😰",":anxious_face_with_sweat:"],["😥",":sad_but_relieved_face:"],["😢",":crying_face:",":'("],
+    ["😭",":loudly_crying_face:",":'-(",":\\"("],["😱",":face_screaming_in_fear:",":@"],["😖",":confounded_face:"],
+    ["😣",":persevering_face:"],["😞",":disappointed_face:",":("],["😓",":downcast_face_with_sweat:"],
+    ["😩",":weary_face:"],["😫",":tired_face:"],["🥱",":yawning_face:"],
+    ["😤",":face_with_steam_from_nose:",":triumph:"],["😡",":enraged_face:"],["😠",":angry_face:","3:(",">:("],
+    ["🤬",":face_with_symbols_on_mouth:"],["😈",":smiling_face_with_horns:","3:)",">:)"],
+    ["👿",":angry_face_with_horns:"],["💀",":skull:",":skull"],["☠️",":skull_and_crossbones:"],
+    ["💩",":pile_of_poo:",":poop"],["🤡",":clown_face:"],["👹",":ogre:"],["👺",":goblin:"],["👻",":ghost:",":ghost"],
+    ["👽",":alien:",":et",":alien"],["👾",":alien_monster:"],["🤖",":robot:"],["😺",":grinning_cat:",":kitten"],
+    ["😸",":grinning_cat_with_smiling_eyes:"],["😹",":cat_with_tears_of_joy:"],
+    ["😻",":smiling_cat_with_heart-eyes:"],["😼",":cat_with_wry_smile:"],["😽",":kissing_cat:"],["🙀",":weary_cat:"],
+    ["😿",":crying_cat:"],["😾",":pouting_cat:"],["🙈",":see_no_evil:",":see-no-evil_monkey:",":no_see"],
+    ["🙉",":hear_no_evil:",":hear-no-evil_monkey:",":no_hear"],
+    ["🙊",":speak_no_evil:",":speak-no-evil_monkey:",":no_speak"],["💋",":kiss_mark:"],["💌",":love_letter:"],
+    ["💘",":heart_with_arrow:"],["💝",":heart_with_ribbon:"],["💖",":sparkling_heart:"],["💗",":growing_heart:"],
+    ["💓",":beating_heart:"],["💞",":revolving_hearts:"],["💕",":two_hearts:"],["💟",":heart_decoration:"],
+    ["❣️",":heart_exclamation:"],["💔",":broken_heart:","</3","&lt;/3"],["❤️",":red_heart:","<3","&lt;3",":heart"],
+    ["🧡",":orange_heart:"],["💛",":yellow_heart:"],["💚",":green_heart:"],["💙",":blue_heart:"],
+    ["💜",":purple_heart:"],["🤎",":brown_heart:"],["🖤",":black_heart:"],["🤍",":white_heart:"],
+    ["💯",":100:",":hundred_points:"],["💢",":anger_symbol:"],["💥",":collision:"],["💫",":dizzy:"],
+    ["💦",":sweat_droplets:"],["💨",":dashing_away:"],["🕳️",":hole:"],["💣",":bomb:"],["💬",":speech_balloon:"],
+    ["👁️‍🗨️",":eye_in_speech_bubble:"],["🗨️",":left_speech_bubble:"],["🗯️",":right_anger_bubble:"],
+    ["💭",":thought_balloon:"],["💤",":ZZZ:"],["👋",":wave:",":waving_hand:"],["🤚",":raised_back_of_hand:"],
+    ["🖐️",":hand_with_fingers_splayed:"],["✋",":raised_hand:"],["🖖",":vulcan_salute:"],["👌",":OK_hand:",":ok"],
+    ["🤏",":pinching_hand:"],["✌️",":victory_hand:"],["🤞",":crossed_fingers:"],["🤟",":love-you_gesture:"],
+    ["🤘",":sign_of_the_horns:"],["🤙",":call_me_hand:"],["👈",":backhand_index_pointing_left:"],
+    ["👉",":backhand_index_pointing_right:"],["👆",":backhand_index_pointing_up:"],["🖕",":middle_finger:"],
+    ["👇",":backhand_index_pointing_down:"],["☝️",":index_pointing_up:"],["👍",":+1:",":thumbs_up:",":+1"],
+    ["👎",":thumbs_down:",":-1"],["✊",":raised_fist:"],["👊",":oncoming_fist:"],["🤛",":left-facing_fist:"],
+    ["🤜",":right-facing_fist:"],["👏",":clapping_hands:"],["🙌",":raising_hands:"],["👐",":open_hands:"],
+    ["🤲",":palms_up_together:"],["🤝",":handshake:"],["🙏",":pray:",":folded_hands:"],["✍️",":writing_hand:"],
+    ["💅",":nail_polish:"],["🤳",":selfie:"],["💪",":flexed_biceps:",":muscle:"],["🦾",":mechanical_arm:"],
+    ["🦿",":mechanical_leg:"],["🦵",":leg:"],["🦶",":foot:"],["👂",":ear:"],["🦻",":ear_with_hearing_aid:"],
+    ["👃",":nose:"],["🧠",":brain:"],["🦷",":tooth:"],["🦴",":bone:"],["👀",":eyes:"],["👁️",":eye:"],["👅",":tongue:"],
+    ["👄",":mouth:"],["👶",":baby:"],["🧒",":child:"],["👦",":boy:"],["👧",":girl:"],["🧑",":person:"],
+    ["👱",":person:_blond_hair:"],["👨",":man:"],["🧔",":person:_beard:"],["👨‍🦰",":man:_red_hair:"],
+    ["👨‍🦱",":man:_curly_hair:"],["👨‍🦳",":man:_white_hair:"],["👨‍🦲",":man:_bald:"],["👩",":woman:"],
+    ["👩‍🦰",":woman:_red_hair:"],["👩‍🦱",":woman:_curly_hair:"],["👩‍🦳",":woman:_white_hair:"],
+    ["👩‍🦲",":woman:_bald:"],["👱‍♀️",":woman:_blond_hair:"],["👱‍♂️",":man:_blond_hair:"],["🧓",":older_person:"],
+    ["👴",":old_man:"],["👵",":old_woman:"],["🙍",":person_frowning:"],["🙍‍♂️",":man_frowning:"],
+    ["🙍‍♀️",":woman_frowning:"],["🙎",":person_pouting:"],["🙎‍♂️",":man_pouting:"],["🙎‍♀️",":woman_pouting:"],
+    ["🙅",":person_gesturing_NO:"],["🙅‍♂️",":man_gesturing_NO:"],["🙅‍♀️",":woman_gesturing_NO:"],
+    ["🙆",":person_gesturing_OK:"],["🙆‍♂️",":man_gesturing_OK:"],["🙆‍♀️",":woman_gesturing_OK:"],
+    ["💁",":person_tipping_hand:"],["💁‍♂️",":man_tipping_hand:"],["💁‍♀️",":woman_tipping_hand:"],
+    ["🙋",":person_raising_hand:"],["🙋‍♂️",":man_raising_hand:"],["🙋‍♀️",":woman_raising_hand:"],
+    ["🧏",":deaf_person:"],["🧏‍♂️",":deaf_man:"],["🧏‍♀️",":deaf_woman:"],["🙇",":person_bowing:"],
+    ["🙇‍♂️",":man_bowing:"],["🙇‍♀️",":woman_bowing:"],["🤦",":person_facepalming:"],["🤦‍♂️",":man_facepalming:"],
+    ["🤦‍♀️",":woman_facepalming:"],["🤷",":person_shrugging:"],["🤷‍♂️",":man_shrugging:"],
+    ["🤷‍♀️",":woman_shrugging:"],["👨‍⚕️",":man_health_worker:"],["👩‍⚕️",":woman_health_worker:"],
+    ["👨‍🎓",":man_student:"],["👩‍🎓",":woman_student:"],["👨‍🏫",":man_teacher:"],["👩‍🏫",":woman_teacher:"],
+    ["👨‍⚖️",":man_judge:"],["👩‍⚖️",":woman_judge:"],["👨‍🌾",":man_farmer:"],["👩‍🌾",":woman_farmer:"],
+    ["👨‍🍳",":man_cook:"],["👩‍🍳",":woman_cook:"],["👨‍🔧",":man_mechanic:"],["👩‍🔧",":woman_mechanic:"],
+    ["👨‍🏭",":man_factory_worker:"],["👩‍🏭",":woman_factory_worker:"],["👨‍💼",":man_office_worker:"],
+    ["👩‍💼",":woman_office_worker:"],["👨‍🔬",":man_scientist:"],["👩‍🔬",":woman_scientist:"],
+    ["👨‍💻",":man_technologist:"],["👩‍💻",":woman_technologist:"],["👨‍🎤",":man_singer:"],["👩‍🎤",":woman_singer:"],
+    ["👨‍🎨",":man_artist:"],["👩‍🎨",":woman_artist:"],["👨‍✈️",":man_pilot:"],["👩‍✈️",":woman_pilot:"],
+    ["👨‍🚀",":man_astronaut:"],["👩‍🚀",":woman_astronaut:"],["👨‍🚒",":man_firefighter:"],
+    ["👩‍🚒",":woman_firefighter:"],["👮",":police_officer:"],["👮‍♂️",":man_police_officer:"],
+    ["👮‍♀️",":woman_police_officer:"],["🕵️",":detective:"],["🕵️‍♂️",":man_detective:"],
+    ["🕵️‍♀️",":woman_detective:"],["💂",":guard:"],["💂‍♂️",":man_guard:"],["💂‍♀️",":woman_guard:"],
+    ["👷",":construction_worker:"],["👷‍♂️",":man_construction_worker:"],["👷‍♀️",":woman_construction_worker:"],
+    ["🤴",":prince:"],["👸",":princess:"],["👳",":person_wearing_turban:",":turban"],["👳‍♂️",":man_wearing_turban:"],
+    ["👳‍♀️",":woman_wearing_turban:"],["👲",":person_with_skullcap:"],["🧕",":woman_with_headscarf:"],
+    ["🤵",":person_in_tuxedo:"],["👰",":person_with_veil:"],["🤰",":pregnant_woman:"],["🤱",":breast-feeding:"],
+    ["👼",":baby_angel:"],["🎅",":Santa_Claus:"],["🤶",":Mrs._Claus:"],["🦸",":superhero:"],
+    ["🦸‍♂️",":man_superhero:"],["🦸‍♀️",":woman_superhero:"],["🦹",":supervillain:"],["🦹‍♂️",":man_supervillain:"],
+    ["🦹‍♀️",":woman_supervillain:"],["🧙",":mage:"],["🧙‍♂️",":man_mage:"],["🧙‍♀️",":woman_mage:"],["🧚",":fairy:"],
+    ["🧚‍♂️",":man_fairy:"],["🧚‍♀️",":woman_fairy:"],["🧛",":vampire:"],["🧛‍♂️",":man_vampire:"],
+    ["🧛‍♀️",":woman_vampire:"],["🧜",":merperson:"],["🧜‍♂️",":merman:"],["🧜‍♀️",":mermaid:"],["🧝",":elf:"],
+    ["🧝‍♂️",":man_elf:"],["🧝‍♀️",":woman_elf:"],["🧞",":genie:"],["🧞‍♂️",":man_genie:"],["🧞‍♀️",":woman_genie:"],
+    ["🧟",":zombie:"],["🧟‍♂️",":man_zombie:"],["🧟‍♀️",":woman_zombie:"],["💆",":person_getting_massage:"],
+    ["💆‍♂️",":man_getting_massage:"],["💆‍♀️",":woman_getting_massage:"],["💇",":person_getting_haircut:"],
+    ["💇‍♂️",":man_getting_haircut:"],["💇‍♀️",":woman_getting_haircut:"],["🚶",":person_walking:"],
+    ["🚶‍♂️",":man_walking:"],["🚶‍♀️",":woman_walking:"],["🧍",":person_standing:"],["🧍‍♂️",":man_standing:"],
+    ["🧍‍♀️",":woman_standing:"],["🧎",":person_kneeling:"],["🧎‍♂️",":man_kneeling:"],["🧎‍♀️",":woman_kneeling:"],
+    ["👨‍🦯",":man_with_white_cane:"],["👩‍🦯",":woman_with_white_cane:"],["👨‍🦼",":man_in_motorized_wheelchair:"],
+    ["👩‍🦼",":woman_in_motorized_wheelchair:"],["👨‍🦽",":man_in_manual_wheelchair:"],
+    ["👩‍🦽",":woman_in_manual_wheelchair:"],["🏃",":person_running:",":run"],["🏃‍♂️",":man_running:"],
+    ["🏃‍♀️",":woman_running:"],["💃",":woman_dancing:"],["🕺",":man_dancing:"],["🕴️",":person_in_suit_levitating:"],
+    ["👯",":people_with_bunny_ears:"],["👯‍♂️",":men_with_bunny_ears:"],["👯‍♀️",":women_with_bunny_ears:"],
+    ["🧖",":person_in_steamy_room:"],["🧖‍♂️",":man_in_steamy_room:"],["🧖‍♀️",":woman_in_steamy_room:"],
+    ["🧗",":person_climbing:"],["🧗‍♂️",":man_climbing:"],["🧗‍♀️",":woman_climbing:"],["🤺",":person_fencing:"],
+    ["🏇",":horse_racing:"],["⛷️",":skier:"],["🏂",":snowboarder:"],["🏌️",":person_golfing:"],
+    ["🏌️‍♂️",":man_golfing:"],["🏌️‍♀️",":woman_golfing:"],["🏄",":person_surfing:"],["🏄‍♂️",":man_surfing:"],
+    ["🏄‍♀️",":woman_surfing:"],["🚣",":person_rowing_boat:"],["🚣‍♂️",":man_rowing_boat:"],
+    ["🚣‍♀️",":woman_rowing_boat:"],["🏊",":person_swimming:"],["🏊‍♂️",":man_swimming:"],
+    ["🏊‍♀️",":woman_swimming:"],["⛹️",":person_bouncing_ball:"],["⛹️‍♂️",":man_bouncing_ball:"],
+    ["⛹️‍♀️",":woman_bouncing_ball:"],["🏋️",":person_lifting_weights:"],["🏋️‍♂️",":man_lifting_weights:"],
+    ["🏋️‍♀️",":woman_lifting_weights:"],["🚴",":person_biking:"],["🚴‍♂️",":man_biking:"],["🚴‍♀️",":woman_biking:"],
+    ["🚵",":person_mountain_biking:"],["🚵‍♂️",":man_mountain_biking:"],["🚵‍♀️",":woman_mountain_biking:"],
+    ["🤸",":person_cartwheeling:"],["🤸‍♂️",":man_cartwheeling:"],["🤸‍♀️",":woman_cartwheeling:"],
+    ["🤼",":people_wrestling:"],["🤼‍♂️",":men_wrestling:"],["🤼‍♀️",":women_wrestling:"],
+    ["🤽",":person_playing_water_polo:"],["🤽‍♂️",":man_playing_water_polo:"],["🤽‍♀️",":woman_playing_water_polo:"],
+    ["🤾",":person_playing_handball:"],["🤾‍♂️",":man_playing_handball:"],["🤾‍♀️",":woman_playing_handball:"],
+    ["🤹",":person_juggling:"],["🤹‍♂️",":man_juggling:"],["🤹‍♀️",":woman_juggling:"],
+    ["🧘",":person_in_lotus_position:"],["🧘‍♂️",":man_in_lotus_position:"],["🧘‍♀️",":woman_in_lotus_position:"],
+    ["🛀",":person_taking_bath:"],["🛌",":person_in_bed:"],["🧑‍🤝‍🧑",":people_holding_hands:"],
+    ["👭",":women_holding_hands:"],["👫",":woman_and_man_holding_hands:"],["👬",":men_holding_hands:"],
+    ["💏",":kiss:"],["👩‍❤️‍💋‍👨",":kiss:_woman,_man:"],["👨‍❤️‍💋‍👨",":kiss:_man,_man:"],
+    ["👩‍❤️‍💋‍👩",":kiss:_woman,_woman:"],["💑",":couple_with_heart:"],["👩‍❤️‍👨",":couple_with_heart:_woman,_man:"],
+    ["👨‍❤️‍👨",":couple_with_heart:_man,_man:"],["👩‍❤️‍👩",":couple_with_heart:_woman,_woman:"],["👪",":family:"],
+    ["👨‍👩‍👦",":family:_man,_woman,_boy:"],["👨‍👩‍👧",":family:_man,_woman,_girl:"],
+    ["👨‍👩‍👧‍👦",":family:_man,_woman,_girl,_boy:"],["👨‍👩‍👦‍👦",":family:_man,_woman,_boy,_boy:"],
+    ["👨‍👩‍👧‍👧",":family:_man,_woman,_girl,_girl:"],["👨‍👨‍👦",":family:_man,_man,_boy:"],
+    ["👨‍👨‍👧",":family:_man,_man,_girl:"],["👨‍👨‍👧‍👦",":family:_man,_man,_girl,_boy:"],
+    ["👨‍👨‍👦‍👦",":family:_man,_man,_boy,_boy:"],["👨‍👨‍👧‍👧",":family:_man,_man,_girl,_girl:"],
+    ["👩‍👩‍👦",":family:_woman,_woman,_boy:"],["👩‍👩‍👧",":family:_woman,_woman,_girl:"],
+    ["👩‍👩‍👧‍👦",":family:_woman,_woman,_girl,_boy:"],["👩‍👩‍👦‍👦",":family:_woman,_woman,_boy,_boy:"],
+    ["👩‍👩‍👧‍👧",":family:_woman,_woman,_girl,_girl:"],["👨‍👦",":family:_man,_boy:"],
+    ["👨‍👦‍👦",":family:_man,_boy,_boy:"],["👨‍👧",":family:_man,_girl:"],["👨‍👧‍👦",":family:_man,_girl,_boy:"],
+    ["👨‍👧‍👧",":family:_man,_girl,_girl:"],["👩‍👦",":family:_woman,_boy:"],["👩‍👦‍👦",":family:_woman,_boy,_boy:"],
+    ["👩‍👧",":family:_woman,_girl:"],["👩‍👧‍👦",":family:_woman,_girl,_boy:"],
+    ["👩‍👧‍👧",":family:_woman,_girl,_girl:"],["🗣️",":speaking_head:"],["👤",":bust_in_silhouette:"],
+    ["👥",":busts_in_silhouette:"],["👣",":footprints:"],["🐵",":monkey_face:"],["🐒",":monkey:"],["🦍",":gorilla:"],
+    ["🦧",":orangutan:"],["🐶",":dog_face:"],["🐕",":dog:"],["🦮",":guide_dog:"],["🐕‍🦺",":service_dog:"],
+    ["🐩",":poodle:"],["🐺",":wolf:"],["🦊",":fox:"],["🦝",":raccoon:"],["🐱",":cat_face:"],["🐈",":cat:"],
+    ["🦁",":lion:"],["🐯",":tiger_face:"],["🐅",":tiger:"],["🐆",":leopard:"],["🐴",":horse_face:"],["🐎",":horse:"],
+    ["🦄",":unicorn:"],["🦓",":zebra:"],["🦌",":deer:"],["🐮",":cow_face:"],["🐂",":ox:"],["🐃",":water_buffalo:"],
+    ["🐄",":cow:"],["🐷",":pig_face:"],["🐖",":pig:"],["🐗",":boar:",":boar"],["🐽",":pig_nose:"],["🐏",":ram:"],
+    ["🐑",":ewe:"],["🐐",":goat:"],["🐪",":camel:"],["🐫",":two-hump_camel:"],["🦙",":llama:"],["🦒",":giraffe:"],
+    ["🐘",":elephant:"],["🦏",":rhinoceros:"],["🦛",":hippopotamus:"],["🐭",":mouse_face:"],["🐁",":mouse:"],
+    ["🐀",":rat:"],["🐹",":hamster:"],["🐰",":rabbit_face:"],["🐇",":rabbit:"],["🐿️",":chipmunk:"],["🦔",":hedgehog:"],
+    ["🦇",":bat:"],["🐻",":bear:",":bear"],["🐨",":koala:"],["🐼",":panda:"],["🦥",":sloth:"],["🦦",":otter:"],
+    ["🦨",":skunk:"],["🦘",":kangaroo:"],["🦡",":badger:"],["🐾",":paw_prints:"],["🦃",":turkey:"],["🐔",":chicken:"],
+    ["🐓",":rooster:"],["🐣",":hatching_chick:"],["🐤",":baby_chick:"],["🐥",":front-facing_baby_chick:"],
+    ["🐦",":bird:"],["🐧",":penguin:"],["🕊️",":dove:"],["🦅",":eagle:"],["🦆",":duck:"],["🦢",":swan:"],["🦉",":owl:"],
+    ["🦩",":flamingo:"],["🦚",":peacock:"],["🦜",":parrot:"],["🐸",":frog:"],["🐊",":crocodile:"],["🐢",":turtle:"],
+    ["🦎",":lizard:"],["🐍",":snake:"],["🐲",":dragon_face:"],["🐉",":dragon:"],["🦕",":dinosaur:",":sauropod:"],
+    ["🦖",":dinosaur:",":T-Rex:"],["🐳",":spouting_whale:"],["🐋",":whale:"],["🐬",":dolphin:"],["🐟",":fish:"],
+    ["🐠",":tropical_fish:"],["🐡",":blowfish:"],["🦈",":shark:"],["🐙",":octopus:"],["🐚",":spiral_shell:"],
+    ["🐌",":snail:",":snail"],["🦋",":butterfly:"],["🐛",":bug:"],["🐜",":ant:"],["🐝",":honeybee:"],
+    ["🐞",":lady_beetle:",":bug"],["🦗",":cricket:"],["🕷️",":spider:"],["🕸️",":spider_web:"],["🦂",":scorpion:"],
+    ["🦟",":mosquito:"],["🦠",":microbe:"],["💐",":bouquet:"],["🌸",":cherry_blossom:"],["💮",":white_flower:"],
+    ["🏵️",":rosette:"],["🌹",":rose:",":sunflower"],["🥀",":wilted_flower:"],["🌺",":hibiscus:"],["🌻",":sunflower:"],
+    ["🌼",":blossom:"],["🌷",":tulip:"],["🌱",":seedling:"],["🌲",":evergreen_tree:"],["🌳",":deciduous_tree:"],
+    ["🌴",":palm_tree:"],["🌵",":cactus:"],["🌾",":sheaf_of_rice:"],["🌿",":herb:"],["☘️",":shamrock:"],
+    ["🍀",":four_leaf_clover:",":clover"],["🍁",":maple_leaf:"],["🍂",":fallen_leaf:"],
+    ["🍃",":leaf_fluttering_in_wind:"],["🍇",":grapes:"],["🍈",":melon:"],["🍉",":watermelon:"],["🍊",":tangerine:"],
+    ["🍋",":lemon:"],["🍌",":banana:",":banana"],["🍍",":pineapple:"],["🥭",":mango:"],["🍎",":red_apple:"],
+    ["🍏",":green_apple:"],["🍐",":pear:"],["🍑",":peach:"],["🍒",":cherries:"],["🍓",":strawberry:"],
+    ["🥝",":kiwi_fruit:"],["🍅",":tomato:"],["🥥",":coconut:"],["🥑",":avocado:"],["🍆",":eggplant:"],["🥔",":potato:"],
+    ["🥕",":carrot:"],["🌽",":ear_of_corn:"],["🌶️",":hot_pepper:"],["🥒",":cucumber:"],["🥬",":leafy_green:"],
+    ["🥦",":broccoli:"],["🧄",":garlic:"],["🧅",":onion:"],["🍄",":mushroom:"],["🥜",":peanuts:"],["🌰",":chestnut:"],
+    ["🍞",":bread:"],["🥐",":croissant:"],["🥖",":baguette_bread:"],["🥨",":pretzel:"],["🥯",":bagel:"],
+    ["🥞",":pancakes:"],["🧇",":waffle:"],["🧀",":cheese_wedge:",":cheese"],["🍖",":meat_on_bone:"],
+    ["🍗",":poultry_leg:"],["🥩",":cut_of_meat:"],["🥓",":bacon:"],["🍔",":hamburger:",":hamburger"],
+    ["🍟",":french_fries:",":fries"],["🍕",":pizza:",":pizza"],["🌭",":hot_dog:"],["🥪",":sandwich:"],["🌮",":taco:"],
+    ["🌯",":burrito:"],["🥙",":stuffed_flatbread:"],["🧆",":falafel:"],["🥚",":egg:"],["🍳",":cooking:"],
+    ["🥘",":shallow_pan_of_food:"],["🍲",":pot_of_food:"],["🥣",":bowl_with_spoon:"],["🥗",":green_salad:"],
+    ["🍿",":popcorn:"],["🧈",":butter:"],["🧂",":salt:"],["🥫",":canned_food:"],["🍱",":bento_box:"],
+    ["🍘",":rice_cracker:"],["🍙",":rice_ball:",":rice_ball"],["🍚",":cooked_rice:"],["🍛",":curry_rice:"],
+    ["🍜",":steaming_bowl:"],["🍝",":spaghetti:"],["🍠",":roasted_sweet_potato:"],["🍢",":oden:"],
+    ["🍣",":sushi:",":sushi"],["🍤",":fried_shrimp:"],["🍥",":fish_cake_with_swirl:"],["🥮",":moon_cake:"],
+    ["🍡",":dango:"],["🥟",":dumpling:"],["🥠",":fortune_cookie:"],["🥡",":takeout_box:"],["🦀",":crab:"],
+    ["🦞",":lobster:"],["🦐",":shrimp:"],["🦑",":squid:"],["🦪",":oyster:"],["🍦",":soft_ice_cream:"],
+    ["🍧",":shaved_ice:"],["🍨",":ice_cream:"],["🍩",":doughnut:"],["🍪",":cookie:",":cookie"],
+    ["🎂",":birthday_cake:",":cake"],["🍰",":shortcake:",":cake_part"],["🧁",":cupcake:"],["🥧",":pie:"],
+    ["🍫",":chocolate_bar:"],["🍬",":candy:"],["🍭",":lollipop:"],["🍮",":custard:"],["🍯",":honey_pot:"],
+    ["🍼",":baby_bottle:"],["🥛",":glass_of_milk:"],["☕",":coffee:",":hot_beverage:",":coffee"],
+    ["🍵",":teacup_without_handle:"],["🍶",":sake:"],["🍾",":bottle_with_popping_cork:"],
+    ["🍷",":wine_glass:",":wine"],["🍸",":cocktail_glass:",":cocktail"],["🍹",":tropical_drink:",":tropical"],
+    ["🍺",":beer_mug:",":beer"],["🍻",":clinking_beer_mugs:",":beers"],["🥂",":clinking_glasses:"],
+    ["🥃",":tumbler_glass:"],["🥤",":cup_with_straw:"],["🧃",":beverage_box:"],["🧉",":mate:"],["🧊",":ice:"],
+    ["🥢",":chopsticks:"],["🍽️",":fork_and_knife_with_plate:"],["🍴",":fork_and_knife:"],["🥄",":spoon:"],
+    ["🔪",":kitchen_knife:"],["🏺",":amphora:"],["🌍",":globe_showing_Europe-Africa:"],
+    ["🌎",":globe_showing_Americas:"],["🌏",":globe_showing_Asia-Australia:"],["🌐",":globe_with_meridians:"],
+    ["🗺️",":world_map:"],["🗾",":map_of_Japan:"],["🧭",":compass:"],["🏔️",":snow-capped_mountain:"],
+    ["⛰️",":mountain:"],["🌋",":volcano:"],["🗻",":mount_fuji:"],["🏕️",":camping:"],["🏖️",":beach_with_umbrella:"],
+    ["🏜️",":desert:"],["🏝️",":desert_island:"],["🏞️",":national_park:"],["🏟️",":stadium:"],
+    ["🏛️",":classical_building:"],["🏗️",":building_construction:"],["🧱",":brick:"],["🏘️",":houses:"],
+    ["🏚️",":derelict_house:"],["🏠",":house:"],["🏡",":house_with_garden:"],["🏢",":office_building:"],
+    ["🏣",":Japanese_post_office:"],["🏤",":post_office:"],["🏥",":hospital:"],["🏦",":bank:"],["🏨",":hotel:"],
+    ["🏩",":love_hotel:"],["🏪",":convenience_store:"],["🏫",":school:"],["🏬",":department_store:"],
+    ["🏭",":factory:"],["🏯",":Japanese_castle:"],["🏰",":castle:"],["💒",":wedding:"],["🗼",":Tokyo_tower:"],
+    ["🗽",":Statue_of_Liberty:"],["⛪",":church:"],["🕌",":mosque:"],["🛕",":hindu_temple:"],["🕍",":synagogue:"],
+    ["⛩️",":shinto_shrine:"],["🕋",":kaaba:"],["⛲",":fountain:"],["⛺",":tent:"],["🌁",":foggy:"],
+    ["🌃",":night_with_stars:"],["🏙️",":cityscape:"],["🌄",":sunrise_over_mountains:"],["🌅",":sunrise:"],
+    ["🌆",":cityscape_at_dusk:"],["🌇",":sunset:"],["🌉",":bridge_at_night:"],["♨️",":hot_springs:"],
+    ["🎠",":carousel_horse:"],["🎡",":ferris_wheel:"],["🎢",":roller_coaster:"],["💈",":barber_pole:"],
+    ["🎪",":circus_tent:"],["🚂",":locomotive:"],["🚃",":railway_car:"],["🚄",":high-speed_train:"],
+    ["🚅",":bullet_train:"],["🚆",":train:"],["🚇",":metro:"],["🚈",":light_rail:"],["🚉",":station:"],["🚊",":tram:"],
+    ["🚝",":monorail:"],["🚞",":mountain_railway:"],["🚋",":tram_car:"],["🚌",":bus:"],["🚍",":oncoming_bus:"],
+    ["🚎",":trolleybus:"],["🚐",":minibus:"],["🚑",":ambulance:"],["🚒",":fire_engine:"],["🚓",":police_car:"],
+    ["🚔",":oncoming_police_car:"],["🚕",":taxi:"],["🚖",":oncoming_taxi:"],["🚗",":automobile:"],
+    ["🚘",":oncoming_automobile:"],["🚙",":sport_utility_vehicle:"],["🚚",":delivery_truck:"],
+    ["🚛",":articulated_lorry:"],["🚜",":tractor:"],["🏎️",":racing_car:"],["🏍️",":motorcycle:"],
+    ["🛵",":motor_scooter:"],["🦽",":manual_wheelchair:"],["🦼",":motorized_wheelchair:"],["🛺",":auto_rickshaw:"],
+    ["🚲",":bicycle:",":bike"],["🛴",":kick_scooter:"],["🛹",":skateboard:"],["🚏",":bus_stop:"],["🛣️",":motorway:"],
+    ["🛤️",":railway_track:"],["🛢️",":oil_drum:"],["⛽",":fuel_pump:"],["🚨",":rotating_light",":police_car_light:"],
+    ["🚥",":horizontal_traffic_light:"],["🚦",":vertical_traffic_light:"],["🛑",":stop_sign:"],
+    ["🚧",":construction:"],["⚓",":anchor:"],["⛵",":sailboat:"],["🛶",":canoe:"],["🚤",":speedboat:"],
+    ["🛳️",":passenger_ship:"],["⛴️",":ferry:"],["🛥️",":motor_boat:"],["🚢",":ship:"],["✈️",":airplane:"],
+    ["🛩️",":small_airplane:"],["🛫",":airplane_departure:"],["🛬",":airplane_arrival:"],["🪂",":parachute:"],
+    ["💺",":seat:"],["🚁",":helicopter:"],["🚟",":suspension_railway:"],["🚠",":mountain_cableway:"],
+    ["🚡",":aerial_tramway:"],["🛰️",":satellite:"],["🚀",":rocket:"],["🛸",":flying_saucer:"],
+    ["🛎️",":bellhop_bell:"],["🧳",":luggage:"],["⌛",":hourglass_done:"],["⏳",":hourglass_not_done:"],
+    ["⌚",":watch:"],["⏰",":alarm_clock:"],["⏱️",":stopwatch:"],["⏲️",":timer_clock:"],
+    ["🕰️",":mantelpiece_clock:"],["🕛",":twelve_o’clock:"],["🕧",":twelve-thirty:"],["🕐",":one_o’clock:"],
+    ["🕜",":one-thirty:"],["🕑",":two_o’clock:"],["🕝",":two-thirty:"],["🕒",":three_o’clock:"],
+    ["🕞",":three-thirty:"],["🕓",":four_o’clock:"],["🕟",":four-thirty:"],["🕔",":five_o’clock:"],
+    ["🕠",":five-thirty:"],["🕕",":six_o’clock:"],["🕡",":six-thirty:"],["🕖",":seven_o’clock:"],
+    ["🕢",":seven-thirty:"],["🕗",":eight_o’clock:"],["🕣",":eight-thirty:"],["🕘",":nine_o’clock:"],
+    ["🕤",":nine-thirty:"],["🕙",":ten_o’clock:"],["🕥",":ten-thirty:"],["🕚",":eleven_o’clock:"],
+    ["🕦",":eleven-thirty:"],["🌑",":new_moon:"],["🌒",":waxing_crescent_moon:"],["🌓",":first_quarter_moon:"],
+    ["🌔",":waxing_gibbous_moon:"],["🌕",":full_moon:"],["🌖",":waning_gibbous_moon:"],["🌗",":last_quarter_moon:"],
+    ["🌘",":waning_crescent_moon:"],["🌙",":crescent_moon:"],["🌚",":new_moon_face:"],
+    ["🌛",":first_quarter_moon_face:"],["🌜",":last_quarter_moon_face:"],["🌡️",":thermometer:"],
+    ["☀️",":sun:",":sun"],["🌝",":full_moon_face:"],["🌞",":sun_with_face:"],["🪐",":ringed_planet:"],
+    ["⭐",":star:",":star"],["🌟",":glowing_star:"],["🌠",":shooting_star:"],["🌌",":milky_way:"],
+    ["☁️",":cloud:",":cloud"],["⛅",":sun_behind_cloud:",":partly_sunny:"],
+    ["⛈️",":cloud_with_lightning_and_rain:"],["🌤️",":sun_behind_small_cloud:"],["🌥️",":sun_behind_large_cloud:"],
+    ["🌦️",":sun_behind_rain_cloud:"],["🌧️",":cloud_with_rain:"],["🌨️",":cloud_with_snow:"],
+    ["🌩️",":cloud_with_lightning:"],["🌪️",":tornado:"],["🌫️",":fog:"],["🌬️",":wind_face:"],["🌀",":cyclone:"],
+    ["🌈",":rainbow:",":rainbow"],["🌂",":closed_umbrella:"],["☂️",":umbrella:"],["☔",":umbrella_with_rain_drops:"],
+    ["⛱️",":umbrella_on_ground:"],["⚡",":zap:",":high_voltage:",":zap"],["❄️",":snowflake:"],["☃️",":snowman:"],
+    ["⛄",":snowman_without_snow:"],["☄️",":comet:"],["🔥",":fire:",":fire"],["💧",":droplet:"],
+    ["🌊",":ocean:",":water_wave:"],["🎃",":jack-o-lantern:"],["🎄",":Christmas_tree:"],["🎆",":fireworks:"],
+    ["🎇",":sparkler:"],["🧨",":firecracker:"],["✨",":sparkles:"],["🎈",":balloon:"],["🎉",":party_popper:",":party"],
+    ["🎊",":confetti_ball:"],["🎋",":tanabata_tree:"],["🎍",":pine_decoration:"],["🎎",":Japanese_dolls:"],
+    ["🎏",":carp_streamer:"],["🎐",":wind_chime:"],["🎑",":moon_viewing_ceremony:"],["🧧",":red_envelope:"],
+    ["🎀",":ribbon:"],["🎁",":wrapped_gift:"],["🎗️",":reminder_ribbon:"],["🎟️",":admission_tickets:"],
+    ["🎫",":ticket:"],["🎖️",":military_medal:"],["🏆",":trophy:",":trophy"],["🏅",":sports_medal:"],
+    ["🥇",":1st_place_medal:"],["🥈",":2nd_place_medal:"],["🥉",":3rd_place_medal:"],["⚽",":soccer_ball:",":soccer"],
+    ["⚾",":baseball:"],["🥎",":softball:"],["🏀",":basketball:"],["🏐",":volleyball:"],
+    ["🏈",":american_football:",":football"],["🏉",":rugby_football:"],["🎾",":tennis:"],["🥏",":flying_disc:"],
+    ["🎳",":bowling:"],["🏏",":cricket_game:"],["🏑",":field_hockey:"],["🏒",":ice_hockey:"],["🥍",":lacrosse:"],
+    ["🏓",":ping_pong:"],["🏸",":badminton:"],["🥊",":boxing_glove:"],["🥋",":martial_arts_uniform:"],
+    ["🥅",":goal_net:"],["⛳",":flag_in_hole:"],["⛸️",":ice_skate:"],["🎣",":fishing_pole:"],["🤿",":diving_mask:"],
+    ["🎽",":running_shirt:"],["🎿",":skis:"],["🛷",":sled:"],["🥌",":curling_stone:"],["🎯",":bullseye:"],
+    ["🪀",":yo-yo:"],["🪁",":kite:"],["🎱",":pool_8_ball:",":8ball"],["🔮",":crystal_ball:"],["🧿",":nazar_amulet:"],
+    ["🎮",":video_game:"],["🕹️",":joystick:"],["🎰",":slot_machine:"],["🎲",":game_die:"],["🧩",":puzzle_piece:"],
+    ["🧸",":teddy_bear:"],["♠️",":spade_suit:"],["♥️",":heart_suit:"],["♦️",":diamond_suit:"],["♣️",":club_suit:"],
+    ["♟️",":chess_pawn:"],["🃏",":joker:"],["🀄",":mahjong_red_dragon:"],["🎴",":flower_playing_cards:"],
+    ["🎭",":performing_arts:"],["🖼️",":framed_picture:"],["🎨",":artist_palette:"],["🧵",":thread:"],["🧶",":yarn:"],
+    ["👓",":glasses:"],["🕶️",":sunglasses:"],["🥽",":goggles:"],["🥼",":lab_coat:"],["🦺",":safety_vest:"],
+    ["👔",":necktie:"],["👕",":t-shirt:"],["👖",":jeans:"],["🧣",":scarf:"],["🧤",":gloves:"],["🧥",":coat:"],
+    ["🧦",":socks:"],["👗",":dress:"],["👘",":kimono:"],["🥻",":sari:"],["🩱",":one-piece_swimsuit:"],["🩲",":briefs:"],
+    ["🩳",":shorts:"],["👙",":bikini:"],["👚",":woman’s_clothes:"],["👛",":purse:"],["👜",":handbag:"],
+    ["👝",":clutch_bag:"],["🛍️",":shopping_bags:"],["🎒",":backpack:"],["👞",":man’s_shoe:"],["👟",":running_shoe:"],
+    ["🥾",":hiking_boot:"],["🥿",":flat_shoe:"],["👠",":high-heeled_shoe:"],["👡",":woman’s_sandal:"],
+    ["🩰",":ballet_shoes:"],["👢",":woman’s_boot:"],["👑",":crown:"],["👒",":woman’s_hat:"],["🎩",":top_hat:"],
+    ["🎓",":graduation_cap:"],["🧢",":billed_cap:"],["⛑️",":rescue_worker’s_helmet:"],["📿",":prayer_beads:"],
+    ["💄",":lipstick:"],["💍",":ring:"],["💎",":gem_stone:"],["🔇",":muted_speaker:"],["🔈",":speaker_low_volume:"],
+    ["🔉",":speaker_medium_volume:"],["🔊",":speaker_high_volume:"],["📢",":loudspeaker:"],["📣",":megaphone:"],
+    ["📯",":postal_horn:",":postal_horn"],["🔔",":bell:"],["🔕",":bell_with_slash:"],["🎼",":musical_score:"],
+    ["🎵",":musical_note:",":music"],["🎶",":musical_notes:"],["🎙️",":studio_microphone:"],["🎚️",":level_slider:"],
+    ["🎛️",":control_knobs:"],["🎤",":microphone:",":microphone"],["🎧",":headphone:"],["📻",":radio:"],
+    ["🎷",":saxophone:"],["🎸",":guitar:",":guitar"],["🎹",":musical_keyboard:"],["🎺",":trumpet:",":trumpet"],
+    ["🎻",":violin:"],["🪕",":banjo:"],["🥁",":drum:"],["📱",":mobile_phone:"],["📲",":mobile_phone_with_arrow:"],
+    ["☎️",":telephone:"],["📞",":telephone_receiver:"],["📟",":pager:"],["📠",":fax_machine:"],["🔋",":battery:"],
+    ["🔌",":electric_plug:"],["💻",":laptop:"],["🖥️",":desktop_computer:"],["🖨️",":printer:"],["⌨️",":keyboard:"],
+    ["🖱️",":computer_mouse:"],["🖲️",":trackball:"],["💽",":computer_disk:"],["💾",":floppy_disk:"],
+    ["💿",":optical_disk:"],["📀",":dvd:"],["🧮",":abacus:"],["🎥",":movie_camera:"],["🎞️",":film_frames:"],
+    ["📽️",":film_projector:"],["🎬",":clapper_board:",":clapper"],["📺",":television:"],["📷",":camera:"],
+    ["📸",":camera_with_flash:"],["📹",":video_camera:"],["📼",":videocassette:"],
+    ["🔍",":magnifying_glass_tilted_left:"],["🔎",":magnifying_glass_tilted_right:"],["🕯️",":candle:"],
+    ["💡",":light_bulb:"],["🔦",":flashlight:"],["🏮",":red_paper_lantern:"],["🪔",":diya_lamp:"],
+    ["📔",":notebook_with_decorative_cover:"],["📕",":closed_book:"],["📖",":open_book:"],["📗",":green_book:"],
+    ["📘",":blue_book:"],["📙",":orange_book:"],["📚",":books:"],["📓",":notebook:"],["📒",":ledger:"],
+    ["📃",":page_with_curl:"],["📜",":scroll:"],["📄",":page_facing_up:"],["📰",":newspaper:"],
+    ["🗞️",":rolled-up_newspaper:"],["📑",":bookmark_tabs:"],["🔖",":bookmark:"],["🏷️",":label:"],
+    ["💰",":money_bag:"],["💴",":yen_banknote:"],["💵",":dollar_banknote:"],["💶",":euro_banknote:"],
+    ["💷",":pound_banknote:"],["💸",":money_with_wings:"],["💳",":credit_card:"],["🧾",":receipt:"],
+    ["💹",":chart_increasing_with_yen:"],["✉️",":envelope:"],["📧",":e-mail:"],["📨",":incoming_envelope:"],
+    ["📩",":envelope_with_arrow:"],["📤",":outbox_tray:"],["📥",":inbox_tray:"],["📦",":package:"],
+    ["📫",":closed_mailbox_with_raised_flag:"],["📪",":closed_mailbox_with_lowered_flag:"],
+    ["📬",":open_mailbox_with_raised_flag:"],["📭",":open_mailbox_with_lowered_flag:"],["📮",":postbox:"],
+    ["🗳️",":ballot_box_with_ballot:"],["✏️",":pencil:"],["✒️",":black_nib:"],["🖋️",":fountain_pen:"],
+    ["🖊️",":pen:"],["🖌️",":paintbrush:"],["🖍️",":crayon:"],["📝",":memo:"],["💼",":briefcase:"],
+    ["📁",":file_folder:"],["📂",":open_file_folder:"],["🗂️",":card_index_dividers:"],["📅",":calendar:"],
+    ["📆",":tear-off_calendar:"],["🗒️",":spiral_notepad:"],["🗓️",":spiral_calendar:"],["📇",":card_index:"],
+    ["📈",":chart_increasing:"],["📉",":chart_decreasing:"],["📊",":bar_chart:"],["📋",":clipboard:"],
+    ["📌",":pushpin:",":pin"],["📍",":round_pushpin:"],["📎",":paperclip:"],["🖇️",":linked_paperclips:"],
+    ["📏",":straight_ruler:"],["📐",":triangular_ruler:"],["✂️",":scissors:"],["🗃️",":card_file_box:"],
+    ["🗄️",":file_cabinet:"],["🗑️",":wastebasket:"],["🔒",":locked:"],["🔓",":unlocked:"],["🔏",":locked_with_pen:"],
+    ["🔐",":locked_with_key:"],["🔑",":key:",":key"],["🗝️",":old_key:"],["🔨",":hammer:"],["🪓",":axe:"],
+    ["⛏️",":pick:"],["⚒️",":hammer_and_pick:"],["🛠️",":hammer_and_wrench:"],["🗡️",":dagger:"],
+    ["⚔️",":crossed_swords:"],["🔫",":water_pistol:"],["🏹",":bow_and_arrow:"],["🛡️",":shield:"],["🔧",":wrench:"],
+    ["🔩",":nut_and_bolt:"],["⚙️",":gear:"],["🗜️",":clamp:"],["⚖️",":balance_scale:"],["🦯",":white_cane:"],
+    ["🔗",":link:"],["⛓️",":chains:"],["🧰",":toolbox:"],["🧲",":magnet:"],["⚗️",":alembic:"],["🧪",":test_tube:"],
+    ["🧫",":petri_dish:"],["🧬",":dna:"],["🔬",":microscope:"],["🔭",":telescope:"],["📡",":satellite_antenna:"],
+    ["💉",":syringe:"],["🩸",":drop_of_blood:"],["💊",":pill:"],["🩹",":adhesive_bandage:"],["🩺",":stethoscope:"],
+    ["🚪",":door:"],["🛏️",":bed:"],["🛋️",":couch_and_lamp:"],["🪑",":chair:"],["🚽",":toilet:"],["🚿",":shower:"],
+    ["🛁",":bathtub:"],["🪒",":razor:"],["🧴",":lotion_bottle:"],["🧷",":safety_pin:"],["🧹",":broom:"],
+    ["🧺",":basket:"],["🧻",":roll_of_paper:"],["🧼",":soap:"],["🧽",":sponge:"],["🧯",":fire_extinguisher:"],
+    ["🛒",":shopping_cart:"],["🚬",":cigarette:"],["⚰️",":coffin:"],["⚱️",":funeral_urn:"],["🗿",":moai:"],
+    ["🏧",":ATM_sign:"],["🚮",":litter_in_bin_sign:"],["🚰",":potable_water:"],["♿",":wheelchair_symbol:"],
+    ["🚹",":men’s_room:"],["🚺",":women’s_room:"],["🚻",":restroom:"],["🚼",":baby_symbol:"],["🚾",":water_closet:"],
+    ["🛂",":passport_control:"],["🛃",":customs:"],["🛄",":baggage_claim:"],["🛅",":left_luggage:"],
+    ["⚠️",":warning:"],["🚸",":children_crossing:"],["⛔",":no_entry:"],["🚫",":prohibited:"],["🚳",":no_bicycles:"],
+    ["🚭",":no_smoking:"],["🚯",":no_littering:"],["🚱",":non-potable_water:"],["🚷",":no_pedestrians:"],
+    ["📵",":no_mobile_phones:"],["🔞",":no_one_under_eighteen:"],["☢️",":radioactive:"],["☣️",":biohazard:"],
+    ["⬆️",":up_arrow:"],["↗️",":up-right_arrow:"],["➡️",":right_arrow:"],["↘️",":down-right_arrow:"],
+    ["⬇️",":down_arrow:"],["↙️",":down-left_arrow:"],["⬅️",":left_arrow:"],["↖️",":up-left_arrow:"],
+    ["↕️",":up-down_arrow:"],["↔️",":left-right_arrow:"],["↩️",":right_arrow_curving_left:"],
+    ["↪️",":left_arrow_curving_right:"],["⤴️",":right_arrow_curving_up:"],["⤵️",":right_arrow_curving_down:"],
+    ["🔃",":clockwise_vertical_arrows:"],["🔄",":counterclockwise_arrows_button:"],["🔙",":BACK_arrow:"],
+    ["🔚",":END_arrow:"],["🔛",":ON!_arrow:"],["🔜",":SOON_arrow:"],["🔝",":TOP_arrow:"],["🛐",":place_of_worship:"],
+    ["⚛️",":atom_symbol:"],["🕉️",":om:"],["✡️",":star_of_David:"],["☸️",":wheel_of_dharma:"],["☯️",":yin_yang:"],
+    ["✝️",":latin_cross:"],["☦️",":orthodox_cross:"],["☪️",":star_and_crescent:"],["☮️",":peace_symbol:"],
+    ["🕎",":menorah:"],["🔯",":dotted_six-pointed_star:"],["♈",":Aries:"],["♉",":Taurus:"],["♊",":Gemini:"],
+    ["♋",":Cancer:"],["♌",":Leo:"],["♍",":Virgo:"],["♎",":Libra:"],["♏",":Scorpio:"],["♐",":Sagittarius:"],
+    ["♑",":Capricorn:"],["♒",":Aquarius:"],["♓",":Pisces:"],["⛎",":Ophiuchus:"],["🔀",":shuffle_tracks_button:"],
+    ["🔁",":repeat_button:"],["🔂",":repeat_single_button:"],["▶️",":play_button:"],["⏩",":fast-forward_button:"],
+    ["⏭️",":next_track_button:"],["⏯️",":play_or_pause_button:"],["◀️",":reverse_button:"],
+    ["⏪",":fast_reverse_button:"],["⏮️",":last_track_button:"],["🔼",":upwards_button:"],["⏫",":fast_up_button:"],
+    ["🔽",":downwards_button:"],["⏬",":fast_down_button:"],["⏸️",":pause_button:"],["⏹️",":stop_button:"],
+    ["⏺️",":record_button:"],["⏏️",":eject_button:"],["🎦",":cinema:"],["🔅",":dim_button:"],
+    ["🔆",":bright_button:"],["📶",":antenna_bars:"],["📳",":vibration_mode:"],["📴",":mobile_phone_off:"],
+    ["♀️",":female_sign:"],["♂️",":male_sign:"],["✖️",":multiply:"],["➕",":plus:"],["➖",":minus:"],
+    ["➗",":divide:"],["♾️",":infinity:"],["‼️",":double_exclamation_mark:"],["⁉️",":exclamation_question_mark:"],
+    ["❓",":red_question_mark:"],["❔",":white_question_mark:"],["❕",":white_exclamation_mark:"],
+    ["❗",":red_exclamation_mark:"],["〰️",":wavy_dash:"],["💱",":currency_exchange:"],["💲",":heavy_dollar_sign:"],
+    ["⚕️",":medical_symbol:"],["♻️",":recycling_symbol:"],["⚜️",":fleur-de-lis:"],["🔱",":trident_emblem:"],
+    ["📛",":name_badge:"],["🔰",":Japanese_symbol_for_beginner:"],["⭕",":hollow_red_circle:"],
+    ["✅",":check_mark_button:"],["☑️",":check_box_with_check:"],["✔️",":check_mark:"],["❌",":cross_mark:"],
+    ["❎",":cross_mark_button:"],["➰",":curly_loop:"],["➿",":double_curly_loop:"],["〽️",":part_alternation_mark:"],
+    ["✳️",":eight-spoked_asterisk:"],["✴️",":eight-pointed_star:"],["❇️",":sparkle:"],["©️",":copyright:"],
+    ["®️",":registered:"],["™️",":trade_mark:"],["#️⃣",":keycap:_#:"],["*️⃣",":keycap:_*:"],["0️⃣",":keycap:_0:"],
+    ["1️⃣",":keycap:_1:"],["2️⃣",":keycap:_2:"],["3️⃣",":keycap:_3:"],["4️⃣",":keycap:_4:"],["5️⃣",":keycap:_5:"],
+    ["6️⃣",":keycap:_6:"],["7️⃣",":keycap:_7:"],["8️⃣",":keycap:_8:"],["9️⃣",":keycap:_9:"],["🔟",":keycap:_10:"],
+    ["🔠",":input_latin_uppercase:"],["🔡",":input_latin_lowercase:"],["🔢",":input_numbers:"],
+    ["🔣",":input_symbols:"],["🔤",":input_latin_letters:"],["🅰️",":A_button_(blood_type):"],
+    ["🆎",":AB_button_(blood_type):"],["🅱️",":B_button_(blood_type):"],["🆑",":CL_button:"],["🆒",":COOL_button:"],
+    ["🆓",":FREE_button:"],["ℹ️",":information:"],["🆔",":ID_button:"],["Ⓜ️",":circled_M:"],["🆕",":NEW_button:"],
+    ["🆖",":NG_button:"],["🅾️",":O_button_(blood_type):"],["🆗",":OK_button:"],["🅿️",":P_button:"],
+    ["🆘",":SOS_button:"],["🆙",":UP!_button:"],["🆚",":VS_button:"],["🈁",":Japanese_“here”_button:"],
+    ["🈂️",":Japanese_“service_charge”_button:"],["🈷️",":Japanese_“monthly_amount”_button:"],
+    ["🈶",":Japanese_“not_free_of_charge”_button:"],["🈯",":Japanese_“reserved”_button:"],
+    ["🉐",":Japanese_“bargain”_button:"],["🈹",":Japanese_“discount”_button:"],
+    ["🈚",":Japanese_“free_of_charge”_button:"],["🈲",":Japanese_“prohibited”_button:"],
+    ["🉑",":Japanese_“acceptable”_button:"],["🈸",":Japanese_“application”_button:"],
+    ["🈴",":Japanese_“passing_grade”_button:"],["🈳",":Japanese_“vacancy”_button:"],
+    ["㊗️",":Japanese_“congratulations”_button:"],["㊙️",":Japanese_“secret”_button:"],
+    ["🈺",":Japanese_“open_for_business”_button:"],["🈵",":Japanese_“no_vacancy”_button:"],["🔴",":red_circle:"],
+    ["🟠",":orange_circle:"],["🟡",":yellow_circle:"],["🟢",":green_circle:"],["🔵",":blue_circle:"],
+    ["🟣",":purple_circle:"],["🟤",":brown_circle:"],["⚫",":black_circle:"],["⚪",":white_circle:"],
+    ["🟥",":red_square:"],["🟧",":orange_square:"],["🟨",":yellow_square:"],["🟩",":green_square:"],
+    ["🟦",":blue_square:"],["🟪",":purple_square:"],["🟫",":brown_square:"],["⬛",":black_large_square:"],
+    ["⬜",":white_large_square:"],["◼️",":black_medium_square:"],["◻️",":white_medium_square:"],
+    ["◾",":black_medium-small_square:"],["◽",":white_medium-small_square:"],["▪️",":black_small_square:"],
+    ["▫️",":white_small_square:"],["🔶",":large_orange_diamond:"],["🔷",":large_blue_diamond:"],
+    ["🔸",":small_orange_diamond:"],["🔹",":small_blue_diamond:"],["🔺",":red_triangle_pointed_up:"],
+    ["🔻",":red_triangle_pointed_down:"],["💠",":diamond_with_a_dot:"],["🔘",":radio_button:"],
+    ["🔳",":white_square_button:"],["🔲",":black_square_button:"],["🏁",":chequered_flag:"],
+    ["🚩",":triangular_flag:"],["🎌",":crossed_flags:"],["🏴",":black_flag:"],["🏳️",":white_flag:"],
+    ["🏳️‍🌈",":rainbow_flag:"],["🏴‍☠️",":pirate_flag:"]]`;

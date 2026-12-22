@@ -3,7 +3,7 @@ import { makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
 import { CRM_OFFLINE_ACTIONS as A } from "@crm/offline/crm_offline_capabilities";
 import { CrmOfflineHelper } from "@crm/offline/crm_offline_helper";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
-import { CrmControlPanel } from "@crm/views/crm_control_panel";
+import { CrmControlPanel, withCrmPreloadedViewId } from "@crm/views/crm_control_panel";
 import { CrmSearchModel } from "@crm/views/crm_search_model";
 import { ConnectionLostError } from "@web/core/network/rpc";
 import { registry } from "@web/core/registry";
@@ -550,6 +550,8 @@ class CrmListOfflineHelper extends CrmOfflineHelper {
 }
 
 class CrmListSavedSearch extends CrmListOfflineHelper {
+    offlineAction = A.SEARCH;
+
     get message() {
         const { model } = this.env;
         return model.isReady() && model.crmLoad && this.isCurrent(model.crmLoad)
@@ -743,6 +745,7 @@ class CrmListController extends BaseController {
 
 export const crmListView = {
     ...listView,
+    props: withCrmPreloadedViewId(listView.props),
     Model: CrmListModel,
     Controller: CrmListController,
     ControlPanel: CrmControlPanel,

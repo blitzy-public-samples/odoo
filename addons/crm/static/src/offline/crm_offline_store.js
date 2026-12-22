@@ -196,6 +196,27 @@ async function decode(codec, row) {
     }
 }
 
+let historyPageOrder;
+let historyRequestSequence = 0;
+
+export function nextHistoryRequestOrder() {
+    const { timeOrigin } = performance;
+    historyPageOrder ??= Math.random();
+    return [timeOrigin + performance.now(), timeOrigin, historyPageOrder, ++historyRequestSequence];
+}
+
+function hasNewerRequest(previous, incoming) {
+    const previousOrder = previous.requestOrder ?? [previous.savedAt];
+    const incomingOrder = incoming.requestOrder ?? [incoming.savedAt];
+    for (const [index, value] of previousOrder.entries()) {
+        const other = incomingOrder[index] ?? 0;
+        if (value !== other) {
+            return value > other;
+        }
+    }
+    return false;
+}
+
 function sliceWindow(window, lower, upper) {
     return {
         ...window,
@@ -215,7 +236,7 @@ function subtractWindow(window, { lower, upper }) {
     ];
 }
 
-function captureWindow({ before, after, around, limit, messages }, savedAt) {
+function captureWindow({ before, after, around, limit, messages, requestOrder }, savedAt) {
     const oldest = messages.at(-1)?.id;
     const newest = messages[0]?.id;
     let lower = after ? after + 1 : 1;
@@ -235,7 +256,7 @@ function captureWindow({ before, after, around, limit, messages }, savedAt) {
         }
     }
     if (lower <= upper) {
-        return { lower, upper, before, after, around, limit, messages, savedAt };
+        return { lower, upper, before, after, around, limit, messages, savedAt, requestOrder };
     }
 }
 
@@ -243,7 +264,7 @@ function mergeWindows(windows, window) {
     let incoming = [window];
     const retained = [];
     for (const previous of windows) {
-        if (previous.savedAt > window.savedAt) {
+        if (hasNewerRequest(previous, window)) {
             incoming = incoming.flatMap((part) => subtractWindow(part, previous));
             retained.push(previous);
         } else {
@@ -379,11 +400,14 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }
     }
 
-    async function deleteSnapshots(records, ids) {
+    async function deleteSnapshots(records, ids, { revoked = false } = {}) {
         for (const id of ids) {
             await resultOf(records.delete(keyFor("lead", id)));
             await resultOf(records.delete(keyFor("history", id)));
             await resultOf(records.delete(keyFor("snapshot", id)));
+            if (revoked) {
+                await resultOf(records.delete(keyFor("chatterDraft", id)));
+            }
         }
     }
 
@@ -547,6 +571,17 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         async getHistory(id, options) {
             return historyView(await readValue(keyFor("history", id), options));
         },
+        getChatterDraft(id, options) {
+            return readValue(keyFor("chatterDraft", id), options);
+        },
+        saveChatterDraft(id, draft, options) {
+            return saveValue(keyFor("chatterDraft", id), draft, options);
+        },
+        deleteChatterDraft(id, options) {
+            return allowUnavailable(() =>
+                run("readwrite", options, (records) => resultOf(records.delete(keyFor("chatterDraft", id))), false)
+            );
+        },
         savePrimedList(kind, values, options) {
             return PRIMED_LISTS.has(kind) && saveValue(keyFor("primed", kind), values, options);
         },
@@ -555,36 +590,28 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 return readValue(keyFor("primed", kind), options);
             }
         },
-        saveReadiness({ epoch, registryHash, resources, scope }, options) {
+        saveReadiness({ epoch, generation = null, registryHash, resources, scope }, options) {
             if (epoch !== owner.epoch) {
                 return false;
             }
             return saveValue(
-                keyFor("readiness", scope),
-                {
-                    epoch,
-                    registryHash,
-                    resources: [...new Set(resources)].sort(),
-                    scope,
-                },
+                keyFor("readiness", scope, generation ?? ""),
+                { epoch, generation, registryHash, resources: [...new Set(resources)].sort(), scope },
                 options
             );
         },
-        async getReadiness({ registryHash, scope, resources }, options) {
-            const ready = await readValue(keyFor("readiness", scope), options);
-            const matchesResources =
-                !resources ||
-                JSON.stringify(ready?.resources) === JSON.stringify([...new Set(resources)].sort());
-            if (
-                ready?.epoch === owner.epoch &&
-                ready.registryHash === registryHash &&
-                matchesResources
-            ) {
+        async getReadiness({ generation = null, registryHash, scope, resources }, options) {
+            const ready = await readValue(keyFor("readiness", scope, generation ?? ""), options);
+            if (ready?.epoch === owner.epoch && ready.generation === generation &&
+                ready.registryHash === registryHash && ready.scope === scope &&
+                resources.length === ready.resources.length && resources.every((url, i) => url === ready.resources[i])) {
                 return ready;
             }
-            if (scopeIsCurrent() && (!options?.isCurrent || options.isCurrent())) {
-                await retireReadiness(scope);
-            }
+        },
+        discardReadiness(scope, generation) {
+            return allowUnavailable(() => run("readwrite", {}, (records) =>
+                resultOf(records.delete(keyFor("readiness", scope, generation)))
+            ));
         },
         getEvictionNotice(options) {
             return readValue(keyFor("eviction"), options);
@@ -594,7 +621,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 if (!ids.length) {
                     return false;
                 }
-                await deleteSnapshots(records, ids);
+                await deleteSnapshots(records, ids, { revoked: true });
                 await resultOf(records.delete(prefixRange(keyFor("readiness"))));
                 return true;
             });

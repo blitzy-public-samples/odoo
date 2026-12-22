@@ -1,6 +1,8 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
 import json
+from datetime import timedelta
+from time import monotonic
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -13,13 +15,22 @@ from odoo.tests.common import (
     tagged,
 )
 
-_PIPELINE = "/odoo/crm"
 _TOUR = "crm_offline_mobile_tour"
 _READ = "/web/dataset/call_kw/crm.lead/web_read"
 _SAVE = "/web/dataset/call_kw/crm.lead/web_save"
 _GUARDED_SAVE = "/crm/offline/call_kw/crm.lead/web_save"
+_PRIME_MODELS_BY_PATH = {
+    f'/web/dataset/call_kw/{model}/search_read': model
+    for model in ('crm.stage', 'crm.lost.reason', 'res.users')
+}
 _DRAG = "Wait for the touch drag to Mobile Review."
 _SWIPE = "Wait for the swipe to Mobile New."
+_INSTALL_ONLINE = "Touch Install CRM online."
+_INSTALL_DEGRADED = "Touch Install CRM while offline."
+_INSTALL_URL = '/scoped_app?app_id=crm&path=scoped_app%2Fcrm'
+_ROTTING_TOUCH = 'Touch the rotting filter while offline.'
+_ROTTING_KEY = 'Press Enter on the rotting filter while offline.'
+_ROTTING_DONE = 'Check both rotting refusals before trying the progress filter.'
 _CUT_READS = (
     "Open the uncached lead before the read drops.",
     "Open the uncached lead before the second read drops.",
@@ -32,7 +43,8 @@ _RESTORE = (
 )
 _UI = (
     ".o_crm_offline_status, .o_crm_offline_review, .o_crm_offline_helper, "
-    ".o_crm_offline_card_status, [data-menu='crm_install']"
+    ".o_crm_offline_card_status, .o_crm_offline_history_age, .o_crm_offline_activity_age, "
+    ".o_crm_offline_note_status, [data-menu='crm_install']"
 )
 
 _BROWSER_OBSERVERS = """(config) => {
@@ -81,12 +93,16 @@ _BROWSER_OBSERVERS = """(config) => {
         return send.call(this, body);
     };
     if (config.desktop) {
+        evidence.offlineUI = Boolean(document.querySelector(config.ui));
         new MutationObserver((changes) => {
-            evidence.offlineUI ||= Boolean(document.querySelector(config.ui)) ||
-                changes.some(({ addedNodes }) => [...addedNodes].some((node) =>
+            evidence.offlineUI ||= changes.some(({ type, target, addedNodes }) =>
+                type === 'attributes' ? target.matches(config.ui) : [...addedNodes].some((node) =>
                     node instanceof Element && (node.matches(config.ui) || node.querySelector(config.ui))
-                ));
-        }).observe(document, { childList: true, subtree: true });
+                )
+            );
+        }).observe(document, {
+            childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'data-menu'],
+        });
     }
     evidence.waitFor = (predicate, message) => new Promise((resolve, reject) => {
         const until = performance.now() + 8000;
@@ -127,6 +143,25 @@ _BROWSER_OBSERVERS = """(config) => {
 }"""
 
 
+def _is_prime_request(model, payload):
+    if payload.get('model') != model or payload.get('method') != 'search_read':
+        return False
+    match model, payload.get('kwargs'):
+        case 'crm.stage', {
+            'domain': ['|', ['team_ids', '=', False], ['team_ids', 'in', list()]],
+            'fields': ['id', 'name', 'sequence', 'is_won', 'team_ids'],
+        }:
+            return True
+        case 'crm.lost.reason', {'domain': [['active', '=', True]], 'fields': ['id', 'name']}:
+            return True
+        case 'res.users', {
+            'domain': [['share', '=', False], ['crm_team_ids', 'in', list()]],
+            'fields': ['id', 'display_name'],
+        }:
+            return True
+    return False
+
+
 class _CrmOfflineBrowser(ChromeBrowser):
     def __init__(self, test_case, **kwargs):
         self.origin = urlsplit(test_case.base_url()).netloc
@@ -148,6 +183,12 @@ class _CrmOfflineBrowser(ChromeBrowser):
             self._websocket_request('Emulation.setTouchEmulationEnabled', params={
                 'enabled': True, 'maxTouchPoints': 1,
             })
+            self.page_targets = {}
+            self._handlers['Target.targetCreated'] = self._record_page_target
+            self._handlers['Target.targetInfoChanged'] = self._record_page_target
+            self._websocket_request('Target.setDiscoverTargets', params={
+                'discover': True, 'filter': [{'type': 'page'}, {'exclude': True}],
+            })
             self.cleanup.callback(self._set_link, True)
 
     def _spawn_chrome(self, cmd):
@@ -160,8 +201,9 @@ class _CrmOfflineBrowser(ChromeBrowser):
         url = urlsplit(request['url'])
         if url.netloc == self.origin and request['method'] == 'POST':
             path = url.path
+            prime_model = None if self.mobile else _PRIME_MODELS_BY_PATH.get(path)
             payload = json.loads(request.get('postData') or '{}').get('params', {}) if (
-                path in (_READ, _SAVE, _GUARDED_SAVE) or path.endswith('/search_read')
+                path in (_READ, _SAVE, _GUARDED_SAVE) or prime_model
             ) else {}
             args = payload.get('args', [])
             matches_read = self.mobile and path == _READ and args and args[0] == [self.test_case.uncached_id]
@@ -171,9 +213,8 @@ class _CrmOfflineBrowser(ChromeBrowser):
             first_cut = (self.cut in _CUT_READS and matches_read) or (self.cut == _CUT_SAVE and matches_edit)
             blocked = bool(self.link_down or first_cut)
             self.traffic.append((path, blocked))
-            if path.endswith('/search_read') and payload.get('kwargs', {}).get('limit') == 200:
-                if payload.get('model') in ('crm.stage', 'crm.lost.reason', 'res.users'):
-                    self.test_case.prime_reads.append(payload['model'])
+            if prime_model and _is_prime_request(prime_model, payload):
+                self.test_case.prime_reads.append(prime_model)
             if matches_edit:
                 self.edits.append((payload['offline'], blocked))
             if blocked:
@@ -198,6 +239,14 @@ class _CrmOfflineBrowser(ChromeBrowser):
         if self.mobile and type == 'log' and isinstance(text, str) and f'Tour {_TOUR} ' in text:
             if any(step in text for step in _RESTORE):
                 self._set_link(True)
+            elif _INSTALL_ONLINE in text or _INSTALL_DEGRADED in text:
+                run(lambda: self._touch_install(degraded=_INSTALL_DEGRADED in text))
+            elif _ROTTING_TOUCH in text or _ROTTING_KEY in text:
+                if _ROTTING_TOUCH in text:
+                    self.rotting_traffic_start = len(self.traffic)
+                run(lambda: self._activate_rotting(keyboard=_ROTTING_KEY in text))
+            elif _ROTTING_DONE in text:
+                self.test_case.rotting_traffic = self.traffic[self.rotting_traffic_start:]
             elif self.cut is None:
                 self.cut = next((step for step in (*_CUT_READS, _CUT_SAVE) if step in text), None)
                 if _DRAG in text or _SWIPE in text:
@@ -216,6 +265,79 @@ class _CrmOfflineBrowser(ChromeBrowser):
         return self._websocket_send('Input.dispatchTouchEvent', params={
             'type': kind, 'touchPoints': [{'x': x, 'y': y}] if kind in ('touchStart', 'touchMove') else [],
         }, with_future=True)
+
+    def _tap_control(self, element):
+        x, y = yield from self._evaluate(f"""crmOfflineTest.waitFor(() => {{
+            const target = {element};
+            if (target?.isConnected) {{
+                const {{ left, top, width, height }} = target.getBoundingClientRect();
+                return [left + width / 2, top + height / 2];
+            }}
+        }}, 'The control was not ready for touch.')""")
+        yield self._touch('touchStart', x, y)
+        yield self._touch('touchEnd')
+
+    def _activate_rotting(self, *, keyboard):
+        try:
+            self.test_case.assertTrue(self.link_down, 'The rotting filter was exercised online.')
+            if keyboard:
+                yield from self._evaluate("""crmOfflineTest.waitFor(
+                    () => crmOfflineTest.rottingTarget === document.activeElement,
+                    'The rotting filter did not take keyboard focus.')""")
+                for kind in ('keyDown', 'keyUp'):
+                    yield self._websocket_send('Input.dispatchKeyEvent', params={
+                        'type': kind, 'key': 'Enter', 'code': 'Enter', 'windowsVirtualKeyCode': 13,
+                    }, with_future=True)
+            else:
+                yield from self._tap_control('crmOfflineTest.rottingTarget')
+        except (AssertionError, ChromeBrowserException) as error:
+            if not self._result.done():
+                self._result.set_exception(ChromeBrowserException(str(error)))
+
+    def _record_page_target(self, targetInfo):
+        self.page_targets[targetInfo['targetId']] = targetInfo['url']
+
+    def _touch_install(self, *, degraded):
+        known = set(self.page_targets)
+        cuts = self.test_case.cuts.copy()
+        try:
+            self.test_case.assertEqual(self.link_down, degraded, 'Install CRM was tapped in the wrong connection state.')
+            yield from self._tap_control('crmOfflineTest.install?.link')
+            if not degraded:
+                yield from self._close_install_target(known)
+            touches, activated = yield from self._evaluate("""[
+                crmOfflineTest.install.touches, crmOfflineTest.install.activated ?? false,
+            ]""")
+            self.test_case.assertEqual(touches, ['touchstart', 'touchend'], 'Install CRM did not receive native touch.')
+            self.test_case.assertTrue(activated, 'Install CRM did not receive a trusted, unprevented click.')
+            yield from self._evaluate("""crmOfflineTest.waitFor(() => !document.querySelector('.o_burger_menu'),
+                'Install CRM touch did not close the menu.')""")
+            self.test_case.assertEqual(len(self.page_targets.keys() - known), int(not degraded),
+                                       'Install CRM opened an unexpected tab.')
+            if degraded:
+                self.test_case.assertTrue(self.link_down, 'Install CRM restored the connection.')
+                self.test_case.assertEqual(self.test_case.cuts, cuts, 'Install CRM made another connection cut.')
+                self._logger.info('Degraded Install CRM touch passed the gate with no target or connection change.')
+            yield from self._evaluate('crmOfflineTest.install.resolve()')
+        except (AssertionError, ChromeBrowserException) as error:
+            if not self._result.done():
+                self._result.set_exception(ChromeBrowserException(str(error)))
+
+    def _close_install_target(self, known):
+        expected_url = self.test_case.base_url() + _INSTALL_URL
+        deadline = monotonic() + 8
+        while True:
+            opened = self.page_targets.keys() - known
+            self.test_case.assertLessEqual(len(opened), 1, 'Install CRM touch opened more than one tab.')
+            if opened and self.page_targets[target := next(iter(opened))] == expected_url:
+                result = yield self._websocket_send('Target.closeTarget', params={'targetId': target}, with_future=True)
+                self.test_case.assertTrue(result['success'], 'Chrome did not close the CRM installer tab.')
+                yield self._websocket_send('Page.bringToFront', with_future=True)
+                self._logger.info('Install CRM touch opened and closed %s.', expected_url)
+                return
+            self.test_case.assertLess(monotonic(), deadline,
+                                      f'Install CRM did not open {expected_url}: {[self.page_targets[id_] for id_ in opened]}')
+            yield from self._evaluate('new Promise((resolve) => setTimeout(resolve, 50))')
 
     def _touch_gesture(self, *, drag):
         try:
@@ -322,6 +444,9 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.env['crm.stage'].search([('team_ids', '=', False)]).write({'team_ids': [(4, cls.other_team.id)]})
+        cls.stage_new.rotting_threshold_days = 1
+        cls.rotting_lead = cls._opportunity('Mobile Rotting Lead', cls.stage_new)
+        cls.rotting_lead.date_last_stage_update = cls.env.cr.now() - timedelta(days=3)
         cls.drag_lead = cls._opportunity('Mobile Drag Lead', cls.stage_new)
         cls.edit_lead = cls._opportunity('Mobile Edit Lead', cls.stage_new)
         cls.uncached_lead = cls._opportunity('Mobile Uncached Lead', cls.stage_new)
@@ -335,6 +460,13 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
         self._check_mobile('412x915')
 
     def _check_mobile(self, viewport):
+        if 'sms' in self.env.registry._init_modules:
+            self.skipTest(
+                'The SMS notification hook blocks guarded stage moves and quick create. '
+                'Run on a CRM database initialized with --skip-auto-install.',
+            )
+        self.assertTrue(self.rotting_lead.is_rotting)
+        self.assertFalse(self.edit_lead.is_rotting)
         self.browser_size = viewport
         self.uncached_id = self.uncached_lead.id
         self.edit_id = self.edit_lead.id
@@ -346,21 +478,32 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
                 await wait(() => crm.offline.getKeyedReadiness('crm')?.ready,
                     'The guarded route did not become ready.');
                 const menu = crm.env.services.menu;
-                await menu.selectMenu(menu.getAll().find((item) => item.xmlid === 'crm.menu_crm_opportunities'));
-                const switcher = await wait(() => document.querySelector('.o_cp_team_switcher.o-dropdown-caret'),
-                    'The pipeline did not show the team picker.');
-                switcher.click();
-                const team = await wait(() => [...document.querySelectorAll('.crm_team_switcher_dropdown .dropdown-item')]
-                    .find((item) => item.textContent.trim() === 'Mobile CRM Team'), 'The team picker did not show the team.');
-                team.click();
-                await wait(() => crm.state.pipelines.some((entry) => entry.teamId === {self.team.id}),
-                    'The client did not save the selected team pipeline.');
+                const select = (xmlid) => menu.selectMenu(menu.getAll().find((item) => item.xmlid === xmlid));
+                await select('mail.menu_root_discuss');
+                if (menu.getCurrentApp()?.xmlid !== 'mail.menu_root_discuss') {{
+                    throw new Error('Install eligibility must be tested outside CRM.');
+                }}
+                crmOfflineTest.openPipeline = async () => {{
+                    await select('crm.menu_crm_opportunities');
+                    const switcher = await wait(() => document.querySelector('.o_cp_team_switcher.o-dropdown-caret'),
+                        'The pipeline did not show the team picker.');
+                    switcher.click();
+                    const team = await wait(() => [...document.querySelectorAll('.crm_team_switcher_dropdown .dropdown-item')]
+                        .find((item) => item.textContent.trim() === 'Mobile CRM Team'), 'The team picker did not show the team.');
+                    team.click();
+                    await wait(() => crm.state.pipelines.some((entry) => entry.teamId === {self.team.id}),
+                        'The client did not save the selected team pipeline.');
+                }};
                 odoo.startTour('{_TOUR}', {{ debug: false }});
             }})()
         """)
         self.assertEqual(self.evidence['viewport'], [int(size) for size in viewport.split('x')])
         self.assertGreater(self.evidence['touch'], 0, 'Chrome did not enable touch.')
         self.assertEqual(self.cuts, [*_CUT_READS, _CUT_SAVE])
+        self.assertFalse([
+            path for path, _blocked in self.rotting_traffic
+            if path.startswith(('/web/dataset/call_kw/crm.lead/', '/crm/offline/call_kw/crm.lead/'))
+        ], 'The offline rotting filter sent a CRM lead request.')
         self.assertEqual(len(self.edits), 2, 'Expected one failed send and one delivered resend.')
         (first, cut), (retry, cut_again) = self.edits
         self.assertTrue(cut)
@@ -395,10 +538,20 @@ class TestCrmOfflineDesktop(_CrmOfflineUiFixture, HttpCase):
     def setUpClass(cls):
         super().setUpClass()
         cls.lead = cls._opportunity('Desktop CRM Lead', cls.stage_new)
+        cls.note = cls.lead.with_user(cls.salesperson).message_post(
+            body='Desktop CRM History Note', subtype_xmlid='mail.mt_note',
+        )
+        cls.activity = cls.lead.activity_schedule(
+            'mail.mail_activity_data_todo', summary='Desktop CRM Activity', user_id=cls.salesperson.id,
+        )
 
     def test_healthy_desktop_uses_normal_crm_routes(self):
-        self.browser_js(_PIPELINE, """(async () => {
+        self.browser_js('/odoo', """(async (leadId, noteId, activityId) => {
             const wait = crmOfflineTest.waitFor;
+            const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+            await wait(() => crm.canCapture(), 'The desktop CRM could not save online data.');
+            const menus = crm.env.services.menu;
+            await menus.selectMenu(menus.getAll().find((item) => item.xmlid === 'crm.menu_crm_opportunities'));
             const menu = document.querySelector('.o_user_menu');
             menu.click();
             await wait(() => menu.getAttribute('aria-expanded') === 'true', 'The user menu did not open.');
@@ -408,11 +561,29 @@ class TestCrmOfflineDesktop(_CrmOfflineUiFixture, HttpCase):
             menu.click();
             const card = await wait(() => [...document.querySelectorAll('.o_opportunity_kanban .o_kanban_record')]
                 .find((node) => node.textContent.includes('Desktop CRM Lead')), 'The pipeline did not show the lead.');
+            await wait(() => crm.state.pipelines.length, 'The desktop pipeline did not finish saving.');
             card.click();
             const field = await wait(() => document.querySelector('.o_form_renderer [name="name"] textarea'),
                 'The lead form did not open.');
             if (field.value !== 'Desktop CRM Lead') {
                 throw new Error('The form opened the wrong lead.');
+            }
+            const chatterHas = (selector, text) => [...document.querySelectorAll(`.o-mail-Chatter ${selector}`)]
+                .some((node) => node.textContent.includes(text));
+            await wait(() => chatterHas('.o-mail-Message-body', 'Desktop CRM History Note') &&
+                chatterHas('.o-mail-Activity-info', 'Desktop CRM Activity'), 'The chatter did not show the note and activity.');
+            const store = await crm.getStore();
+            const until = performance.now() + 8000;
+            for (;;) {
+                const history = await store.getHistory(leadId);
+                if (history?.messages.some(({ id }) => id === noteId) &&
+                    history.activities?.value.some(({ id }) => id === activityId)) {
+                    break;
+                }
+                if (performance.now() >= until) {
+                    throw new Error('The CRM did not save the note and activity.');
+                }
+                await new Promise(requestAnimationFrame);
             }
             field.focus();
             field.value = 'Desktop CRM Lead Saved';
@@ -426,7 +597,9 @@ class TestCrmOfflineDesktop(_CrmOfflineUiFixture, HttpCase):
                 document.querySelector('.o_form_renderer.o_form_saved [name="name"] textarea')
                     ?.value === 'Desktop CRM Lead Saved', 'The form did not show the saved edit.');
             console.log('test successful');
-        })()""", ready="Boolean(document.querySelector('.o_user_menu'))", login=self.salesperson.login)
+        })""" + f'({self.lead.id}, {self.note.id}, {self.activity.id})',
+            ready="Boolean(document.querySelector('.o_user_menu'))", login=self.salesperson.login,
+        )
         self.assertEqual(self.evidence['viewport'], [1920, 1080])
         self.assertEqual(self.evidence['touch'], 0)
         self.assertFalse(self.evidence['offlineUI'], 'Healthy desktop rendered CRM offline controls.')

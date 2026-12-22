@@ -52,10 +52,10 @@ function dispatchCrmWrite(
     crmOffline,
     offlinePlugin,
     op,
-    { send, list, getAugmentation },
+    { send, list, prepareFormSave },
     handleResult
 ) {
-    const { status, reason, message, degraded } = writeDecision(
+    const { status, reason, message, degraded, policy } = writeDecision(
         crmOffline,
         offlinePlugin,
         op,
@@ -67,16 +67,41 @@ function dispatchCrmWrite(
     if (status !== "protected_write") {
         return Promise.resolve(refusal(reason ?? "change_not_saved", message)).then(handleResult);
     }
-    const augmentation = getAugmentation?.(op.params);
+    const formSave = prepareFormSave?.(op.params, { degraded });
+    if (formSave?.waitForSnapshot) {
+        return formSave.waitForSnapshot.then((readFinished) =>
+            dispatchCrmWrite(crmOffline, offlinePlugin, op, {
+                send,
+                list,
+                prepareFormSave: (_params, { degraded }) => formSave.prepare(readFinished && !degraded),
+            }, handleResult)
+        );
+    }
     let entry;
     return offlinePlugin
         .submit(CRM_OFFLINE_HANDLER, {
             ...op,
-            ...(augmentation && { augmentation }),
-            ...(degraded && { intake: "offline" }),
+            ...formSave,
+            policy,
+            allowUnprotected: Boolean(send && !op.dependency && !degraded),
+            ...((degraded || op.dependency) && { intake: "offline" }),
             onQueued: (acceptedEntry) => (entry = acceptedEntry),
         })
-        .then((answer) => handleResult(answer.queued && entry ? { ...answer, entry } : answer));
+        .then((answer) => {
+            if (answer.ineligible && send && !crmOffline.isDegraded()) {
+                if (crmOffline.owner && !crmOffline.ownerActive) {
+                    return handleResult(refusal("owner_mismatch"));
+                }
+                return unprotectedResult(send(), handleResult);
+            }
+            return handleResult(answer.queued && entry ? { ...answer, entry } : answer);
+        });
+}
+
+export function getCrmRefusalMessage({ error, safeMessage }) {
+    return safeMessage ?? (error instanceof OfflineUnavailableError
+        ? error.message
+        : getCrmOfflineReason("server_error"));
 }
 
 /** A baseline sender is optional for intents with no standalone online request. */
@@ -109,7 +134,7 @@ export function makeCrmButtonRpc(crmOffline, offlinePlugin) {
 export function makeCrmKeyedOrm(
     orm,
     model,
-    { crmOffline = model.env?.crmOffline, list = false, getAugmentation, activityThread } = {}
+    { crmOffline = model.env?.crmOffline, list = false, prepareFormSave, activityThread } = {}
 ) {
     function keyedRpc(...rpcArgs) {
         const [url, params] = rpcArgs;
@@ -119,12 +144,18 @@ export function makeCrmKeyedOrm(
             params.model === "mail.activity" &&
             params.method === "action_feedback"
         ) {
+            let unprotected = false;
             return submitCrmOperation(
                 crmOffline,
                 model.offlinePlugin,
                 { kind: "call_kw", params, activityThread },
-                { send }
-            );
+                {
+                    send: () => {
+                        unprotected = true;
+                        return send();
+                    },
+                }
+            ).then((answer) => (unprotected ? { ...answer, unprotected } : answer));
         }
         if (params.model !== "crm.lead" || !LEAD_WRITES.has(params.method)) {
             return send();
@@ -136,7 +167,7 @@ export function makeCrmKeyedOrm(
             {
                 send,
                 list,
-                getAugmentation: params.method === "web_save" ? getAugmentation : undefined,
+                prepareFormSave: params.method === "web_save" ? prepareFormSave : undefined,
             },
             (answer) => {
                 if (answer.refused) {

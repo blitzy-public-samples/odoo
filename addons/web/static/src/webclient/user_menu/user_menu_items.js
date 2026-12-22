@@ -10,7 +10,7 @@ import { post } from "@web/core/network/http_service";
 import { redirect } from "@web/core/utils/urls";
 import { useService } from "@web/core/utils/hooks";
 import { ORM } from "@web/core/orm_plugin";
-import { endOfflineOwner } from "@web/core/offline/offline_scope";
+import { logoutWithOfflineOwner } from "@web/core/offline/offline_scope";
 
 function supportItem() {
     const url = session.support_url;
@@ -122,10 +122,13 @@ function logOutItem() {
         id: "logout",
         description: _t("Log out"),
         callback: async () => {
-            await endOfflineOwner();
-            browser.navigator.serviceWorker?.controller?.postMessage("user_logout");
-            const url = await post(route, { csrf_token: odoo.csrf_token }, "url");
-            redirect(url);
+            const url = await logoutWithOfflineOwner(() => {
+                browser.navigator.serviceWorker?.controller?.postMessage("user_logout");
+                return post(route, { csrf_token: odoo.csrf_token }, "response");
+            });
+            if (url) {
+                redirect(url);
+            }
         },
         sequence: 70,
     };

@@ -5,15 +5,17 @@ import hmac as stdlib_hmac
 import json
 import logging
 import re
+from contextlib import suppress
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from time import monotonic
+from urllib.parse import unquote
 from uuid import uuid4
 
 from psycopg2 import IntegrityError
-from werkzeug.exceptions import Forbidden, NotFound
+from werkzeug.exceptions import Forbidden, InternalServerError, NotFound
 
-from odoo import http
+from odoo import http, models
 from odoo.exceptions import (
     AccessDenied,
     AccessError,
@@ -26,12 +28,19 @@ from odoo.exceptions import (
 )
 from odoo.fields import Command
 from odoo.http import request
+from odoo.http.dispatcher import JsonRPCDispatcher
+from odoo.http.session import SessionExpiredException
+from odoo.modules.db import DB_NAME_RE
+from odoo.modules.module import get_manifest
+from odoo.sql_db import PG_CONCURRENCY_EXCEPTIONS_TO_RETRY
 from odoo.tools import SQL, file_open, hmac
 from odoo.tools.sql import table_exists
 
+from odoo.addons.crm.models.crm_offline_operation import _offline_create_capture
 from odoo.addons.mail.controllers.thread import ThreadController
+from odoo.addons.mail.models.mail_message import _image_dataurl
 from odoo.addons.web.controllers.dataset import DataSet
-from odoo.addons.web.models.models import PENDING_ATTACHMENTS_KEY
+from odoo.addons.web.models.models import PENDING_ATTACHMENTS_KEY, UnlinkBlockedError
 
 _PROTOCOL_VERSION = 1
 _MAX_ID = 2**31 - 1
@@ -48,9 +57,8 @@ _MISMATCH = 'mismatch'
 _STATE = 'state'
 _NOT_READY = 'not_ready'
 _CHANGED = 'changed'
-_OWNER_MISMATCH = 'owner'
-_KEY_ALREADY_RECORDED = 'Offline operation already recorded'
-_KEY_NOT_VISIBLE = 'Offline operation not visible in this transaction'
+_REJECTION_IN_PROGRESS = 'Offline operation rejection is being recorded'
+_DISPOSITION_NOT_VISIBLE = 'Offline operation disposition is not visible yet'
 
 _logger = logging.getLogger(__name__)
 
@@ -74,6 +82,15 @@ class _GuardSpan:
             'method': '',
         }
         self.emitted = False
+        self.commit_event = None
+        self.rollback_level = logging.WARNING
+
+    def committed(self):
+        if self.commit_event:
+            self.emit(self.commit_event)
+
+    def rolled_back(self):
+        self.emit('rolled_back', self.rollback_level)
 
     def set_envelope(self, envelope):
         self.fields.update(trace_id=envelope['trace']['trace_id'], parent_span_id=envelope['trace']['span_id'],
@@ -82,13 +99,16 @@ class _GuardSpan:
     def set_path(self, model, method):
         self.fields.update(model=model, method=method)
 
-    def emit(self, event):
+    def emit(self, event, level=None):
         if self.emitted:
             return
         self.emitted = True
-        _logger.info('CRM offline attempt', extra=dict(
-            self.fields, event=event, span_end=datetime.now(UTC).isoformat(), duration_ms=(monotonic() - self.started) * 1000,
-        ))
+        if level is None:
+            level = logging.INFO if event in ('applied', 'noop', 'duplicate') else logging.WARNING
+        with suppress(Exception):
+            _logger.log(level, 'CRM offline attempt', extra=dict(
+                self.fields, event=event, span_end=datetime.now(UTC).isoformat(), duration_ms=(monotonic() - self.started) * 1000,
+            ))
 
 
 _METRIC_HELP = {
@@ -108,8 +128,7 @@ def _prometheus_text(samples):
     seen = set()
     for name, labels, value in samples:
         if name not in seen:
-            metric_type = 'summary' if name == 'crm_offline_reported_delay_seconds' else 'gauge'
-            lines.extend((f'# HELP {name} {_METRIC_HELP[name]}\n', f'# TYPE {name} {metric_type}\n'))
+            lines.extend((f'# HELP {name} {_METRIC_HELP[name]}\n', f'# TYPE {name} gauge\n'))
             seen.add(name)
         tags = []
         for key, label in sorted(labels.items()):
@@ -136,18 +155,33 @@ def _policy_refusal(operation):
         onchange = set(_onchange_fields(operation.env))
         if any(onchange.intersection(vals) for vals in values):
             return 'onchange'
-    if next(_unsafe_paths(operation.env, [operation.path]), None):
+    if _unsafe_intent(operation):
         return 'unsafe'
     return None
 
 
-def _fingerprint(path, args, kwargs):
-    if path[0] == 'lost':
+def _forced_fields(values, expect):
+    return values.keys() & expect.keys() & _SNAPSHOT_FIELDS.keys()
+
+
+def _single_save(path, args):
+    return (path[2] == 'web_save' and isinstance(args, list) and len(args) == 2
+            and _ids(args[0]) and len(args[0]) == 1 and isinstance(args[1], dict))
+
+
+def _fingerprint(path, args, kwargs, expect=None, *, legacy=False):
+    if path[0] == 'lost' and _ids(args[0]):
         args = [sorted(args[0]), *args[1:]]
-    effect_kwargs = {k: v for k, v in kwargs.items() if k not in ('specification', 'next_id')} if path[2] in (
-        'web_save', 'web_save_multi',
-    ) else kwargs
-    return hashlib.sha256(_canonical([*path, args, effect_kwargs]).encode()).hexdigest()
+    effect_kwargs = kwargs
+    if path[2] in ('web_save', 'web_save_multi') and isinstance(kwargs, dict):
+        effect_kwargs = {k: v for k, v in kwargs.items() if k not in ('specification', 'next_id')}
+    intent = [*path, args, effect_kwargs]
+    if not legacy and _single_save(path, args):
+        expect = expect or {}
+        forced = _forced_fields(args[1], expect)
+        keys = {'partner_id', *forced, *(f'partner_{_SNAPSHOT_FIELDS[field]}' for field in forced)} if forced else set()
+        intent.append({key: expect[key] for key in keys & expect.keys()})
+    return hashlib.sha256(_canonical(intent).encode()).hexdigest()
 
 
 class _ActivityAlreadyDone(Exception):
@@ -155,26 +189,80 @@ class _ActivityAlreadyDone(Exception):
 
 
 _BUSINESS_ERRORS = (UserError, RedirectWarning, NotFound)
-_RECORDED_ERRORS = {cls.__name__: cls for cls in (AccessDenied, AccessError, LockError, MissingError, UserError, ValidationError, NotFound)}
+_REFUSAL_BASES = (AccessDenied, AccessError, LockError, MissingError, ValidationError, UserError, RedirectWarning, NotFound)
+_RECORDED_ERRORS = {cls.__name__: cls for cls in (*_REFUSAL_BASES, _ActivityAlreadyDone)}
 _REFUSAL_CODES = frozenset({'invalid', 'unsupported', 'onchange', 'unsafe', 'stale', 'mismatch', 'state'})
+_DURABLE_REASONS = ('guard', 'target', 'note', 'business')
+
+
+def _error_name(cls):
+    return f'{cls.__module__}.{cls.__name__}'
+
+
+def _guard_refusal_code(exc):
+    code = exc.args[0] if exc.args else None
+    return code if isinstance(code, str) and code in _REFUSAL_CODES else _INVALID
 
 
 def _rejection_code(exc):
+    cls = type(exc)
     if isinstance(exc, OfflineOperationRefused):
-        return exc.args[0]
-    if isinstance(exc, _ActivityAlreadyDone):
-        return 'AlreadyDone'
-    return type(exc).__name__ if type(exc).__name__ in _RECORDED_ERRORS else 'UserError'
+        family = OfflineOperationRefused.__name__
+        code = f'{family}:{_guard_refusal_code(exc)}'
+        return code if cls is OfflineOperationRefused else f'{code}:{_error_name(cls)}'
+    if cls is UnlinkBlockedError:
+        return ValidationError.__name__
+    if _RECORDED_ERRORS.get(cls.__name__) is cls:
+        return cls.__name__
+    base = next(base for base in _REFUSAL_BASES if isinstance(exc, base))
+    return f'{base.__name__}:{_error_name(cls)}'
 
 
-def _repeat_refusal(code):
-    if code == 'AlreadyDone':
-        return False
+def _refusal_class(base, name):
+    pending = base.__subclasses__()
+    while pending:
+        cls = pending.pop()
+        if _error_name(cls) == name:
+            return cls
+        pending.extend(cls.__subclasses__())
+    module, _, name = name.rpartition('.')
+    return type(name, (base,), {'__module__': module})
+
+
+def _stored_refusal(code):
+    if code in ('AlreadyDone', '_ActivityAlreadyDone'):
+        return _ActivityAlreadyDone()
     if code in _REFUSAL_CODES:
-        raise OfflineOperationRefused(code)
-    error_type = _RECORDED_ERRORS.get(code, UserError)
-    message = ''
-    raise error_type(message)
+        return OfflineOperationRefused(code)
+    family, _, detail = (code or '').partition(':')
+    if family == OfflineOperationRefused.__name__:
+        discriminator, _, name = detail.partition(':')
+        if discriminator in _REFUSAL_CODES:
+            cls = _refusal_class(OfflineOperationRefused, name) if name else OfflineOperationRefused
+            return BaseException.__new__(cls, discriminator)
+    cls = _RECORDED_ERRORS.get(family, UserError)
+    if detail:
+        cls = _refusal_class(cls, detail)
+    args = ('', False, '', None) if issubclass(cls, RedirectWarning) else ('',)
+    return BaseException.__new__(cls, *args)
+
+
+def _refusal_reason(exc):
+    if isinstance(exc, OfflineOperationRefused):
+        return 'guard'
+    if isinstance(exc, (AccessDenied, AccessError, MissingError)):
+        return 'target'
+    if isinstance(exc, NotFound):
+        return 'note'
+    return 'business'
+
+
+def _fenced_refusal(exc, key, *, replay=False, rejected=False):
+    code = _guard_refusal_code(exc) if isinstance(exc, OfflineOperationRefused) else _rejection_code(exc).partition(':')[0]
+    exc._crm_offline_proof = {'key': key, 'code': code, 'replay': replay}
+    if rejected:
+        exc._crm_offline_rejection = _refusal_reason(exc)
+    return exc
 
 
 class _Operation:
@@ -184,6 +272,7 @@ class _Operation:
         self.cr = env.cr
         self.path = path
         self.kind, self.model, self.method = path
+        self.supported_path = all(isinstance(part, str) for part in path) and path in _PATHS
         self.args = args
         self.kwargs = kwargs
         self.key = envelope['op']
@@ -194,74 +283,119 @@ class _Operation:
         self.resend = envelope['resend']
         self.intake = envelope['intake']
         self.expect = envelope.get('expect', {})
-        self.fingerprint = _fingerprint(path, args, kwargs)
+        self.fingerprint = _fingerprint(path, args, kwargs, self.expect)
+        self.targets = None
+        self.lock_id = SQL('hashtextextended(%s, 0)', f'crm.offline:{self.key}')
         self.apply = apply
 
-    def lock_fence(self):
-        self.cr.execute(SQL('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', f'crm.offline:{self.key}'))
-        self.cr.execute(SQL('''
-            INSERT INTO crm_offline_journal (journal, user_id, settled_through, create_uid, create_date, write_uid, write_date)
-            VALUES (%s, %s, 0, %s, timezone('UTC', now()), %s, timezone('UTC', now()))
-            ON CONFLICT (journal) DO NOTHING
-        ''', self.journal, self.env.uid, self.env.uid, self.env.uid))
-        self.cr.execute(SQL('SELECT user_id, settled_through FROM crm_offline_journal WHERE journal = %s FOR UPDATE', self.journal))
-        uid, watermark = self.cr.fetchone()
-        if uid != self.env.uid:
+    def fence(self, cursor):
+        cursor.execute(SQL('SELECT user_id, settled_through FROM crm_offline_journal WHERE journal = %s', self.journal))
+        row = cursor.fetchone()
+        if row and row[0] != self.env.uid:
             raise OfflineOperationRefused(_MISMATCH)
-        return watermark
+        return row[1] if row else None
 
-    def advance_fence(self, watermark):
-        if self.settled <= watermark:
+    def advance_fence(self, cursor, watermark):
+        if watermark is not None and self.settled <= watermark:
             return
-        self.cr.execute(SQL('''
-            UPDATE crm_offline_journal SET settled_through = %s, write_uid = %s, write_date = timezone('UTC', now())
-             WHERE journal = %s AND user_id = %s
-        ''', self.settled, self.env.uid, self.journal, self.env.uid))
-        self.cr.execute(SQL('''
-            UPDATE crm_offline_operation SET confirmed_date = timezone('UTC', now())
-             WHERE user_id = %s AND journal = %s AND sequence <= %s AND confirmed_date IS NULL
-        ''', self.env.uid, self.journal, self.settled))
+        uid = self.env.uid
+        cursor.execute(SQL('''
+            INSERT INTO crm_offline_journal (journal, user_id, settled_through, create_uid, create_date, write_uid, write_date)
+            VALUES (%s, %s, %s, %s, timezone('UTC', now()), %s, timezone('UTC', now()))
+            ON CONFLICT (journal) DO UPDATE
+               SET settled_through = EXCLUDED.settled_through, write_uid = EXCLUDED.write_uid, write_date = EXCLUDED.write_date
+             WHERE crm_offline_journal.user_id = EXCLUDED.user_id
+               AND crm_offline_journal.settled_through < EXCLUDED.settled_through
+            RETURNING id
+        ''', self.journal, uid, self.settled, uid, uid))
+        if cursor.fetchone() and self.settled:
+            cursor.execute(SQL('''
+                UPDATE crm_offline_operation SET confirmed_date = timezone('UTC', now())
+                 WHERE user_id = %s AND journal = %s AND sequence <= %s AND confirmed_date IS NULL
+            ''', uid, self.journal, self.settled))
 
-    def existing(self):
-        self.cr.execute(SQL('''
+    def existing(self, cursor):
+        cursor.execute(SQL('''
             SELECT id, user_id, journal, sequence, fingerprint, outcome, rejection_code, res_ids
               FROM crm_offline_operation WHERE key = %s
         ''', self.key))
-        return self.cr.dictfetchone()
+        return cursor.dictfetchone()
 
-    def insert(self, cursor, outcome, code=None):
+    def insert(self, cursor, outcome, code=None, *, arbitrate=True):
         uid = self.env.uid
-        cursor.execute(SQL('''
+        query = SQL('''
             INSERT INTO crm_offline_operation (
                 key, user_id, journal, sequence, fingerprint, route_kind, model_name, method, outcome, rejection_code,
-                applied_on_resend, client_time, duplicate_count, create_uid, create_date, write_uid, write_date
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 0, %s, timezone('UTC', now()), %s, timezone('UTC', now()))
+                res_ids, applied_on_resend, client_time, duplicate_count, create_uid, create_date, write_uid, write_date
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s, 0,
+                      %s, timezone('UTC', now()), %s, timezone('UTC', now()))
             ON CONFLICT (key) DO NOTHING RETURNING id
-        ''', self.key, uid, self.journal, self.sequence, self.fingerprint, *self.path, outcome, code,
-            self.resend if outcome != 'rejected' else False, self.when, uid, uid))
+        ''', self.key, uid, self.journal, self.sequence, self.fingerprint, self.kind,
+            *(self.path[1:] if self.supported_path else (None, None)), outcome, code,
+            _canonical(self.targets) if self.targets else None, self.resend if outcome != 'rejected' else False,
+            self.when, uid, uid)
+        if arbitrate:
+            query = SQL('WITH reserved AS (%s) SELECT id, pg_try_advisory_xact_lock(%s) FROM reserved', query, self.lock_id)
+        cursor.execute(query)
         row = cursor.fetchone()
+        if row and arbitrate and not row[1]:
+            raise ConcurrencyError(_REJECTION_IN_PROGRESS)
         return row[0] if row else None
 
-    def reject(self, exc):
+    def reject(self, exc, reservation):
         code = _rejection_code(exc)
-        # Keep the request's key lock through the refusal commit so a second copy cannot apply.
-        with self.env.registry.cursor() as cursor:
-            if not self.insert(cursor, 'rejected', code):
-                raise ConcurrencyError(_KEY_ALREADY_RECORDED)
-        return code
+        # The session lock survives releasing the reservation for the independent insert.
+        self.cr.execute(SQL('SELECT pg_advisory_lock(%s)', self.lock_id))
+        try:
+            reservation.close()
+            with self.env.registry.cursor() as cursor:
+                watermark = self.fence(cursor)
+                if not self.insert(cursor, 'rejected', code, arbitrate=False):
+                    raise ConcurrencyError(_REJECTION_IN_PROGRESS)
+                self.advance_fence(cursor, watermark)
+        finally:
+            self.cr.execute(SQL('SELECT pg_advisory_unlock(%s)', self.lock_id))
 
-    def replay(self, row, span):
-        if (row['user_id'], row['journal'], row['sequence'], row['fingerprint']) != (
-            self.env.uid, self.journal, self.sequence, self.fingerprint,
-        ):
+    def reject_ineligible(self, code, span):
+        exc = OfflineOperationRefused(code)
+        with self.env.registry.cursor() as cursor:
+            watermark = self.fence(cursor)
+            if row := self.existing(cursor):
+                return row, watermark
+            if self.sequence <= (watermark or 0):
+                raise _fenced_refusal(OfflineOperationRefused(_STALE), self.key)
+            span.emit(f'refused:{code}')
+            if not self.insert(cursor, 'rejected', _rejection_code(exc)):
+                raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
+            self.advance_fence(cursor, watermark)
+        raise _fenced_refusal(exc, self.key, rejected=True)
+
+    def matches_fingerprint(self, fingerprint):
+        return fingerprint == self.fingerprint or (
+            _single_save(self.path, self.args)
+            and fingerprint == _fingerprint(self.path, self.args, self.kwargs, legacy=True)
+        )
+
+    def replay(self, row, watermark, span, *, refusal=None):
+        if (row['user_id'], row['journal'], row['sequence']) != (self.env.uid, self.journal, self.sequence):
             raise OfflineOperationRefused(_MISMATCH)
-        if row['outcome'] == 'rejected':
-            code = row['rejection_code']
-            if code in ('onchange', 'unsafe'):
-                span.emit(f'refused:{code}')
-            elif code != 'AlreadyDone':
-                span.emit(f'rejected:{OfflineOperationRefused.__name__ if code in _REFUSAL_CODES else code}')
-            return _repeat_refusal(code)
+        if not self.matches_fingerprint(row['fingerprint']):
+            raise _fenced_refusal(OfflineOperationRefused(_MISMATCH), self.key)
+        rejected = row['outcome'] == 'rejected'
+        settled = bool(refusal) and row['outcome'] in ('applied', 'noop')
+        if (rejected or settled) and self.settled > (watermark or 0):
+            with self.env.registry.cursor() as cursor:
+                self.advance_fence(cursor, self.fence(cursor))
+        if rejected:
+            exc = _stored_refusal(row['rejection_code'])
+            span.emit(f'replayed_rejection:{type(exc).__name__}')
+            if isinstance(exc, _ActivityAlreadyDone):
+                return False
+            raise _fenced_refusal(exc, self.key, replay=True, rejected=True)
+        if refusal:
+            exc = OfflineOperationRefused(refusal)
+            exc._crm_offline_settled = settled
+            raise _fenced_refusal(exc, self.key, replay=True)
         ids = _readable_ids(self.env, row['res_ids'] or {})
         self.cr.execute(SQL('''
             UPDATE crm_offline_operation SET duplicate_count = duplicate_count + 1,
@@ -271,58 +405,89 @@ class _Operation:
         return {'offline_applied': {'key': self.key, 'res_ids': ids, 'withheld': ids != (row['res_ids'] or {})}}
 
     def save_result(self, row_id, event, ids):
-        self.cr.execute(SQL('UPDATE crm_offline_operation SET outcome = %s, res_ids = %s::jsonb WHERE id = %s',
-                            event, _canonical(ids), row_id))
+        if self.targets is None:
+            self.cr.execute(SQL('UPDATE crm_offline_operation SET outcome = %s, res_ids = %s::jsonb WHERE id = %s',
+                                event, _canonical(ids), row_id))
+        elif event == 'noop':
+            self.cr.execute(SQL("UPDATE crm_offline_operation SET outcome = 'noop' WHERE id = %s", row_id))
 
-    def run(self, span):
-        refusal = _policy_refusal(self)
-        watermark = self.lock_fence()
-        existing = self.existing()
-        if existing is None and self.sequence <= watermark:
-            raise OfflineOperationRefused(_STALE)
-        row_id = None
+    def policy(self, kwargs):
+        if not self.supported_path:
+            return _UNSUPPORTED
         try:
-            with self.cr.savepoint():
-                row_id = None if existing else self.insert(self.cr, 'applied')
-                if row_id is None:
-                    row = existing or self.existing()
-                    if row is None:
-                        raise ConcurrencyError(_KEY_NOT_VISIBLE)
-                    result = self.replay(row, span)
-                    event = 'duplicate' if row['outcome'] != 'rejected' else 'rejected:AlreadyDone'
-                else:
-                    if refusal:
-                        raise OfflineOperationRefused(refusal)
+            _validate_intent(self.path, self.args, kwargs, self.intake)
+        except OfflineOperationRefused as exc:
+            return _guard_refusal_code(exc)
+        self.env = _effective_env(self.env, self.kind, kwargs)
+        if self.model == 'crm.lead' and self.kind != 'message_post' and self.args[0]:
+            self.targets = {'crm.lead': self.args[0]}
+        return _policy_refusal(self)
+
+    def apply_reserved(self, row_id, reservation, watermark, span):
+        try:
+            try:
+                with self.cr.savepoint():
                     result, event, ids = self.execute()
                     self.cr.flush()
-                    self.save_result(row_id, event, ids)
-        except _ActivityAlreadyDone as exc:
-            span.emit(f'rejected:{self.reject(exc)}')
-            result = False
-        except IntegrityError as exc:
-            if not row_id or exc.diag.table_name in ('crm_offline_operation', 'crm_offline_journal'):
-                raise
-            validation = _constraint_error(self.env, exc)
-            span.emit(f'rejected:{self.reject(validation)}')
-            raise validation from exc
-        except _BUSINESS_ERRORS as exc:
-            if not row_id:
-                raise
-            code = self.reject(exc)
-            event = f'refused:{code}' if refusal else f'rejected:{type(exc).__name__}'
-            span.emit(event)
-            raise
-        else:
-            self.cr.postcommit.add(lambda: span.emit(event))
-        self.advance_fence(watermark)
+            except IntegrityError as exc:
+                if exc.diag.table_name in ('crm_offline_operation', 'crm_offline_journal'):
+                    raise
+                raise _constraint_error(self.env, exc) from exc
+        except (_ActivityAlreadyDone, *_BUSINESS_ERRORS) as exc:
+            self.reject(exc, reservation)
+            span.emit(f'rejected:{type(exc).__name__}')
+            if isinstance(exc, _ActivityAlreadyDone):
+                return False
+            if self.intake == 'online' and not self.resend:
+                exc._crm_offline_native = (
+                    (type(exc) is UnlinkBlockedError and self.method == 'web_unlink')
+                    or (type(exc) in (UserError, ValidationError)
+                        and (self.method in ('web_save', 'web_save_multi') or self.kind == 'message_post'))
+                )
+            raise _fenced_refusal(exc, self.key, rejected=True)
+        self.save_result(row_id, event, ids)
+        self.advance_fence(self.cr, watermark)
+        span.commit_event = event
+        return result
+
+    def run(self, span):
+        refusal = self.policy(self.kwargs)
+        if refusal:
+            row, watermark = self.reject_ineligible(refusal, span)
+            if (row['outcome'] in ('applied', 'noop') and refusal == _UNSUPPORTED
+                    and self.method in ('web_save', 'web_save_multi') and isinstance(self.kwargs, dict)):
+                # A receipt does not use the output fields of the first attempt.
+                kwargs = dict(self.kwargs, specification={})
+                kwargs.pop('next_id', None)
+                refusal = self.policy(kwargs)
+            if refusal or row['outcome'] == 'rejected':
+                return self.replay(row, watermark, span, refusal=refusal)
+            result = self.replay(row, watermark, span)
+            self.advance_fence(self.cr, watermark)
+            span.commit_event = 'duplicate'
+            return result
+        with self.cr.savepoint(flush=False) as reservation:
+            watermark = self.fence(self.cr)
+            if self.sequence <= (watermark or 0):
+                row = self.existing(self.cr)
+                if not row:
+                    raise _fenced_refusal(OfflineOperationRefused(_STALE), self.key)
+            elif row_id := self.insert(self.cr, 'applied'):
+                return self.apply_reserved(row_id, reservation, watermark, span)
+            else:
+                row = self.existing(self.cr)
+                if row is None:
+                    raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
+        result = self.replay(row, watermark, span)
+        if row['outcome'] != 'rejected':
+            self.advance_fence(self.cr, watermark)
+            span.commit_event = 'duplicate'
         return result
 
     def execute(self):
         _ = self.env.companies
         args, kwargs = deepcopy(self.args), deepcopy(self.kwargs)
         if self.kind == 'message_post':
-            lead = _require_records(self.env[self.model].browse(args[0]))
-            lead.check_access(lead._mail_post_access)
             result = self.apply(self.model, self.method, args, kwargs)
             return result, 'applied', {'mail.message': [result['message_id']]}
         if self.method == 'action_feedback':
@@ -344,29 +509,35 @@ class _Operation:
 def _guard(kind, model, method, args, kwargs, envelope, apply):
     env = request.env(su=False)
     span = _GuardSpan(kind, request.db, env.uid)
-    env.cr.postrollback.add(lambda: span.emit('rolled_back'))
+    env.cr.postcommit.add(span.committed)
+    env.cr.postrollback.add(span.rolled_back)
     try:
         _validate_envelope(envelope)
         span.set_envelope(envelope)
         _check_session_and_registry(env, envelope)
-        path = (kind, model, method)
-        _validate_intent(path, args, kwargs, envelope)
-        span.set_path(model, method)
-        env = _effective_env(env, kind, kwargs)
         try:
-            operation = _Operation(env, path, args, kwargs, envelope, apply)
+            operation = _Operation(env, (kind, model, method), args, kwargs, envelope, apply)
         except (ValueError, RecursionError) as exc:
             raise OfflineOperationRefused(_INVALID) from exc
+        if operation.supported_path:
+            span.set_path(model, method)
         return operation.run(span)
-    except (OfflineOperationRefused, OfflineOwnerMismatch, OfflineGuardUnavailable) as exc:
-        span.emit(f'refused:{exc.args[0]}')
+    except OfflineOperationRefused as exc:
+        span.emit(f'refused:{_guard_refusal_code(exc)}')
+        raise
+    except (OfflineOwnerMismatch, OfflineGuardUnavailable) as exc:
+        reason = type(exc).__name__ if isinstance(exc, OfflineOwnerMismatch) else exc.args[0]
+        span.emit(f'refused:{reason}')
+        raise
+    except (ConcurrencyError, *PG_CONCURRENCY_EXCEPTIONS_TO_RETRY):
+        raise
+    except Exception:
+        span.rollback_level = logging.ERROR
         raise
 
 
 def _check_session_and_registry(env, envelope):
-    _require_internal(env)
-    if envelope['owner'] != _owner(env):
-        raise OfflineOwnerMismatch(_OWNER_MISMATCH)
+    _require_internal(env, envelope['owner'])
     if not _schema_ready(env):
         raise OfflineGuardUnavailable(_NOT_READY)
     if envelope['v'] != _PROTOCOL_VERSION or envelope['ready'] != _registry_hash(env):
@@ -400,7 +571,8 @@ def _require_records(records):
     return records
 
 
-def _lock(records):
+def _lock(records, access):
+    records.check_access(access)
     records.env.cr.execute(SQL('SELECT id FROM %s WHERE id IN %s ORDER BY id FOR UPDATE',
                                SQL.identifier(records._table), tuple(records.ids)))
     if len(records.env.cr.fetchall()) != len(records):
@@ -411,8 +583,8 @@ def _state_noop(lead, method):
     state_methods = ('action_archive', 'action_unarchive', 'action_set_won_rainbowman', 'action_restore')
     if method not in state_methods:
         return False
-    _lock(lead)
-    lead.check_access('write')
+    lead.check_access('read')
+    _lock(lead, 'write')
     if method == 'action_archive':
         return not lead.active
     if method == 'action_unarchive':
@@ -430,26 +602,28 @@ def _apply_create(operation, args, kwargs):
     if not kwargs.get('next_id'):
         result = operation.apply('crm.lead', 'web_save', args, kwargs)
         return result, [result[0]['id']]
-    next_id = kwargs.pop('next_id')
-    specification = kwargs.get('specification', {})
-    [created] = operation.apply('crm.lead', 'web_save', args, dict(kwargs, specification={}))
-    context = dict(operation.env.context)
-    if context.get(PENDING_ATTACHMENTS_KEY):
-        del context[PENDING_ATTACHMENTS_KEY]
-    next_lead = operation.env['crm.lead'].with_context(context).browse(next_id)
-    return next_lead.web_read(specification), [created['id']]
+    created_ids = []
+    token = _offline_create_capture.set((operation.cr, args[1], created_ids))
+    try:
+        result = operation.apply('crm.lead', 'web_save', args, kwargs)
+    finally:
+        _offline_create_capture.reset(token)
+    if len(created_ids) != 1:
+        raise ValidationError(operation.env._('The new opportunity could not be identified.'))
+    return result, created_ids
 
 
 def _drop_augmented(lead, values, expect):
-    forced = values.keys() & expect.keys() & _SNAPSHOT_FIELDS.keys()
+    forced = _forced_fields(values, expect)
     if not forced:
         return values
-    _lock(lead)
+    lead.check_access('write')
     try:
+        _lock(lead, 'read')
         partner = lead.partner_id
         if not partner or partner.id != expect.get('partner_id'):
             return {k: v for k, v in values.items() if k not in forced}
-        _lock(partner)
+        _lock(partner, 'read')
     except (AccessError, MissingError):
         return {k: v for k, v in values.items() if k not in forced}
     return {k: v for k, v in values.items() if k not in forced or _snapshot_matches(lead, partner, k, expect)}
@@ -466,19 +640,18 @@ def _snapshot_matches(lead, partner, field, expect):
 def _apply_feedback(operation, args, kwargs):
     env, cr = operation.env, operation.cr
     activity = _require_records(env['mail.activity'].browse(args[0]))
-    _lock(activity)
     if activity.res_model != 'crm.lead':
         raise OfflineOperationRefused(_UNSUPPORTED)
-    activity.check_access('write')
+    if activity.date_done or env['crm.lead'].browse(activity.res_id).exists():
+        _lock(activity, 'write')
     if activity.date_done:
         raise _ActivityAlreadyDone()
-    if attachments := kwargs.get('attachment_ids'):
-        env['ir.attachment'].browse(attachments).check_access('read')
     # The request still commits after False, so rolled-back activity callbacks must not run.
     parent_callbacks = cr.postcommit
     cr.postcommit = type(parent_callbacks)()
     try:
         if not (result := operation.apply('mail.activity', 'action_feedback', args, kwargs)):
+            _require_records(activity)
             raise _ActivityAlreadyDone()
         cr.flush()
         activity_callbacks = cr.postcommit
@@ -528,10 +701,18 @@ def _trace(value):
             and _matches(_TRACE_ID, value['trace_id']) and _matches(_SPAN_ID, value['span_id']))
 
 
+def _owner_shape(value):
+    if not _text(value, 128):
+        return False
+    db, _, uid = value.partition(':')
+    return (_matches(DB_NAME_RE, db) and uid.isascii() and uid.isdecimal()
+            and uid[0] != '0' and _id(int(uid)))
+
+
 _ENVELOPE = {
     'v': lambda value: type(value) is int,
     'op': lambda value: _matches(_UUID4, value),
-    'owner': lambda value: _text(value, 128),
+    'owner': _owner_shape,
     'journal': lambda value: _matches(_UUID4, value),
     'seq': _id,
     'settled': lambda value: _integer(value, 0, _MAX_ID - 1),
@@ -609,43 +790,58 @@ def _activity_shape(args, kwargs):
             and (attachments is None or _ids(attachments)) and (feedback is False or _text(feedback)))
 
 
+_CONTACT_INVERSES = {'email_from': '_inverse_email_from', 'phone': '_inverse_phone'}
+_TRACKED_TRANSITIONS = frozenset({'stage_id', 'user_id', 'team_id', 'type', 'active', 'probability', 'lost_reason_id'})
+
 _PATHS = {
-    ('call_kw', 'crm.lead', 'web_save'): (_save_shape, {'crm.lead': ('web_save', 'create', 'write')}),
-    ('call_kw', 'crm.lead', 'web_save_multi'): (_multi_shape, {'crm.lead': ('web_save_multi', 'write')}),
+    ('call_kw', 'crm.lead', 'web_save'): (
+        _save_shape, {'crm.lead': ('web_save', 'write')},
+    ),
+    ('call_kw', 'crm.lead', 'web_save_multi'): (_multi_shape, {'crm.lead': ('web_save_multi', 'write', 'message_post')}),
     ('call_kw', 'crm.lead', 'web_unlink'): (_single_target, {'crm.lead': ('web_unlink', 'unlink')}),
-    ('call_kw', 'crm.lead', 'action_archive'): (_single_target, {'crm.lead': ('action_archive', 'write')}),
-    ('call_kw', 'crm.lead', 'action_unarchive'): (_single_target, {'crm.lead': ('action_unarchive', 'write')}),
+    ('call_kw', 'crm.lead', 'action_archive'): (_single_target, {'crm.lead': ('action_archive', 'write', 'message_post')}),
+    ('call_kw', 'crm.lead', 'action_unarchive'): (_single_target, {'crm.lead': ('action_unarchive', 'write', 'message_post')}),
     ('call_button', 'crm.lead', 'action_set_won_rainbowman'): (
-        _single_target, {'crm.lead': ('action_set_won_rainbowman', 'action_set_won', 'action_unarchive', 'write')},
+        _single_target, {'crm.lead': ('action_set_won_rainbowman', 'action_set_won', 'action_unarchive', 'write', 'message_post')},
     ),
     ('call_button', 'crm.lead', 'action_restore'): (
-        _single_target, {'crm.lead': ('action_restore', 'action_unarchive', 'write')},
+        _single_target, {'crm.lead': ('action_restore', 'action_unarchive', 'write', 'message_post')},
     ),
     ('lost', 'crm.lead', 'action_set_lost'): (
-        _lost_shape, {'crm.lead': ('action_set_lost', 'action_archive', '_track_set_log_message', 'write'),
+        _lost_shape, {'crm.lead': ('action_set_lost', 'action_archive', '_track_set_log_message', 'write', 'message_post'),
                       'crm.lead.lost': ('web_save', 'create', 'action_lost_reason_apply')},
     ),
     ('message_post', 'crm.lead', 'message_post'): (
-        _note_shape, {'crm.lead': ('message_post',), 'mail.message': ('create',)},
+        _note_shape, {'crm.lead': ('message_post',)},
     ),
     ('call_kw', 'mail.activity', 'action_feedback'): (
         _activity_shape, {'mail.activity': ('action_feedback', '_action_done', 'action_archive', 'write', 'unlink'),
-                          'crm.lead': ('message_post_with_source', 'message_post'), 'mail.message': ('create',)},
+                          'crm.lead': ('message_post_with_source',)},
     ),
 }
 
 
-def _validate_intent(path, args, kwargs, envelope):
-    if not all(isinstance(part, str) for part in path) or path not in _PATHS or not isinstance(args, list) or not isinstance(kwargs, dict):
+_NOTE_ONLINE_ONLY = ('attachment_ids', 'attachment_tokens', 'partner_ids', 'partner_cc_ids',
+                     'partner_emails', 'partner_cc_emails', 'role_ids')
+
+
+def _offline_shape(path, args, kwargs):
+    if path[0] == 'lost':
+        return len(args[0]) == 1
+    if path[0] == 'message_post':
+        post = args[1]
+        return all(post.get(key) in (None, []) for key in _NOTE_ONLINE_ONLY) and not _image_dataurl.search(post.get('body', ''))
+    return not kwargs.get('attachment_ids')
+
+
+def _validate_intent(path, args, kwargs, intake):
+    if not isinstance(args, list) or not isinstance(kwargs, dict):
         raise OfflineOperationRefused(_UNSUPPORTED)
     if kwargs.get('context') is not None and not isinstance(kwargs['context'], dict):
         raise OfflineOperationRefused(_INVALID)
     if not _ids((kwargs.get('context') or {}).get('allowed_company_ids', [])):
         raise OfflineOperationRefused(_INVALID)
-    if not _PATHS[path][0](args, kwargs):
-        raise OfflineOperationRefused(_UNSUPPORTED)
-    post = args[1] if path[0] == 'message_post' else kwargs
-    if envelope['intake'] == 'offline' and any(post.get(key) for key in ('attachment_ids', 'attachment_tokens')):
+    if not _PATHS[path][0](args, kwargs) or (intake == 'offline' and not _offline_shape(path, args, kwargs)):
         raise OfflineOperationRefused(_UNSUPPORTED)
 
 
@@ -656,22 +852,33 @@ _TRACED_MODULES = frozenset({
     'event_crm_sale', 'gamification_sale_crm', 'mass_mailing_crm_sms', 'test_event_full', 'test_website_modules',
     'website_crm_iap_reveal', 'website_crm_livechat', 'website_customer', 'website_event_crm', 'website_partnership',
 })
-_SAFE_ACTIONS = frozenset({'object_write', 'object_create', 'object_copy', 'next_activity', 'mail_post',
-                           'log_note', 'followers', 'remove_followers', 'webhook'})
-_AUTOMATION_MODELS = ('crm.lead', 'mail.activity', 'mail.message')
+_SCORING_HOOKS = (('crm.lead.scoring.frequency', 'create'), ('crm.lead.scoring.frequency', 'write'))
+_THREAD_MUTATIONS = {
+    'create': (('mail.message', 'create'), ('mail.followers', 'create'), ('mail.followers', 'write')),
+    'write': (('mail.message', 'create'), ('mail.followers', 'create'), ('mail.followers', 'write')),
+    'unlink': (('mail.message', 'unlink'), ('mail.followers', 'unlink'), ('mail.scheduled.message', 'unlink')),
+}
+_ACTION_HOOKS = {
+    'next_activity': (('mail.activity.schedule', 'create'), ('mail.activity.schedule', 'action_schedule_plan'),
+                      ('mail.activity.schedule', 'action_schedule_activities'), ('mail.activity', 'create')),
+    'mail_post': (('mail.mail', 'create'), ('mail.template', 'send_mail_batch'),
+                  ('ir.attachment', 'create'), ('ir.attachment', 'write')),
+    'log_note': (),
+    'followers': (),
+    'remove_followers': (),
+    'webhook': (),
+}
 
 
-def _allowed_modules(env):
-    env.cr.execute(SQL('''
-        WITH RECURSIVE dependencies(name) AS (
-            VALUES ('crm'::varchar)
-            UNION
-            SELECT d.name FROM dependencies p
-              JOIN ir_module_module m ON m.name = p.name
-              JOIN ir_module_module_dependency d ON d.module_id = m.id
-        ) SELECT name FROM dependencies
-    '''))
-    return _TRACED_MODULES.union(name for name, in env.cr.fetchall())
+def _allowed_modules():
+    dependencies = set()
+    remaining = ['crm']
+    while remaining:
+        module = remaining.pop()
+        if module not in dependencies:
+            dependencies.add(module)
+            remaining.extend(get_manifest(module).get('depends', ()))
+    return _TRACED_MODULES | dependencies
 
 
 def _untrusted_method(cls, name, allowed):
@@ -682,9 +889,6 @@ def _untrusted_method(cls, name, allowed):
         if getattr(method, '__module__', '') == 'odoo.addons.base_automation.models.base_automation' and hasattr(method, 'origin'):
             method = method.origin
         source = getattr(method, '__module__', '')
-        # The SMS wrapper only changes messages of type 'sms', never notes or activity feedback.
-        if name == 'message_post' and source == base.__module__ == 'odoo.addons.sms.models.mail_thread':
-            continue
         origin = source.split('.')
         if len(origin) > 2 and origin[:2] == ['odoo', 'addons'] and origin[2] not in allowed:
             return True
@@ -693,23 +897,322 @@ def _untrusted_method(cls, name, allowed):
     return False
 
 
-def _unsafe_action(action):
-    return any(map(_unsafe_action, action.child_ids)) if action.state == 'multi' else action.state not in _SAFE_ACTIONS
+def _write_field_hooks(registry, field, *, may_remove=True):
+    model, name = field.model_name, field.name
+    hooks = [(model, 'write')]
+    if model == 'crm.lead' and name in _TRACKED_TRANSITIONS:
+        hooks.append((model, 'message_post'))
+    if (name == 'user_id' and getattr(field, 'tracking', False) and getattr(field, 'comodel_name', None) == 'res.users'
+            and issubclass(registry[model], registry['mail.thread'])):
+        hooks.append((model, 'message_notify'))
+    if field.inverse:
+        if model == 'crm.lead' and field.inverse == _CONTACT_INVERSES.get(name):
+            hooks.append((model, field.inverse))
+        elif not field.related or field.inverse != field._inverse_related:
+            return None
+        else:
+            related_hooks = _write_field_hooks(registry, field.related_field)
+            if related_hooks is None:
+                return None
+            hooks.extend(related_hooks)
+    if field.type == 'one2many' and field.store:
+        inverse = registry[field.comodel_name]._fields[field.inverse_name]
+        inverse_hooks = _write_field_hooks(registry, inverse)
+        if inverse_hooks is None:
+            return None
+        hooks.extend(inverse_hooks)
+        if may_remove and getattr(inverse, 'ondelete', None) == 'cascade':
+            hooks.append((field.comodel_name, 'unlink'))
+    return hooks
+
+
+def _unproved_copy(field):
+    copy = field.copy
+    return callable(copy) and (getattr(copy, '__module__', None), getattr(copy, '__qualname__', None)) != (
+        'odoo.tools.translate', 'mark_as_copy.<locals>._mark_as_copy',
+    )
+
+
+def _creation_action_hooks(env, model, method):
+    cls = env.registry[model]
+    if getattr(cls, method) is not getattr(models.BaseModel, method):
+        return None
+    if method == 'copy':
+        return [(model, 'copy_data')]
+    if method == 'name_create':
+        field = cls._fields.get(cls._rec_name)
+        hooks = _write_field_hooks(env.registry, field) if field and field.inverse else []
+        return [(model, 'default_get'), *hooks] if hooks is not None else None
+    if method == 'default_get':
+        return _creation_default_hooks(env, cls)
+    hooks = [(model, 'default_get')]
+    for field in cls._fields.values():
+        if not field.copy:
+            continue
+        if _unproved_copy(field):
+            return None
+        if field.type == 'one2many':
+            hooks.extend(((field.comodel_name, 'copy_data'), (field.comodel_name, 'create')))
+            inverse = env.registry[field.comodel_name]._fields[field.inverse_name]
+            if inverse.inverse:
+                inverse_hooks = _write_field_hooks(env.registry, inverse)
+                if inverse_hooks is None:
+                    return None
+                hooks.extend(inverse_hooks)
+        if field.inverse:
+            field_hooks = _write_field_hooks(env.registry, field, may_remove=False)
+            if field_hooks is None:
+                return None
+            hooks.extend(field_hooks)
+    return hooks
+
+
+def _creation_default_hooks(env, cls):
+    hooks = [(parent, 'default_get') for parent in cls._inherits]
+    fields = {field.name: field for field in cls._fields.values() if field.inverse or field.type in ('one2many', 'many2many')}
+    if not fields:
+        return hooks
+    configured = env['ir.default'].sudo().with_context({}).search([
+        ('field_id.model', '=', cls._name), ('field_id.name', 'in', list(fields)),
+    ]).field_id.mapped('name')
+    for name, field in fields.items():
+        if not (field.default or name in configured or f'default_{name}' in env.context):
+            continue
+        if field.type in ('one2many', 'many2many'):
+            return None
+        field_hooks = _write_field_hooks(env.registry, field)
+        if field_hooks is None:
+            return None
+        hooks.extend(field_hooks)
+    return hooks
+
+
+def _literal_write_hooks(action):
+    if action.evaluation_type != 'value' or not action.update_path:
+        return None
+    registry = action.env.registry
+    path = action.update_path.split('.')
+    if action.update_property:
+        path.pop()
+    model = action.model_name
+    for name in path[:-1]:
+        field = registry[model]._fields.get(name) if model in registry else None
+        if not field or not field.relational:
+            return None
+        model = field.comodel_name
+    field = registry[model]._fields.get(path[-1]) if path and model in registry else None
+    if not field or field.name != action.update_field_id.name:
+        return None
+
+    hooks = _write_field_hooks(registry, field, may_remove=action.update_m2m_operation != 'add')
+    if hooks is not None and action.update_property:
+        hooks.append((action.model_name, 'write'))
+    return hooks
+
+
+def _action_hooks(action):
+    state, model = action.state, action.model_name
+    if state == 'object_write':
+        return _literal_write_hooks(action)
+    if state in ('object_create', 'object_copy'):
+        target = action.crud_model_name
+        if not target:
+            return None
+        hooks = [(target, 'create'), (target, 'name_create' if state == 'object_create' else 'copy')]
+        if action.link_field_id:
+            registry = action.env.registry
+            field = registry[model]._fields.get(action.link_field_id.name)
+            if not field or (link_hooks := _write_field_hooks(registry, field, may_remove=False)) is None:
+                return None
+            hooks.extend(link_hooks)
+        return hooks
+    if state not in _ACTION_HOOKS:
+        return None
+    hooks = list(_ACTION_HOOKS[state])
+    if state == 'mail_post' and action.model_id.is_mail_thread:
+        hooks.append((model, 'message_post_with_source'))
+    elif state == 'log_note':
+        hooks.append((model, '_message_log_batch'))
+        if _image_dataurl.search(action.log_note_note or ''):
+            hooks.append(('ir.attachment', 'create'))
+    elif state == 'followers':
+        hooks.append((model, 'message_subscribe'))
+    elif state == 'remove_followers':
+        hooks.append((model, 'message_unsubscribe'))
+    elif state == 'next_activity':
+        hooks.extend(((model, 'message_subscribe'), (model, 'message_notify')))
+    return hooks
+
+
+def _native_hooks(env, model, method):
+    cls = env.registry[model]
+    if method in ('create', 'write'):
+        yield from ((parent, method) for parent in cls._inherits)
+        thread = env.registry['mail.thread']
+        if issubclass(cls, thread):
+            yield from _THREAD_MUTATIONS[method]
+            yield model, '_message_auto_subscribe_followers'
+            yield model, '_track_template_parameters'
+            if cls._track_template_parameters != thread._track_template_parameters:
+                yield model, 'message_post_with_source'
+            if method == 'create':
+                yield model, '_creation_subtype'
+                if cls._creation_subtype != thread._creation_subtype:
+                    yield model, 'message_post'
+                if getattr(cls._fields.get('user_id'), 'tracking', False):
+                    yield model, 'message_notify'
+            else:
+                yield model, '_track_log_get_default_subtype'
+                if model != 'crm.lead' and cls._track_log_get_default_subtype != thread._track_log_get_default_subtype:
+                    yield model, 'message_post'
+        if model == 'crm.lead':
+            yield from _SCORING_HOOKS
+            if method == 'create':
+                yield from ((model, inverse) for inverse in _CONTACT_INVERSES.values())
+    elif method == 'unlink':
+        if issubclass(cls, env.registry['mail.thread']):
+            yield from _THREAD_MUTATIONS['unlink']
+        if model == 'crm.lead':
+            yield 'calendar.event', 'write'
+        elif model == 'mail.message':
+            yield 'ir.attachment', 'unlink'
+    elif method in _CONTACT_INVERSES.values() and model == 'crm.lead':
+        yield 'res.partner', 'write'
+    elif method == 'message_post_with_source':
+        yield model, 'message_post'
+    elif method in ('message_post', 'message_notify', '_message_log_batch'):
+        yield 'mail.message', 'create'
+        if method != '_message_log_batch':
+            yield model, '_notify_thread'
+        if method == 'message_post':
+            yield model, 'message_subscribe'
+    elif method == '_notify_thread':
+        yield model, '_notify_thread_by_web_push'
+        yield 'mail.notification', 'create'
+        yield 'mail.mail', 'create'
+        yield 'mail.message.schedule', 'create'
+    elif method == 'message_subscribe':
+        yield 'mail.followers', 'create'
+        yield 'mail.followers', 'write'
+    elif method == 'message_unsubscribe':
+        yield 'mail.followers', 'unlink'
+
+
+def _web_push_configured(env):
+    config = env['ir.config_parameter'].sudo()
+    return (bool(config.get_str('mail.web_push_vapid_private_key'))
+            and bool(config.get_str('mail.web_push_vapid_public_key'))
+            and bool(env['mail.push.device'].sudo().search_count([], limit=1)))
+
+
+def _unsafe_hooks(env, pending, allowed, rules):
+    visited_hooks, visited_models = set(), set()
+    while pending:
+        model, method = hook = pending.pop()
+        if hook in visited_hooks:
+            continue
+        visited_hooks.add(hook)
+        if model not in env or _untrusted_method(env.registry[model], method, allowed):
+            return True
+        if model == 'crm.lead' and any(method == inverse and env.registry[model]._fields[name].inverse != inverse
+                                       for name, inverse in _CONTACT_INVERSES.items()):
+            return True
+        if method in ('name_create', 'copy', 'copy_data', 'default_get'):
+            if (creation_hooks := _creation_action_hooks(env, model, method)) is None:
+                return True
+            pending.extend(creation_hooks)
+        pending.extend(_native_hooks(env, model, method))
+        if model in visited_models or model not in rules:
+            continue
+        visited_models.add(model)
+        actions = list(rules[model].action_server_ids)
+        while actions:
+            action = actions.pop()
+            action_class = env.registry[action._name]
+            runner = f'_run_action_{action.state}'
+            if any(_untrusted_method(action_class, name, allowed) for name in ('run', '_get_runner', runner, f'{runner}_multi')):
+                return True
+            if action.state == 'multi':
+                actions.extend(action.child_ids)
+            elif (hooks := _action_hooks(action)) is None:
+                return True
+            else:
+                pending.extend(hooks)
+    can_notify = any(method == '_notify_thread_by_web_push' for _model, method in visited_hooks)
+    can_enable_push = any(model in ('ir.config_parameter', 'mail.push.device') for model, _method in visited_hooks)
+    return can_notify and (can_enable_push or _web_push_configured(env))
+
+
+def _active_automation(env):
+    return (env['base.automation'].sudo().with_context({}).search([('active', '=', True)]).grouped('model_name')
+            if 'base.automation' in env else {})
+
+
+def _path_hooks(path):
+    return [(model, method) for model, methods in _PATHS[path][1].items() for method in methods]
 
 
 def _unsafe_paths(env, paths):
-    allowed = _allowed_modules(env)
-    unsafe_models = set()
-    if 'base.automation' in env:
-        rules = env['base.automation'].sudo().with_context({}).search([('model_name', 'in', _AUTOMATION_MODELS), ('active', '=', True)])
-        unsafe_models = {rule.model_name for rule in rules if any(map(_unsafe_action, rule.action_server_ids))}
+    allowed, rules = _allowed_modules(), _active_automation(env)
     for path in paths:
-        hooks = _PATHS[path][1]
-        if unsafe_models.intersection(hooks) or any(
-            _untrusted_method(type(env[model]), method, allowed)
-            for model, methods in hooks.items() for method in methods
-        ):
+        hooks = _path_hooks(path)
+        if path == ('call_kw', 'crm.lead', 'web_save'):
+            hooks.extend(('crm.lead', inverse) for inverse in _CONTACT_INVERSES.values())
+        if _unsafe_hooks(env, hooks, allowed, rules):
             yield path
+
+
+def _save_intent_hooks(operation):
+    ids, values = operation.args
+    if not ids:
+        yield 'crm.lead', 'create'
+    else:
+        if values.keys() & _TRACKED_TRANSITIONS:
+            yield 'crm.lead', 'message_post'
+        yield from (('crm.lead', _CONTACT_INVERSES[field]) for field in values.keys() & _CONTACT_INVERSES.keys())
+    if values.get('user_id') and values['user_id'] != operation.env.uid:
+        yield 'crm.lead', 'message_notify'
+    if len(ids) <= 1 and operation.env.context.get(PENDING_ATTACHMENTS_KEY):
+        yield 'ir.attachment', 'write'
+
+
+def _feedback_attachment_hooks(operation):
+    if operation.kwargs.get('attachment_ids'):
+        yield 'ir.attachment', 'write'
+    activity = operation.env['mail.activity'].browse(operation.args[0])
+    if not activity.has_access('write') or operation.env['ir.attachment'].sudo().search_count([
+        ('res_model', '=', 'mail.activity'), ('res_id', 'in', activity.ids),
+    ], limit=1):
+        yield 'ir.attachment', 'write'
+        yield 'ir.attachment', 'unlink'
+        yield 'mail.message', 'write'
+
+
+def _intent_hooks(operation):
+    if operation.method == 'web_save':
+        yield from _save_intent_hooks(operation)
+    elif operation.kind == 'message_post':
+        post = operation.args[1]
+        if post.get('attachment_ids'):
+            yield 'ir.attachment', 'write'
+        if _image_dataurl.search(post.get('body', '')):
+            yield 'ir.attachment', 'create'
+        if post.get('partner_emails') or post.get('partner_cc_emails'):
+            yield 'res.partner', 'create'
+    elif operation.kind == 'lost':
+        if operation.env.context.get(PENDING_ATTACHMENTS_KEY):
+            yield 'ir.attachment', 'write'
+        if _image_dataurl.search(operation.args[2] or ''):
+            yield 'ir.attachment', 'create'
+    elif operation.method == 'action_feedback':
+        yield from _feedback_attachment_hooks(operation)
+
+
+def _unsafe_intent(operation):
+    env = operation.env
+    hooks = _path_hooks(operation.path)
+    hooks.extend(_intent_hooks(operation))
+    return _unsafe_hooks(env, hooks, _allowed_modules(), _active_automation(env))
 
 
 def _schema_ready(env):
@@ -731,22 +1234,25 @@ def _owner(env):
     return f'{request.db}:{env.uid}'
 
 
-def _require_internal(env):
-    if not env.user._is_internal():
-        raise OfflineOwnerMismatch(_OWNER_MISMATCH)
+def _owner_mismatch_message(env):
+    return env._('Sign in as yourself to send these changes.')
+
+
+def _require_internal(env, owner=None):
+    if not env.user._is_internal() or (owner is not None and owner != _owner(env)):
+        raise OfflineOwnerMismatch(_owner_mismatch_message(env))
 
 
 def _readiness(env):
     _require_internal(env)
     [(count, latest)] = env['ir.access'].sudo().with_context(active_test=False)._read_group([], aggregates=['__count', 'write_date:max'])
-    signature = (sorted(env.user._get_group_ids()), sorted(env.user.company_ids.ids), count, latest and latest.isoformat())
+    signature = (sorted(env.user._get_group_ids()), sorted(env.user._get_company_ids()), count, latest and latest.isoformat())
     secret = env['ir.config_parameter'].sudo().get_str('database.secret')
     return {
         'ready': _schema_ready(env),
         'registry_hash': _registry_hash(env),
         'v': _PROTOCOL_VERSION,
         'onchange_fields': _onchange_fields(env),
-        'lost_action_id': env.ref('crm.crm_lead_lost_action').id,
         'unsafe_paths': sorted(f'{model}.{method}' for _, model, method in _unsafe_paths(env, _PATHS)),
         'access_signature': hmac(env(su=True), 'crm.offline.access', signature, secret=secret),
         'wrap_key': stdlib_hmac.digest(secret.encode(), f'crm.offline.queue:{_owner(env)}'.encode(), 'sha256').hex(),
@@ -765,18 +1271,126 @@ class OfflineGuardUnavailable(UserError):
     conceal_debug_traceback = True
 
 
+_OFFLINE_PREFIX = '/crm/offline/'
+_METRICS_PATH = _OFFLINE_PREFIX + 'metrics'
+
+
+def _offline_log_path(path):
+    if not path.startswith(_OFFLINE_PREFIX):
+        return None
+    route, _, suffix = path.removeprefix(_OFFLINE_PREFIX).rstrip('/').partition('/')
+    if route in ('lost', 'message_post', 'ready', 'metrics') and not suffix:
+        return _OFFLINE_PREFIX + route
+    if route in ('call_kw', 'call_button') and suffix:
+        model, _, method = suffix.replace('/', '.').rpartition('.')
+        if (route, model, method) in _PATHS and suffix in (f'{model}.{method}', f'{model}/{method}'):
+            return _OFFLINE_PREFIX + route + '/' + suffix
+        return _OFFLINE_PREFIX + route + '/<path>'
+    return None
+
+
+def _filter_offline_access_log(record):
+    _, _, rest = getattr(record, 'http_request_line', '').partition(' ')
+    target, _, _ = rest.partition(' ')
+    path = _offline_log_path(unquote(target.partition('?')[0].partition('#')[0]))
+    if path is not None:
+        record.http_request_line = record.http_request_line.replace(target, path, 1)
+        record.msg = record.msg.partition('\n')[0].replace(target, path, 1)
+        record.colored_message = record.colored_message.partition('\n')[0].replace(target, path, 1)
+        record.http_headers = ()
+        record.exc_info = record.exc_text = record.stack_info = None
+    return True
+
+
+def _filter_offline_diagnostics(record):
+    if record.name == 'odoo.http.server':
+        return _filter_offline_access_log(record)
+    if not request or _offline_log_path(request.httprequest.path) is None:
+        return True
+    if record.name in ('odoo.service.model', 'odoo.sql_db') and record.levelno <= logging.DEBUG:
+        return False
+    if record.name == 'odoo.service.model':
+        return True
+    if record.name == 'odoo.sql_db':
+        record.msg = 'CRM offline database diagnostic'
+    else:
+        error_type = record.exc_info[0] if record.exc_info else type(record.msg) if isinstance(record.msg, Exception) else None
+        record.msg = f'CRM offline request: {error_type.__name__}' if error_type else 'CRM offline request diagnostic'
+    record.args = ()
+    record.exc_info = record.exc_text = record.stack_info = None
+    return True
+
+
+for _native_logger in (
+    'odoo.http', 'odoo.http.server', 'odoo.service.model', 'odoo.sql_db',
+    'odoo.addons.base.models.ir_http', 'odoo.addons.base.models.ir_actions',
+):
+    logging.getLogger(_native_logger).addFilter(_filter_offline_diagnostics)
+
+
+def _safe_rpc_arguments(exception):
+    if isinstance(exception, OfflineOperationRefused):
+        return [_guard_refusal_code(exception)]
+    args = exception.args
+    if len(args) != 1 or not isinstance(args[0], str):
+        return []
+    if type(exception) is OfflineGuardUnavailable and args[0] in (_NOT_READY, _CHANGED):
+        return [args[0]]
+    return []
+
+
+class IrHttp(models.AbstractModel):
+    _inherit = 'ir.http'
+
+    @classmethod
+    def _handle_error(cls, exception):
+        path = _offline_log_path(request.httprequest.path)
+        if path in (None, _METRICS_PATH) or not isinstance(request.dispatcher, JsonRPCDispatcher):
+            return super()._handle_error(exception)
+        args = _safe_rpc_arguments(exception)
+        if isinstance(exception, NotFound):
+            safe_error = NotFound('')
+        elif isinstance(exception, SessionExpiredException):
+            safe_error = SessionExpiredException()
+        else:
+            safe_error = Exception(*args)
+        response = super()._handle_error(safe_error)
+        payload = response.get_json()
+        error_type = type(exception)
+        name = f'{error_type.__module__}.{error_type.__name__}' if error_type.__module__ else error_type.__name__
+        data = payload['error']['data']
+        data.update(name=name, debug='', arguments=args, context={})
+        if getattr(exception, '_crm_offline_native', False):
+            data.update(message=str(exception), arguments=exception.args)
+            if error_type is UnlinkBlockedError:
+                context = getattr(exception, 'context', {})
+                data['context'].update({key: context[key] for key in (
+                    'archivable', 'model_name', 'res_model', 'res_ids', 'blocked_ids',
+                ) if key in context})
+        if error_type is OfflineOwnerMismatch:
+            data['message'] = _owner_mismatch_message(request.env)
+        if (reason := getattr(exception, '_crm_offline_rejection', None)) in _DURABLE_REASONS:
+            data['context']['crm_offline_rejection'] = reason
+        elif isinstance(exception, OfflineOperationRefused) and getattr(exception, '_crm_offline_settled', None) is True:
+            data['context']['crm_offline_settled'] = True
+        if proof := getattr(exception, '_crm_offline_proof', None):
+            data['context']['offline_refusal'] = proof
+        response.set_data(json.dumps(payload))
+        return response
+
+
 class CrmOfflineDataSet(DataSet):
 
     @http.route('/crm/offline/call_kw/<path:path>', type='jsonrpc', auth='user', readonly=False)
-    def offline_call_kw(self, model, method, args, kwargs, offline=None, path=None):
+    def offline_call_kw(self, model=None, method=None, args=None, kwargs=None, offline=None, path=None):
         return _guard('call_kw', model, method, args, kwargs, offline, self.call_kw)
 
     @http.route('/crm/offline/call_button/<path:path>', type='jsonrpc', auth='user', readonly=False)
-    def offline_call_button(self, model, method, args, kwargs, offline=None, path=None):
+    def offline_call_button(self, model=None, method=None, args=None, kwargs=None, offline=None, path=None):
         return _guard('call_button', model, method, args, kwargs, offline, self.call_button)
 
     @http.route('/crm/offline/lost', type='jsonrpc', auth='user', readonly=False)
-    def offline_lost(self, lead_ids, lost_reason_id=False, lost_feedback=False, context=None, offline=None):
+    def offline_lost(self, lead_ids=None, lost_reason_id=False, lost_feedback=False, context=None, offline=None):
         return _guard('lost', 'crm.lead', 'action_set_lost', [lead_ids, lost_reason_id, lost_feedback],
                       {'context': context}, offline, self._apply_offline_lost)
 
@@ -795,7 +1409,7 @@ class CrmOfflineDataSet(DataSet):
 class CrmOfflineThreadController(ThreadController):
 
     @http.route('/crm/offline/message_post', type='jsonrpc', auth='user', methods=['POST'], readonly=False)
-    def offline_message_post(self, thread_model, thread_id, post_data, offline=None, context=None, **kwargs):
+    def offline_message_post(self, thread_model=None, thread_id=None, post_data=None, offline=None, context=None, **kwargs):
         return _guard('message_post', thread_model, 'message_post', [thread_id, post_data],
                       dict(kwargs, context=context), offline, self._apply_offline_note)
 
@@ -809,7 +1423,7 @@ class CrmOfflineThreadController(ThreadController):
 
 class CrmOfflineController(http.Controller):
 
-    @http.route('/crm/offline/metrics', type='http', auth='bearer', bearer_scope='rpc', methods=['GET'], readonly=False)
+    @http.route(_METRICS_PATH, type='http', auth='bearer', bearer_scope='rpc', methods=['GET'], readonly=False)
     def offline_metrics(self):
         env = request.env(su=False)
         if not env.user.has_group('base.group_system'):
@@ -817,8 +1431,14 @@ class CrmOfflineController(http.Controller):
         ready = _schema_ready(env)
         samples = [('crm_offline_guard_ready', {}, int(ready))]
         if ready:
-            samples.extend(env['crm.offline.operation']._get_offline_metric_samples())
-        return request.make_response(_prometheus_text(samples), [('Content-Type', 'text/plain; version=0.0.4; charset=utf-8')])
+            try:
+                samples.extend(env['crm.offline.operation']._get_offline_metric_samples())
+            except UserError as exc:
+                raise InternalServerError() from exc
+        return request.make_response(_prometheus_text(samples), [
+            ('Content-Type', 'text/plain; version=0.0.4; charset=utf-8'),
+            ('Cache-Control', 'no-store'),
+        ])
 
     @http.route('/crm/offline/service-worker.js', type='http', auth='public', methods=['GET'], readonly=True)
     def offline_service_worker(self):

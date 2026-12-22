@@ -33,7 +33,9 @@
             </div>
             <ul t-if="status.canExplain and this.reasonsOpen()"
                 class="o_crm_offline_status_reasons list-unstyled d-flex flex-column align-items-start gap-1 m-0 p-0 text-break">
-                <li t-foreach="this.unavailableReasons()" t-as="reason" t-key="reason_index" dir="auto" t-out="reason"/>
+                <li t-foreach="this.unavailableReasons()" t-as="row" t-key="row.kind" dir="auto">
+                    <strong t-out="row.label"/> <t t-foreach="row.reasons" t-as="reason" t-key="reason"><t t-if="!reason_first"> </t><bdi t-out="reason"/></t>
+                </li>
             </ul>
         </div>
     </t>
@@ -42,14 +44,24 @@
         <xpath expr="//div[hasclass('o_control_panel_main')]" position="after">
             <CrmOfflineStatus/>
         </xpath>
+        <xpath expr="//nav[hasclass('o_cp_switch_buttons')]/t[@t-foreach]" position="attributes">
+            <attribute name="t-key">view.type + (this.isUnsavedPipelineView(view.type) ? ':unavailable' : '')</attribute>
+        </xpath>
         <xpath expr="//nav[hasclass('o_cp_switch_buttons')]//button" position="attributes">
+            <attribute name="t-tag">this.isUnsavedPipelineView(view.type) ? 'span' : 'button'</attribute>
+            <attribute name="t-att-role">this.isUnsavedPipelineView(view.type) ? 'button' : undefined</attribute>
+            <attribute name="t-att-tabindex">this.isUnsavedPipelineView(view.type) ? '0' : undefined</attribute>
+            <attribute name="t-att-class">{ active: view.active, 'opacity-50': this.isUnsavedPipelineView(view.type) }</attribute>
             <attribute name="t-att-data-crm-pipeline-view">this.crmPipelineView(view.type)</attribute>
+            <attribute name="t-att-data-crm-offline-action">this.crmPipelineSwitcher and !this.crmPipelineView(view.type) ? 'unavailable_view' : undefined</attribute>
         </xpath>
         <xpath expr="//div[hasclass('o_cp_switch_buttons')]/Dropdown/button" position="attributes">
             <attribute name="t-att-data-crm-offline-action">this.crmPipelineSwitcher ? 'recovery' : undefined</attribute>
         </xpath>
         <xpath expr="//div[hasclass('o_cp_switch_buttons')]//DropdownItem" position="attributes">
-            <attribute name="attrs">{ 'data-available-offline': this.isViewAvailable(view), 'data-crm-pipeline-view': this.crmPipelineView(view.type) }</attribute>
+            <attribute name="tag">this.isUnsavedPipelineView(view.type) ? 'span' : 'button'</attribute>
+            <attribute name="class">{ selected: view.active, 'opacity-50': this.isUnsavedPipelineView(view.type) }</attribute>
+            <attribute name="attrs">{ 'data-available-offline': this.isViewAvailable(view), 'data-crm-pipeline-view': this.crmPipelineView(view.type), 'data-crm-offline-action': this.crmPipelineSwitcher and !this.crmPipelineView(view.type) ? 'unavailable_view' : undefined }</attribute>
         </xpath>
     </t>
 </templates>
