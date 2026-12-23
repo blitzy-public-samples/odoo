@@ -5,6 +5,16 @@ import { Crypto, CRYPTO_ALGO } from "../crypto";
 import { ConnectionLostError, rpc } from "./rpc";
 
 let rpcCache;
+let diskViewRead;
+
+export function setRPCDiskViewRead(readView) {
+    diskViewRead = readView;
+    return () => {
+        if (diskViewRead === readView) {
+            diskViewRead = undefined;
+        }
+    };
+}
 
 // Must match the table and key built by rpc._rpc for cached reads.
 export function getRPCDiskReference(url, params) {
@@ -195,6 +205,9 @@ class RPCReadCache {
         if (this.retired) {
             return Promise.reject(new ConnectionLostError(table));
         }
+        if (diskViewRead && table === "get_views") {
+            return this.readDiskOnly(table, key, { type, update, noCache, onSource });
+        }
         const copyResult = (result) => {
             if (this.retired) {
                 throw new ConnectionLostError(table);
@@ -354,7 +367,14 @@ class RPCReadCache {
         return ramValue.then(copyResult);
     }
 
-    async readDiskOnly(table, key, { type = "ram", update = "once", noCache, onSource } = {}) {
+    readDiskOnly(table, key, settings) {
+        if (table === "get_views" && diskViewRead) {
+            return diskViewRead(key, (selected) => this._readDiskOnly(table, selected, settings));
+        }
+        return this._readDiskOnly(table, key, settings);
+    }
+
+    async _readDiskOnly(table, key, { type = "ram", update = "once", noCache, onSource } = {}) {
         validateSettings({ type, update });
         const entry =
             type === "disk" &&

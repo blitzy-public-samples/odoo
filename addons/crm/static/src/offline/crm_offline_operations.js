@@ -293,16 +293,20 @@ function hasOnlineOnlyInput(kind, params) {
 }
 
 function checkEligibility(value, assurance, intake, policy) {
+    const { kind, request: { params } } = value;
+    const path = operationPath(value);
+    const ids = params.args?.[0];
+    const intent = path === "crm.lead.web_save" ? {
+        creates: !ids.length,
+        values: params.args[1],
+        hasAttachments: ids.length <= 1 && params.kwargs.context?.pending_attachment_ids?.length,
+    } : undefined;
     const intakeReason = policy?.keyAvailable === false
         ? "key_unavailable"
-        : getCrmUnsafePathRefusal(assurance, operationPath(value));
+        : getCrmUnsafePathRefusal(assurance, path, intent);
     if (intakeReason) {
         return getCrmOfflineReason(intakeReason);
     }
-    const {
-        kind,
-        request: { params },
-    } = value;
     if (intake === "offline" && hasOnlineOnlyInput(kind, params)) {
         return getCrmOfflineReason("needs_connection");
     }
@@ -545,6 +549,47 @@ function isOperationField({ expect, stageComputes }, field) {
     return !Object.hasOwn(expect ?? {}, field) && !stageComputes?.includes(field);
 }
 
+const FEEDBACK_TOKEN =
+    /<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w:-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|&([a-z][a-z\d]*|#\d+|#x[\da-f]+);|[^<&]+|[<&]/gi;
+const FEEDBACK_BLOCK_TAG = /^(?:blockquote|div|h[1-6]|hr|li|p|pre|td|th|tr)$/i;
+const FEEDBACK_ENTITIES = new Map([
+    ["amp", "&"], ["apos", "'"], ["gt", ">"], ["lt", "<"], ["nbsp", "\u00a0"], ["quot", '"'],
+]);
+
+function decodeFeedbackEntity(token, entity) {
+    if (entity[0] !== "#") {
+        return FEEDBACK_ENTITIES.get(entity) ?? token;
+    }
+    const hex = entity[1].toLowerCase() === "x";
+    const codePoint = Number.parseInt(entity.slice(hex ? 2 : 1), hex ? 16 : 10);
+    return codePoint > 0 && codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+        ? String.fromCodePoint(codePoint)
+        : "\ufffd";
+}
+
+function projectFeedbackText(html) {
+    let text = "";
+    let blockBreak = false;
+    for (const [token, tag, entity] of html.matchAll(FEEDBACK_TOKEN)) {
+        if (tag?.toLowerCase() === "br") {
+            text += blockBreak && text && !text.endsWith("\n") ? "\n\n" : "\n";
+            blockBreak = false;
+        } else if (tag) {
+            blockBreak ||= FEEDBACK_BLOCK_TAG.test(tag);
+        } else if (!token.startsWith("<!--")) {
+            const content = (entity ? decodeFeedbackEntity(token, entity) : token).replace(/\r\n?/g, "\n");
+            if (blockBreak && content.trim()) {
+                if (text && !text.endsWith("\n") && !content.startsWith("\n")) {
+                    text += "\n";
+                }
+                blockBreak = false;
+            }
+            text += content;
+        }
+    }
+    return text.trim();
+}
+
 function describe({ creates, state, time, reason, value }) {
     const { kind, request: { params } } = value;
     const { method, kwargs } = params;
@@ -554,11 +599,16 @@ function describe({ creates, state, time, reason, value }) {
     const batch = pending && ids.length > 1;
     let input;
     if (kind === "lost") {
-        input = { lost_reason_id: params.lost_reason_id, lost_feedback: params.lost_feedback };
+        input = {
+            lost_reason_id: params.lost_reason_id,
+            lostFeedbackText: params.lost_feedback ? projectFeedbackText(params.lost_feedback) : "",
+        };
     } else if (kind === "message_post") {
-        input = value.noteText === undefined
-            ? { body: params.post_data.body }
-            : { noteText: value.noteText };
+        const { body } = params.post_data;
+        const noteText = value.noteText === undefined && body ? projectFeedbackText(body) : value.noteText;
+        if (value.noteText !== undefined || noteText) {
+            input = { noteText };
+        }
     } else if (method === "action_feedback") {
         input = { feedback: kwargs.feedback };
     } else if (values && !batch) {

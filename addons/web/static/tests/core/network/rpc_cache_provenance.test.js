@@ -303,11 +303,23 @@ test("Boot proof waits for the exact RPC disk write and cannot use RAM after evi
             return super.write(...args);
         },
     });
+    freezeTime();
+    const network = holdNetwork();
+    const online = observe();
     let reference;
-    expect(await cache.read(TABLE, KEY, async () => SAVED, {
+    const startedAt = Date.now();
+    const delivery = cache.read(TABLE, KEY, network.fallback, {
         type: "disk",
+        maxAge: MAX_AGE,
+        onSource: online.settings.onSource,
         onDiskRead: (entry) => { reference = entry; },
-    })).toEqual(SAVED);
+    });
+    await advanceTime(50);
+    const savedAt = Date.now();
+    network.resolve(SAVED);
+    expect(await delivery).toEqual(SAVED);
+    expect(online.sources).toEqual([{ source: "network", savedAt }]);
+
     let completed = false;
     const proof = readRPCDiskEntries([reference], version, readKey).finally(() => {
         completed = true;
@@ -316,12 +328,24 @@ test("Boot proof waits for the exact RPC disk write and cannot use RAM after evi
         await readRPCDiskEntries([{ table: TABLE, key: `${KEY}-other` }], version, readKey)
     ).toBe(undefined);
     expect(completed).toBe(false);
+    await advanceTime(50);
     gate.resolve();
     expect(await proof).toEqual([SAVED]);
     expect(await readRPCDiskEntries([reference], `${version}-other`, readKey)).toBe(undefined);
     expect(await readRPCDiskEntries([reference], version, readKey)).toEqual([SAVED]);
+    expectTimes(await cache.indexedDB.read(TABLE, KEY), startedAt, savedAt);
+
+    const offlineCache = RPCCache.forOfflineBoot("rpc", version, readKey);
+    offlineCache.indexedDB = new IndexedDB("rpc", version + CRYPTO_ALGO);
+    const offline = observe();
+    expect(
+        await offlineCache.readDiskOnly(TABLE, KEY, { type: "disk", onSource: offline.settings.onSource })
+    ).toEqual(SAVED);
+    expect(offline.sources).toEqual([{ source: "disk", savedAt }]);
+
     await cache.indexedDB.delete(TABLE, KEY);
     expect(await readRPCDiskEntries([reference], version, readKey)).toBe(undefined);
+    expect.verifySteps(["fallback"]);
 });
 
 test("A saved false value reports disk before network", async () => {

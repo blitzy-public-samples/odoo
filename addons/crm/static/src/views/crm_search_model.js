@@ -9,6 +9,7 @@ import { session } from "@web/session";
 
 import { computed, proxy, untrack, useScope } from "@odoo/owl";
 import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S } from "@crm/offline/crm_offline_capabilities";
+import { matchesCrmPipelineReadState } from "@crm/offline/crm_offline_helper";
 
 const PIPELINE = "crm.crm_lead_action_pipeline";
 const PIPELINE_PATH = "/odoo/crm";
@@ -173,7 +174,8 @@ export class CrmSearchModel extends SearchModel {
             return;
         }
         const pipeline = await this._readSavedPipeline(selection.teamId, token);
-        if (pipeline?.search.key === selection.search?.key) {
+        if (pipeline && pipeline.search.key === selection.search?.key &&
+            (!selection.readState || matchesCrmPipelineReadState(pipeline, selection.readState))) {
             return pipeline;
         }
     }

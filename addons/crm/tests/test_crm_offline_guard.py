@@ -5,11 +5,13 @@ from contextlib import nullcontext
 from copy import deepcopy
 from datetime import datetime
 from functools import wraps
+from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
 from odoo import Command
-from odoo.exceptions import UserError, ValidationError
+from odoo.exceptions import MissingError, UserError, ValidationError
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import new_test_user
 from odoo.tools import mute_logger
@@ -540,6 +542,55 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                     self.assertIs(self._result(self._dataset('web_unlink', args, repeated)), True)
                     self.assertFalse(self.lead.exists())
 
+    def test_save_readiness_composes_notification_and_push_hooks(self):
+        path = ('call_kw', 'crm.lead', 'web_save')
+        name = 'crm.lead.web_save'
+        can_notify = [('crm.lead', '_notify_thread_by_web_push')]
+        can_enable_push = [('mail.push.device', 'write')]
+        graph = {
+            ('crm.lead', 'create'): can_notify,
+            ('crm.lead', 'message_post'): can_notify,
+            ('crm.lead', 'message_notify'): can_notify,
+            ('crm.lead', '_inverse_email_from'): can_enable_push,
+            ('crm.lead', '_inverse_phone'): can_enable_push,
+            ('ir.attachment', 'write'): can_enable_push,
+        }
+        own = {'user_id': self.env.uid}
+        cases = (
+            (self.lead.ids, {'email_from': 'contact@example.test'}, False, False, False),
+            (self.lead.ids, {'phone': '12345'}, False, False, False),
+            (self.lead.ids, {'stage_id': self.next_stage.id}, False, True, False),
+            (self.lead.ids, {'name': 'Harbor'}, True, False, False),
+            (self.lead.ids, {**own, 'phone': '12345'}, False, True, True),
+            (self.lead.ids, {'stage_id': self.next_stage.id, 'email_from': 'contact@example.test'}, False, True, True),
+            (self.lead.ids, {'user_id': self.env.uid + 1, 'phone': '12345'}, False, True, True),
+            (self.lead.ids, {'stage_id': self.next_stage.id}, True, True, True),
+            ([], {'name': 'Harbor'}, False, True, False),
+            ([], {'name': 'Harbor'}, True, True, True),
+        )
+        for configured in (False, True):
+            with (
+                self.subTest(configured=configured),
+                patch.object(offline, '_native_hooks', side_effect=lambda _env, model, method: graph.get((model, method), ())),
+                patch.object(offline, '_untrusted_method', return_value=False),
+                patch.object(offline, '_active_automation', return_value={}),
+                patch.object(offline, '_web_push_configured', return_value=configured) as push_configured,
+            ):
+                notify_suffixes = {'create', 'other_assignee', *(f'field:{field}' for field in offline._TRACKED_TRANSITIONS)}
+                blocked = set(offline._unsafe_paths(self.env, [path]))
+                push_configured.assert_called_once_with(self.env)
+                expected = {f'{name}:{suffix}' for suffix in notify_suffixes} if configured else {
+                    *(f'{name}:notifies:{suffix}' for suffix in notify_suffixes),
+                    f'{name}:enables_push:field:email_from', f'{name}:enables_push:field:phone',
+                    f'{name}:enables_push:pending_attachments',
+                }
+                self.assertEqual(blocked, expected)
+                for ids, values, attachments, notifies, conflicts in cases:
+                    with self.subTest(ids=ids, values=values, attachments=attachments):
+                        env = self.env(context={offline.PENDING_ATTACHMENTS_KEY: [1]} if attachments else {})
+                        operation = SimpleNamespace(env=env, path=path, method='web_save', args=[ids, values])
+                        self.assertEqual(offline._unsafe_intent(operation), conflicts or (configured and notifies))
+
     @mute_logger('odoo.http')
     def test_sms_registry_refuses_notifying_paths(self):
         if not self._module_installed('sms'):
@@ -555,8 +606,10 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             with self.subTest(path=path):
                 self.assertIn(path, self.ready['unsafe_paths'])
                 self._error(dispatch(self._envelope()), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
-        self._error(self._save(self._envelope(intake='online'), {'stage_id': self.next_stage.id}),
-                    f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+        for intake in ('online', 'offline'):
+            with self.subTest(intake=intake):
+                self._error(self._save(self._envelope(intake=intake), {'stage_id': self.next_stage.id}),
+                            f'{_GUARD}.OfflineOperationRefused', 'unsafe')
         self._seed_stage_scoring()
         self.lead.sudo().write({'probability': 17, 'automated_probability': 17})
         values = self._stage_onchange_values(self.lead)
@@ -797,6 +850,14 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         context = dict(self.context, default_type='opportunity', default_team_id=self.team.id)
         if self._module_installed('website_sale'):
             self._assert_quick_create_refused(envelope, values, ('res.partner', 'write', 'website_sale'), context=context)
+            self.assertEqual(trigger.search(domain), before)
+            return
+        if self._module_installed('sms'):
+            self.assertIn('crm.lead.web_save:create', self.ready['unsafe_paths'])
+            self._error(self._save(envelope, values, lead=self.env['crm.lead'], context=context),
+                        f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+            self.assertFalse(self._operation(envelope).filtered(lambda operation: operation.outcome != 'rejected'))
+            self.assertFalse(self.env['crm.lead'].sudo().search_count([('name', '=', values['name'])]))
             self.assertEqual(trigger.search(domain), before)
             return
         [created] = self._result(self._save_create_fixture(envelope, values, context=context))
@@ -1218,3 +1279,48 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self.assertEqual(actual.phone, values['phone'] if phone_applied else retained_lead_phone)
                 self.lead.sudo().partner_id = False
                 partner.write({'company_id': False, 'email': 'original@example.test', 'phone': '12345678'})
+
+
+@tagged('post_install', '-at_install')
+class TestCrmOfflineDeletedActivity(BaseCommon):
+    _test_user_groups = ('sales_team.group_sale_salesman',)
+
+    def test_deleted_activity_has_durable_refusal(self):
+        controller = offline.CrmOfflineDataSet()
+        with self.debug_mode():
+            ready = controller.offline_ready()
+        if 'mail.activity.action_feedback' in ready['unsafe_paths']:
+            self.skipTest('This registry does not support protected activity feedback.')
+        lead = self.env['crm.lead'].create({'name': 'Opportunity with canceled activity', 'user_id': self.env.uid})
+        activity = self.env['mail.activity'].create({
+            'res_model_id': self.env['ir.model']._get_id('crm.lead'), 'res_id': lead.id,
+            'activity_type_id': self.env.ref('mail.mail_activity_data_todo').id, 'user_id': self.env.uid,
+        })
+        args = [activity.ids]
+        activity.unlink()
+        messages = self.env['mail.message'].sudo()
+        domain = [('model', '=', 'crm.lead'), ('res_id', '=', lead.id)]
+        before = messages.search(domain)
+        key = str(uuid4())
+        envelope = {
+            'v': ready['v'], 'ready': ready['registry_hash'], 'owner': f'{self.env.cr.dbname}:{self.env.uid}',
+            'op': key, 'journal': str(uuid4()), 'seq': 1, 'settled': 0, 'time': 0, 'intake': 'offline',
+            'trace': {'trace_id': uuid4().hex, 'span_id': uuid4().hex[:16]},
+        }
+        ledger = self.env['crm.offline.operation'].sudo()
+        kwargs = {'feedback': 'Work complete', 'context': dict(self.env.context)}
+        with self.registry_test_mode(), self.debug_mode(), self.assertLogs(_GUARD, level='INFO') as logs:
+            for resend in (False, True):
+                with self.subTest(resend=resend):
+                    with TestCase.assertRaises(self, MissingError) as caught:
+                        controller.offline_call_kw('mail.activity', 'action_feedback', args, kwargs,
+                                                   offline=dict(envelope, resend=resend))
+                    self.assertEqual(caught.exception._crm_offline_rejection, 'target')
+                    self.assertEqual(caught.exception._crm_offline_proof, {
+                        'key': key, 'code': 'MissingError', 'replay': resend,
+                    })
+                    row = ledger.search([('key', '=', key)])
+                    self.assertEqual(len(row), 1)
+                    self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('rejected', 'MissingError', 0))
+        self.assertEqual([record.event for record in logs.records], ['rejected:MissingError', 'replayed_rejection:MissingError'])
+        self.assertEqual(messages.search(domain), before)

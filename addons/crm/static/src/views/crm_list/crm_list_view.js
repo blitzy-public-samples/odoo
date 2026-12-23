@@ -1,5 +1,6 @@
 import { computed, effect, markRaw, onMounted, onPatched, onWillDestroy, onWillUnmount, proxy, signal, toRaw, useEffect, useListener } from "@odoo/owl";
 import { makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
+import { openCrmBootPipelineLead } from "@crm/offline/crm_offline_boot_check";
 import { CRM_OFFLINE_ACTIONS as A } from "@crm/offline/crm_offline_capabilities";
 import { CrmOfflineHelper, useCrmReadPresentation } from "@crm/offline/crm_offline_helper";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
@@ -800,10 +801,10 @@ class CrmListController extends BaseController {
 
     setup() {
         super.setup();
-        const { crmOffline } = this.model;
-        if (!crmOffline) {
+        if (!this.model.crmOffline) {
             return;
         }
+        const { crmOffline } = this.env;
         let release;
         onMounted(() => {
             release = crmOffline.setViewContext({
@@ -916,16 +917,19 @@ class CrmListController extends BaseController {
         if (!this.model.listReadonly()) {
             return super.openRecord(...arguments);
         }
-        const { crmOffline, root } = this.model;
+        const { crmOffline } = this.env;
+        const { root } = this.model;
         if (!this.model.isReady() || this.model.useSampleModel ||
-            !root.records.some((row) => row.id === record.id) ||
-            !crmOffline.canUseSavedData() || !crmOffline.state.leadIds.has(record.resId) ||
-            crmOffline.isLeadRevoked(record.resId)) {
-            crmOffline.announce("not_saved");
+            !root.records.some((row) => row.id === record.id) || !crmOffline.isLeadSaved(record.resId)) {
+            crmOffline.announce("not_saved", { navigation: true });
             return false;
         }
-        const activeIds = root.records.map(({ resId }) => resId);
-        this.props.selectRecord(record.resId, { ...options, activeIds });
+        const selection = { ...options, activeIds: root.records.map(({ resId }) => resId) };
+        const opening = openCrmBootPipelineLead(crmOffline, record.resId, selection);
+        if (opening) {
+            return opening;
+        }
+        this.props.selectRecord(record.resId, selection);
     }
 
     crmControlFacts(action, target) {
@@ -970,6 +974,11 @@ class CrmListController extends BaseController {
 }
 
 class CrmListRenderer extends listView.Renderer {
+    isRecordAvailable(record) {
+        const { crmOffline } = this.props.list.model;
+        return crmOffline?.isDegraded() ? crmOffline.isLeadSaved(record.resId) : super.isRecordAvailable(record);
+    }
+
     get showNoContentHelper() {
         const { list, noContentHelp } = this.props;
         return list.model.listReadonly()

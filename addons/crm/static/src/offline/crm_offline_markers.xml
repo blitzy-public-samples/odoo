@@ -23,7 +23,7 @@
 
     <t t-inherit="web.StatusBarField" t-inherit-mode="extension">
         <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
-            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.props.name === 'stage_id' and !this.props.isDisabled and this.env.crmOffline.stageMarker(this.props.record, this.specialData?.data)"/>
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
         </xpath>
         <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
             <attribute name="t-att-data-available-offline">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>
@@ -53,7 +53,7 @@
 
     <t t-inherit="mail.RottingStatusBarDurationField" t-inherit-mode="extension">
         <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
-            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.props.name === 'stage_id' and !this.props.isDisabled and this.env.crmOffline.stageMarker(this.props.record, this.specialData?.data)"/>
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
         </xpath>
         <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
             <attribute name="t-att-data-available-offline">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>

@@ -8,9 +8,9 @@ See the [release report](offline_report.md) for the capability inventory, run se
 
 The specification calls for `20.0-crm-offline` to start at `a240a91eb01223f59190f4853f748d675f68eaf2`. That pin is available, but it is not an ancestor of the assigned branch. The first feature commit descends from `ee8c13eaa57177845e36b2aee2d8717d013310dd`, the assigned checkout's base. The earlier linear submission had no merge commits in its compared range. The follow-up integrations do include merges. The branch stayed in place; the pin was used for comparison only.
 
-Compared with the assigned base, the earlier integration and incoming parent `2ce212b585a` have **87 authored paths: 69 CRM and 18 Web**. The 86 planned paths plus `addons/web/static/src/views/view_service.js` make up that set. The view service lets marked boot check the exact cache key with the ordinary view request builder.
+Compared with the assigned base, the earlier integration and incoming parent `2ce212b585a` had **87 authored paths: 69 CRM and 18 Web**. The extra path was `addons/web/static/src/views/view_service.js`.
 
-The integrated destination has **87 authored paths: 69 CRM and 18 Web**. The shared disk-reference helper lives in `rpc_cache.js`; `rpc.js` is unchanged from the assigned base. Requests and cache keys are unchanged. These counts do not certify desktop parity or the final index.
+The cold boot fix restores `view_service.js` to the pin. Marked startup checks the route through the standard view service before mounting. The first validated CRM pipeline load can use its saved viewport view when the exact current view is missing. The disk-only read does not change online requests or stored keys. This source change does not update the earlier parity or index results.
 
 The controls checkpoint restored `addons/crm/static/src/views/crm_kanban/crm_column_progress.xml` to the pinned blob. The current scope does not count it as authored. The CRM marker extension supplies the offline markup, and the progress component keeps the click guard. The earlier audit below counted the stock template instead of `view_service.js`.
 
@@ -134,12 +134,12 @@ The P3 result comes from recorded Python test IDs, Hoot case results and the eff
 
 #### Pinned menu cases
 
-The [menu service test file](../../web/static/tests/webclient/menu_service.test.js) is byte-identical to the pin. Both cases passed in the integrated desktop selection (**149/149**, 1,382 assertions):
+The [menu service test file](../../web/static/tests/webclient/menu_service.test.js) is byte-identical to the pin. Both cases passed in an earlier integrated desktop selection (**149/149**, 1,382 assertions) that still used the debug-only key:
 
 - “use stored menus, and don't update on load_menus return (if identical)”
 - “use stored menus, and update on load_menus return”
 
-Both seed `{debug:false}` through the test IndexedDB adapter and release the network reply after mount. The composite-key implementation missed both rows and timed out before any assertion. The restored debug key preserves the adapter contract; native reads still require a matching owner, registry and epoch. This focused run does not replace the failed P3 comparison.
+Both cases seed `{debug:false}` and release the network reply after mount. They time out with the required `{debug, db, uid}` key: the legacy row is ineligible, and the tests hold the only authorized reply. The second case also expects a write under the legacy key. The tests stay unchanged, and the client neither reads nor writes legacy rows. The earlier pass does not establish P3 for this implementation.
 
 In a separate retained-browser run, the desktop selection passed 83/84; the legacy progress bar mock channel failed. All 46 assigned capability cases passed, as did the prescribed headless selection in its scoped rerun. The mobile supplemental retry passed 71/71.
 
@@ -172,7 +172,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | D1: version changes delete pending writes | Addressed for protected CRM. The combined `offline_queue` uses IndexedDB version 3 and writes entry format 2; CRM still sends wire version 1. The [journal mapping](offline_traceability.md#durable-write-journal) distinguishes the two v2 layouts and explains why original v1 rows stay opaque. Pinned CRM `orm-to-sync` rows are not imported. Old tabs stop and offer a localized Reload button in a sticky notification; they do not reload automatically. |
 | D2: unscoped visited state | Addressed. Owner-scoped state prevents reading another user's visit or search history. |
 | D3: unscoped many2x and live-secret dependency | Addressed. Choices are scoped to owner and companies, and boot can use the persisted read key. |
-| D4: unscoped menus and early fetch | The cache uses `{debug}` under a version scoped to the registry, database and user. Reads also require the row's owner-epoch stamp. Marked boot checks the scoped input without an eager menu request. Rows from legacy versions stay unread. |
+| D4: unscoped menus and early fetch | The cache uses `{debug, db, uid}` under a version scoped to the registry, database and user. Reads also require the row's owner-epoch stamp. Marked boot checks the scoped input without an eager menu request. The legacy key stays unread. |
 | D5: translation miss awaits network | Marked boot passes the checked translation bundle to localization. The marked path no longer rereads the bundle or starts a refresh. The normal online refresh is unchanged. |
 | D6: plaintext queued writes | Addressed for CRM by encrypted journal entries; reported for unclaimed models. |
 | D7: replay without deduplication | Addressed for CRM by guarded attempts, receipts and a fence; reported for the generic sender. |
@@ -194,14 +194,16 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | Finding | Disposition under WIP - Minimal Change 2 |
 | --- | --- |
 | Pinned divergence, absent autocomplete case, inherited protected test changes | The exact-release checks count them. Restoring unrelated upstream history or rewriting the branch is outside the authorized feature seams. No tests were skipped or weakened to make the comparison pass. |
-| FE1-F14: two pinned menu timeouts | Resolved in the [focused run](#pinned-menu-cases), with both tests unchanged. The native cache still rejects unscoped reads. P3 remains failed for the separate comparison above. |
+| Legacy queue startup can receive no IndexedDB list. The pin calls `.map` on that result. | The feature’s claimed-model filter also expected a list. The touched consumer keeps the last list and does not replay or publish from a retired mount. The storage wrapper is unchanged. |
+| Claimed legacy rows cannot be excluded before native retrieval. | The pinned store keeps the model only inside the JSON string, not in the key or an index. Keeping replay for unclaimed rows requires reading that string to identify its model. The claimed row is never decoded in full, listed, copied to the journal or replayed. A literal zero-retrieval guarantee needs a contract change for opaque legacy rows. |
+| FE1-F14: two pinned menu timeouts | Both [unchanged cases](#pinned-menu-cases) time out with the required `{debug, db, uid}` key. They seed only the legacy `{debug}` row and hold the network reply until mount. The update case also expects a write to that row. The client neither reads nor writes legacy rows. P3 fails on both cases. |
 | Pinned desktop Hoot timing flakes: `@web/webclient/navbar` “can adapt with 'more' menu sections behavior” (extra adapt step); `@web/webclient/clickbot` “clickbot show rpc error when an error dialog is detected” (dialog clock one second later); `@web/webclient/barcode/barcode_scanner` “Barcode scanner crop overlay” (wait for the crop icon). | Paired focused runs reproduced all three on the pre-feature base. Reported, not fixed under Minimal Change: none of these paths contains feature code. |
 | CRM initializers, Ruff 0.16.1: `controllers/__init__.py:3` (`I001`); `models/__init__.py:1` (`UP009`) and `:4` (`I001`); `tests/__init__.py:1` (`UP009`) and `:4` (`I001`). | All five import-order (`I001`) and encoding-header (`UP009`) diagnostics match at the pin and checkout. Declined formatting-only cleanup; the feature does not need it. |
 | Native bearer-route comment describes NULL scope inaccurately; inherited AES-GCM options include an ignored `length` and a misleading counter comment | Not part of the new guard or the read-key integration. No unrelated auth or crypto cleanup. |
 | RPC cache can join an expired pending read via `.then` on null; legacy cache change/failure logic uses truthiness | Reported. The requested timestamp/source seam does not authorize a broader cache behavior change. |
 | Search autofill ID/name advisory, existing Probability field and Lost/identity wizard label or autocomplete diagnostics, stock Back target and quick-create Cancel/focus behavior | Reported. Changing pinned inputs, toolbar or shared accessibility behavior beyond the new controls would leave the authorized hooks. Source did not change to suppress Chrome diagnostics. |
 | Shared autocomplete popup role at the pin | The combobox advertises `aria-haspopup="listbox"`, but its popup uses `role="menu"` with `role="option"` items (`addons/web/static/src/core/autocomplete/autocomplete.xml:13–29,64`). CRM reuses the picker. Minimal Change leaves that shared markup alone because the feature does not need to change it. |
-| Background diagnostics on a cold offline start | The pinned localization plugin refreshes translations even with a saved copy (`addons/web/static/src/core/l10n/localization_plugin.js:74–85,102–110`). The stock Bus worker opens its WebSocket (`addons/bus/static/src/workers/websocket_worker.js:531–554`). Both baseline paths can report connection errors while the link is cut. Minimal Change leaves the shared paths alone. Marked CRM boot uses its checked translation bundle (D5); whether CRM renders a saved pipeline or recovery page is a separate check. |
+| Background diagnostics on a cold offline start | The pinned localization plugin refreshes translations even with a saved copy (`addons/web/static/src/core/l10n/localization_plugin.js:74–85,102–110`). The stock Bus worker opens its WebSocket (`addons/bus/static/src/workers/websocket_worker.js:531–554`). Both baseline paths can report connection errors while the link is cut. In the CRM replay, the Bus worker failed to initialize while offline. The pinned initializer does not restart a worker in the `FAILED` state (`addons/bus/static/src/services/worker_plugin.js:73–90`). After the connection returned, live form and chatter reads succeeded, but real-time subscriptions did not resume in that tab. Minimal Change leaves the shared paths alone. Marked CRM boot uses its checked translation bundle (D5). |
 | Baseline progress/rotting markup lacks a focusable reason | The historical audit failed exact scope because the stock template changed. The controls checkpoint restored that template and uses the CRM marker extension instead. Wider styling and unrelated markup cleanup were declined. |
 | [Community webclient](../../web/models/ir_http.py) returns `light`; the dark-named bundle painted the same light surface | Reported. Under WIP - Minimal Change 2, no separate CRM theme, global palette change or fixture bypass counts as a fix. The [F10 evidence](offline_report.md#f10-arabic-and-theme-evidence) records the actual Arabic catalog, RTL label and sampled contrast. Earlier synthetic token and RTL checks did not prove F10. True dark and full desktop rendering remain unverified. |
 | PLS invalid/empty-date cases differ at the UTC/Brussels date boundary on both trees | Reported. Private fixture alignment was used for the rerun; product date behavior and the test itself stayed unchanged. |
@@ -209,6 +211,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | DB1-F04: index the duplicate-time metric | Declined under Minimal Change. AAP §§0.4.4 and 0.9.1 (P2) require the exact four operation indexes apart from the primary key, including plain `(create_date)`. The optimization would replace a required key or add an unplanned index. The exact duplicate count scans retained history by `last_duplicate_date`. |
 | Test suite could not collect a direct `@web/start` import | Declined a manifest or shared test infrastructure change. The focused scope suite used available hooks instead. |
 | Older Web router failure seen on the worker lane | Not independently reproduced on the pin. Reported without calling it a baseline failure or a passed broad Web suite. |
+| Stock onboarding could not load `TourInteractive` on a warm test server | Reported. The error appeared before the CRM board mounted. The Pipeline replay regenerated the test database's bundles and used a fixture with onboarding off. The shared tour plugin is unchanged. |
 | BroadcastChannel unavailable to the whole page | The pinned `CheckIdentity` constructor also uses BroadcastChannel without a fallback. Reported separately; no shared identity-dialog rewrite. In the earlier root logout run, only the offline-owner channel was blocked. The peer-login placeholder race was separate and pre-existing. The focused result does not establish cross-tab redaction. |
 | Touch drag test timing | In `81a0ecb2dd0`, the native tour waits for `.o_dragged` (`addons/crm/tests/test_crm_offline_ui.py:353–371`), but the matrix helper then sent touch points without checking for lift (`addons/crm/tests/offline_gate/scenarios.py:376–383`, `addons/crm/tests/offline_gate/cdp_client.py:817–821`). The incoming single-card matrix helper waits for lift before dropping in the next visible column (`scenarios.py`, `_Ui.drag_single_touch`). That source change is not a matrix verdict. |
 | Canceled stage drag notice | On the earlier board, canceling a lifted drag could leave “Not saved on this device.” visible. This merge did not repeat the cancellation check. The notice does not establish whether a valid drop queues a move. |
@@ -229,6 +232,26 @@ Integrated Hoot passed 170/182 desktop and 154/176 mobile on one runner revision
 In the modified-file table, each `-old +new` pair is a zero-context Git hunk coordinate. A comma gives the line count; an omitted count means one line. The requirement and integration point apply to each listed hunk unless a narrower span is given. Added files have one hunk each. The trace identifies the relevant points in §§0.2.6 and 0.7.1 or flags a path outside that map. The source notes below do not supply new coordinates or test verdicts.
 
 After the source resolutions land, re-derive the authored path set and counts, hunk coordinates and added-file extents (including both documents). Recheck scope, name status, copies, churn, input guards and comment dispositions against the exact staged index. Bind the final prose review and audit records to that index. Keep earlier gate verdicts tied to the runs that produced them.
+
+### Wave 1 cold boot hunk trace
+
+`git diff --unified=0 --diff-algorithm=minimal 23308584f89 f8d2c5cd1dc -- '*.js'` captured these 66 checkpoint hunks, including the saved-lead round trip. They do not replace the pinned delivery audit. See the focused [cold-boot results](offline_report.md#f1-supporting-run-wave-1-cold-boot) and [saved-lead results](offline_report.md#f1-supporting-run-saved-leads-after-a-viewport-change).
+
+| Path | Zero-context hunks | Requirement and integration point |
+| --- | --- | --- |
+| [CRM boot check](../static/src/offline/crm_offline_boot_check.js) | `-0,0 +1`; `-5 +6`; `-18,2 +18,0`; `-21 +19,0`; `-41,0 +40`; `-83 +82`; `-88,2 +87,9`; `-91 +97,8`; `-95,0 +109,5`; `-99,0 +118,151` | REQ-1/4, INV-4/7 · Bind the first route and give the saved lead and original board only the checked metadata for their round trip. |
+| [CRM boot check](../static/src/offline/crm_offline_boot_check.js) | `-163 +332`; `-166 +335`; `-184 +353`; `-197 +366`; `-204 +373,11`; `-211,4 +390,22`; `-216,2 +413,2`; `-232 +429`; `-239 +436`; `-252,6 +449,8`; `-262,5 +461` | REQ-1/4, INV-4/7 · Use the standard service, prefer the exact view and allow only the viewport exception for a pipeline. |
+| [CRM boot check](../static/src/offline/crm_offline_boot_check.js) | `-295 +490`; `-325,0 +521,32`; `-330 +557`; `-332 +559`; `-337 +564`; `-342 +569`; `-357 +584`; `-367 +594,2`; `-370 +598` | REQ-1/4, INV-4 · Check the route after services start, then bind it or return to the saved pipeline with a notice. |
+| [CRM keyed ORM](../static/src/offline/crm_keyed_orm.js) | `-6,0 +7`; `-218,0 +220,15`; `-226 +242,6` | REQ-1/4, INV-4/7 · Restore only the checked board through exact saved group and page reads. |
+| [CRM offline service](../static/src/offline/crm_offline_service.js) | `-2941 +2941` | REQ-1/4 · Check the matched saved state rather than an incidental URL for the form breadcrumb. |
+| [CRM control panel](../static/src/views/crm_control_panel.js) | `-12 +12`; `-13,0 +14,3` | REQ-1 · Carry the checked view ID and scoped read to the restored board. |
+| [CRM Form](../static/src/views/crm_form/crm_form.js) | `-17,0 +18`; `-1191,0 +1193,6`; `-1229,2 +1236,7`; `-1234,0 +1247,4`; `-1236,2 +1252`; `-1326,0 +1342,5`; `-1563,0 +1584,8` | REQ-1 · Pass the checked view ID to the form and route its Back controls to the original saved board. |
+| [CRM Kanban](../static/src/views/crm_kanban/crm_kanban_view.js) | `-9,0 +10`; `-654,0 +656,5` | REQ-1/4 · Take the saved-form path only after the card passes the existing read checks. |
+| [CRM List](../static/src/views/crm_list/crm_list_view.js) | `-2,0 +3`; `-803,2 +804`; `-806,0 +807`; `-919 +920,2`; `-927,2 +929,6` | REQ-1/4 · Use the active service for the saved-row check and route an eligible row to the checked form. |
+| [CRM search Hoot tests](../static/tests/crm_offline_search.test.js) | `-1,0 +2`; `-10 +11`; `-45,0 +47`; `-273,0 +276`; `-299,0 +303`; `-1000,0 +1005,252` | REQ-1/7, INV-4/7 · Cover exact and alternate view reads, saved-lead open and return, missing metadata and the owner fence. |
+| [RPC cache](../../web/static/src/core/network/rpc_cache.js) | `-7,0 +8,10`; `-197,0 +208,3`; `-357 +370,8` | REQ-1/4, INV-4/7 · Limit the marked checks to the recorded disk keys, including the one read after startup resumes the ordinary cache. |
+| [Web startup](../../web/static/src/start.js) | `-1 +1`; `-4,0 +5`; `-125,0 +127,2`; `-143 +146,3`; `-178,6 +183,24` | REQ-1/4, INV-4/7 · Check the route before the root mounts. A refused check shows the existing boot fallback. |
+| [Shared view service](../../web/static/src/views/view_service.js) | `-45,29 +44,0`; `-98,4 +69,37` | REQ-1, INV-7 · Restore the pinned implementation, removing the extra path from the feature delta. |
 
 ### Modified paths
 
@@ -253,7 +276,7 @@ After the source resolutions land, re-derive the authored path set and counts, h
 | `addons/web/static/src/core/session/check_identity.js` | `-3,0 +4`; `-143,0 +145` | REQ-4, INV-4, D16 · end owner before identity-dialog logout |
 | `addons/web/static/src/service_worker.js` | `-4,3 +4,2`; `-8 +7,8`; `-11,8 +17`; `-21,4 +20,3`; `-26,12 +24,26`; `-39,3 +51,24`; `-43,10 +76,21`; `-54,3 +98,3`; `-58,3 +102,5`; `-62,3 +108,8`; `-66,5 +117,8`; `-78,6 +132,10`; `-85,12 +143,65`; `-98,3 +209,2`; `-102,2 +212,10`; `-105 +223,2`; `-130,0 +250`; `-131,0 +252,17`; `-133,2 +270`; `-136 +272,20`; `-213,0 +369,197`; `-215,0 +568`; `-231,2 +584,6` | REQ-1/4/5, INV-4/7, D15/D16 · scope, navigation and owner binding, fetch, precache and logout messages |
 | `addons/web/static/src/start.js` | **Form:** `-3,0 +4,7`; `-7,2 +14`; `-36,2 +42,6`; `-41 +51,26`; `-65,0 +101,7`<br>**Integration:** `-3,0 +4,7`; `-36 +43,5`; `-41 +52,22`; `-65,0 +98,7` | **Form:** REQ-1/4, INV-4/7, D4/D5 · before-mount checks, offline read key, native cache opt-out and deferred owner registration<br>**Integration:** REQ-1/4, INV-4/7, D4/D5 · before-mount checks, offline read key and deferred owner registration |
-| `addons/web/static/src/views/view_service.js` | **Integration:** `-44,0 +45,29`; `-69,37 +98,4` | **Integration:** REQ-1, INV-4 · extra Web integration outside the §0.7.1 map. Shares the existing `get_views` request builder with marked boot so preflight checks the same cache key as the normal view load. |
+| `addons/web/static/src/views/view_service.js` | **Historical integration:** `-44,0 +45,29`; `-69,37 +98,4` | The earlier integration extracted the view request builder outside the planned map. The cold boot fix restores the pinned file. |
 | `addons/web/static/src/webclient/actions/action_plugin.js` | `-1627 +1627` | REQ-3, INV-3/7, D17 · optional callback at `call_button` |
 | `addons/web/static/src/webclient/menus/menu_service.js` | `-1 +1`; `-2,0 +3,11`; `-4 +15`; `-48 +58,0`; `-50,2 +60,8`; `-52,0 +69,11`; `-54,2 +81,9`; `-57,3 +91,6`; `-64 +101,3`; `-70 +109` | REQ-4, INV-4, D4 · scoped cache version, row, refresh and late-response fence |
 | `addons/web/static/src/webclient/user_menu/user_menu_items.js` | `-12,0 +13`; `-123,0 +125` | REQ-4, INV-4, D16 · end owner before user-menu logout |
@@ -438,6 +461,7 @@ The recorded reviews check whether the text respects people (V9), helps readers 
 | Held reads, List refresh and cold pipeline launch decisions | **CLEAN → CLEAN**. First pass: V6/A1 soft (below). Revised: V1–V12 and A1–A6/A8–A10 passed. | Pass | Not applicable | Earlier review of the three decision rows. |
 | Touch timing, canceled drag and phone form dispositions | **CLEAN**. V1–V12 and A1–A6/A8–A10 passed; no violations or rewrites. | Pass | Not applicable | Earlier review of the three dispositions, not of the release verdicts. |
 | Focused F1/F2 follow-up and revised decision rows | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass; no violations. | Pass | Not applicable | Earlier working-tree prose review. |
+| Legacy queue and healthy desktop cache decisions | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. No rewrites needed. | V9–V11 pass; V12 does not apply. | Not applicable | Changed rows explain why the legacy model must be inspected, why an unavailable list cannot authorize replay, and why cache pairing still rejects extra operations. |
 | Checkpoint release evidence wording | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass; no violations. | Pass | Not applicable | The revised report and PR name the measured figures and separate them from missing proof. The review did not score unchanged sibling text. |
 
 The quotes and rewrites below are from the earlier reviews. No new violation or rewrite was recorded for V9–V12 or A7.
@@ -693,6 +717,119 @@ The review covers only the new or reconciled prose. It does not rerun or rescore
 ### Technical text: RPC disk-reference correction
 
 The changed passages in this review, the release report, the decision log and the traceability matrix each score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The passages name where the helper lives, what stays unchanged and which counts describe the destination. No violations or rewrites were recorded.
+
+### Technical text: gate fixture decisions
+
+**Overall: NEEDS WORK → CLEAN.** Asimov review of the five decision rows only. Gate registry profiles had two hard findings and one soft finding; the other four rows were CLEAN with one soft finding each. After revision, all five rows are CLEAN. This review does not change any gate verdict.
+
+| Principle | Draft | Final |
+| --- | --- | --- |
+| V1–V5, V8–V12 | Pass | Pass: the choices lead each row, and the alternatives and risks earn their space. |
+| V6 Say what you mean | Soft; worst: the registry eligibility wording below. | Pass: the prose names the guard rules, the work done before startup, and when replay can resume. |
+| V7 Pity the reader | Hard on the registry assignment; soft on batch intake. | Pass: readers can match each B check to a fixture and each batch variant to a control. |
+| A1 Plate Glass Clarity | Soft on the G6 retry. | Pass: the journal replacement and unchanged server rejection are distinct. |
+| A2–A6, A9–A10 | Pass | Pass: the rows move from choices to consequences without belaboring the rationale. |
+| A7 Functional Dialogue | Not applicable | Not applicable: no dialogue. |
+| A8 Anticipate Reader Questions | Hard on the Checkpoint A profile pair. | Pass: both fixtures and the cross-fixture pass rule are explicit. |
+
+| Decision and principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Gate registry profiles · V7 Pity the reader (hard) | “Use CRM with demo data and no auto-installed modules for Checkpoint B, the stage controls, both S1 timings and replays that need stock hooks, including notes and activity feedback. Use enrichment and livechat without SMS for creates and the flapping batch. Keep the mixed seed for SMS refusals, the webhook and the unsafe code action.” | “Use CRM with demo data and no auto-installed modules for Checkpoint B's positive checks, stage controls, both S1 timings and replay that needs stock hooks, including notes and activity feedback. Use SMS-free enrichment and livechat for creates and the flapping batch. Keep the mixed seed for the webhook, the unsafe code action, and Checkpoint B's SMS browser test and committed refusals.” | Names the separate SMS browser and committed checks without dropping the other fixture uses. |
+| Gate registry profiles · A8 Anticipate Reader Questions (hard) | “Checkpoint A runs its native suite on both profiles. A skipped case must pass on the other; any failure on either profile fails the checkpoint.” | “Checkpoint A runs native tests on enrichment and mixed seeds. Each case must pass at least once and never fail.” | Names the two seeds and makes clear that a pass cannot cancel a failure. |
+| Gate registry profiles · V6 Say what you mean (soft) | “The split changes neither guard eligibility nor the tours.” | “Guard eligibility rules stay unchanged.” | Distinguishes the unchanged rules from different eligibility results and the corrected tour setup. |
+| Batch quick create · V7 Pity the reader (soft) | “Open the stage's quick-create view online, then use the same control offline for V8 and V9 in the flapping batch. Leave V10 and V17 online at intake.” | “Open the stage's quick-create view online. In the flapping batch, use that control offline to create (V8) and to create then move (V9). Start the full-form create (V10) and native Lost wizard (V17) online.” | Names the four actions where it states their connection requirements. |
+| First backend bundle · V6 Say what you mean (soft) | “Server-side compilation moves that wait out of browser startup without priming Chrome or changing the source each arm serves.” | “Prebuilding on the server removes compilation from startup without warming Chrome or changing either revision's assets.” | Names what happens before startup and what stays unchanged. |
+| S1 stage edit and replay · V6 Say what you mean (soft) | “Hold the first send and pause retries until the peer commits.” “The case fails if the saved form cannot move stages, its context changes, or a rep attempt reaches Odoo too soon.” | “Hold the first send and pause retries until the second salesperson commits.” “Fail if the form cannot move stages, reopening changes its save context, or a rep's request reaches Odoo before that commit.” | Names the commit the proxy waits for and the save context that must survive reopening. |
+| G6 Discard and Try again · A1 Plate Glass Clarity (soft) | “Then retry the refused create and verify that the new key retires the old local entry.” | “Verify Try again replaces the local refusal with a new entry and key.” | Makes Try again the action that replaces the local entry, not the new key. |
+
+### Technical text: Checkpoint B integration
+
+The revised Gate registry profiles row and the new Mobile Back fixture row each score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The registry row distinguishes the SMS browser refusal from the committed HTTP refusals and explains why the positive selector excludes only one case. The Back row distinguishes rendering the updated board from saving it and names the cut this setup does not test. Neither change relaxes a product guard or asserts a release verdict.
+
+### Technical text: saved navigation and read-cache documentation
+
+This Asimov review covers the decision rows below, the amended Bus passage, and C02, C04 and C08 with their cross-references. For each piece, V1–V12 and A1–A6/A8–A10 pass except where noted. A7 does not apply: none of the text uses dialogue.
+
+| Piece | First pass | Final |
+| --- | --- | --- |
+| Decision: Opening a saved lead | **CLEAN**: V6 and V7 soft | **CLEAN**: both retained |
+| Decision: Navigation refusals | **CLEAN**: V6 soft | **CLEAN**: V6 soft retained |
+| Decision: Returning from a saved form | **CLEAN** | **CLEAN**; the final row distinguishes the exact List or Kanban breadcrumb from the direct-link recovery helper |
+| Decision: Reloading an open saved form | **CLEAN**: V7 soft | **CLEAN**: V7 soft retained |
+| Decision: Refreshing chatter after the Form remounts | **CLEAN**: V7 soft | **CLEAN**: V7 soft retained |
+| Decision: Testing an empty Kanban | **CLEAN** | **CLEAN**; no rewrite |
+| PR: Bus cold-start disposition | **CLEAN**: V3 and A8 soft | **CLEAN**; both pass |
+| Matrix: C02 and cold-route reference | **CLEAN**: V6 soft | **CLEAN**; V6 passes |
+| Matrix: C04 and membership API reference | **NEEDS WORK**: A8 hard, V6 soft | **CLEAN**; both pass |
+| Decision: Access comparison across cache clears | **CLEAN** | **CLEAN**; states what survives, why, and when the next boot still purges reads |
+| Matrix: C08 access signature | **CLEAN** | **CLEAN**; separates generic cache clears from owner teardown and access changes |
+
+| Piece and principle | Exact passage | Rewrite and reason |
+| --- | --- | --- |
+| Opening a saved lead · V6 Say what you mean | “Rely on generic visits or the history index, or relax the current-request check.” | Suggested: “Rely on generic visits or the saved-lead index, or relax the current-request check.” Names the index without implying it contains only leads with saved history. |
+| Opening a saved lead · V7 Pity the reader | “Keep request identity intact when List publishes the scoped result.” | Suggested: “When List publishes which leads are saved, keep the original load token.” Names the result and the token that ties it to the load. |
+| Navigation refusals · V6 Say what you mean | “Clear a refused navigation after an allowed activation or a view change.” | Suggested: “Clear the navigation refusal notice after an allowed action or a view change.” Makes clear that CRM clears the notice, not the navigation. |
+| Reloading an open saved form · V7 Pity the reader | “The held notice stays visible while the read finishes.” | Suggested: “Keep the connection notice visible while the form reloads.” Names the message and the read it waits for. |
+| Refreshing chatter after the Form remounts · V7 Pity the reader | “Keep a refresh request for the same lead on its Form controller while its renderer is withheld. Hand it to the replacement chatter.” | Suggested: “While the form hides its renderer, keep that lead’s refresh request on the form controller. Pass the request to the replacement chatter.” Distinguishes the controller that keeps the request from the chatter that receives it. |
+| Bus cold-start disposition · V3 Keep it simple; A8 Anticipate Reader Questions | “In the CRM replay, a Bus worker that failed to start during the cut stayed failed after restore, as the pinned initializer does not retry (`addons/bus/static/src/services/worker_plugin.js:73–90`). Live Form and chatter reads still succeeded; real-time subscriptions did not resume in that tab.” | Applied: “In the CRM replay, the Bus worker failed to initialize while offline. The pinned initializer does not restart a worker in the `FAILED` state (`addons/bus/static/src/services/worker_plugin.js:73–90`). After the connection returned, live form and chatter reads succeeded, but real-time subscriptions did not resume in that tab.” Limits the no-restart claim to the `FAILED` state and separates the two outcomes after reconnection. |
+| C02 and cold-route reference · V6 Say what you mean | “A saved lead needs its own snapshot.” “A missing record removes the snapshot.” | Applied: “Opening a saved lead directly requires its saved form details (`C02`).” “Revalidation removes the saved copy if the server no longer returns that lead.” Names the details needed to open a form and the check that removes them. |
+| C04 · A8 Anticipate Reader Questions | “The view checks a visible card by its snapshot key.” | Applied in C02: “Before a visible Kanban card or List row can open a saved form, CRM checks that this scoped key exists without reading its payload.” Applied in C04: “These keys track retained lead IDs; they do not decide whether a card or row can open.” Separates the two store lookups and names both entry points. |
+| C04 membership API reference · V6 Say what you mean | “`getSnapshotMembership` checks visible IDs” | Applied: “Despite its name, `getSnapshotMembership` checks the scoped `lead` detail keys for visible IDs (`C02`).” Names the keys the method reads so its name does not suggest a snapshot lookup. |
+
+### Technical text: cold boot scope and viewport
+
+The changed passages in the decision log, release report and pull request each score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The text separates the first disk-only load from online behavior and the current scope from earlier evidence.
+
+### Technical text: cold boot checkpoint handoff
+
+The Asimov review covers only the passages below. V1–V12, A1–A6 and A8–A10 pass on each final passage. A7 does not apply: none contains dialogue. No violations remain. Earlier scorecards and gate verdicts stand.
+
+| Piece | Verdict | What the review checked |
+| --- | --- | --- |
+| [Persistence matrix](offline_traceability.md#b06-cold-boot-viewport-exception) | **CLEAN** | Separates the exact stored keys from the allowed viewport match and names the inputs that must still match. |
+| [Decision log](offline_decision_log.md) | **CLEAN** | Explains the choice between handing a checked description to the form and changing the cache. States what happens if metadata is missing. |
+| [Release report](offline_report.md#f1-supporting-run-saved-leads-after-a-viewport-change) | **CLEAN** | Names the real cut, observed screens and separate test counts. States what the runs do not prove. |
+| [Pull request trace](#wave-1-cold-boot-hunk-trace) | **CLEAN** | Names the checkpoint base and ties each hunk to its role. Does not imply a new audit of the delivery index. |
+
+### Technical text: legacy note previews
+
+The decision-log row scores **CLEAN → CLEAN**. On reread, V1–V12 and A1–A6/A8–A10 pass; A7 does not apply.
+
+| Principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| V6 Say what you mean (soft) | “Keep status only when there is no text.” | “If there is no text, show only the status.” | Makes clear that notes with text still show their status. |
+
+### Technical text: Kanban capture and Back
+
+The Kanban decision rows and onboarding disposition score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The rows name the choices and costs. The onboarding note separates the test setup from the unchanged shared code. No violations or rewrites were recorded.
+
+### Technical text: menu keys and autocomplete at owner end
+
+| Piece | Verdict | Review |
+| --- | --- | --- |
+| Menu and autocomplete decisions | **CLEAN** | Distinguishes the row key from its version and stamp, and temporary hiding from confirmed teardown. Names the unchanged recovery paths. |
+| Menu traceability, S04 and B04 | **CLEAN** | Maps the legacy key to its replacement and states why the first boot may need the network. |
+| Release report and pull request review | **CLEAN** | Names the active key and distinguishes the earlier pinned-case pass from the current conflict. |
+
+V1–V12, A1–A6 and A8–A10 pass for all three pieces. A7 does not apply. No violations or rewrites were recorded.
+
+### Technical text: CRM Hoot fixture timing
+
+Rule 3 (Asimov): the [offline Hoot fixture timing decision](offline_decision_log.md) and the [scoped CRM Hoot fixture replay](offline_report.md#scoped-crm-hoot-fixture-replay) each score **CLEAN**. The decision names what the fixtures control and what stays native. The replay record separates the observed counts from P3 and states what the run does not prove. The review weights V2, V3, V6 and V7 most, and V1 and V5 less.
+
+| Principles | Timing decision | Replay record |
+| --- | --- | --- |
+| V2 Do not ramble; V3 Keep it simple; V7 Pity the reader | Pass | Pass |
+| V6 Say what you mean | Soft (below) | Pass |
+| V1 Find a subject you care about; V5 Sound like yourself | Pass | Pass |
+| V4 Have the guts to cut; V8 Start close to the end; V9 The Dignity Test; V10 The Indifference Detector; V11 The Indianapolis Test; V12 Humor as Trust Signal | Pass | Pass |
+| A1 Plate Glass Clarity; A2 Short Words, Simple Structures; A3 Logical Sequence; A4 Ideas Carry the Weight; A5 Conversational Informality; A6 No Ornamental Language | Pass | Pass |
+| A8 Anticipate Reader Questions; A9 Efficiency Over Polish; A10 Respect the Reader's Intelligence | Pass | Pass |
+| A7 Functional Dialogue | n/a (no dialogue) | n/a (no dialogue) |
+
+| Principle | Exact passage | Suggested rewrite and reason |
+| --- | --- | --- |
+| V6 Say what you mean (soft, retained) | “In saved-form and cold-note cases, wait for Mail startup and counters before the cut and fail version checks during it.” | “Await Mail startup and counters first; return HTTP 502 for version requests during saved-form and cold-note cuts.” Names the simulated reply without suggesting a Hoot assertion fails. |
 
 ### Technical text: saved overlay revision
 

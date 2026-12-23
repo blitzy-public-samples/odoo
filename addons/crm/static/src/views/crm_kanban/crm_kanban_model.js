@@ -1,4 +1,4 @@
-import { effect as observe, onWillDestroy, signal, useListener } from "@odoo/owl";
+import { effect as observe, onWillDestroy, signal, toRaw, useListener } from "@odoo/owl";
 import { CrmQueuedError, makeCrmKeyedOrm, submitCrmOperation } from "@crm/offline/crm_keyed_orm";
 import {
     CRM_OFFLINE_ACTIONS as A,
@@ -117,8 +117,10 @@ export class CrmKanbanModel extends RelationalModel {
                         this.notify();
                     }
                 }
+                this._publishCrmPipeline();
             });
         });
+        void crmOffline.initialization.then(() => this._publishCrmPipeline());
         const stop = observe(() => {
             this.crmLoad?.held();
             this.isReady();
@@ -144,10 +146,17 @@ export class CrmKanbanModel extends RelationalModel {
 
     _getCacheParams(config, rootLoadProm) {
         const cache = super._getCacheParams(...arguments);
-        if (!this.crmOffline || this.orm.isSample) {
+        const previous = this.crmLoad;
+        if (this.orm.isSample) {
+            const sample = previous?.sampleTransition;
+            if (sample && !sample.config) {
+                sample.config = config;
+            }
             return cache;
         }
-        const previous = this.crmLoad;
+        if (!this.crmOffline) {
+            return cache;
+        }
         const reloadAfterRevalidation = previous && this.crmReloadAfterRevalidation === previous;
         const reloadAfterReplay = previous && this.crmReloadAfterReplay === previous;
         this.crmReloadAfterRevalidation = null;
@@ -166,6 +175,7 @@ export class CrmKanbanModel extends RelationalModel {
             previous.teamId === token.teamId && crm.canUseSavedData());
         this.crmRootLoads.set(config, token);
         this.crmRootLoad.set(token);
+        this.crmPendingPipelineCapture = undefined;
         if (!cache) {
             return cache;
         }
@@ -178,6 +188,9 @@ export class CrmKanbanModel extends RelationalModel {
             onDiskRead: (reference) => token.diskData.set("root", reference),
             onSource: (info) => {
                 token.initialSource ??= info;
+                if (info.source === "network") {
+                    token.networkSource = info;
+                }
                 cache.onSource?.(info);
                 if (this._canRefreshCrmLoad(token)) {
                     token.loadedSource = info;
@@ -197,7 +210,11 @@ export class CrmKanbanModel extends RelationalModel {
                     this._clearCrmOverlays();
                 }
                 await cache.callback(result, hasChanged);
-                this._afterCrmLoad(token, { root: this.orm.isSample || this.useSampleModel ? root : this.root });
+                const showingSamples = this.orm.isSample || (this.useSampleModel && root !== this.root);
+                this._afterCrmLoad(token, {
+                    root: showingSamples ? root : this.root,
+                    capturePipeline: !showingSamples || !hasChanged,
+                });
             },
         };
         this.crmRootLoads.set(options.onSource, token);
@@ -230,8 +247,15 @@ export class CrmKanbanModel extends RelationalModel {
     }
 
     async load(params) {
+        if (this.orm.isSample) {
+            const { crmLoad: token, root } = this;
+            if (token && root?.hasData === false && this.crmRootLoads.get(toRaw(root.config)) === token) {
+                token.sampleTransition = { root, snapshot: this._snapshotCrmPipeline(root, token) };
+            }
+            return super.load(params);
+        }
         const crm = this.crmOffline;
-        if (!this.orm.isSample && crm?.isDegraded() && !crm.owner) {
+        if (crm?.isDegraded() && !crm.owner) {
             const generation = crm.generation;
             await crm.binding;
             if (!this.crmIsAlive() || crm.generation !== generation) {
@@ -239,7 +263,7 @@ export class CrmKanbanModel extends RelationalModel {
             }
         }
         const load = super.load(params);
-        const token = !this.orm.isSample && this.crmLoad;
+        const token = this.crmLoad;
         if (!token) {
             return load;
         }
@@ -271,6 +295,14 @@ export class CrmKanbanModel extends RelationalModel {
         });
     }
 
+    exportState() {
+        const state = super.exportState();
+        if (this.crmOffline && this.env.config?.actionXmlId === "crm.crm_lead_action_pipeline" && this.root?.isGrouped) {
+            state.crmPipelineColumns = this._crmPipelineColumns(this.root);
+        }
+        return state;
+    }
+
     hasData() {
         return (
             this.crmOffline?.isDegraded() ||
@@ -287,6 +319,7 @@ export class CrmKanbanModel extends RelationalModel {
         if (!token || (options?.reload === false && !("isFolded" in patch))) {
             return super._updateConfig(config, patch, options);
         }
+        const { provenanceRevision } = this.crmOffline;
         const commit = options?.commit;
         let updateToken = token;
         try {
@@ -314,7 +347,8 @@ export class CrmKanbanModel extends RelationalModel {
         if (root === this.root) {
             this._afterCrmLoad(updateToken, {
                 cacheConfirmsRender: config.isRoot && this.withCache,
-                capturePipeline: !config.isMonoRecord,
+                capturePipeline: !config.isMonoRecord &&
+                    (config.isRoot || provenanceRevision === this.crmOffline.provenanceRevision),
             });
         }
     }
@@ -373,6 +407,9 @@ export class CrmKanbanModel extends RelationalModel {
                     throw error;
                 }
                 data = await super._loadData(config, cache);
+            }
+            if (!cache) {
+                token.networkSource = { source: "network", savedAt: Date.now() };
             }
             if (crm.checkingPipelineScope) {
                 await crm.waitForPipelineScope(token);
@@ -501,64 +538,88 @@ export class CrmKanbanModel extends RelationalModel {
         );
     }
 
-    _afterCrmLoad(token, { cacheConfirmsRender = false, capturePipeline = true, root = this.root,
-        savedAt = token?.loadedSource?.savedAt ?? Date.now() } = {}) {
-        if (!token || (cacheConfirmsRender && token.network && token.cacheCallback) || !this._canRefreshCrmLoad(token)) {
+    _crmPipelineColumns(root) {
+        return (root.groups ?? []).map((group) => ({
+            value: getGroupServerValue(group.groupByField, group.value),
+            count: group.count,
+            loadedCount: (group.crmUnprojectedRecords ?? group.records).filter(({ resId }) => Number.isInteger(resId)).length,
+            offset: group.list.offset,
+            limit: group.list.limit,
+            folded: group.isFolded,
+        }));
+    }
+
+    _afterCrmLoad(token, { cacheConfirmsRender = false, capturePipeline = true, root = this.root } = {}) {
+        if (!token || (cacheConfirmsRender && token.cacheCallback) || !this._canRefreshCrmLoad(token)) {
             return;
         }
         const crm = this.crmOffline;
-        if (!crm.owner && (token.network || token.loadedSource?.source === "network")) {
-            if (!token.captureAfterBinding) {
-                token.captureAfterBinding = true;
-                void crm.binding.then((owner) => {
-                    if (owner === crm.owner && crm.ownerActive && this._canRefreshCrmLoad(token) && crm.canCapture()) {
-                        if (!token.network) {
-                            crm.cacheOptions(token).onSource(token.loadedSource);
-                        }
-                        this._afterCrmLoad(token, { capturePipeline, root, savedAt });
-                    }
-                });
-            }
-            return;
-        }
         if (token.network && token.stageReplay) {
-            if (this.crmOffline.isCurrent(token.generation) && this.crmOffline.canCapture()) {
+            if (crm.isCurrent(token.generation) && crm.canCapture()) {
                 this._trackCrmStageReplay(root, token.stageReplay, token);
             }
             token.stageReplay = undefined;
         }
-        if (capturePipeline && token.network && this.crmOffline.canCapture() && this.env.config?.actionId) {
+        const source = cacheConfirmsRender ? token.initialSource : token.networkSource;
+        if (capturePipeline && source?.source === "network" && this.env.config?.actionId &&
+            this._isCrmPipelineCaptureRoot(token, root)) {
             if (this.crmProjection?.length) {
                 this._clearCrmOverlays();
             }
-            const columns = (root.groups ?? []).map((group) => ({
-                value: getGroupServerValue(group.groupByField, group.value),
-                count: group.count,
-                loadedCount: group.records.filter(({ resId }) => Number.isInteger(resId)).length,
-                offset: group.list.offset,
-                limit: group.list.limit,
-                folded: group.isFolded,
-            }));
-            const leadIds = root.records.map(({ resId }) => resId).filter(Number.isInteger);
-            void this.env.searchModel?.recordPipelineRender?.(
-                {
-                    extent: {
-                        columns,
-                        offset: root.offset,
-                        limit: root.limit,
-                        openingInfo: token.openingInfo,
-                    },
-                    leadIds,
-                    domain: root.config.domain,
-                    groupBy: root.config.groupBy,
-                    orderBy: root.config.orderBy,
-                    readContext: root.config.context,
-                    savedAt,
-                },
-                token
-            );
+            const sample = token.sampleTransition;
+            const snapshot = sample?.root === root
+                ? sample.snapshot
+                : this._snapshotCrmPipeline(root, token);
+            this.crmPendingPipelineCapture = {
+                token, root, source, generation: token.generation,
+                pipeline: { ...snapshot, savedAt: source.savedAt },
+            };
+            this._publishCrmPipeline();
         }
         void this.refreshCrmOverlays();
+    }
+
+    _isCrmPipelineCaptureRoot(token, root) {
+        const config = toRaw(this.root?.config);
+        if ((this.orm.isSample || this.useSampleModel) && this.crmRootLoads.get(config) !== token) {
+            const sample = token.sampleTransition;
+            return sample && sample.config === config && sample.root === root;
+        }
+        return root === this.root;
+    }
+
+    _snapshotCrmPipeline(root, token) {
+        const { domain, groupBy, orderBy, context: readContext } = root.config;
+        return {
+            extent: {
+                columns: this._crmPipelineColumns(root),
+                offset: root.offset,
+                limit: root.limit,
+                openingInfo: token.openingInfo,
+            },
+            leadIds: root.records.map(({ resId }) => resId).filter(Number.isInteger),
+            domain, groupBy, orderBy, readContext,
+        };
+    }
+
+    _publishCrmPipeline() {
+        const capture = this.crmPendingPipelineCapture;
+        if (!capture) {
+            return;
+        }
+        const { token, root, source, generation, pipeline } = capture;
+        const crm = this.crmOffline;
+        if (!this.crmIsAlive() || token !== this.crmLoad || !this._isCrmPipelineCaptureRoot(token, root) ||
+            generation !== crm.generation || token.readRevision !== crm.state.readRevision) {
+            this.crmPendingPipelineCapture = undefined;
+            return;
+        }
+        if (!crm.ownerActive || !crm.isLoadCurrent(token) || !crm.canCapture()) {
+            return;
+        }
+        this.crmPendingPipelineCapture = undefined;
+        crm.cacheOptions(token).onSource(source);
+        void this.env.searchModel?.recordPipelineRender?.(pipeline, token);
     }
 
     _isCrmEntryCurrent(entry) {
@@ -978,11 +1039,13 @@ export class CrmKanbanModel extends RelationalModel {
             return;
         }
         const delta = records.length - previous.length;
+        group.crmUnprojectedRecords = previous;
         list.records = records;
         const projection = list.records;
         list.count += delta;
         group.count += delta;
         this.crmProjection.push(() => {
+            delete group.crmUnprojectedRecords;
             if (list.records === projection) {
                 list.records = previous;
                 list.count -= delta;

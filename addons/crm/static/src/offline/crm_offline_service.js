@@ -1,4 +1,3 @@
-import { htmlToTextContentInline } from "@mail/utils/common/format";
 import { effect, markRaw, onWillDestroy, proxy, useListener, usePlugin } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
@@ -380,6 +379,7 @@ class CrmOfflineCoordinator {
             keyAvailable: false,
             guardUnavailable: false,
             reason: "",
+            navigationReason: "",
             persistence: null,
             evicted: false,
             pauseReason: null,
@@ -395,6 +395,7 @@ class CrmOfflineCoordinator {
         this.secureContext = browser.isSecureContext;
         this.strictDurability = "durability" in (browser.IDBTransaction?.prototype ?? {});
         this.generation = 0;
+        this.provenanceRevision = 0;
         this.loads = new Map();
         this.crmRequests = new WeakSet();
         this.companySelection = companyIds();
@@ -448,7 +449,7 @@ class CrmOfflineCoordinator {
             stopActionReads();
             stopViewReads();
         });
-        useListener(rpcBus, "CLEAR-CACHES", () => this.onCacheClear());
+        useListener(rpcBus, "CLEAR-CACHES", ({ detail }) => this.onCacheClear(detail));
         let controller;
         const onActionChange = () => {
             queueMicrotask(() => {
@@ -456,6 +457,7 @@ class CrmOfflineCoordinator {
                 this.state.crmActionActive = this.isCrmAction();
                 if (current !== controller) {
                     controller = current;
+                    this.state.navigationReason = "";
                     if (current?.action?.xml_id !== PIPELINE) {
                         this.activePipeline = null;
                     }
@@ -662,8 +664,13 @@ class CrmOfflineCoordinator {
         }
     }
 
-    retireProvenance() {
+    retireProvenance(networkView) {
+        this.pipelineCapture = null;
         this.loads.clear();
+        if (networkView) {
+            this.provenanceRevision++;
+            this.loads.set(networkView.channel, networkView);
+        }
         this.state.ages = {};
         this.state.historyControls = null;
     }
@@ -676,6 +683,9 @@ class CrmOfflineCoordinator {
             generation: this.generation,
             get access() {
                 return access ??= loadAccess();
+            },
+            setAccessVersion(version) {
+                access = Promise.resolve({ version });
             },
         });
         this.loads.set(channel, token);
@@ -756,12 +766,15 @@ class CrmOfflineCoordinator {
     }
 
     cacheOptions(token) {
+        const revision = this.provenanceRevision;
         return {
             onSource: ({ source, savedAt }) => {
-                if (!this.isLoadCurrent(token) || token.network || this.state.checking) {
+                if (revision !== this.provenanceRevision || !this.isLoadCurrent(token) ||
+                    token.network || this.state.checking) {
                     return;
                 }
                 token.network = source === "network";
+                token.usedSavedSource ||= !token.network;
                 this.state.ages[token.channel] = sourceAge(source, savedAt);
             },
         };
@@ -849,16 +862,17 @@ class CrmOfflineCoordinator {
         }
     }
 
-    async capture(method, args, token, savedAt) {
+    async capture(method, args, token, savedAt, pipelineAccess) {
         if (!["savePipeline", "saveLead", "saveHistory"].includes(method)) {
             return false;
         }
         const history = method === "saveHistory";
-        const { owner } = this;
+        const { owner, provenanceRevision } = this;
         const isCurrent = history
             ? () => this.ownerActive && this.owner === owner && this.isLoadCurrent(token) &&
                 token.readRevision === this.state.readRevision && !this.requiresNetworkRead() && !this.historyClear
-            : () => this.ownerActive && this.canCapture() && this.isLoadCurrent(token);
+            : () => provenanceRevision === this.provenanceRevision && this.ownerActive &&
+                this.canCapture() && this.isLoadCurrent(token);
         if (history && (token.historyId === undefined || !this.canCapture() || !isCurrent())) {
             return false;
         }
@@ -880,7 +894,7 @@ class CrmOfflineCoordinator {
         if (!store || !isCurrent()) {
             return false;
         }
-        access = history ? access : await token.access;
+        access = history ? access : pipelineAccess ?? await token.access;
         if (!access || !isCurrent()) {
             return false;
         }
@@ -920,6 +934,10 @@ class CrmOfflineCoordinator {
             ? [...token.diskData.values()].sort((a, b) => a.key.localeCompare(b.key))
             : [];
         pipeline = { ...pipeline, bootData: diskKeys(data) };
+        if (this.ownerActive && !this.isPhoneOrApp() && this.canCapture() && this.isLoadCurrent(token) &&
+            token.network && !token.usedSavedSource && !token.readFailed) {
+            this.pipelineCapture = { token, pipeline, access: token.access };
+        }
         if (!(await this.capture("savePipeline", [pipeline], token, pipeline.savedAt))) {
             return false;
         }
@@ -1011,6 +1029,7 @@ class CrmOfflineCoordinator {
         this.state.leadIds = new Set();
         this.state.revokedLeadIds = new Set();
         this.state.reason = getCrmOfflineReason("session_expired");
+        this.state.navigationReason = "";
         this.state.intakeReadiness = null;
         this.state.keyAvailable = false;
         this.storeTask = null;
@@ -1031,7 +1050,7 @@ class CrmOfflineCoordinator {
         this.bootViewRead = null;
     }
 
-    onCacheClear() {
+    onCacheClear(tables) {
         this.pipelineBootRefreshAfter = Date.now();
         if (this.internalClear) {
             this.retireProvenance();
@@ -1043,24 +1062,48 @@ class CrmOfflineCoordinator {
             return;
         }
         const wasBlocked = this.state.savedScopeBlocked;
+        const view = this.loads.get("view");
+        const keepNetworkView = !this.isPhoneOrApp() && !this.isDegraded() && !this.requiresNetworkRead() &&
+            view?.network && !view.usedSavedSource && !view.readFailed && this.isLoadCurrent(view);
+        const capture = !tables && keepNetworkView && this.pipelineCapture?.token === view && this.pipelineCapture;
         this.state.savedScopeBlocked = true;
-        this.retireLoads();
+        if (keepNetworkView) {
+            this.historyRevision = (this.historyRevision ?? 0) + 1;
+            this.retireProvenance(view);
+        } else {
+            this.retireLoads();
+            this.state.readRevision++;
+        }
         this.state.pipelines = [];
         this.state.lists = {};
         this.state.leadIds = new Set();
-        this.state.readRevision++;
         this.dropMail();
         const generation = this.generation;
         const isCurrent = () => this.isCurrent(generation);
+        const options = { allCompanies: true, preserveAccessSignature: true, isCurrent };
         const clear = Promise.resolve(this.getStore()).then(async (store) => {
-            const cleared = await store?.clearReadData({ allCompanies: true, isCurrent });
-            if (isCurrent()) {
-                if (cleared && !wasBlocked) {
-                    this.state.savedScopeBlocked = false;
+            const access = capture && await capture.access;
+            const nextAccessVersion = access && this.isLoadCurrent(view) && crypto.randomUUID();
+            const clearedForCapture = nextAccessVersion && await store?.clearReadData({
+                ...options, accessVersion: access.version, nextAccessVersion,
+            });
+            const cleared = clearedForCapture || await store?.clearReadData(options);
+            if (!isCurrent() || this.historyClear !== clear || (keepNetworkView && this.checkingPipelineScope)) {
+                return;
+            }
+            if (cleared && !wasBlocked) {
+                this.state.savedScopeBlocked = false;
+                if (!keepNetworkView) {
                     this.finishRevalidation();
-                } else {
-                    this.withholdUnverifiedReads(isCurrent);
                 }
+                if (clearedForCapture && this.isLoadCurrent(view)) {
+                    view.setAccessVersion(nextAccessVersion);
+                    view.diskData?.clear();
+                    const pipeline = { ...capture.pipeline, bootData: [] };
+                    void this.capture("savePipeline", [pipeline], view, pipeline.savedAt, { version: nextAccessVersion });
+                }
+            } else {
+                this.withholdUnverifiedReads(isCurrent);
             }
         }).finally(() => {
             if (this.historyClear === clear) {
@@ -2189,7 +2232,7 @@ class CrmOfflineCoordinator {
             notes.entries = entries.filter(({ action, state, key }) =>
                 action === "note" && ["pending", "rejected"].includes(state) &&
                 !this.offline.isKeyedFirstAttempt(key)
-            ).map(({ key, state, input }) => ({ key, state, text: input.noteText ?? htmlToTextContentInline(input.body) }));
+            ).map(({ key, state, input }) => ({ key, state, text: input?.noteText ?? "" }));
             if (notes.entries.length && this.queueProjection) {
                 this.state.entries = [...this.state.entries];
                 this.queueProjection.entries = this.state.entries;
@@ -2235,13 +2278,11 @@ class CrmOfflineCoordinator {
             }),
         };
         if (!projected) {
-            const showInput = inScope && (["rejected", "blocked"].includes(state) || (entry.creates && showTargets));
+            const legacyNote = entry.value.kind === "message_post" && entry.value.noteText === undefined;
+            const showInput = inScope && (!legacyNote || route.companies) &&
+                (["rejected", "blocked"].includes(state) || (entry.creates && showTargets));
             const input = showInput ? crmOfflineOperations.describe(entry).input : undefined;
-            return {
-                ...summary,
-                dependency,
-                ...(input && (!input.body || route.companies) && { input }),
-            };
+            return { ...summary, dependency, ...(input && { input }) };
         }
         return { ...summary, dependencyAction: dependency && this._queueEntry(dependency)?.route?.action };
     }
@@ -2333,7 +2374,7 @@ class CrmOfflineCoordinator {
         const showFirstFlight = activeFlight && this.isPhoneOrApp();
         const storageUnavailable = readable && this.offline.keyedStorageUnavailable();
         const reason = this.state.scopeReason || (this.state.sessionExpired || this.isDegraded()
-            ? this.state.reason ||
+            ? this.state.navigationReason || this.state.reason ||
               (!this.secureContext ? getCrmOfflineReason("insecure_context") : "")
             : "");
         return {
@@ -2522,6 +2563,10 @@ class CrmOfflineCoordinator {
         return Boolean(this.revokedSelection || this.state.revokedLeadIds.has(id));
     }
 
+    isLeadSaved(id) {
+        return this.canUseSavedData() && this.state.leadIds.has(id) && !this.isLeadRevoked(id);
+    }
+
     getPrimedList(name) {
         return this.canUseSavedData() ? this.state.lists[name] : undefined;
     }
@@ -2542,11 +2587,13 @@ class CrmOfflineCoordinator {
     }
 
     setViewContext(view) {
-        this.view = view;
+        this.view = markRaw(view);
+        this.state.navigationReason = "";
         this.syncGate();
         return () => {
             if (this.view === view) {
                 this.view = null;
+                this.state.navigationReason = "";
                 this.syncGate();
             }
         };
@@ -2668,12 +2715,15 @@ class CrmOfflineCoordinator {
         return action ? this.recordMarker(action, record) : false;
     }
 
-    stageMarker(record, stages) {
-        if (!this.isDegraded()) {
+    stageMarker(record, stages, disabled, nativeReadonly) {
+        const { active, type, won_status } = record.data;
+        if (!this.isDegraded() || nativeReadonly || !record.isInEdition || !record.model.crmCanEdit?.() ||
+            active !== true || type !== "opportunity" || (won_status !== "pending" && won_status !== "won")) {
             return false;
         }
         const stagesSaved = Boolean(stages?.some?.(({ id }) => id !== record.data.stage_id?.id));
-        return this.recordMarker(A.STATUSBAR_STAGE, record, { stagesSaved });
+        const marker = this.recordMarker(A.STATUSBAR_STAGE, record, { stagesSaved });
+        return disabled && marker?.refusal !== "unsafe" ? false : marker;
     }
 
     quickAddMarker(group, activeActions, actionId) {
@@ -2807,9 +2857,12 @@ class CrmOfflineCoordinator {
                 isActive,
                 markNativeControls: configuration,
                 decide: (action, { target, event }) => this.gateDecision(action, target, event),
-                announceReason: (text) => configuration
+                announceReason: (text, navigation) => configuration
                     ? this.showConfigurationWarning(text)
-                    : this.announceReason(text),
+                    : this.announceReason(text, navigation),
+                onAllowedActivation: () => {
+                    this.state.navigationReason = "";
+                },
             });
             if (configuration) {
                 this.showConfigurationWarning(getCrmOfflineReason("not_available"));
@@ -2820,6 +2873,7 @@ class CrmOfflineCoordinator {
     clearGate() {
         this.removeGate?.();
         this.removeGate = null;
+        this.state.navigationReason = "";
         this.configurationWarning?.close();
     }
 
@@ -2879,7 +2933,7 @@ class CrmOfflineCoordinator {
         if (action === A.FORM_FIELD && field) {
             return this.getFieldDecision(field.getAttribute("name"), provided);
         }
-        const saved = this.canUseSavedData() && this.isSavedControl(action, target, provided);
+        const saved = this.isSavedControl(action, target, provided);
         return this.getCapability(action, { ...provided, saved });
     }
 
@@ -2897,11 +2951,14 @@ class CrmOfflineCoordinator {
     }
 
     isSavedControl(action, target, facts) {
+        if (action === A.LEAD) {
+            return this.isLeadSaved(facts.leadId);
+        }
+        if (!this.canUseSavedData()) {
+            return false;
+        }
         if (action === A.SAVED_STATE) {
             return this.isSavedDestination(target, facts);
-        }
-        if (action === A.LEAD) {
-            return this.state.leadIds.has(facts.leadId) && !this.isLeadRevoked(facts.leadId);
         }
         if (action === A.PENDING_LEAD) {
             return this.pendingCreate(facts.placeholder);
@@ -2926,6 +2983,9 @@ class CrmOfflineCoordinator {
     }
 
     isSavedDestination(target, facts) {
+        if (facts.savedBreadcrumb !== undefined) {
+            return facts.savedBreadcrumb;
+        }
         if (target.dataset.crmPipelineView) {
             return this.canOpenSavedPipelineView(target.dataset.crmPipelineView);
         }
@@ -2945,7 +3005,7 @@ class CrmOfflineCoordinator {
                             (menu.actionPath && path.pathname === `/odoo/${menu.actionPath}`))
                 );
             }
-            return url
+            return url && !facts.savedPipelineBreadcrumb
                 ? url.href === path.href
                 : facts.path === pipeline.path &&
                       facts.viewType === pipeline.viewType &&
@@ -2953,12 +3013,15 @@ class CrmOfflineCoordinator {
         });
     }
 
-    announceReason(text) {
-        this.state.reason = text;
+    announceReason(text, navigation = false) {
+        this.state.navigationReason = navigation ? text : "";
+        if (!navigation) {
+            this.state.reason = text;
+        }
     }
 
-    announce(reason) {
-        this.announceReason(getCrmOfflineReason(reason));
+    announce(reason, { navigation = false } = {}) {
+        this.announceReason(getCrmOfflineReason(reason), navigation);
     }
 }
 

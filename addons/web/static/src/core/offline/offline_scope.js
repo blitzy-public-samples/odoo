@@ -36,7 +36,7 @@ const keyedListeners = new Set();
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
 const bootChecks = offlineBootChecks;
 const purgeHooks = new Map();
-const localEndHooks = new Set();
+const localEndHooks = new Map();
 const keyedRequests = new WeakMap();
 const precaches = new Map();
 let journalTask;
@@ -54,7 +54,7 @@ let purging;
 let endTask;
 let logoutRequest;
 let logoutAttempt;
-const signOut = Promise.withResolvers();
+const ownerHandoff = Promise.withResolvers();
 let channel;
 let journalListeners;
 let menuClients = 0;
@@ -113,11 +113,11 @@ export function registerPurge(fn, { onUnboundVersionChange = false } = {}) {
     return () => purgeHooks.delete(fn);
 }
 
-export function registerLocalOwnerEnd(fn) {
+export function registerLocalOwnerEnd(fn, { onCheck } = {}) {
     if (stopped && stopReason !== "versionchange") {
         fn(stopReason);
     } else {
-        localEndHooks.add(fn);
+        localEndHooks.set(fn, onCheck);
     }
     return () => localEndHooks.delete(fn);
 }
@@ -197,7 +197,7 @@ function stopLocal(reason, affected = owner ?? interestedOwner) {
             // Keep the client mounted to show the journal reload control.
             purging = purge(null, reason);
         } else {
-            const cleanup = [...localEndHooks];
+            const cleanup = [...localEndHooks.keys()];
             localEndHooks.clear();
             purging = Promise.allSettled([
                 affected && purge(affected, reason, endTask),
@@ -213,9 +213,20 @@ async function getOwnerEnd(epoch) {
     return journal?.getOwnerEnd(epoch);
 }
 
-async function observeEnd(epoch) {
+async function observeEnd(epoch, acceptNotice) {
     const captured = owner ?? interestedOwner;
     if (!captured || (epoch !== undefined && captured.epoch !== epoch)) {
+        return;
+    }
+    const check = confirmOwnerEnd(captured, acceptNotice);
+    for (const onCheck of localEndHooks.values()) {
+        onCheck?.(check);
+    }
+    return check;
+}
+
+async function confirmOwnerEnd(captured, acceptNotice) {
+    if (acceptNotice && !(await acceptNotice())) {
         return;
     }
     let state = await getOwnerEnd(captured.epoch).catch(() => journalVersionChanged ? null : "owner_changed");
@@ -226,10 +237,16 @@ async function observeEnd(epoch) {
         const reason = state === "signed_out" ? "session_expired" :
             state === "logout_pending" ? state : "owner_changed";
         void stopLocal(reason, captured);
-        if (state === "signed_out") {
-            signOut.resolve(captured.epoch);
+        if (state === "signed_out" || (state === "owner_changed" && await hasActiveReplacement(captured.epoch))) {
+            ownerHandoff.resolve(captured.epoch);
         }
     }
+}
+
+async function hasActiveReplacement(epoch) {
+    const journal = await getOfflineJournal();
+    const active = await journal?.getActiveOwner().catch(() => null);
+    return Boolean(active && active.epoch !== epoch);
 }
 
 export function registerKeyedListener(listener) {
@@ -295,11 +312,11 @@ function listenForEndingEvents(signal) {
         }
     }, options);
     const workers = serviceWorkers();
-    workers?.addEventListener("message", async ({ source, data }) => {
+    workers?.addEventListener("message", ({ source, data }) => {
         if (data?.type === OWNER_ENDED && source && data.epoch === (owner ?? interestedOwner)?.epoch) {
-            if ((await registeredOfflineWorkers(workers)).includes(source) && !signal.aborted) {
-                await observeEnd(data.epoch);
-            }
+            void observeEnd(data.epoch, async () =>
+                (await registeredOfflineWorkers(workers)).includes(source) && !signal.aborted
+            );
         }
     }, options);
     listenForExpiry();
@@ -663,7 +680,7 @@ async function confirmSignOut(epoch) {
         confirmed = await journal?.endOwner(epoch, "signed_out").catch(() => false);
     }
     if (confirmed || (await getOwnerEnd(epoch).catch(() => null)) === "signed_out") {
-        signOut.resolve(epoch);
+        ownerHandoff.resolve(epoch);
     }
     if (confirmed) {
         await notifyEnded(epoch, true);
@@ -710,7 +727,7 @@ export function endOfflineOwner(reason = "ended") {
             }
             if (reason === "session_expired" && epoch) {
                 if (ended) {
-                    signOut.resolve(epoch);
+                    ownerHandoff.resolve(epoch);
                 } else {
                     cleanup.push(confirmSignOut(epoch));
                 }
@@ -745,11 +762,15 @@ export async function logoutWithOfflineOwner(request) {
 }
 
 export async function afterOfflineLogout(redirect, isCurrent = () => true) {
-    const epoch = await signOut.promise;
+    const epoch = await ownerHandoff.promise;
     await endTask;
     const notice = await getOwnerEndNotice(epoch);
-    if ((await getOwnerEnd(epoch).catch(() => null)) === "signed_out" && !logoutRequest && isCurrent()) {
+    const state = await getOwnerEnd(epoch).catch(() => null);
+    if (state === "signed_out" && !logoutRequest && isCurrent()) {
         redirect(notice);
+    } else if (state === "owner_changed" && browser.navigator.onLine !== false &&
+        await hasActiveReplacement(epoch) && isCurrent()) {
+        redirect(false);
     }
 }
 
@@ -768,6 +789,10 @@ export async function retryOfflineLogout() {
         return;
     }
     if (state === "owner_changed") {
+        if (browser.navigator.onLine !== false && await hasActiveReplacement(epoch)) {
+            browser.location.assign("/web/login");
+            return;
+        }
         return state;
     }
     if (state === "logout_pending" || (!state && logoutRequest)) {
@@ -919,8 +944,8 @@ export function getOfflineMenuVersion() {
         : null;
 }
 
-export function serializeOfflineMenuKey(debug) {
-    return JSON.stringify({ debug });
+export function serializeOfflineMenuKey(debug, { db, uid }) {
+    return JSON.stringify({ debug, db, uid });
 }
 
 export class OfflineMenuDB extends IndexedDB {
@@ -1028,8 +1053,11 @@ export function readOfflineMenuVersion() {
 }
 
 export async function readOfflineMenuCache(debug, active) {
-    const menuDB = new OfflineMenuDB(getOfflineMenuVersion(), { epoch: active?.epoch ?? null });
-    const payload = await menuDB.read(MENU_TABLE, serializeOfflineMenuKey(debug));
+    if (!active) {
+        return { menus: undefined, payload: undefined };
+    }
+    const menuDB = new OfflineMenuDB(getOfflineMenuVersion(), { epoch: active.epoch });
+    const payload = await menuDB.read(MENU_TABLE, serializeOfflineMenuKey(debug, active));
     let menus;
     if (typeof payload === "string") {
         try {
@@ -1047,7 +1075,7 @@ export async function readOfflineMenuCache(debug, active) {
 registerPurge((ended) =>
     useExistingCache(MENU_DB, MENU_TABLE, "readwrite", (versions, store) => {
         for (const debug of [false, true]) {
-            const key = serializeOfflineMenuKey(debug);
+            const key = serializeOfflineMenuKey(debug, ended);
             const stamp = versions.get(key);
             stamp.onsuccess = () => {
                 if (stamp.result?.epoch === ended.epoch) {

@@ -618,14 +618,14 @@ def _ready_for_primary(ui):
     })()''')
 
 
-def _prepare(ui, variant):
+def _prepare(ui, variant, *, batch=False):
     ui.pipeline()
     if variant.fixture and not variant.pipeline:
         ui.lead(variant.fixture)
     if variant.id == 'V10':
         ui.open(f'{ui.records["pipeline"]}/new', _FORM)
         ui.wait(f'Boolean({_model_root(False)}?.isNew)')
-    if variant.id == 'V4':
+    if variant.id == 'V4' or (batch and variant.pipeline):
         _show_all_pipeline(ui)
 
 
@@ -1645,8 +1645,11 @@ async def _primary_cell(target, cell, controls):
         ledger = await asyncio.to_thread(observer.ledger, keys=[row['key'] for row in entries])
         _check_order(entries, ledger)
         after = await asyncio.to_thread(sample)
-        actual_webhooks = webhook.count - webhook_before
-        effects = _split_effects(variant, before, after, webhook_before, webhook.count, intermediate)
+        if variant.id == 'V3' and ui.records['webhook_rule']:
+            await _priority_webhook(target, webhook_before, timeout=window.remaining())
+        webhook_after = webhook.count
+        actual_webhooks = webhook_after - webhook_before
+        effects = _split_effects(variant, before, after, webhook_before, webhook_after, intermediate)
         _check_committed_values(variant, ui.records, before, after)
         attempts = _wire(chrome, receipt_key)
         if variant.id in ('V1', 'V7'):
@@ -1695,11 +1698,18 @@ def _split_effects(variant, before, after, webhook_before, webhook_after, interm
             'V9-move': _effects(created, after, webhook_after - webhook_created)}
 
 
-async def _pinned_sample(target, cell):
-    variant = cell.variant
+async def _priority_webhook(target, offset, *, timeout):
+    deliveries = await _eventually(lambda: target.fixtures.webhook.deliveries(offset), timeout=timeout,
+                                   reason='The committed priority change did not deliver a webhook.')
+    _require(deliveries == (target.database.records['leads']['priority'],),
+             'The committed priority change did not deliver exactly one webhook for its lead.')
+
+
+async def _pinned_sample(target, variant, *, batch=False):
     ui = _Ui(target, DESKTOP)
-    await asyncio.to_thread(ui.login, _role(ui.records, variant))
-    await asyncio.to_thread(_prepare, ui, variant)
+    role = ui.records['action_owners']['delete'] if batch else _role(ui.records, variant)
+    await asyncio.to_thread(ui.login, role)
+    await asyncio.to_thread(_prepare, ui, variant, batch=batch)
     high = await asyncio.to_thread(target.observer.lead_high_watermark)
 
     def sample():
@@ -1769,6 +1779,8 @@ async def _pinned_sample(target, cell):
     _check_committed_values(variant, ui.records, before, after)
     _check_save_wire(variant, ui.records, target.chrome.network_records(since=start), after,
                      stage_args=stage_args, guarded=False)
+    if variant.id == 'V3' and ui.records['webhook_rule']:
+        await _priority_webhook(target, webhook, timeout=20)
     return after, _split_effects(variant, before, after, webhook, target.fixtures.webhook.count, intermediate)
 
 
@@ -1822,11 +1834,23 @@ async def _observed_case(probes, name, required, **parameters):
     return {'observations': _proof(raw, required)}
 
 
-async def run_primary(open_target, *, checkpoint_b, checkpoint_c, probes=None, progress=None):
-    """Run the declared reconnect matrix on isolated targets restored from one pinned dump.
+async def _online_controls(open_target, variant, *, batch=False):
+    samples = []
+    label = f'I9-{variant.id}' if batch else variant.id
+    for arm in ('pin-a', 'pin-b'):
+        async with open_target(f'{label}-{arm}', arm=arm, viewport=DESKTOP) as target:
+            samples.append(await _pinned_sample(target, variant, batch=batch))
+    (a, first_effects), (b, second_effects) = samples
+    _require(first_effects == second_effects, 'The pinned controls disagree on business effect counts.')
+    return a, b, first_effects
 
-    :param open_target: Async factory for (label, *, arm, viewport); yields an owned Chrome,
-        proxy, observer, database, fixtures and restartable Odoo process.
+
+async def run_primary(open_target, *, isolated_target, enrichment_target, checkpoint_b, checkpoint_c, probes=None, progress=None):
+    """Run each reconnect case and its pinned controls on the same fixture profile.
+
+    :param open_target: Mixed fixture factory with SMS and automation.
+    :param isolated_target: CRM and its required dependencies only.
+    :param enrichment_target: SMS-free profile with enrichment and livechat.
     :param checkpoint_b: Verdict or result for the committed protected-write checkpoint.
     :param checkpoint_c: Verdict or result for scoped install and boot.
     :param probes: Named live fixtures for edge outcomes, queue review and batch intake.
@@ -1838,7 +1862,7 @@ async def run_primary(open_target, *, checkpoint_b, checkpoint_c, probes=None, p
     reason = 'Checkpoints B and C must pass before committed-state acceptance.'
 
     async def shared_drag_control():
-        async with open_target('V7-pinned-shared-drag', arm='pin-a', viewport=DESKTOP) as target:
+        async with isolated_target('V7-pinned-shared-drag', arm='pin-a', viewport=DESKTOP) as target:
             return await _pinned_shared_drag(target)
 
     for cell in COVERAGE:
@@ -1851,17 +1875,17 @@ async def run_primary(open_target, *, checkpoint_b, checkpoint_c, probes=None, p
 
         async def execute(cell=cell):
             if cell.variant is None:
-                return await _i9(open_target, probes, controls)
+                return await _i9(enrichment_target, probes)
             variant = cell.variant
+            if variant.id in ('V2', 'V3', 'V5'):
+                factory = open_target
+            elif variant.id in ('V8', 'V9', 'V10'):
+                factory = enrichment_target
+            else:
+                factory = isolated_target
             if variant.id not in controls and cell.interruption != 'I8':
-                samples = []
-                for arm in ('pin-a', 'pin-b'):
-                    async with open_target(f'{variant.id}-{arm}', arm=arm, viewport=DESKTOP) as target:
-                        samples.append(await _pinned_sample(target, cell))
-                (a, first_effects), (b, second_effects) = samples
-                _require(first_effects == second_effects, 'The pinned controls disagree on business effect counts.')
-                controls[variant.id] = a, b, first_effects
-            async with open_target(cell.id, arm='branch', viewport=cell.viewport) as target:
+                controls[variant.id] = await _online_controls(factory, variant)
+            async with factory(cell.id, arm='branch', viewport=cell.viewport) as target:
                 return await _primary_cell(target, cell, controls.get(variant.id))
         try:
             if cell.variant and cell.variant.id == 'V7':
@@ -1890,15 +1914,16 @@ async def run_primary(open_target, *, checkpoint_b, checkpoint_c, probes=None, p
         if not prerequisites:
             gates[name] = _result(NOT_RUN, reason)
         elif name == 'G5':
-            gates[name] = await _g5(open_target, probes)
+            gates[name] = await _g5(open_target, isolated_target, enrichment_target, probes)
         elif name == 'G8':
             gates[name] = _aggregate({key: value for key, value in checks.items()
                                       if re.search(r'-I[34567]-', key)})
         elif name == 'G9':
             gates[name] = _aggregate({key: value for key, value in checks.items() if key.startswith('V9-')})
         elif name in _g_requirements():
+            factory = enrichment_target if name == 'G6' else open_target
             gates[name] = await _collect(lambda: _observed_case(probes, name, _g_requirements()[name],
-                                                                open_target=open_target), primary=True)
+                                                                open_target=factory), primary=True)
         else:
             cases = {key: value for key, value in checks.items() if '-I8-' not in key}
             gates[name] = _aggregate(cases)
@@ -2639,7 +2664,7 @@ def _recover_f2(ui):
     ui.key('Escape')
 
 
-def _f2_save_kanban(ui, *, group='stage_id', refresh=True):
+def _f2_save_kanban(ui, *, group='stage_id', refresh=True, stages=()):
     if refresh:
         _refresh_crm_pipeline(ui)
     ui.wait(f'''(async () => {{
@@ -2649,13 +2674,26 @@ def _f2_save_kanban(ui, *, group='stage_id', refresh=True):
         for (const node of nodes) {{
             nodes.push(...Object.values(node.children));
             const view = node.component;
-            if (view?.model?.root?.resModel !== 'crm.lead' || view.env.config.viewType !== 'kanban') continue;
-            const recorded = view.env.searchModel?._recordedPipeline;
-            if (!recorded || recorded.generation !== crm.generation || !recorded.pipeline.leadIds.length) return false;
-            const {{ path, viewType, teamId, savedAt, groupBy, extent }} = recorded.pipeline;
-            if (groupBy[0]?.split(':')[0] !== {json.dumps(group)} || extent.columns.length < 2) return false;
-            const saved = await (await crm.getStore())?.getPipeline({{path, viewType, teamId}});
-            return saved?.savedAt === savedAt;
+            const root = view?.model?.root;
+            if (root?.resModel !== 'crm.lead' || view.env.config.viewType !== 'kanban') continue;
+            const {{ config, searchModel }} = view.env;
+            const recorded = searchModel?._recordedPipeline;
+            const scope = crm.savedPipelineScope();
+            const isCurrent = () => crm.canCapture() && crm.savedPipelineScope() === scope &&
+                view.model.root === root && searchModel._recordedPipeline === recorded;
+            if (recorded?.scope !== scope || !isCurrent()) return false;
+            const {{ path, viewType, teamId, savedAt }} = recorded.pipeline;
+            const store = await crm.getStore();
+            const saved = await store?.getPipeline({{path, viewType, teamId}}, {{isCurrent}});
+            if (!isCurrent() || saved?.savedAt !== savedAt || saved.actionId !== config.actionId ||
+                saved.teamId !== (root.context.default_team_id || false) ||
+                saved.search.key !== searchModel.getCurrentSearch().key ||
+                JSON.stringify(saved.domain) !== JSON.stringify(root.domain) ||
+                JSON.stringify(saved.groupBy) !== JSON.stringify(root.groupBy) ||
+                saved.groupBy[0]?.split(':')[0] !== {json.dumps(group)}) return false;
+            const columns = saved.extent?.columns;
+            return saved.leadIds.length > 0 && columns?.length >= 2 && {json.dumps(stages)}.every(stage =>
+                columns.some(({{value, folded}}) => value === stage && !folded));
         }}
         return false;
     }})()''')
@@ -5417,8 +5455,6 @@ _REVIEW_ENTRY = '.o_crm_offline_review_entry'
 _GUARD_PENDING = "The server can't receive offline changes yet. They will be sent when it can."
 _SIGN_IN = 'Sign in again to send your changes'
 _G5_REVIEW = {
-    'lead_deleted': ('Move to another stage', ['Stage']),
-    'lead_revoked': ('Move to another stage', ['Stage']),
     'activity_done': ('Mark an activity done', ['Fixture activity feedback']),
     'activity_deleted': ('Mark an activity done', ['Fixture activity feedback']),
     'won_state': ('Mark as won', []),
@@ -5507,17 +5543,33 @@ def _require_no_baseline_save(target, after):
 
 async def _wait_saved_lead(ui, fixture):
     lead = ui.records['leads'][fixture]
-    await asyncio.to_thread(ui.wait, f'''(() => {{
-        const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
-        return !crm.state.checking && !crm.state.awaitingScope && crm.state.leadIds.has({lead});
-    }})()''')
+    saved = f'Boolean((await store.getLead({lead}))?.data.records.some(row => row.id === {lead}))'
+    await _eventually(lambda: _crm_store(ui, saved), timeout=25,
+                      reason=f'The lead form for {fixture} was not saved before the cut.')
 
 
-async def _open_outcome_lead(target, fixture):
+def _open_capture_ready_form(ui, fixture, *, capture_pipeline=False):
+    ui.visible(_PIPELINE)
+    _ready_for_primary(ui)
+    ui.wait('odoo.__WOWL_DEBUG__.root.env.crmOffline.canCapture()')
+    if capture_pipeline:
+        lead = ui.records['leads'][fixture]
+        saved_pipeline = f'''(async () => {{
+            const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+            const saved = await (await crm.getStore())?.getPipeline();
+            return saved?.viewType === 'kanban' && saved.actionId === crm.action.currentController?.action.id &&
+                saved.leadIds.includes({lead});
+        }})()'''
+        if not ui.evaluate(saved_pipeline):
+            _refresh_crm_pipeline(ui)
+            ui.wait(saved_pipeline)
+    _switch_lead(ui, fixture)
+
+
+async def _open_outcome_lead(target, fixture, *, capture_pipeline=False):
     ui = _Ui(target, MOBILE)
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
-    await asyncio.to_thread(ui.lead, fixture)
-    await asyncio.to_thread(_ready_for_primary, ui)
+    await asyncio.to_thread(_open_capture_ready_form, ui, fixture, capture_pipeline=capture_pipeline)
     await _wait_saved_lead(ui, fixture)
     lead = ui.records['leads'][fixture]
     await asyncio.to_thread(ui.wait, f'''(() => {{
@@ -5581,7 +5633,7 @@ async def _queue_outcome_stage(target, ui, name, stage):
     previous = _keys((await asyncio.to_thread(_journal, target.chrome))['queue'])
     await asyncio.to_thread(ui.stage, name)
     await asyncio.to_thread(ui.wait, f'{_model_root(False)}?.data.stage_id?.id === {stage}')
-    await asyncio.to_thread(ui.click, _SAVE)
+    await asyncio.to_thread(ui.choose, _SAVE)
     (entry,) = await _eventually(lambda: _fresh_entries(target.chrome, previous, 1), timeout=20,
                                  reason='The second form change did not reach the durable journal.')
     return entry
@@ -5604,29 +5656,33 @@ async def _g5_outcome(target, name, specification):
     fixture, chrome, proxy = target.fixtures, target.chrome, target.proxy
     await asyncio.to_thread(ui.login, _role(ui.records, variant))
     unsafe = name == 'unsafe_no_effect'
-    if unsafe:
-        await asyncio.to_thread(ui.lead, variant.fixture)
+    stage_move = variant.id == 'V1'
+    if variant.fixture and (unsafe or not variant.pipeline):
+        await asyncio.to_thread(_open_capture_ready_form, ui, variant.fixture, capture_pipeline=stage_move)
+        await _wait_saved_lead(ui, variant.fixture)
     else:
         await asyncio.to_thread(_prepare, ui, variant)
-    await asyncio.to_thread(_ready_for_primary, ui)
-    if variant.fixture and (unsafe or not variant.pipeline):
-        await _wait_saved_lead(ui, variant.fixture)
+        await asyncio.to_thread(_ready_for_primary, ui)
+    if stage_move:
+        previous_form = await asyncio.to_thread(ui.evaluate, f'''({{
+            epoch: odoo.__WOWL_DEBUG__.root.env.crmOffline.owner.epoch,
+            context: {_model_root(False)}.context,
+        }})''')
     if variant.id == 'V19':
-        activity = ui.records['activities'][variant.fixture]
-        await asyncio.to_thread(ui.wait, f'''Boolean(odoo.__WOWL_DEBUG__.root.env.crmOffline.state
-            .historyControls?.activityIds.includes({activity}))''')
+        await asyncio.to_thread(ui.visible, '.o-mail-Activity', f'Offline Gate Call {variant.fixture}')
     before = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
     high = await asyncio.to_thread(target.observer.lead_high_watermark)
 
     async def intake(*, offline):
+        mark = len(proxy.events)
         if unsafe:
             await asyncio.to_thread(ui.choose, f'{_FORM} [name=priority] button.o_priority_star')
             await asyncio.to_thread(ui.wait, f'{_model_root(False)}?.data.priority === "1"')
             await asyncio.to_thread(ui.click, _SAVE)
         else:
             await asyncio.to_thread(_ordinary_action, ui, variant, offline=offline)
-        return await _eventually(lambda: _fresh_entries(chrome, before, 1), timeout=20,
-                                 reason='The ordinary action was not recorded before the fixture changed.')
+        return await _wait_intake(chrome, proxy, before, 1, after=mark,
+                                  reason='The ordinary action was not recorded before the fixture changed.')
 
     try:
         if variant.id in ('V3', 'V12', 'V19'):
@@ -5637,6 +5693,8 @@ async def _g5_outcome(target, name, specification):
         else:
             proxy.cut()
             await asyncio.to_thread(ui.go_degraded)
+            if stage_move:
+                await asyncio.to_thread(_reopen_saved_stage_form, ui, variant.fixture, previous_form)
             entries = await intake(offline=True)
         (entry,) = entries
         await _arrange_outcome(target, variant, name, mutation)
@@ -5656,7 +5714,10 @@ async def _g5_outcome(target, name, specification):
         await asyncio.to_thread(ui.click, f'{_STATUS} button', 'Review')
         await asyncio.to_thread(ui.visible, _REVIEW_ENTRY, copy)
         review = await asyncio.to_thread(_review_rows, ui)
-        action, inputs = _G5_REVIEW[name]
+        if stage_move:
+            action, inputs = 'Move to another stage', [f"Stage: {ui.records['stages']['qualified']:,}"]
+        else:
+            action, inputs = _G5_REVIEW[name]
         _require(len(review) == 1, 'Review did not retain exactly one rejection.')
         ledger = await _wait_commit(target, entries, timeout=window)
         _outcome_evidence(target, ledger=ledger, entry=row, review=review)
@@ -5765,31 +5826,35 @@ def _create_facts(ui):
     }})()'''
 
 
+def _prime_create_pipeline(ui):
+    stages = ui.records['stages']
+    _f2_save_kanban(ui, stages=(stages['new'], stages['qualified']))
+    _prime_pending_create(ui)
+    ui.wait(f'''(({{degraded, canWrite, status}}) =>
+        !degraded && canWrite && status === 'protected_write')({_create_facts(ui)})''')
+
+
 async def _open_create_pipeline(ui):
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
     await asyncio.to_thread(ui.visible, _PIPELINE)
     await asyncio.to_thread(_ready_for_primary, ui)
-    await asyncio.to_thread(_switch_view, ui, 'list')
-    await asyncio.to_thread(ui.visible, _LIST)
-    await asyncio.to_thread(_switch_view, ui, 'kanban')
-    await asyncio.to_thread(ui.wait, f'''(() => {{
-        const root = {_model_root(True)};
-        return root?.model._canRefreshCrmLoad?.(root.model.crmLoad);
-    }})()''')
+    await asyncio.to_thread(_prime_create_pipeline, ui)
 
 
 async def _queue_create_move(target, ui):
-    previous = _keys((await asyncio.to_thread(_journal, target.chrome))['queue'])
+    chrome, proxy = target.chrome, target.proxy
+    variant = next(variant for variant in VARIANTS if variant.id == 'V9')
+    previous = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
+    proxy.cut()
+    mark = len(proxy.events)
     try:
-        await asyncio.to_thread(ui.open_quick_create, stage_id=ui.records['stages']['new'])
-        await asyncio.to_thread(ui.edit, '.o_kanban_quick_create [name=name] input', _CREATED_NAME, blur=False)
-        await asyncio.to_thread(ui.choose, '.o_kanban_quick_create button.o_kanban_add')
-        (create,) = await _eventually(lambda: _fresh_entries(target.chrome, previous, 1), timeout=20,
-                                      reason='The create did not reach the durable journal.')
+        await asyncio.to_thread(ui.go_degraded)
+        await asyncio.to_thread(_ordinary_action, ui, variant, offline=True)
+        entries = await _wait_intake(chrome, proxy, previous, 2, after=mark,
+                                     reason='Offline quick create and its stage move did not both reach the durable journal.')
+        _require(len(entries) == 2, 'The two controls queued extra changes.')
+        create, move = entries
         _require(create['creates'], 'Quick create queued an operation other than create.')
-        await asyncio.to_thread(ui.drag_single_touch, _CREATED_NAME)
-        (move,) = await _eventually(lambda: _fresh_entries(target.chrome, previous | {create['key']}, 1), timeout=20,
-                                    reason='Moving the pending card did not create a dependent.')
         _require(move.get('dependency') == create['key'], 'The stage move is not attached to the pending create.')
     except (EvidenceFailure, TimeoutError):
         projection = f'''(async () => {{
@@ -5835,12 +5900,9 @@ async def _g5_withheld(target):
 
     try:
         async with _hold_sender(ui):
-            try:
-                create, move = await _queue_create_move(target, ui)
-                key = create['key']
-                proxy.arm(VARIANTS[0].route, key, 'hold_reply')
-            finally:
-                proxy.cut()
+            create, move = await _queue_create_move(target, ui)
+            key = create['key']
+            proxy.arm(VARIANTS[0].route, key, 'hold_reply')
     finally:
         proxy.restore()
     held = await proxy.wait_for('held', op=key, timeout=drain_window(PLANNED_OUTAGE))
@@ -5859,27 +5921,39 @@ async def _g5_withheld(target):
         proxy.restore()
     receipt = await _eventually(lambda: _withheld_reply(chrome, key), timeout=drain_window(PLANNED_OUTAGE),
                                 reason='The same-key resend did not deliver a withheld receipt.')
-    _require(receipt.get('res_ids', {}).get('crm.lead') == [], 'The withheld receipt revealed the new lead ID.')
+    _require(receipt == {'key': _key_digest(key), 'res_ids': {'crm.lead': []}, 'withheld': True},
+             'The withheld receipt did not match the create key and empty lead ID list.')
     (dependent,) = await _eventually(lambda: _pending_rows(chrome, [move], 'rejected'), timeout=20,
                                      reason='The dependent did not become rejected.')
     journal = await asyncio.to_thread(_journal, chrome)
     resolution = await asyncio.to_thread(_dependency_state, ui, (create, move))
-    _outcome_evidence(target, received=receipt, ledger=ledger, journal=journal, resolution=resolution, lead=created)
+    if resolution is not None:
+        resolution['placeholder_key_present'] = resolution.pop('mapping')
+    stage = ui.records['stages']['qualified']
+    arguments = await asyncio.to_thread(_dependent_args, ui, move['key'])
+    dependent_args_match = _typed_eq(arguments, [[key], {'stage_id': stage}])
+    dependent_requests = sum(event.kind == 'received' and event.op == move['key'] for event in proxy.events)
+    business_unchanged = _typed_eq(await asyncio.to_thread(created_leads), revoked)
+    evidence = dict(received=receipt, journal=journal, resolution=resolution, lead=created,
+                    dependent_args_match=dependent_args_match, dependent_requests=dependent_requests,
+                    business_unchanged=business_unchanged)
+    _outcome_evidence(target, **evidence, ledger=ledger)
     _require(dependent['reason'] == 'create_withheld' and _keys(journal['queue']) == {move['key']}
-             and resolution == {'source': None, 'dependent': 'rejected', 'dependency': None, 'mapping': False},
-             'Withholding retained the create or mapped it to a lead.')
-    _require(not any(event.kind == 'received' and event.op == move['key'] for event in proxy.events)
-             and _typed_eq(await asyncio.to_thread(created_leads), revoked), 'The rejected dependent reached the server or had an effect.')
+             and resolution == {'source': None, 'dependent': 'rejected', 'dependency': None, 'placeholder_key_present': True},
+             'Withholding did not retire the create and leave a rejected, unlinked dependent and placeholder key.')
+    _require(dependent_args_match, 'The rejected dependent did not retain the original placeholder and exact stage arguments.')
+    _require(not dependent_requests and business_unchanged, 'The rejected dependent reached the server or had an effect.')
     _require_no_baseline_save(target, held.index)
     await asyncio.to_thread(ui.click, f'{_STATUS} button', 'Review')
     reason = 'The new opportunity is no longer available to you.'
     await asyncio.to_thread(ui.visible, _REVIEW_ENTRY, reason)
     review = await asyncio.to_thread(_review_rows, ui)
     ledger = await asyncio.to_thread(observer.ledger, keys=[key, move['key']])
-    _outcome_evidence(target, received=receipt, ledger=ledger, journal=journal, resolution=resolution, review=review, lead=created)
+    _outcome_evidence(target, **evidence, ledger=ledger, review=review)
     _require(len(ledger) == 1 and ledger[0]['duplicate_count'] == 1 and len(review) == 1,
              'The withheld replay did not have exactly one duplicate and one dependent rejection.')
-    _check_review(review[0], move, action='Move to another stage', reason=reason, inputs=['Stage'], retry=False)
+    _check_review(review[0], move, action='Move to another stage', reason=reason,
+                  inputs=[f'Stage: {stage:,}'], retry=False)
     return {'create_receipt_withheld': True, 'withheld_dependents_rejected': True}
 
 
@@ -6192,20 +6266,22 @@ async def run_g5_remaining(target, case, *, deployment):
     return await _g5_compatibility(target, reason, deployment)
 
 
-async def _g5(open_target, probes):
+async def _g5(open_target, isolated_target, enrichment_target, probes):
     results = {}
     for name, specification in _G5_CASES.items():
-        results[name] = await _live_check(open_target, 'G5-' + name,
+        factory = open_target if name == 'unsafe_no_effect' else isolated_target
+        results[name] = await _live_check(factory, 'G5-' + name,
                                          lambda target, name=name, specification=specification: _g5_outcome(target, name, specification))
         if results[name]['verdict'] in (UNVERIFIED, SKIP):
             results[name] = _result(NOT_RUN, results[name].get('reason', 'No live evidence was available.'))
-    results['vacuum_and_stale'] = await _live_check(open_target, 'G5-vacuum', _g5_stale)
+    results['vacuum_and_stale'] = await _live_check(isolated_target, 'G5-vacuum', _g5_stale)
     if results['vacuum_and_stale']['verdict'] in (UNVERIFIED, SKIP):
         results['vacuum_and_stale']['verdict'] = NOT_RUN
     remaining = probes.get('G5')
     for name in ('session_paused_resumed', 'guard_absent_pending', 'schema_missing_pending',
                  'registry_changed_pending', 'create_receipt_withheld'):
-        results[name] = await _live_check(open_target, 'G5-' + name,
+        factory = enrichment_target if name == 'create_receipt_withheld' else open_target
+        results[name] = await _live_check(factory, 'G5-' + name,
                                          lambda target, name=name: remaining(target, name)) if remaining else _result(
             NOT_RUN, 'No live fixture was available for the remaining G5 cases.')
     return _aggregate(results) | {'collected_evidence': {
@@ -6251,13 +6327,10 @@ async def _g6_rejection(target, ui):
     proxy, chrome = target.proxy, target.chrome
     try:
         async with _hold_sender(ui):
-            try:
-                create, dependent = await _queue_create_move(target, ui)
-                independent = [await _g6_priority(target, ui, name) for name in ('priority', 'stage')]
-                _require(create['seq'] < dependent['seq'] < independent[0]['seq'] < independent[1]['seq'],
-                         'The fixture failed to queue the dependent before both independent edits.')
-            finally:
-                proxy.cut()
+            create, dependent = await _queue_create_move(target, ui)
+            independent = [await _g6_priority(target, ui, name) for name in ('priority', 'stage')]
+            _require(create['seq'] < dependent['seq'] < independent[0]['seq'] < independent[1]['seq'],
+                     'The fixture failed to queue the dependent before both independent edits.')
         await _g6_create_access(target, allow=False)
     finally:
         proxy.restore()
@@ -6288,29 +6361,36 @@ async def _g6_retry(target, ui, create, dependent, independent):
         await asyncio.to_thread(ui.choose, '.o_dialog button', 'Close')
         later = await _g6_priority(target, ui, 'note')
         await asyncio.to_thread(ui.choose, f'{_STATUS} button', 'Review')
-        previous = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
+        previous = (await asyncio.to_thread(_journal, chrome))['queue']
+        blocked_row = ui._find(_REVIEW_ENTRY, 'Move to another stage')
+        discard = f'''[...(({blocked_row})?.querySelectorAll('button') ?? [])]
+            .find(button => button.textContent.trim() === 'Discard')'''
+        try_again = ui._find(f'{_REVIEW_ENTRY} button', 'Try again')
         try:
-            await asyncio.to_thread(ui._choose_node, ui._find(f'{_REVIEW_ENTRY} button', 'Try again'))
-            (retry,) = await _eventually(lambda: _fresh_entries(chrome, previous, 1), timeout=20,
+            await asyncio.to_thread(ui._choose_node, discard)
+            after_discard = await _eventually(lambda: _entry_settled(chrome, [dependent]), timeout=20,
+                                              reason='Discard did not remove the blocked move.')
+            remaining = after_discard['queue']
+            _require(remaining == [entry for entry in previous if entry['key'] != dependent['key']]
+                     and {entry['key']: entry['state'] for entry in remaining} == {
+                         create['key']: 'rejected', later['key']: 'pending',
+                     }, 'Discard changed work other than the blocked move.')
+            await asyncio.to_thread(ui.wait, f'!({blocked_row}) && Boolean({try_again})')
+            await asyncio.to_thread(ui._choose_node, try_again)
+            (retry,) = await _eventually(lambda: _fresh_entries(chrome, _keys(previous), 1), timeout=20,
                                          reason='Try again did not append a fresh journal entry.')
+            _require(retry['key'] not in _keys([create, dependent, *independent, later]) and retry['creates']
+                     and retry['state'] == 'pending' and retry['journal'] == create['journal']
+                     and retry['seq'] == later['seq'] + 1 and later['seq'] > independent[-1]['seq'],
+                     'Retry did not append the same action at the tail with a new key.')
+            queue = (await asyncio.to_thread(_journal, chrome))['queue']
+            _require({entry['key']: entry for entry in queue} == {later['key']: later, retry['key']: retry},
+                     'Retry did not retire the original locally or changed the waiting edit.')
         except (EvidenceFailure, TimeoutError):
             evidence = {'review': await asyncio.to_thread(_review_rows, ui), 'journal': await asyncio.to_thread(_journal, chrome),
                         'status': await asyncio.to_thread(ui.text, _STATUS)}
             (target.directory / 'retry-failure.json').write_text(json.dumps(evidence, indent=2) + '\n')
             raise
-        _require(retry['key'] not in _keys([create, dependent, *independent, later]) and retry['creates']
-                 and retry['journal'] == create['journal'] and retry['seq'] > later['seq'] > independent[-1]['seq'],
-                 'Retry did not append the same action at the tail with a new key.')
-        for entry, action in ((dependent, 'Move to another stage'), (create, 'Create an opportunity')):
-            row = ui._find(_REVIEW_ENTRY, action)
-            button = f'''[...(({row})?.querySelectorAll('button') ?? [])]
-                .find(button => button.textContent.trim() === 'Discard')'''
-            await asyncio.to_thread(ui._choose_node, button)
-            await _eventually(lambda entry=entry: _entry_settled(chrome, [entry]), timeout=20,
-                              reason='Discard did not remove the selected entry.')
-            await asyncio.to_thread(ui.wait, f'!({button})')
-        _require(_keys((await asyncio.to_thread(_journal, chrome))['queue']) == {later['key'], retry['key']},
-                 'Discard removed work other than the two refused entries.')
         await asyncio.to_thread(ui.choose, '.o_dialog button', 'Close')
     return later, retry
 
@@ -6329,8 +6409,9 @@ async def run_g6(*, open_target):
         create, dependent, independent, rejected, journal = await _g6_rejection(target, ui)
         progress = await asyncio.to_thread(sample)
         priorities = {row['id']: row['priority'] for row in progress['rows']['crm_lead']}
-        await _eventually(lambda: target.fixtures.webhook.count - webhook == 2, timeout=20,
-                          reason='The independent edits did not deliver exactly two webhook posts.')
+        webhook_posts = 2 if ui.records['webhook_rule'] else 0
+        await _eventually(lambda: target.fixtures.webhook.count - webhook == webhook_posts, timeout=20,
+                          reason='Webhook deliveries did not match the fixture rule and the two committed edits.')
         _require(priorities == dict(zip(independent_ids, ('1', '1', '3')))
                  and [row['res_ids'] for row in rejected[1:]] == [{'crm.lead': [lead]} for lead in independent_ids[:2]]
                  and progress['counts']['ir_cron_trigger'] == before['counts']['ir_cron_trigger'],
@@ -6338,12 +6419,12 @@ async def run_g6(*, open_target):
         await asyncio.to_thread(ui.click, f'{_STATUS} button', 'Review')
         await asyncio.to_thread(ui.visible, _REVIEW_ENTRY, 'Waits for: Create an opportunity')
         review = await asyncio.to_thread(_review_rows, ui)
+        _outcome_evidence(target, before=before, progress=progress, rejected=rejected, journal=journal, review=review)
         _require(len(review) == 2, 'Review did not show exactly the rejected create and blocked move.')
         _check_review(review[0], create, action='Create an opportunity', reason='This lead is no longer available to you.',
                       inputs=[f'Name: {_CREATED_NAME}'], retry=True)
         _check_review(review[1], dependent, action='Move to another stage', reason='Waits for: Create an opportunity',
-                      inputs=['Stage'], retry=False)
-        _outcome_evidence(target, before=before, progress=progress, rejected=rejected, journal=journal, review=review)
+                      inputs=[f"Stage: {ui.records['stages']['qualified']:,}"], retry=False)
         later, retry = await _g6_retry(target, ui, create, dependent, independent)
         applied = await _assert_applied(target, [later, retry], after=after)
         _check_order([later, retry], applied)
@@ -6353,13 +6434,15 @@ async def run_g6(*, open_target):
         status = await _eventually(lambda: _settlement(ui, _PIPELINE), timeout=20,
                                    reason='Review or the pipeline retained a discarded or retired change.')
         _outcome_evidence(target, before=before, progress=progress, rejected=rejected, journal=journal, review=review,
-                          final=final, applied=applied, discarded=[create['key'], dependent['key']], old_ledger=old,
-                          status=status)
+                          final=final, applied=applied, discarded=[dependent['key']], retired_by_retry=create['key'],
+                          retry_key=retry['key'], old_ledger=old, status=status)
         created = [row for row in final['rows']['crm_lead'] if row['id'] not in independent_ids]
         later_lead = next(row for row in final['rows']['crm_lead'] if row['id'] == independent_ids[-1])
         _require(later_lead['priority'] == '1' and applied[0]['res_ids'] == {'crm.lead': [later_lead['id']]}
                  and len(created) == 1 and created[0]['name'] == _CREATED_NAME and len(old) == 1
-                 and old[0]['key'] == create['key'] and old[0]['outcome'] == 'rejected',
+                 and old[0]['key'] == create['key'] and old[0]['outcome'] == 'rejected'
+                 and old[0]['fingerprint'] == rejected[0]['fingerprint']
+                 and old[0]['rejection_code'] == rejected[0]['rejection_code'] and not old[0]['res_ids'],
                  'Retry did not create one opportunity or changed the old rejection.')
         _require(_entry_settled(target.chrome, [create, dependent, *independent, later, retry]),
                  'A discarded or applied entry remained in the journal.')
@@ -6475,11 +6558,30 @@ async def _check_augmented_attempt(target, entry, original):
     return {'key': entry['key'], 'fields': sent, 'expect': expect}
 
 
+def _reopen_saved_stage_form(ui, fixture, previous):
+    lead_id = ui.records['leads'][fixture]
+    _switch_view(ui, 'kanban')
+    ui.wait(f'odoo.__WOWL_DEBUG__.root.env.crmOffline.state.leadIds.has({lead_id})')
+    ui.choose(f'{_PIPELINE} {_CARD} .fw-bold.fs-5', ui.records['selectors'][fixture])
+    marker = '.o_statusbar_status button[data-crm-offline-action="statusbar_stage"][data-available-offline]:not(:disabled)'
+    restored = ui.wait(f'''(() => {{
+        const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+        const record = {_model_root(False)};
+        if (crm.canUseSavedData() && crm.owner.epoch === {json.dumps(previous['epoch'])} &&
+            record?.resId === {lead_id} && record.model.crmFormLoad?.saved &&
+            crm.state.leadIds.has({lead_id}) && {ui._find(marker)}) {{
+            return {{context: record.context}};
+        }}
+    }})()''')
+    _require(_typed_eq(restored['context'], previous['context']), 'Reopening the saved lead changed the form save context.')
+    return {'lead_id': lead_id, 'owner_matched': True, 'stage_marker': True, 'context_unchanged': True}
+
+
 async def _concurrent_case(target, second_browser, *, during):
     alternate = target.database.records['partners']['alternate']
     await _fixture_shell(target, 'local-partner-name',
                          f"env['res.partner'].browse({alternate}).name = {_S1_PARTNER!r}\nenv.cr.commit()\n")
-    ui = await _open_outcome_lead(target, 'contact')
+    ui = await _open_outcome_lead(target, 'contact', capture_pipeline=during)
     stage = ui.records['stages']['new'] if during else None
     async with second_browser(target) as chrome:
         other_target = copy.copy(target)
@@ -6504,6 +6606,15 @@ async def _concurrent_case(target, second_browser, *, during):
                 entries = [entry async for entry in _queue_changes(target, ui, {'expected_revenue': _S1_REVENUE})]
                 if during:
                     _require(lead['stage_id'] != stage, 'The mid-replay fixture needs a different stage to move to.')
+                    previous = await asyncio.to_thread(ui.wait, f'''(() => {{
+                        const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+                        const record = {_model_root(False)};
+                        if (crm.ownerActive && record?.resId === {lead['id']} && !record.dirty && !record.model.crmSave &&
+                            record.data.expected_revenue === {int(_S1_REVENUE)}) {{
+                            return {{epoch: crm.owner.epoch, context: record.context}};
+                        }}
+                    }})()''')
+                    evidence['saved_form'] = await asyncio.to_thread(_reopen_saved_stage_form, ui, 'contact', previous)
                     entries.append(await _queue_outcome_stage(target, ui, 'Offline Gate New', stage))
                 await asyncio.to_thread(_watch_prompts, ui)
                 keys = [row['key'] for row in entries]
@@ -6519,14 +6630,15 @@ async def _concurrent_case(target, second_browser, *, during):
             if during:
                 held = await target.proxy.wait_for('held', op=keys[0], timeout=drain_window(PLANNED_OUTAGE))
                 evidence['held'] = asdict(held)
-                try:
-                    evidence['other_reply'] = await _other_salesperson_edit(other)
-                    evidence['other'] = await asyncio.to_thread(_lead_and_partners, target)
-                    _require(not await asyncio.to_thread(target.observer.ledger, keys=keys)
-                             and not any(event.kind == 'forwarded' and event.op in keys for event in target.proxy.events),
-                             'A queued edit reached Odoo before the second salesperson’s mid-replay write committed.')
-                finally:
-                    target.proxy.release(keys[0])
+                with target.proxy.pause_replays(keys):
+                    try:
+                        evidence['other_reply'] = await _other_salesperson_edit(other)
+                        evidence['other'] = await asyncio.to_thread(_lead_and_partners, target)
+                        _require(not await asyncio.to_thread(target.observer.ledger, keys=keys)
+                                 and not any(event.kind == 'forwarded' and event.op in keys for event in target.proxy.events),
+                                 'A queued edit reached Odoo before the second salesperson’s mid-replay write committed.')
+                    finally:
+                        target.proxy.release(keys[0])
             ledger = await _assert_applied(target, entries, after=transport_start)
             final = await asyncio.to_thread(_lead_and_partners, target)
             evidence.update(ledger=ledger, final=final)
@@ -6625,15 +6737,18 @@ def _verify_batch_effects(target, plans, entries, ledger, before, high, deliveri
     return effects
 
 
-async def _i9(open_target, probes, controls):
+async def _i9(open_target, probes):
     plan = probes.get('I9')
     if plan is None:
         message = 'No mixed-action browser fixture was available for I9.'
         raise EvidenceNotRun(message)
+    alternate_leads = {'V6': 'batch_move', 'V17': 'bare'}
+    variants = tuple(replace(variant, fixture=alternate_leads[variant.id]) if variant.id in alternate_leads else variant
+                     for variant in VARIANTS)
+    controls = {variant.id: (await _online_controls(open_target, variant, batch=True))[2] for variant in variants}
     seconds = drain_window(FLAP_SECONDS)
     async with open_target('I9-mixed', arm='branch', viewport=MOBILE) as target:
-        _require(all(variant.id in controls for variant in VARIANTS), 'The mixed batch has no full set of online controls.')
-        batch = await plan(target=target, variants=VARIANTS, controls={name: result[2] for name, result in controls.items()})
+        batch = await plan(target=target, variants=variants, controls=controls)
         entries = sorted(batch['entries'], key=lambda entry: (entry['uid'], entry['seq']))
         _require(set(batch['variants']) == {variant.id for variant in VARIANTS}, 'The flapping batch omitted a variant.')
         _require(len(_keys(entries)) == len(entries) >= len(VARIANTS), 'The mixed batch did not journal each action.')

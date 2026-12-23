@@ -7,6 +7,7 @@ import { deepEqual } from "@web/core/utils/objects";
 import { useSubEnv } from "@web/owl2/utils";
 import { scrollSymbol } from "@web/search/action_hook";
 import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
+import { openCrmBootPipelineLead } from "@crm/offline/crm_offline_boot_check";
 import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S } from "@crm/offline/crm_offline_capabilities";
 import { ASSIGN_PICKER, CRM_KANBAN_ASSIGN_SELECTOR, KANBAN_ASSIGN, PENDING_ARTICLE } from "@crm/offline/crm_offline_gate";
 import { CrmOfflineHelper } from "@crm/offline/crm_offline_helper";
@@ -507,6 +508,7 @@ export const crmKanbanView = {
             const facts = this.crmFieldFacts(record, "user_id", choiceId);
             return {
                 ...facts,
+                ...(choiceId !== undefined && { values: { user_id: choiceId } }),
                 recordKnown: facts.recordKnown && crmOffline.canUseSavedData() &&
                     (searchModel?.getSavedPipeline?.()?.leadIds?.includes(record.resId) ||
                         crmOffline.state.leadIds.has(record.resId)),
@@ -644,13 +646,17 @@ export const crmKanbanView = {
         async openRecord(record, options) {
             if (this.crmDegraded) {
                 const { crmOffline } = this.env;
-                const leadId = record.resId;
-                const saved = this.crmCanRender && this.crmCurrentRoot.records.includes(record) &&
-                    crmOffline.state.leadIds.has(leadId) && !crmOffline.isLeadRevoked(leadId);
+                const saved = crmOffline.isLeadSaved(record.resId) && this.crmCanRender &&
+                    this.crmCurrentRoot?.records.includes(record);
                 const decision = crmOffline.getCapability(A.LEAD, { saved, pendingCreate: Boolean(record.crmPlaceholder) });
                 if (decision.status !== S.SUPPORTED_READ) {
-                    crmOffline.announce(decision.reason);
+                    crmOffline.announce(decision.reason, { navigation: true });
                     return;
+                }
+                const activeIds = this.model.root.records.map(({ resId }) => resId);
+                const opening = openCrmBootPipelineLead(crmOffline, record.resId, { ...options, activeIds });
+                if (opening) {
+                    return opening;
                 }
             }
             return super.openRecord(record, options);

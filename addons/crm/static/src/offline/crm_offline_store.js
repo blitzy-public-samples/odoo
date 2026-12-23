@@ -621,12 +621,12 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }, scoped);
     }
 
-    async function invalidate(options, remove, { scoped = true, useKey = scoped } = {}) {
+    async function invalidate(options, remove, { scoped = true, useKey = scoped, nextAccessVersion } = {}) {
         const outcome = await allowUnavailable(() =>
             run("readwrite", options, async (records, codec, scope) => {
                 const result = scoped && !scope ? { changed: false } : await remove(records, codec, scope);
-                if (result?.changed) {
-                    await resultOf(records.put({ key: versionKey, value: crypto.randomUUID() }));
+                if (result?.changed || nextAccessVersion !== undefined) {
+                    await resultOf(records.put({ key: versionKey, value: nextAccessVersion ?? crypto.randomUUID() }));
                 }
                 return result;
             }, { scoped, useKey, allowEmptyScope: true })
@@ -810,7 +810,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                     return [];
                 }
                 const present = await Promise.all([...new Set(ids)].map(async (id) => {
-                    const key = scope.keyFor("snapshot", await scope.leadKey(id));
+                    const key = scope.keyFor("lead", await scope.leadKey(id));
                     return (await resultOf(records.getKey(key))) ? id : null;
                 }));
                 return present.filter((id) => id !== null);
@@ -984,19 +984,24 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         async evictLeads(ids, options) {
             return Boolean(await invalidateLeads(ids, options));
         },
-        async clearReadData({ allCompanies = false, ...options } = {}) {
+        async clearReadData({ allCompanies = false, preserveAccessSignature = false, nextAccessVersion, ...options } = {}) {
             return Boolean(await invalidate(options, async (records, _codec, scope) => {
                 const range = prefixRange(allCompanies ? namespace : scope.prefix);
                 const first = await resultOf(records.getKey(range));
                 if (first === undefined) {
                     return { changed: false };
                 }
+                const signature = allCompanies && preserveAccessSignature &&
+                    await resultOf(records.get([...namespace, "accessSignature"]));
                 await resultOf(records.delete(range));
+                if (signature) {
+                    await resultOf(records.put(signature));
+                }
                 if (scope) {
                     await resultOf(records.delete([...catalog, scope.prefix.at(-1)]));
                 }
                 return { changed: true, bootChanged: true };
-            }, { scoped: !allCompanies }));
+            }, { scoped: !allCompanies, nextAccessVersion }));
         },
         forCompanyScope(companyIds) {
             const selection = [...companyIds];

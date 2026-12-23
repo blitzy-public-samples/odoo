@@ -36,6 +36,7 @@ const LEAD_RECORDS = ".o_kanban_record:not(button),.o_data_cell,.o_data_row";
 const EDITABLE =
     "input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])";
 const NAVIGATION = `a[href],[data-menu-xmlid],[data-action-id],.o_switch_view,.o_back_button,[${PIPELINE_VIEW}]`;
+const NAVIGATION_ACTIONS = new Set([A.SAVED_STATE, A.TEAM, A.LEAD, A.PENDING_LEAD]);
 const ASSIGN_IN_CARD = '.o_field_many2one_avatar[name="user_id"] a.o_quick_assign[href="#"]';
 export const KANBAN_ASSIGN = `.o_kanban_record ${ASSIGN_IN_CARD}`;
 export const ASSIGN_PICKER = ".o_m2o_tags_avatar_field_popover";
@@ -213,11 +214,12 @@ function controlRefusal(decide, target, event, action = controlKind(target)) {
 
 export function getCrmOfflineControlReasons(decide) {
     const byKind = new Map();
-    for (const target of document.querySelectorAll(SEMANTIC_CONTROL)) {
+    const dragRefusal = `[${REFUSAL}][${REFUSED_KIND}="${A.STAGE_DRAG}"]`;
+    for (const target of document.querySelectorAll(`${SEMANTIC_CONTROL},${dragRefusal}`)) {
         if (
             !target.closest(SURFACE) || target.closest("[hidden],[inert],[aria-hidden=true]") ||
             !target.getClientRects().length || getComputedStyle(target).visibility !== "visible" ||
-            target.matches(":disabled:not(.o_disabled_offline)")
+            target.matches(`:disabled:not(.o_disabled_offline,[${REFUSAL}="unsafe"])`)
         ) {
             continue;
         }
@@ -257,7 +259,7 @@ function stop(event) {
 }
 
 /** Install capture for the active CRM action. Dispose when it leaves degraded mode. */
-export function installCrmOfflineGate({ isActive, decide, announceReason, markNativeControls = false }) {
+export function installCrmOfflineGate({ isActive, decide, announceReason, onAllowedActivation, markNativeControls = false }) {
     const descriptions = new Map();
     const disabledControls = new Map();
     const navbarMarkers = new Set();
@@ -337,8 +339,7 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, markNa
         return decide(action, { target: source?.isConnected ? source : target, event });
     }
 
-    function updateDescription(target, event) {
-        const action = controlKind(target);
+    function updateDescription(target, event, action = controlKind(target)) {
         const reason = controlRefusal(decideControl, target, event, action);
         const native = target.matches("button,input,select,textarea");
         const markNative = markNativeControls && native && Boolean(target.closest(".o_action"));
@@ -352,9 +353,9 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, markNa
         return reason;
     }
 
-    function refuse(event, reason) {
+    function refuse(event, reason, action) {
         stop(event);
-        announceReason(getCrmOfflineReason(reason));
+        announceReason(getCrmOfflineReason(reason), NAVIGATION_ACTIONS.has(action));
     }
 
     function onActivation(event) {
@@ -367,11 +368,14 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, markNa
             event.stopImmediatePropagation();
             return;
         }
-        const reason = updateDescription(scope.target, event);
+        const action = controlKind(scope.target);
+        const reason = updateDescription(scope.target, event, action);
         if (reason) {
-            refuse(event, reason);
+            refuse(event, reason, action);
         } else if (scope.target.matches(":disabled,[aria-disabled=true]")) {
             stop(event);
+        } else {
+            onAllowedActivation?.();
         }
     }
 
@@ -388,11 +392,12 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, markNa
             );
         });
         const target = candidates.length === 1 ? candidates[0] : null;
+        const action = target ? controlKind(target) : A.UNAVAILABLE_VIEW;
         const reason = target
-            ? updateDescription(target, event)
-            : getCrmOfflineCapability(A.UNAVAILABLE_VIEW).reason;
+            ? updateDescription(target, event, action)
+            : getCrmOfflineCapability(action).reason;
         if (reason) {
-            refuse(event, reason);
+            refuse(event, reason, action);
             return;
         }
         // Registered commands can outrank a DOM shortcut in the shared hotkey plugin.
@@ -441,13 +446,16 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, markNa
             return;
         }
         const selectsCard = event.key === " " && target.matches(".o_kanban_record:not(button)");
+        const action = selectsCard ? A.STAGE_DRAG : controlKind(target);
         const reason = selectsCard
-            ? controlRefusal(decideControl, target, event, A.STAGE_DRAG)
-            : updateDescription(target, event);
+            ? controlRefusal(decideControl, target, event, action)
+            : updateDescription(target, event, action);
         if (reason) {
-            refuse(event, reason);
+            refuse(event, reason, action);
         } else if (!selectsCard && target.matches(":disabled,[aria-disabled=true]")) {
             stop(event);
+        } else if (activation) {
+            onAllowedActivation?.();
         }
     }
 

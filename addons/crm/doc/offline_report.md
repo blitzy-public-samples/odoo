@@ -66,7 +66,7 @@ The worker serves the neutral offline page when it cannot prove the current owne
 
 ## What changed outside CRM
 
-This table covers the Web paths in the feature delta, not the inherited differences from the pin. It includes the 17 planned Web paths and one extra path, `view_service.js`, which lets the offline check reuse the real view request builder. No Mail or CRM-dependent add-on file, manifest, dependency, migration script or deployment changed in the feature delta. The stock CRM progress template is unchanged. The CRM offline template extension links degraded progress controls to a focusable reason.
+This table covers the 17 planned Web paths in the feature delta, not the inherited differences from the pin. Marked cold boot uses the pinned view service without editing it. No Mail or CRM-dependent add-on file, manifest, dependency, migration script or deployment changed in the feature delta. The stock CRM progress template is unchanged. The CRM offline template extension links degraded progress controls to a focusable reason.
 
 | Web path | Mode and requirement | Integration point or test scope |
 | --- | --- | --- |
@@ -74,12 +74,11 @@ This table covers the Web paths in the feature delta, not the inherited differen
 | `addons/web/static/src/core/offline/offline_journal.js` | Created · REQ-3, INV-1/2/6, D1/D6/D9/D10 | Owns `offline_queue`, strict transactions, sequence, placeholder settlement, format changes and client attempt traces. The generic IndexedDB wrapper stays in place. |
 | `addons/web/static/src/core/offline/offline_scope.js` | Created · REQ-1/4, INV-4, D2–D4/D16/D19 | Owns the device epoch, boot checks, keys, scoped menus, logout broadcast and worker messages. |
 | `addons/web/static/src/core/crypto.js` | Updated · REQ-1/4, D3 | Accepts a native key and adds queue-key wrap and unwrap. Retains the online hex read-key codec. |
-| `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Checks saved inputs and opens the persisted read key before mounting a worker-marked boot. Captures the online shell for the menu service to bind after render. |
-| `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1, D18 | Reports RAM, disk or network source and saved time to opt-in readers. CRM lists and boards can keep a saved result on a failed refresh. The shared `getRPCDiskReference` helper uses the existing disk keys for boot checks. `rpc.js` is unchanged. |
+| `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Opens the saved read key and uses the started services to check the route before root mount. Captures the online shell for menu binding. Checks the owner before returning memoized autocomplete choices. Hides the page while checking an end notice, then tears down the old client if the end is confirmed. |
+| `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1, D18 | Reports saved time and source to opt-in readers. CRM lists and boards can keep a saved result on a failed refresh. Marked startup and the saved-lead round trip read the validated view through existing disk keys without writing an alias. `rpc.js` is unchanged. |
 | `addons/web/static/src/webclient/actions/action_plugin.js` | Updated · REQ-1/3, D17 | Keeps the optional `call_button` transport. Marked preflight reuses the action request and window-view options used by ordinary routing. |
-| `addons/web/static/src/views/view_service.js` | Updated · REQ-1 | Shares the existing `get_views` request builder with marked preflight. The check uses the same action, company, language and viewport cache inputs as the renderer. |
 | `addons/web/static/src/service_worker.js` | Updated · REQ-1/4/5, D15/D16 | Uses the same script for both scopes. Binds the saved shell and assets to the active epoch and handles logout; retains `/odoo/offline` and the root cache name. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | Updated · REQ-4, INV-4, D4 | Keeps raw menu JSON under `{debug}` in a cache versioned by registry, database and user. Reads require the active epoch stamp. Ends deferred menu work when the client is destroyed. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | Updated · REQ-4, INV-4, D4 | Keeps raw menu JSON under `{debug, db, uid}` in a cache versioned by registry, database and user. Reads require the active epoch stamp. Ends deferred menu work when the client is destroyed. |
 | `addons/web/static/src/webclient/user_menu/user_menu_items.js` | Updated · REQ-4, D16 | Ends the local epoch before the original menu logout POST. |
 | `addons/web/static/src/core/session/check_identity.js` | Updated · REQ-4, D16 | Ends the local epoch before the identity dialog's original logout POST, even without a controlling worker. |
 | `addons/web/static/tests/core/offline/offline_journal.test.js` | Created · REQ-3/7, INV-1/2/6 | Focused Hoot checks cover strict intake, cross-connection order, epoch fencing, placeholder retirement, watermark, version changes and traces. |
@@ -207,7 +206,7 @@ In the narrower demo ACL restore, 383 old grants and 44 lead projections stayed 
 
 **P3 · Existing suite: comparison detail.** Pin → candidate: 882 → 924 Python passes, 8 common failures and 3 → 4 skips; 12,170 → 12,614 successful executed Hoot cases. The inherited `@web/core/autocomplete` case “select option while a search is pending” was absent under both browser presets. The comparison recorded one increased assertion count, unchanged observed fixture loading and positive-run gaps for some module/preset pairs. It identified 30 protected path differences against the pin; inherited differences still count in the comparison. A separate automation route test passed with `base_automation` present; it does not change the compared skip set.
 
-Both unchanged pinned menu cases passed in the integrated desktop selection (**149/149**, 1,382 assertions). They had timed out before any assertion when the composite cache key missed their seeded rows. See the [exact case names and cache contract](offline_pull_request.md#pinned-menu-cases). The focused run does not replace the failed P3 comparison.
+Both unchanged pinned menu cases passed in an earlier integrated desktop selection (**149/149**, 1,382 assertions) that used the debug-only key. A focused rerun with `{debug, db, uid}` timed out in both cases before the first assertion. The fixtures seed only the debug key and hold the network reply until mount; the scoped client cannot use those rows. See the [exact case names and cache contract](offline_pull_request.md#pinned-menu-cases). P3 remains failed.
 
 At integration, desktop Hoot failed 5/8 full branch runs; paired runs on the pre-feature base `ee8c13eaa57177845e36b2aee2d8717d013310dd` passed 5/5. Intermittent failures hit the kanban case “[Offline] keep facets name when coming back online”, the list case “[Offline] editable list (create)”, and the tag cases “[Offline] Many2ManyTagsField” and “[Offline] Many2ManyTagsField autopopulated”, followed by “Many2ManyTagsField with color: rendering and edition on desktop”. The store-settlement fix left the pinned tests unchanged; full desktop `@web` passed 4/4 runs with 6,576 cases each, and desktop Hoot also passed 1,568 `@mail` and 182 `@crm` cases. Mobile Hoot passed 4,025 `@web`, 78 `@mail` and 176 `@crm` cases; the CRM module suite passed 185/185, and the regression set had the same eight inherited failures in 941 cases. These runs are integration evidence, not a full P3 pin comparison: the harness rejects the branch because it does not descend from the required pin.
 
@@ -289,6 +288,41 @@ Eight matched V7 transport samples passed. The mounted model sent two different 
 | F10 · Dark mode, right-to-left and translations | **unverified** | A private branch archive and generated Arabic catalog gave real RTL and contrast evidence for the pending-note label. The Community webclient did not supply a true dark palette. The all-element checks and masked desktop rendering comparison were not established. | **unverified**. Isolated RTL and contrast checks used a synthetic alternate palette; the real dark-named bundle still showed light surfaces. |
 | F11 · Observability | **passed** | Real Odoo, Prometheus, Grafana, PostgreSQL and Chrome exercised the listed signals locally. This is not a pass for the reconnection matrix. | **not run** in the ledger-restoration follow-up. The scoped scrapes did not rerun browser traces or the upgrade transition. |
 
+### F1 supporting run: Wave 1 cold boot
+
+The independent run used local Odoo 20.0 in normal server mode on `crm_c41` with CRM demo data (50 installed modules). Chrome reached Odoo through the project's [FixtureProxy](../tests/offline_gate/tcp_proxy.py), which cut real connections. The [Wave 1 trace](offline_pull_request.md#wave-1-cold-boot-hunk-trace) identifies the working-tree source and its checkpoint base, `23308584f89`.
+
+| Check | Observed result |
+| --- | --- |
+| Mobile warm → desktop cold | The 375×667 warm saved `options.mobile: true`; the desktop view key was absent. At 1440×900 after the cut, the pipeline showed the same 11 cards and a saved-data age label. |
+| Desktop warm → mobile cold; same viewport | The reverse launch also restored the 11-card pipeline and the age label. A same-viewport cold launch worked too. |
+| Unsaved record URL | A cold URL for an unsaved ID returned to the saved pipeline with “That page isn't saved on this device.” |
+| Missing required view | Deleting the exact view entry named by readiness produced the boot fallback. “Try again” had keyboard focus, and no pipeline cards rendered. |
+| Healthy desktop | The `get_views` POST returned HTTP 200 without the `mobile` option. The browser sent no guarded or readiness calls and showed no saved-data UI. |
+
+The browser log showed no unexpected HTTP status of 400 or higher and no runtime exceptions. The run verified that all four expected `/mail/store` `ConnectionLostError` rejection events were canceled.
+
+The independent verification recorded the following separate checks. Test logs remain outside Git. Hoot counts are cases and assertions, not Odoo runner counts.
+
+| Check | Desktop | Mobile |
+| --- | --- | --- |
+| CRM Hoot: `@crm/crm_offline_search` | 60 cases, 760 assertions | 49 cases, 602 assertions |
+| Web Hoot: `@web/core/offline/offline_scope` and `@web/core/network/rpc_cache_provenance` | 99 cases, 948 assertions | 84 cases, 657 assertions |
+
+The CRM module runner recorded 220 checks, with zero failures or errors. The Hoot runs reported positive runner counts, and the `HootSuite` asset check passed. Changed-file ESLint, Node syntax checks, and module and tree compilation passed; compilation reported zero warnings.
+
+These results cover viewport changes, two recovery cases and a healthy-desktop smoke. They do not establish full F1, the P1 parity comparison or the P3 suite comparison. No physical Android or iPhone ran. The earlier verdicts stand.
+
+### F1 supporting run: saved leads after a viewport change
+
+On the restarted Odoo development server, Chrome warmed the same demo opportunity at 375×667, first from Kanban and then from List in a separate profile. Both profiles had a saved mobile view and no matching desktop entry. After a real proxy cut, the rep selected the saved card or row on the 1440×900 pipeline. Both opened the same native form with the saved contact, revenue, chatter and ages. Neither sent a `get_views` request.
+
+With the connection still cut, removing the one view entry after pipeline mount kept the card or row visible and announced “This needs the connection.” No form opened and no uncaught exception appeared.
+
+A second real-cut run checked the return from the form in both viewport directions. The native breadcrumb, mobile Back arrow by touch and browser Back restored the same 11 Kanban cards, team, filter, saved time and clean URL without reloading the page. No return sent a view, group or page request. Removing the required view entry after opening the form kept the form visible and announced the connection requirement.
+
+The final CRM Hoot rerun passed 66 desktop cases (886 assertions) and 55 mobile cases (728 assertions). The continuation cases cover Kanban and List, return navigation, missing metadata and an unreadable owner. These checks add to the focused run above; they are not a release-gate rerun.
+
 ### S2 and S4 focused measurements
 
 In the S2 browser fixture, Chrome was killed twice during a mixed batch of 25 edits and 25 notes. The first relaunch retired 25 entries in 4.78 s; the second retired all 50 by 6.66 s after its restore. The driver checked order and effects after each relaunch. The migration fixture observed the first `offline_queue` version change and a blocked legacy database deletion on separate profiles. Both recovered a whole journal without reading or sending the legacy CRM rows. The control with an open pinned tab did send legacy writes. In the browser-backed server update, PostgreSQL observed CRM work with the module in `to upgrade`. The updater exited on SIGKILL, the recovery update exited 0, and all 20 original keys applied in order after readiness at the new hash. Recovery took 12.23 s, with 20 tracking values and an empty journal.
@@ -351,12 +385,31 @@ Counts below are historical and scoped to the named runs. Hoot shows cases and, 
 | CRM focused Hoot | Capability suite 46 cases per preset (88 desktop and 75 mobile in its CRM runs); operations 64/558 per preset; chatter 9/113 per preset; status 4/49 desktop and 4/43 mobile; search 7/94 desktop and 6/80 mobile; Lost 13/83 desktop and 16/110 mobile; quick create 7/138 per preset. The quick-create and Lost slices retained all 39 pinned CRM preset-specific IDs within scope; this is not the full P3 comparison. |
 | CRM view and component smoke | Form, Kanban and search used ordinary healthy desktop RPCs in focused browser runs. A saved List reopened in the same document over a real cut with 18 rows, saved age, and New and sort disabled. Isolated review, status, helper, kanban record and install checks covered keyboard or trusted emulated touch, wrapping, RTL and owner redaction. At one measured contrast boundary, a badge reached 4.5275:1. These probes do not establish theme or physical-device support. |
 | CRM storage and boot, earlier runs | Native browser storage, 28 store assertions and three reload checks passed in a scoped test with synthetic quota. Real worker cuts exercised saved Kanban and neutral or pre-mount fallbacks, including missing menu, readiness and CSS. A separate fresh-tab cut produced only the CRM header in saved and rewritten routes. |
-| Focused worker and boot Hoot | Native Chrome at 1366×768: 128/128 cases and 1,505 assertions across six selected suites, including five logout handoff cases. CRM search at 375×667 passed 8/8 cases and 89 assertions. The later integrated desktop selection also passed both unchanged pinned menu cases. These counts do not replace P3. |
+| Focused worker and boot Hoot | Native Chrome at 1366×768: 128/128 cases and 1,505 assertions across six selected suites, including five logout handoff cases. CRM search at 375×667 passed 8/8 cases and 89 assertions. These counts do not replace P3. |
 | Root two-tab logout on production assets | With the peer's owner channel blocked, an in-flight logout removed the peer's CRM UI before sending it to login. The original POST completed, then the peer opened the anonymous login form. When the POST failed, the peer remained locked and could retry with the keyboard. Both successful POSTs kept the 303 redirect chain. |
 | Focused root worker, real TCP cut | Warmed once online with no extra reload. A fresh `/odoo`-scope launch booted the marked shell and showed 10 cards after the cut; a foreign `db` got the neutral page. After deleting two exact saved action rows, a fresh cut reached the CRM fallback before mount, made zero action POSTs and retired only the matching readiness generation. These are root-only cold-boot observations. |
 | Web focused Hoot | Journal: 18 new cases per preset; sender: 2 per preset; scope: 18 per preset; store scoping: 7 per preset; provenance: 12/218 desktop; action-button transport: 9 per preset. The provenance comparison preserved all 47 original desktop cases and their individual assertions; actions parity retained 317 desktop and 117 mobile cases in its narrower slice. The broader Web run still missed the pinned autocomplete case on both presets. |
 | Web scope, crypto and logout | Native key/storage compatibility and owner fencing passed in focused Chrome runs. Both dialog and menu paths waited for owner cleanup before the original logout POST in scoped checks. A stale epoch could not clear a newer owner's worker cache; active root cleanup led to the neutral offline page on the next genuine cut. Missing-key and disabled-cache startup fallbacks passed. These results did not cover full shared-device attribution. |
 | Harness tools and setup | Five browser-driver unit checks and a real synthetic proxy cut/restart passed; they did not exercise a CRM commit. Fixture checks confirmed the existing `base_automation` webhook ran only for the committed priority change and the IAP trigger survived create. Fresh databases/filestores resolved stale generated-asset references found in some isolated runs. No product bypass or disabled lint check was used for those reruns. |
+
+#### Scoped CRM Hoot fixture replay
+
+Both CRM Hoot presets and the bundle check passed in the independent fixture replay. The run used Chrome for Testing 152.0.7977.82 on a database with CRM initialized and updated. Hoot selected CRM with `id=001e999e` and kept the 15 s per-test limit. The original Odoo test arguments were:
+
+```text
+--test-tags '/crm:WebSuite.test_unit_desktop,/crm:MobileWebSuite.test_unit_mobile,/web:HootSuite.test_check_suite' --stop-after-init --log-level=test
+```
+
+| Preset | Unchanged branch baseline (`23308584f89`) | Final fixture replay | Replay time (mm:ss) |
+| --- | --- | --- | --- |
+| Desktop | 534 tests, 5,696 assertions | 534/534 passed, 5,698 assertions | 08:12 |
+| Mobile | 509 tests, 5,465 assertions | 509/509 passed, 5,467 assertions | 08:17 |
+
+All executed test IDs matched the baseline. Each preset ran exactly two additional assertions, both in [`@crm/crm_offline_chatter/Log a first offline text note without waiting for cold emoji data`](../static/tests/crm_offline_chatter.test.js). The test checks that the composer closes and CRM still reports offline before the fixture reconnects.
+
+A fresh focused replay covered nine changed flows plus status and Team Switcher. Desktop passed 58/58 with 778 assertions; mobile passed 50/50 with 692 assertions.
+
+The presets mocked RPC and used native browser storage. They did not cut the network or verify server commits. The timings describe this run, not a speed comparison or a guarantee at every host load. The earlier P3 verdict and counts stand.
 
 ## Limits that need agreement
 

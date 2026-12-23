@@ -916,7 +916,7 @@ export class OfflinePlugin extends Plugin {
             }, MANY2X_SEARCH_LIMIT);
             return results?.map(({ key }, index) => ({ id: Number(key), display_name: displayNames[index] }));
         });
-        return this._destroyed ? [] : records;
+        return this._destroyed ? [] : (records ?? []);
     }
 
     async readMany2XRecords(resModel, resIds) {
@@ -1217,15 +1217,21 @@ export class OfflinePlugin extends Plugin {
     // -------------------------------------------------------------------------
 
     async _syncORM() {
-        if (!window.isSecureContext) {
+        if (this._destroyed || !window.isSecureContext) {
             return;
         }
 
         // Only one tab can execute this block at a time
         // This can only be done in a secure context
         await navigator.locks.request("db-sync", async () => {
+            if (this._destroyed) {
+                return;
+            }
             this.syncingORM.set(true);
-            await this._updateScheduledORMList();
+            if (!(await this._updateScheduledORMList()) || this._destroyed) {
+                this.syncingORM.set(false);
+                return;
+            }
 
             for (const [index, { key, value }] of Object.values(this._ormToSync())
                 .filter(({ value }) => !value.extras.error)
@@ -1233,6 +1239,9 @@ export class OfflinePlugin extends Plugin {
                 .entries()) {
                 if (index !== 0) {
                     await new Promise((r) => browser.setTimeout(r, 1000)); // Waits 1 second
+                    if (this._destroyed) {
+                        break;
+                    }
                 }
                 try {
                     await this.orm.silent.call(value.model, value.method, value.args, value.kwargs);
@@ -2200,8 +2209,8 @@ export class OfflinePlugin extends Plugin {
 
     async _updateScheduledORMList() {
         const table = await this._idb.getAllEntries(OfflinePlugin.ORM_SYNC_TABLE_NAME);
-        if (this._destroyed) {
-            return;
+        if (this._destroyed || table === undefined) {
+            return false;
         }
         this._ormToSync.set(
             Object.fromEntries(
@@ -2210,6 +2219,7 @@ export class OfflinePlugin extends Plugin {
                     .map(({ key, value }) => [key, { key, value: JSON.parse(value) }])
             )
         );
+        return true;
     }
 }
 

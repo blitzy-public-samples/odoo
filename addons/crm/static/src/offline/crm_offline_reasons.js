@@ -120,6 +120,7 @@ const controlLabels = new Map([
     [A.FORM_FIELD, _t("Edit fields")],
     [A.FORM_SAVE, _t("Save")],
     [A.STATUSBAR_STAGE, _t("Stage")],
+    [A.STAGE_DRAG, _t("Move to another stage")],
     [A.KANBAN_PRIORITY, _t("Priority")],
     [A.KANBAN_SALESPERSON, _t("Salesperson")],
     [A.QUICK_CREATE, _t("Quick Create")],

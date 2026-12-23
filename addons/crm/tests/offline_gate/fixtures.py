@@ -22,9 +22,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PIN = 'a240a91eb01223f59190f4853f748d675f68eaf2'
-GATE_MODULES = ('base_automation', 'crm_iap_enrich', 'crm_livechat')
+ENRICHMENT_MODULES = ('crm_iap_enrich', 'crm_livechat')
+GATE_MODULES = ('base_automation', *ENRICHMENT_MODULES)
 LEAD_COUNTS = {'focused': 48, 'large': 10_000}
-DATABASE_PRESETS = ('crm', 'dependents', 'gate', 's3')
+DATABASE_PRESETS = ('crm', 'dependents', 'gate', 'crm_only', 'enrichment', 's3')
 RESULT = 'OFFLINE_FIXTURE_RESULT='
 ENRICH_CRON = 'crm_iap_enrich.ir_cron_lead_enrichment'
 SENTINEL = 'Offline fixture automation ran'
@@ -57,6 +58,14 @@ class FixtureSpec:
     def lead_count(self):
         return LEAD_COUNTS[self.size]
 
+    @property
+    def skip_auto_install(self):
+        return self.preset in ('crm_only', 'enrichment')
+
+    @property
+    def with_demo(self):
+        return self.preset in ('crm_only', 'enrichment', 'dependents')
+
 
 def _manifest_graph(root):
     graph = {}
@@ -87,6 +96,8 @@ def module_inventory(root, spec):
     candidates = {'crm'} | (direct | indirect if spec.preset == 'dependents' else set())
     if spec.preset == 'gate':
         candidates.update(GATE_MODULES)
+    elif spec.preset == 'enrichment':
+        candidates.update(ENRICHMENT_MODULES)
     excluded = {}
     for name in sorted(candidates):
         unavailable = sorted(dep for dep in _closure(graph, [name]) if dep not in graph or not graph[dep].get('installable', True))
@@ -96,7 +107,7 @@ def module_inventory(root, spec):
         raise ValueError(f'Required add-ons are not installable: {excluded}')
     selected = sorted(candidates - excluded.keys())
     closure = sorted(_closure(graph, selected))
-    demo = sorted(name for name in closure if graph[name].get('demo')) if spec.preset == 'dependents' else []
+    demo = sorted(name for name in closure if graph[name].get('demo')) if spec.with_demo else []
     return {'direct': sorted(direct), 'indirect': sorted(indirect), 'excluded': excluded,
             'selected': selected, 'dependency_closure': closure, 'expected_demo': demo}
 
@@ -251,6 +262,7 @@ class GateFixtures:
         self._pin_created = False
         self.databases = {}
         self._oids = {}
+        self._without_auto_install = set()
         self._pending_databases = {}
         self._drop_attempted = set()
         self._cleanup_failures = {}
@@ -314,7 +326,7 @@ class GateFixtures:
             raise ValueError(f'Database {name} does not have the fixture run\'s creation marker.')
         return oid
 
-    def _new_database(self, label):
+    def _new_database(self, label, *, skip_auto_install=False):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,24}', label):
             message = 'Use a lowercase fixture label of up to 25 characters.'
             raise ValueError(message)
@@ -328,6 +340,8 @@ class GateFixtures:
         if not oid:
             raise RuntimeError(f'Could not find the database just created: {name}.')
         self._oids[name] = oid
+        if skip_auto_install:
+            self._without_auto_install.add(name)
         del self._pending_databases[name]
         return name
 
@@ -355,6 +369,7 @@ class GateFixtures:
                                   timeout=_DATABASE_DROP_TIMEOUT) == 'unowned':
                 raise ValueError(f'Database {name} no longer matches fixture OID {oid}.')
             del self._oids[name]
+            self._without_auto_install.discard(name)
         self._pending_databases.pop(name, None)
         return True
 
@@ -435,7 +450,8 @@ class GateFixtures:
         source = Path(source or self.export_pin()).resolve(strict=True)
         launcher = self._odoo_command or (sys.executable, '-B', str(source / 'odoo-bin'))
         databases = (database, *other_databases)
-        return [*launcher, 'shell' if shell else 'server', *self._odoo_options, *args,
+        install_policy = ['--skip-auto-install'] if self._without_auto_install.intersection(databases) else []
+        return [*launcher, 'shell' if shell else 'server', *self._odoo_options, *install_policy, *args,
                 '-d', ','.join(databases), '--db-filter', '^(' + '|'.join(databases) + ')$',
                 '--data-dir', str(self._data_dir()), '--http-interface', '127.0.0.1',
                 '--http-port', str(self.http_port), '--workers', '0', '--max-cron-threads', '0']
@@ -466,9 +482,9 @@ class GateFixtures:
         if spec.preset == 'gate' and self.webhook is None:
             message = 'The gate preset needs a loopback webhook sink.'
             raise ValueError(message)
-        name = self._new_database(label)
+        name = self._new_database(label, skip_auto_install=spec.skip_auto_install)
         args = ['-i', ','.join(inventory['selected']), '--stop-after-init', '--no-http']
-        if spec.preset == 'dependents':
+        if spec.with_demo:
             args.append('--with-demo')
         elif spec.preset == 's3':
             args.append('--skip-auto-install')
@@ -484,10 +500,12 @@ class GateFixtures:
         modules = self._shell(name, 'modules', source=root)
         missing = sorted(set(inventory['dependency_closure']) - set(modules['installed']))
         missing_demo = sorted(set(inventory['expected_demo']) - set(modules['demo']))
-        evidence.update(modules=inventory | modules, missing_modules=missing, missing_demo=missing_demo)
+        unexpected = sorted(set(modules['installed']) - set(inventory['dependency_closure'])) if spec.skip_auto_install else []
+        evidence.update(modules=inventory | modules, missing_modules=missing, missing_demo=missing_demo,
+                        unexpected_modules=unexpected)
         self._write_evidence(label, evidence)
-        if missing or missing_demo:
-            raise FixtureEvidenceError(f'Missing fixture add-ons or demo data in {name}; see {label}.json.')
+        if missing or missing_demo or unexpected:
+            raise FixtureEvidenceError(f'Unexpected fixture add-on or demo inventory in {name}; see {label}.json.')
         roles = ('a', 'b') if spec.owner == 'primary' else ('c',)
         evidence['records'] = self._shell(name, 'seed', source=root, spec=asdict(spec),
                                           identities={r: self.credentials(r) for r in (*roles, 'manager', 'admin')},
@@ -652,7 +670,7 @@ class GateFixtures:
         path = self._restore_record(restore_record) if restore_record is not None else None
         self._check_restore_cancelled(cancelled)
         original = self._dumps[dump]
-        name = self._new_database(label)
+        name = self._new_database(label, skip_auto_install=original.spec.skip_auto_install)
         restored = FixtureDatabase(name, self._data_dir(), original.spec, original.evidence | {'database': name})
         try:
             with ExitStack() as files:

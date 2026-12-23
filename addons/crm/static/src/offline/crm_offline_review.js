@@ -10,7 +10,6 @@ import {
     useOnChange,
     useProps,
 } from "@odoo/owl";
-import { parseHTML } from "@html_editor/utils/html";
 import { Dialog } from "@web/core/dialog/dialog";
 import { formatList } from "@web/core/l10n/utils/format_list";
 import { canRetryCrmOperation as canRetry } from "./crm_offline_operations";
@@ -32,13 +31,8 @@ function getInputLines(input) {
         return input.noteText.split("\n").filter(Boolean);
     }
     const lostReason = input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
-    const html = input.lost_feedback ?? input.body;
-    if (html) {
-        const fragment = parseHTML(document, html);
-        for (const element of fragment.querySelectorAll("p, div, li, br")) {
-            element.after("\n");
-        }
-        return [lostReason, ...fragment.textContent.trim().split("\n")].filter(Boolean);
+    if (input.lostFeedbackText) {
+        return [lostReason, ...input.lostFeedbackText.split("\n").filter((line) => line.trim())].filter(Boolean);
     }
     if (input.values) {
         return input.values.flatMap((values) =>

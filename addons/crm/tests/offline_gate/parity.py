@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from inspect import Parameter, signature
+from itertools import pairwise
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from tarfile import TarError
@@ -86,6 +87,8 @@ _PROBE = r'''(() => {
     });
     const journalKeySlots = JOURNAL_KEY_SLOTS;
     const logoutOwners = new WeakMap();
+    const logoutLineages = new Map();
+    let logoutTransactions = 0;
     const epochPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
     function isPrefixRange(key, ...prefix) {
         if (Object.prototype.toString.call(key) !== '[object IDBKeyRange]') return false;
@@ -100,11 +103,52 @@ _PROBE = r'''(() => {
         if (!owner) return null;
         if (store === 'scope') {
             if (isPrefixRange(key, 'boot', owner.epoch)) return 'boot-prefix';
+            if (isPrefixRange(key, 'intake', owner.epoch)) return 'intake-prefix';
             if (Array.isArray(key) && key.length === 2 && key[0] === 'sender-hold' && key[1] === owner.epoch) {
                 return 'sender-hold';
             }
         }
         return store === 'placeholders' && isPrefixRange(key, owner.db, owner.uid) ? 'owner-prefix' : null;
+    }
+    function offlineCacheAddress(store, op, key) {
+        if (!['put', 'clear'].includes(op) || typeof document === 'undefined') return null;
+        const modules = globalThis.odoo?.loader?.modules;
+        const db = modules?.get('@web/session')?.session.db;
+        const user = modules?.get('@web/core/user')?.user;
+        const uid = user?.userId;
+        if (typeof db !== 'string' || !db || !Number.isSafeInteger(uid) || uid < 1) return null;
+        const scope = modules.get('@web/core/offline/offline_scope');
+        const owner = scope?.getBoundOfflineOwner();
+        if (scope && (owner?.state !== 'active' || owner.db !== db || owner.uid !== uid ||
+            typeof owner.epoch !== 'string' || !epochPattern.test(owner.epoch))) return null;
+        const suffix = scope ? `:${JSON.stringify([db, uid, owner.epoch])}:` : '';
+        try {
+            for (const logical of ['visited-ui-items', 'visited-ui-items-debug']) {
+                if (store !== logical + suffix) continue;
+                if (op === 'clear') return {uid, logical, key: null};
+                if (typeof key !== 'string') return null;
+                const {action, viewType, resId} = JSON.parse(key);
+                const visit = {action, viewType, resId};
+                if (!Number.isSafeInteger(action) || typeof viewType !== 'string' || !viewType ||
+                    (resId !== undefined && !Number.isSafeInteger(resId)) ||
+                    key !== JSON.stringify(scope ? {db, uid, ...visit} : visit)) return null;
+                return {uid, logical, key: JSON.stringify(visit)};
+            }
+            const prefix = 'many2x_' + suffix;
+            if (!store.startsWith(prefix)) return null;
+            const companies = user.context.allowed_company_ids;
+            if (!Array.isArray(companies) || !companies.length ||
+                !companies.every(id => Number.isSafeInteger(id) && id > 0)) return null;
+            const tail = store.slice(prefix.length);
+            const model = scope ? JSON.parse(tail)?.[0] : tail;
+            if (typeof model !== 'string' || !/^[a-z_][a-z0-9_.]*$/.test(model) ||
+                (scope && tail !== JSON.stringify([model, companies])) ||
+                (op === 'put' && !Number.isSafeInteger(key))) return null;
+            return {uid, logical: 'many2x_' + model, companies, key: op === 'clear' ? null : key};
+        } catch (error) {
+            if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
+            return null;
+        }
     }
     for (const op of ['add', 'put', 'delete', 'clear']) {
         wrap(IDBObjectStore.prototype, op, function (native, args) {
@@ -116,8 +160,9 @@ _PROBE = r'''(() => {
             if (Array.isArray(key)) {
                 if (db === 'offline_queue' && store === 'scope') {
                     const [namespace, , , slot] = key;
+                    const scopeKey = namespace === 'boot' || (namespace === 'active' && key.length === 1);
                     kind = namespace === 'key' ? (journalKeySlots.includes(slot) ? slot : null) :
-                        (['active', 'boot'].includes(namespace) ? namespace : null);
+                        (scopeKey ? namespace : null);
                 } else {
                     kind = db === 'crm_offline' ? key[4] : store === 'scope' ? key[0] : key[2];
                 }
@@ -125,21 +170,44 @@ _PROBE = r'''(() => {
             if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline',
                   'lead', 'history', 'snapshot', 'readiness'].includes(kind)) kind = null;
             const state = kind === 'active' && ['active', 'ended'].includes(args[0]?.state) ? args[0].state : null;
-            if (db === 'offline_queue' && store === 'scope' && op === 'put' && state === 'ended' &&
-                key.length === 1 && args[0].handoff === 'logout_pending') {
-                const {db: ownerDb, uid, epoch} = args[0];
-                if (typeof ownerDb === 'string' && ownerDb && Number.isSafeInteger(uid) && uid > 0 &&
+            let logoutHandoff = {};
+            if (db === 'offline_queue' && store === 'scope' && op === 'put' && state === 'ended') {
+                const {db: ownerDb, uid, epoch, handoff} = args[0];
+                if (['logout_pending', 'signed_out'].includes(handoff) &&
+                    typeof ownerDb === 'string' && ownerDb && Number.isSafeInteger(uid) && uid > 0 &&
                     typeof epoch === 'string' && epochPattern.test(epoch)) {
-                    logoutOwners.set(this.transaction, {db: ownerDb, uid, epoch});
+                    const owner = JSON.stringify([ownerDb, uid, epoch]);
+                    if (!logoutLineages.has(owner)) logoutLineages.set(owner, logoutLineages.size + 1);
+                    const logoutLineage = logoutLineages.get(owner);
+                    logoutHandoff = {handoff, logout_lineage: logoutLineage};
+                    if (handoff === 'logout_pending') {
+                        const tx = this.transaction;
+                        if (!logoutOwners.has(tx)) {
+                            const logout_tx = ++logoutTransactions;
+                            logoutOwners.set(tx, {db: ownerDb, uid, epoch, logout_lineage: logoutLineage, logout_tx});
+                            tx.addEventListener('complete', event => {
+                                if (event.isTrusted) emit('logout-commit', {
+                                    logout_tx, logout_lineage: logoutLineage, durability: tx.durability,
+                                });
+                            }, {capture: true, once: true});
+                        }
+                        logoutHandoff.logout_tx = logoutOwners.get(tx).logout_tx;
+                    }
                 }
             }
-            const cleanupKind = db === 'offline_queue' && op === 'delete'
-                ? logoutCleanupKind(store, key, logoutOwners.get(this.transaction)) : null;
+            const cleanupOwner = db === 'offline_queue' && op === 'delete' ? logoutOwners.get(this.transaction) : null;
+            const cleanupKind = logoutCleanupKind(store, key, cleanupOwner);
+            if (cleanupKind === 'intake-prefix') {
+                const {logout_tx, logout_lineage} = cleanupOwner;
+                logoutHandoff = {logout_tx, logout_lineage};
+            }
             const shellKey = kind === 'boot' && db === 'offline_queue' && store === 'scope'
                 ? {epoch: key[1], scope: key[2]}
                 : kind === 'readiness' && db === 'crm_offline' && store === 'records'
                     ? {epoch: key[2], scope: key[5]} : {};
-            emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, boot: performance.timeOrigin});
+            const offlineAddress = db === 'offline' ? offlineCacheAddress(store, op, key) : undefined;
+            emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...logoutHandoff, offlineAddress,
+                         boot: performance.timeOrigin});
             if (db === 'offline_queue' && store === 'queue' && op === 'add') {
                 const tx = this.transaction;
                 tx.addEventListener('complete', () => emit('intake', {
@@ -212,6 +280,21 @@ _PROBE = r'''(() => {
         return;
     }
     watchCacheStorage();
+    wrap(globalThis, 'fetch', function (native, args) {
+        const [path, options] = args;
+        if (options?.method !== 'POST' || typeof path !== 'string' || path.split('?')[0] !== '/web/session/logout') {
+            return native.apply(this, args);
+        }
+        const start = clock();
+        const request = native.apply(this, args);
+        emit('logout-start', {start});
+        request.then(response => {
+            const final = response.url && new URL(response.url);
+            const local = final && final.origin === location.origin && final.pathname !== '/web/session/logout';
+            emit('logout-response', {start, status: response.status, urls: response.redirected && local ? [final.href] : []});
+        }, () => emit('logout-response', {start, status: 0, urls: []}));
+        return request;
+    });
     let capturing;
     wrap(globalThis, 'requestIdleCallback', function (native, args) {
         const [callback, ...options] = args;
@@ -1345,25 +1428,136 @@ def _readiness_writes(run, windows):
     return ready
 
 
+_LOGOUT_STEPS = ('menu_logout', 'identity_logout')
+
+
+def _is_logout_post(row):
+    return row['method'] == 'POST' and _path(row) == '/web/session/logout'
+
+
+def _logout_post(page, document):
+    requests = [row for row in page if _is_logout_post(row)]
+    if len(requests) == 1 and _page_document(requests[0]) == document:
+        return requests[0]
+    return None
+
+
 def _before_logout_post(page, document, at):
-    requests = [row for row in page if row['method'] == 'POST' and _path(row) == '/web/session/logout']
-    if len(requests) != 1:
-        return False
-    request = requests[0]
-    return (_page_document(request) == document and request['state'] in ('finished', 'redirect')
+    request = _logout_post(page, document)
+    return (request is not None and request['state'] in ('finished', 'redirect')
             and _successful(request) and at <= request['wall_time_ms'])
+
+
+def _shared_cache_event(row):
+    return (row['type'] == 'idb' and row.get('db') == 'offline' and
+            (store := row.get('store', '')) and (store in ('visited-ui-items', 'visited-ui-items-debug') or
+             store.startswith(('visited-ui-items:', 'visited-ui-items-debug:', 'many2x_'))))
+
+
+def _paired_shared_cache_events(pin, branch):
+    def candidates(run):
+        for index, row in enumerate(run['activity']):
+            if (_shared_cache_event(row) and _page_document(row) and row['op'] in ('put', 'clear')
+                    and row['step'] not in _LOGOUT_STEPS and (address := row.get('offlineAddress'))):
+                slot = (address['uid'], address['logical'], tuple(address.get('companies', ())))
+                yield index, row['store'], slot, (slot, row['op'], address['key'])
+
+    baseline = Counter(operation for _, _, _, operation in candidates(pin))
+    physical = defaultdict(set)
+    rows = list(candidates(branch))
+    for _, store, slot, _ in rows:
+        physical[slot].add(store)
+    matched = set()
+    for index, _, slot, operation in rows:
+        if len(physical[slot]) == 1 and baseline[operation]:
+            baseline[operation] -= 1
+            matched.add(index)
+    return matched
+
+
+def _logout_response_at(page, document, post, observations, native_start):
+    if len(observations) != 1 or len(observations[0]['urls']) != 1:
+        return None
+    response = observations[0]
+    url = response['urls'][0]
+    chain = [row for row in page if row['target'] == post['target'] and row['request_id'] == post['request_id']]
+    final = chain[-1]
+    if (chain[0] is not post or final['state'] != 'finished' or not _successful(final)
+            or final['status'] != response['status'] or 'path' not in url or url == post['url']
+            or response.get('start') != native_start or response['at'] < max(native_start, final['wall_time_ms'])
+            or not all(_page_document(row) == document and 'path' in row['url'] for row in chain)):
+        return None
+    if final is post:
+        return response['at'] if final.get('from_worker') else None
+    if url == final['url'] and all(
+        hop['state'] == 'redirect' and _successful(hop) and hop['ended'] == following['started']
+        and following['method'] == 'GET' for hop, following in pairwise(chain)
+    ):
+        return response['at']
+    return None
+
+
+def _logout_probe_kind(row):
+    if row['type'] in ('logout-commit', 'logout-start', 'logout-response'):
+        return row['type']
+    if row['type'] == 'idb' and (row.get('db'), row.get('store')) == ('offline_queue', 'scope'):
+        if (row.get('op'), row.get('kind')) == ('delete', 'intake-prefix'):
+            return 'intake-prefix'
+        if (row.get('op'), row.get('kind'), row.get('state'), row.get('handoff')) == (
+            'put', 'active', 'ended', 'logout_pending',
+        ):
+            return 'logout_pending'
+    return None
+
+
+def _logout_fence(page, post, document, evidence):
+    required = ('logout_pending', 'intake-prefix', 'logout-commit', 'logout-start')
+    if _logout_post(page, document) is not post or any(len(evidence[kind]) != 1 for kind in required):
+        return None
+    positions, (pending, delete, commit, fetch) = zip(*(evidence[kind][0] for kind in required))
+    lineage, transaction = pending.get('logout_lineage'), pending.get('logout_tx')
+    if (lineage is None or transaction is None or commit.get('durability') != 'strict'
+            or any((row.get('logout_lineage'), row.get('logout_tx')) != (lineage, transaction)
+                   for row in (delete, commit))):
+        return None
+    start = fetch.get('start')
+    if (start is None or not all(left < right for left, right in pairwise(positions))
+            or not pending['at'] <= delete['at'] <= commit['at'] <= start <= fetch['at']
+            or post['state'] not in ('finished', 'redirect') or not _successful(post)
+            or start > post['wall_time_ms'] + 1):
+        return None
+    responses = [row for _, row in evidence['logout-response']]
+    return lineage, _logout_response_at(page, document, post, responses, start)
+
+
+def _logout_fences(run):
+    observations = defaultdict(lambda: defaultdict(list))
+    for index, row in enumerate(run['activity']):
+        if row['step'] in _LOGOUT_STEPS and (document := _page_document(row)) and (kind := _logout_probe_kind(row)):
+            observations[row['step'], document][kind].append((index, row))
+    fences, missing = {}, []
+    for step in _LOGOUT_STEPS:
+        page = run['step_pages'].get(step, ())
+        if post := next((row for row in page if _is_logout_post(row)), None):
+            document = _page_document(post)
+            if document and (fence := _logout_fence(page, post, document, observations[step, document])):
+                fences[step, document] = fence
+            else:
+                missing.append({'type': 'logout-fence-missing', 'step': step, 'page_document': post.get('page_document')})
+    return fences, missing
 
 
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
-        fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'cache', 'kinds', 'urls')
+        fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls')
         source = 'fixture document' if _page_document(row) else row.get('target_url')
         if row.get('db') == 'offline_queue' and row.get('store') == 'scope' and row.get('kind') in _JOURNAL_KEY_SLOTS:
             row = row | {'store': 'keys'}
         return _json([source, *(row.get(key) for key in fields)])
 
     types = ('idb', 'cache', 'cache-delete')
-    baseline = Counter(signature(row) for row in pin['activity'] if row['type'] in types)
+    baseline = Counter(signature(row) for row in pin['activity'] if row['type'] in types and not _shared_cache_event(row))
+    paired = _paired_shared_cache_events(pin, branch)
     captures = defaultdict(list)
     owner_idle = {}
     for event in branch['activity']:
@@ -1373,16 +1567,22 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             elif event['type'] == 'owner-idle':
                 owner_idle.setdefault(document, event['at'])
     readiness = _readiness_writes(branch, windows)
-    budget, disallowed, accepted = Counter(), [], Counter()
-    for row in branch['activity']:
+    logout_fences, disallowed = _logout_fences(branch)
+    budget, accepted = Counter(), Counter()
+    fence = None
+    for index, row in enumerate(branch['activity']):
         if row['type'] not in types:
+            continue
+        if _shared_cache_event(row):
+            if index not in paired:
+                disallowed.append(row)
             continue
         sign = signature(row)
         if baseline[sign]:
             baseline[sign] -= 1
             continue
         step = row['step']
-        logout = step in ('menu_logout', 'identity_logout')
+        logout = step in _LOGOUT_STEPS
         page = branch['step_pages'].get(step, ())
         limit, scope = 0, step
         kind, store, db, op = (row.get(key) for key in ('kind', 'store', 'db', 'op'))
@@ -1396,10 +1596,23 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                 if len(matches) == 1:
                     limit, scope = 1, matches[0]
             elif db == 'offline_queue' and store == 'scope' and kind == 'active' and op == 'put':
-                state = row.get('state')
-                limit, scope = int((state == 'active' and boot_write) or (state == 'ended' and logout)), document
+                state, handoff = row.get('state'), row.get('handoff')
+                lineage = step, document, row.get('logout_lineage')
+                limit, scope = int(state == 'active' and boot_write), document
+                next_fence = None
+                if state == 'ended' and (proof := logout_fences.get((step, document))) and lineage[-1] == proof[0]:
+                    if handoff == 'logout_pending':
+                        limit = 1
+                        if not budget[sign, scope]:
+                            next_fence = lineage
+                    elif handoff == 'signed_out' and lineage == fence:
+                        response_at = proof[1]
+                        limit = int(response_at is not None and response_at <= row['at'])
+                fence = next_fence
             elif db == 'offline_queue' and store in ('keys', 'scope') and kind in ('readKey', 'revision') and op == 'put':
                 limit, scope = int(boot_write), document
+            elif db == 'offline_queue' and logout and op == 'delete' and (store, kind) == ('scope', 'intake-prefix'):
+                limit = int(fence == (step, document, row.get('logout_lineage')))
             elif db == 'offline_queue' and logout and op == 'delete' and (store, kind) in (
                 ('scope', 'boot-prefix'), ('scope', 'sender-hold'), ('placeholders', 'owner-prefix'),
             ):

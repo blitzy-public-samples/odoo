@@ -17,6 +17,18 @@
         </xpath>
     </t>
 
+    <t t-name="crm.FormStatusIndicator" t-inherit="web.FormStatusIndicator" t-inherit-mode="primary">
+        <xpath expr="//button[hasclass('o_form_button_save')]" position="before">
+            <t t-set="crmSaveUnsafe" t-value="(this.props.isNew or this.indicatorMode !== 'invalid') and this.env.crmFormController?.crmSaveUnsafe"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o_form_button_save')]" position="attributes">
+            <attribute name="t-att-disabled" add="crmSaveUnsafe" separator=" or "/>
+            <attribute name="data-available-offline"/>
+            <attribute name="t-att-data-available-offline">crmSaveUnsafe ? undefined : ''</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmSaveUnsafe ? 'unsafe' : undefined</attribute>
+        </xpath>
+    </t>
+
     <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
         <xpath expr="//Layout" position="before">
             <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>

@@ -42,35 +42,6 @@ import { registry } from "@web/core/registry";
  * @property {boolean} loadIrFilters
  */
 
-export function loadViewData(orm, { context, resModel, views }, options, { isSmall, debug }) {
-    const loadViewsOptions = {
-        action_id: options.actionId || false,
-        embedded_action_id: options.embeddedActionId || false,
-        embedded_parent_res_id: options.embeddedParentResId || false,
-        load_filters: options.loadIrFilters || false,
-        toolbar: (!context?.disable_toolbar && options.loadActionMenus) || false,
-    };
-    for (const key in options) {
-        if (!["actionId", "embeddedActionId", "embeddedParentResId", "loadIrFilters", "loadActionMenus"].includes(key)) {
-            loadViewsOptions[key] = options[key];
-        }
-    }
-    if (isSmall) {
-        loadViewsOptions.mobile = true;
-    }
-    if (debug) {
-        loadViewsOptions.debug = true;
-    }
-    const filteredContext = Object.fromEntries(
-        Object.entries(context || {}).filter(([k]) => k == "lang" || k.endsWith("_view_ref"))
-    );
-    return orm.cache({ type: "disk" }).call(resModel, "get_views", [], {
-        context: filteredContext,
-        views,
-        options: loadViewsOptions,
-    });
-}
-
 export const viewService = {
     dependencies: ["orm", "ui"],
     async: ["loadViews"],
@@ -95,10 +66,43 @@ export const viewService = {
          * @returns {Promise<ViewDescriptions>}
          */
         async function loadViews(params, options = {}) {
-            const { resModel } = params;
-            const result = await loadViewData(orm, params, options, {
-                isSmall: ui.isSmall,
-                debug: debugMode.isActive(),
+            const { context, resModel, views } = params;
+            const loadViewsOptions = {
+                action_id: options.actionId || false,
+                embedded_action_id: options.embeddedActionId || false,
+                embedded_parent_res_id: options.embeddedParentResId || false,
+                load_filters: options.loadIrFilters || false,
+                toolbar: (!context?.disable_toolbar && options.loadActionMenus) || false,
+            };
+            for (const key in options) {
+                if (
+                    ![
+                        "actionId",
+                        "embeddedActionId",
+                        "embeddedParentResId",
+                        "loadIrFilters",
+                        "loadActionMenus",
+                    ].includes(key)
+                ) {
+                    loadViewsOptions[key] = options[key];
+                }
+            }
+            if (ui.isSmall) {
+                loadViewsOptions.mobile = true;
+            }
+            if (debugMode.isActive()) {
+                loadViewsOptions.debug = true;
+            }
+            const filteredContext = Object.fromEntries(
+                Object.entries(context || {}).filter(
+                    ([k, v]) => k == "lang" || k.endsWith("_view_ref")
+                )
+            );
+
+            const result = await orm.cache({ type: "disk" }).call(resModel, "get_views", [], {
+                context: filteredContext,
+                views,
+                options: loadViewsOptions,
             });
             const viewDescriptions = {
                 fields: result.models[resModel].fields,

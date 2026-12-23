@@ -66,7 +66,6 @@ export const menuService = {
         const debug = usePlugin(DebugModePlugin).isActive();
         const overlay = usePlugin(OverlayPlugin);
         const offlineBoot = getOfflineBootEpoch() !== null;
-        const key = serializeOfflineMenuKey(debug);
         const version = getOfflineMenuVersion();
         const loadMenusUrl = `/web/webclient/load_menus`;
         let scopeTask;
@@ -133,7 +132,7 @@ export const menuService = {
             }
             return matchingVersion && active
                 ? scope.run(active, () => readOfflineMenuCache(debug, active))
-                : !ended && !offlineBoot && readOfflineMenuCache(debug, null);
+                : null;
         })().catch(() => null);
 
         async function capturePublishedOwner() {
@@ -167,21 +166,16 @@ export const menuService = {
             if (ended || pending !== entry) {
                 return;
             }
-            const write = () => {
+            pending = undefined;
+            await scope.run(captured, () => {
                 if (!ended) {
                     const menuDB = new OfflineMenuDB(version, {
                         previousVersion,
-                        epoch: captured?.epoch ?? null,
+                        epoch: captured.epoch,
                     });
-                    return menuDB.write(table, key, entry);
+                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), entry);
                 }
-            };
-            if (captured) {
-                pending = undefined;
-                await scope.run(captured, write);
-            } else {
-                await write();
-            }
+            });
         }
 
         function onWebClientReady() {

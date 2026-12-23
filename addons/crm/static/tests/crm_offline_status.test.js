@@ -18,6 +18,7 @@ import {
     mockDate,
     mockLocale,
     press,
+    queryAll,
     queryAllTexts,
     queryOne,
     queryRect,
@@ -309,6 +310,61 @@ test("Review keeps rejected selections and authored feedback as plain text", asy
     expect(`${MENU} ${OPEN}`).toHaveCount(0);
     expect.verifySteps([]);
     expect(loss.value.request.params.lost_feedback).toBe(feedback);
+});
+
+test.tags("desktop");
+test("Review projects Lost feedback and legacy notes without parsing their wire HTML", async () => {
+    const { crm } = await startStatus();
+    await mountPanel();
+    const parsedFeedback = [];
+    const recordParse = (value, api) => {
+        if (/Approval:|data-preview="legacy"/.test(String(value))) {
+            parsedFeedback.push(api);
+        }
+    };
+    patchWithCleanup(DOMParser.prototype, {
+        parseFromString(value, type) {
+            recordParse(value, "DOMParser");
+            return super.parseFromString(value, type);
+        },
+    });
+    patchWithCleanup(Element.prototype, {
+        set innerHTML(value) {
+            recordParse(value, "innerHTML");
+            super.innerHTML = value;
+        },
+    });
+    const feedbacks = [
+        "<p>Approval: &lt;limit&gt; &amp; &#x27;terms&#x27;<br><br>Keep &amp;lt; literal</p>",
+        '<div title="Price > cost">Approval: <strong>offer</strong><br class="line" />' +
+            '<div>Estimate&nbsp;&quot;Caf&#233;&quot;</div>Next</div><ul><li>Call</li><li>Check &#x1f642;</li></ul>',
+    ];
+    const legacy = refusedNote("legacy", undefined,
+        '<div data-preview="legacy">Call <strong>next</strong> week</div>' +
+        '<!-- draft metadata --><div><a href="/crm/notes/123">Review plans</a> &amp;lt; later</div>');
+    legacy.value.request.params.context = { allowed_company_ids: crm.companySelection };
+    crm.state.entries = [...feedbacks.map((lostFeedback, index) => save(`loss-${index}`, index + 1, {}, {
+        state: "rejected",
+        reason: "lead_unavailable",
+        value: {
+            kind: "lost",
+            request: { params: { lead_ids: [index + 1], lost_reason_id: 7, lost_feedback: lostFeedback } },
+        },
+    })), legacy];
+    await contains(REVIEW).click();
+    const rows = reviewRow(MENU, "Mark as lost");
+    const input = `${rows} .o_crm_offline_review_input`;
+    await waitFor(input);
+    expect(rows).toHaveCount(2);
+    expect(queryAll(input).map(({ textContent }) => textContent)).toEqual([
+        "Lost Reason: 7", "Approval: <limit> & 'terms'", "Keep &lt; literal",
+        "Lost Reason: 7", "Approval: offer", 'Estimate\u00a0"Café"', "Next", "Call", "Check 🙂",
+    ]);
+    expect(`${input} *`).toHaveCount(0);
+    const noteInput = `${reviewRow(MENU, "Log a note")} .o_crm_offline_review_input`;
+    expect(queryAllTexts(noteInput)).toEqual(["Call next week", "Review plans &lt; later"]);
+    expect(`${noteInput} *`).toHaveCount(0);
+    expect(parsedFeedback).toEqual([]);
 });
 
 for (const { preset, panel, action, button, message, failure } of [
@@ -998,6 +1054,83 @@ test("A form read started during scope check cannot restore the form", async () 
     expect(field).toHaveValue("Harbor");
 });
 
+for (const saved of [true, false]) {
+    test.tags("desktop");
+    test(`Revalidation refreshes a still-current ${saved ? "saved" : "blank"} form opened offline`, async () => {
+        const { crm, server } = await startStatus();
+        const [lead] = server.env[LEAD].create([{ name: "Harbor West" }]);
+        if (saved) {
+            patchWithCleanup(crm, {
+                async readSaved(method, args, token) {
+                    if (method === "getLead" && args[0] === lead && this.canUseSavedData() && this.isLoadCurrent(token)) {
+                        return {
+                            data: {
+                                specification: { name: {}, display_name: {} },
+                                records: [{ id: lead, name: "Saved Harbor", display_name: "Saved Harbor" }],
+                            },
+                            savedAt: Date.now(),
+                        };
+                    }
+                    return super.readSaved(...arguments);
+                },
+            });
+        }
+        let displayName;
+        const view = await mountView({
+            type: "form", resModel: LEAD, resId: lead,
+            arch: '<form js_class="crm_form"><field name="name"/></form>',
+            config: { cache: false, setDisplayName: (name) => { displayName = name; } },
+        });
+        const { model } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+        const offlineRead = Promise.withResolvers();
+        const freshRead = Promise.withResolvers();
+        after(() => { offlineRead.resolve(); freshRead.resolve(); });
+        let reads = 0;
+        onRpc(LEAD, "web_read", async ({ kwargs, parent }) => {
+            expect(kwargs.context.allowed_company_ids).toEqual(user.context.allowed_company_ids);
+            if (++reads === 1) {
+                await offlineRead.promise;
+                return [{ id: lead, name: "Old reply", display_name: "Old reply" }];
+            }
+            await freshRead.promise;
+            return parent();
+        });
+        crm.state.crmLost = true;
+        expect(crm.canUseSavedData()).toBe(true);
+        await model.root.load();
+        const initialRoot = model.root;
+        const nameWidget = '.o_field_widget[name="name"]';
+        const field = `${nameWidget} input`;
+        const helper = ".o_crm_offline_helper [role=status]";
+        await animationFrame();
+        expect(Boolean(model.crmFormLoad.saved)).toBe(saved);
+        if (saved) {
+            expect(model.root.data.name).toBe("Saved Harbor");
+            expect(nameWidget).toHaveCount(1);
+        } else {
+            expect(helper).toHaveText("This needs the connection.");
+        }
+        expect(model.isCrmFormLoadCurrent(model.crmFormLoad)).toBe(true);
+
+        crm.state.crmLost = false;
+        crm.finishRevalidation();
+        await waitUntil(() => reads === 2);
+        await waitFor(helper);
+        expect(nameWidget).toHaveCount(0);
+        expect(displayName).toBe("");
+        freshRead.resolve();
+        await waitFor(field);
+        expect(model.root).toBe(initialRoot);
+        expect(field).toHaveValue("Harbor West");
+        expect(displayName).toBe("Harbor West");
+
+        offlineRead.resolve();
+        await animationFrame();
+        expect(field).toHaveValue("Harbor West");
+        expect(reads).toBe(2);
+    });
+}
+
 for (const replay of [false, true]) {
     test.tags("desktop");
     test(`An open form withholds an unavailable lead after ${replay ? "replay" : "revalidation"}`, async () => {
@@ -1337,6 +1470,40 @@ test("Keep reasons reachable when a native button is disabled", async () => {
     await animationFrame();
     expect(LIVE).toHaveAttribute("aria-live", "polite");
     expect(liveMessages()).toEqual(["Needs a connection."]);
+});
+
+test.tags("mobile");
+test("Scroll the expanded reasons on a phone", async () => {
+    const { crm } = await startStatus();
+    crm.state.crmLost = true;
+    const kinds = [
+        "saved_state", "team", "lead", "form_field", "form_save", "statusbar_stage",
+        "kanban_priority", "kanban_salesperson", "search", "load_more", "progress_filter",
+    ];
+    patchWithCleanup(crm, {
+        getUnavailableReasons: () => [
+            ...kinds.map((kind) => ({ kind, reasons: ["needs_connection"] })),
+            { kind: "stage_drag", reasons: ["unsafe"] },
+            { kind: "quick_create", reasons: ["unsafe"] },
+        ],
+    });
+    await mountWithCleanup(CrmOfflineStatus);
+    await contains(WHY).click();
+
+    const region = queryOne(`${STATUS} [role="region"]`);
+    expect(region).toHaveAttribute("aria-label", "Why are some actions unavailable?");
+    expect(region).toHaveStyle({ overflowY: "auto" });
+    expect(region.clientHeight).toBeLessThan(Math.ceil(window.innerHeight / 4) + 1);
+    expect(region.scrollHeight).toBeGreaterThan(region.clientHeight);
+    queryOne(WHY).focus();
+    await press("Tab");
+    expect(region).toBeFocused();
+    region.scrollTop = region.scrollHeight;
+    expect(region.scrollTop).toBeGreaterThan(0);
+    const reasons = `${STATUS} .o_crm_offline_status_reasons > li`;
+    for (const label of ["Move to another stage:", "Quick Create:"]) {
+        expect(`${reasons}:has(strong:text('${label}')) bdi`).toHaveText("This change has to be made while connected.");
+    }
 });
 
 function reviewRow(container, action) {
@@ -2024,7 +2191,8 @@ describe("Pipeline reads", () => {
         _name = "crm.lead";
         name = fields.Char();
         stage_id = fields.Many2one({ relation: "crm.stage" });
-        _records = [{ id: 1, name: "Harbor", stage_id: 1 }];
+        priority = fields.Selection({ selection: [["0", "Normal"], ["1", "High"]] });
+        _records = [{ id: 1, name: "Harbor", stage_id: 1, priority: "1" }];
     }
 
     defineModels({ ...crmModels, CrmLead: Lead, Stage }, { mode: "replace" });
@@ -2136,7 +2304,200 @@ describe("Pipeline reads", () => {
         };
     }
 
+    test.tags("desktop");
+    test("Load more saves the expanded kanban after a healthy cache clear", async () => {
+        const { crm, mount } = await setupRead("kanban");
+        MockServer.env[LEAD].create(Array.from({ length: 6 }, (_, index) => ({
+            name: `Opportunity ${index + 2}`, stage_id: 1,
+        })));
+        const store = await crm.getStore();
+        const captures = [];
+        patchWithCleanup(crm, {
+            recordPipelineRender(pipeline, token) {
+                const saved = super.recordPipelineRender(pipeline, token);
+                captures.push(saved);
+                return saved;
+            },
+        });
+        const requests = [];
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(release.resolve);
+        onRpc(LEAD, "web_read_group", ({ parent }) => {
+            requests.push("web_read_group");
+            return parent();
+        });
+        onRpc(LEAD, "web_search_read", async ({ kwargs, parent }) => {
+            requests.push(["web_search_read", kwargs.limit, kwargs.offset]);
+            if (kwargs.limit === 6) {
+                started.resolve();
+                await release.promise;
+            }
+            return parent();
+        });
+
+        const { controller: { model } } = await mount([]);
+        await waitUntil(() => captures.length === 1);
+        expect(await captures[0]).toBe(true);
+        const { root, crmLoad } = model;
+        const more = ".o_kanban_load_more button";
+        const columnExtent = (loadedCount) => ({ extent: { columns: [{ count: 7, loadedCount, offset: 0 }] } });
+        expect(await store.getPipeline(null)).toMatchObject(columnExtent(2));
+
+        rpcBus.trigger("CLEAR-CACHES");
+        await crm.historyClear;
+        await waitUntil(() => crm.state.pipelines.length === 1);
+        expect(requests).toEqual(["web_read_group"]);
+        await contains(more).click();
+        await waitUntil(() => captures.length === 2);
+        expect(await captures[1]).toBe(true);
+        expect(await store.getPipeline(null)).toMatchObject({ ...columnExtent(4), bootData: [] });
+        await waitFor(`${more}:contains(3 remaining)`);
+        expect(model.crmLoad).toBe(crmLoad);
+        expect(model.root).toBe(root);
+        expect(".o_kanban_record").toHaveCount(4);
+
+        await contains(more).click();
+        await started.promise;
+        rpcBus.trigger("CLEAR-CACHES");
+        await crm.historyClear;
+        await waitUntil(() => crm.state.pipelines.length === 1);
+        release.resolve();
+        await waitFor(`${more}:contains(1 remaining)`);
+        await model.mutex.getUnlockedDef();
+        expect(".o_kanban_record").toHaveCount(6);
+        expect(captures).toHaveLength(2);
+        expect(await store.getPipeline(null)).toMatchObject(columnExtent(4));
+
+        expect(await store.clearReadData({ allCompanies: true })).toBe(true);
+        await contains(more).click();
+        await waitUntil(() => captures.length === 3);
+        expect(await captures[2]).toBe(false);
+        expect(await store.getPipeline(null)).toBe(undefined);
+        expect(".o_kanban_record").toHaveCount(7);
+        expect(requests).toEqual([
+            "web_read_group", ["web_search_read", 4, 0], ["web_search_read", 6, 0], ["web_search_read", 8, 0],
+        ]);
+    });
+
+    for (const fence of ["saved source", "targeted clear", "prior access change", "later access change", "company switch"]) {
+        test.tags("desktop");
+        test(`Cache clear does not restore a pipeline after a ${fence}`, async () => {
+            const { crm } = await setupRead("list");
+            const store = await crm.getStore();
+            const originalScope = await store.forCompanyScope(crm.companySelection);
+            const pipeline = { ...await store.getPipeline(null), domain, leadIds: [1] };
+            const token = crm.beginPipelineLoad();
+            const { onSource } = crm.cacheOptions(token);
+            if (fence === "saved source") {
+                onSource({ source: "disk", savedAt: Date.now() });
+            }
+            onSource({ source: "network", savedAt: Date.now() });
+            expect(await crm.recordPipelineRender(pipeline, token)).toBe(true);
+            if (fence === "prior access change") {
+                expect(await store.clearReadData({ allCompanies: true })).toBe(true);
+            }
+            const hold = Promise.withResolvers();
+            after(hold.resolve);
+            let recapture;
+            patchWithCleanup(crm, {
+                capture(method, args, token, savedAt, access) {
+                    if (access) {
+                        recapture = hold.promise.then(() => super.capture(method, args, token, savedAt, access));
+                        return recapture;
+                    }
+                    return super.capture(...arguments);
+                },
+            });
+            rpcBus.trigger("CLEAR-CACHES", fence === "targeted clear" ? "get_views" : undefined);
+            await crm.historyClear;
+            if (fence === "later access change" || fence === "company switch") {
+                expect(Boolean(recapture)).toBe(true);
+                if (fence === "later access change") {
+                    expect(await store.clearReadData({ allCompanies: true })).toBe(true);
+                } else {
+                    const { allowed_company_ids: companies } = user.context;
+                    after(() => user.updateContext({ allowed_company_ids: companies }));
+                    user.updateContext({ allowed_company_ids: [Math.max(...companies) + 1, ...companies] });
+                    crm.onCompaniesChanged();
+                    expect(crm.isLoadCurrent(token)).toBe(false);
+                    expect(await (await crm.getStore()).getPipeline(null)).toBe(undefined);
+                }
+                hold.resolve();
+                expect(await recapture).toBe(false);
+            } else {
+                expect(recapture).toBe(undefined);
+            }
+            expect(await originalScope.listPipelineChoices()).toEqual([]);
+            expect(crm.state.pipelines).toEqual([]);
+        });
+    }
+
     for (const [type, { method, record }] of Object.entries(views)) {
+        test.tags("desktop");
+        test(`${type}: a healthy cold-start cache clear keeps the network page without another read`, async () => {
+            const { crm, mount } = await setupRead(type);
+            const store = await crm.getStore();
+            const stale = await store.getPipeline(null);
+            expect(await store.savePipeline({ ...stale, teamId: 99 })).toBe(true);
+            const pendingSave = Promise.withResolvers();
+            after(pendingSave.resolve);
+            let firstSave;
+            patchWithCleanup(store, {
+                savePipeline(pipeline, options) {
+                    if (!firstSave) {
+                        firstSave = pendingSave.promise.then(() => super.savePipeline(pipeline, options));
+                        return firstSave;
+                    }
+                    return super.savePipeline(pipeline, options);
+                },
+            });
+            const reads = [method, ...(type === "kanban" ? ["read_progress_bar"] : [])];
+            const counts = Object.fromEntries(reads.map((name) => [name, 0]));
+            for (const name of reads) {
+                onRpc(LEAD, name, ({ parent }) => {
+                    counts[name]++;
+                    return parent();
+                });
+            }
+            const props = type === "kanban" ? {
+                arch: views.kanban.arch.replace("<templates>",
+                    `<progressbar field="priority" colors='{"1":"success"}'/><templates>`),
+            } : undefined;
+            const { controller } = await mount(domain, props);
+            const { model } = controller;
+            await waitFor(record);
+            await waitUntil(() => model.crmLoad?.network && !model.crmLoad.pending && Boolean(firstSave));
+            const { crmLoad, root } = model;
+            const previousAccess = await crmLoad.access;
+            const previousHistory = crm.beginHistoryLoad(1);
+            expect(crm.isLoadCurrent(previousHistory)).toBe(true);
+            const expectedCounts = Object.fromEntries(reads.map((name) => [name, 1]));
+            expect(counts).toEqual(expectedCounts);
+            crm.env.bus.addEventListener("CRM_OFFLINE:REVALIDATED", () => expect.step("revalidated"));
+
+            rpcBus.trigger("CLEAR-CACHES");
+            expect(crm.requiresNetworkRead()).toBe(true);
+            await crm.historyClear;
+            pendingSave.resolve();
+            expect(Boolean(await firstSave)).toBe(false);
+            await waitUntil(() => crm.state.pipelines.length === 1);
+            await animationFrame();
+            await model.mutex.getUnlockedDef();
+            expect(crm.isLoadCurrent(previousHistory)).toBe(false);
+            expect(await store.getAccessVersion()).not.toEqual(previousAccess);
+            const choices = await store.listPipelineChoices({ isCurrent: () => crm.ownerActive });
+            expect(choices).toHaveLength(1);
+            expect(choices[0]).toMatchObject({ teamId: false, viewType: type });
+            expect(await store.getPipeline(null)).toMatchObject({ domain, leadIds: [1], bootData: [] });
+            expect(crm.state.savedScopeBlocked).toBe(false);
+            expect.verifySteps([]);
+            expect(model.crmLoad).toBe(crmLoad);
+            expect(model.root).toBe(root);
+            expect(record).toHaveCount(1);
+            expect(counts).toEqual(expectedCounts);
+        });
+
         for (const state of ["unsaved", "missing page", "retired", "revalidated"]) {
             test(`${type}: a held ${state} read shows recovery controls without starting a second read`, async () => {
                 const { crm, remember, mount } = await setupRead(type);

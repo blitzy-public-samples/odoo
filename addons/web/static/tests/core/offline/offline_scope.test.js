@@ -1,4 +1,4 @@
-import { after, before, expect, globals, mockLocation, test, tick, waitUntil } from "@odoo/hoot";
+import { after, animationFrame, before, expect, globals, mockLocation, test, tick, waitUntil } from "@odoo/hoot";
 import { App, Component, EventBus, onMounted, usePlugin, xml } from "@odoo/owl";
 import { globalCachedFetch } from "@web/../tests/_framework/module_set.hoot";
 import {
@@ -18,13 +18,14 @@ import { Crypto, importReadKey, unwrapQueueKey, wrapQueueKey } from "@web/core/c
 import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
 import { _t } from "@web/core/l10n/translation";
 import { jsToPyLocale } from "@web/core/l10n/utils";
-import { rpc, rpcBus } from "@web/core/network/rpc";
+import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
 import { getRPCDiskReference } from "@web/core/network/rpc_cache";
 import * as offlineJournal from "@web/core/offline/offline_journal";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import * as offlineScope from "@web/core/offline/offline_scope";
 import { Registry } from "@web/core/registry";
 import "@web/core/session/check_identity";
+import { UIPlugin } from "@web/core/ui/ui_plugin";
 import { user } from "@web/core/user";
 import {
     _OriginalIndexedDB as IndexedDB,
@@ -32,6 +33,7 @@ import {
     VERSION_TABLE,
 } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
+import { Many2XAutocomplete } from "@web/views/fields/relational_utils";
 import "@web/webclient/user_menu/user_menu_items";
 
 const READ_SECRET = "01".repeat(32);
@@ -1375,18 +1377,14 @@ const TRANSLATIONS = {
 };
 
 async function seedBootInputs(scope, owner, missing) {
-    if (missing === "menus") {
-        const legacyMenus = new IndexedDB("webclient_menu", session.registry_hash);
-        await legacyMenus.write("menu", JSON.stringify({ debug: false }), JSON.stringify(MENUS));
-    } else {
-        const previousVersion = await scope.readOfflineMenuVersion();
-        const menus = new scope.OfflineMenuDB(scope.getOfflineMenuVersion(), {
-            epoch: owner.epoch,
-            previousVersion,
-        });
-        const key = scope.serializeOfflineMenuKey(false);
-        await menus.write("menu", key, JSON.stringify(MENUS));
-    }
+    const previousVersion = await scope.readOfflineMenuVersion();
+    const menus = new scope.OfflineMenuDB(scope.getOfflineMenuVersion(), {
+        epoch: owner.epoch,
+        previousVersion,
+    });
+    const { db, uid } = owner;
+    const key = missing === "menus" ? { debug: false } : { debug: false, db, uid };
+    await menus.write("menu", JSON.stringify(key), JSON.stringify(MENUS));
     if (missing !== "translations") {
         const translations = new IndexedDB("localization", session.registry_hash);
         await translations.write(
@@ -1404,6 +1402,7 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     const realm = globalThis;
     const listeners = {};
     const network = [];
+    let cacheCalls = 0;
     let notices = [];
     let failedNotices = [];
     let ownerEndAborts = [];
@@ -1443,9 +1442,16 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     };
     Object.defineProperty(realm, "caches", {
         value: {
-            has: (name) => storage.has(namespace + name),
-            open: (name) => storage.open(namespace + name),
+            has(name) {
+                cacheCalls++;
+                return storage.has(namespace + name);
+            },
+            open(name) {
+                cacheCalls++;
+                return storage.open(namespace + name);
+            },
             match(key, { cacheName }) {
+                cacheCalls++;
                 if (bindingLookupFails && key.includes("/v1/client/")) {
                     throw new Error("Client binding lookup unavailable");
                 }
@@ -1540,8 +1546,9 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             const response = await result;
             realm.postMessage({
                 ack, notices, failedNotices, ownerEndAborts,
-                intercepted: Boolean(result), network: network.slice(count),
+                intercepted: Boolean(result), network: network.slice(count), cacheCalls,
                 body: await response?.text?.(), mime: response?.headers?.get("content-type"),
+                responseURL: response?.url, responseType: response?.type,
             });
             notices = [];
             failedNotices = [];
@@ -1854,11 +1861,93 @@ test("Worker handlers bind a boot without resultingClientId and restore cache-fi
     const loaded = await f.run("fetch", { windows: [offline], clientId: offline.id, request });
     expect(loaded).toMatchObject({ body: "/* saved asset */", network: [] });
     const resumed = f.spawn();
-    const saved = await resumed("fetch", { windows: [offline], clientId: offline.id, request: { ...request, url: f.asset } });
+    const untagged = { ...request, url: f.asset };
+    const healthy = await resumed("fetch", { windows: [offline, f.precursor], clientId: f.precursor.id, request: untagged });
+    expect(healthy).toMatchObject({ intercepted: false, network: [] });
+    expect(await resumed("fetch", { clientId: offline.id, request })).toMatchObject({ body: "/* saved asset */", network: [] });
+    const saved = await resumed("fetch", { clientId: offline.id, request: untagged });
     expect(saved).toMatchObject({ body: "/* saved asset */", network: [] });
     const image = { url: "/web/image/neutral-fixture", destination: "image" };
     expect(await resumed("fetch", { clientId: offline.id, request: image })).toMatchObject({ mime: "image/svg+xml", network: [] });
     expect(await resumed("fetch", { clientId: "healthy-client", request: image })).toMatchObject({ intercepted: false, network: [] });
+});
+
+for (const hasReplacementId of [true, false]) {
+    test(`A cold worker serves the first offline asset ${hasReplacementId ? "with" : "without"} a replacement ID`, async () => {
+        const f = await workerFixture();
+        const style = `${f.origin}/theme/pipeline.css?theme=dark`;
+        const font = `${f.origin}/theme/pipeline.woff2`;
+        const ready = await f.stage({
+            message: { assets: [{ url: font, kind: "css" }] },
+            webResponse: {
+                declarations: `<link rel="stylesheet" href="${style}">`,
+                resources: { [style]: "text/css", [font]: "font/woff2" },
+            },
+        });
+        expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null)).toBe(true);
+        const cache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
+        const styleKey = `${f.origin}/.odoo-offline-worker/v1/${f.owner.epoch}/generation/${ready.generation}/${encodeURIComponent(style)}`;
+        const stylesheetResponseURL = "data:text/css,body%7Bcolor%3Ablack%7D";
+        const cachedStyle = await Reflect.get(globals, "fetch", window)(stylesheetResponseURL);
+        await cache.put(styleKey, cachedStyle);
+        expect((await cache.match(styleKey)).url).toBe(stylesheetResponseURL);
+
+        const offline = { id: "offline-replacement", url: f.bootURL };
+        const resultingClientId = hasReplacementId ? offline.id : undefined;
+        const boot = await f.navigate({ resultingClientId });
+        const taggedScript = /src="([^"]+)"/.exec(boot.body)[1];
+        const taggedStyle = /href="([^"]+)"/.exec(boot.body)[1].replaceAll("&amp;", "&");
+        const documentParameter = "__odoo_offline_document";
+        const token = new URL(taggedScript).searchParams.get(documentParameter);
+        expect(Boolean(token)).toBe(true);
+        expect(new URL(taggedStyle).searchParams.get(documentParameter)).toBe(token);
+        const client = { clientId: offline.id, windows: [offline] };
+        const descendant = { url: font, destination: "font", referrer: taggedStyle };
+        if (hasReplacementId) {
+            const onlineNavigation = f.navigation({
+                resultingClientId: "other-online-document", windows: [f.precursor], webResponse: { shell: f.copy },
+            });
+            expect((await f.spawn()("fetch", onlineNavigation)).body).toInclude("Saved pipeline");
+        } else {
+            expect(await f.spawn()("fetch", { ...client, request: descendant })).toMatchObject({
+                responseType: "error", network: [],
+            });
+        }
+        const cold = f.spawn();
+        expect(await cold("fetch", {
+            ...client, clientLookupFails: hasReplacementId, request: { url: taggedScript, destination: "script" },
+        })).toMatchObject({ intercepted: true, body: "/* saved asset */", responseURL: "", network: [] });
+        expect(await cold("fetch", { ...client, request: { url: taggedStyle, destination: "style" } })).toMatchObject({
+            body: "body{color:black}", responseURL: "", network: [],
+        });
+
+        const resumed = f.spawn();
+        expect(await resumed("fetch", { ...client, request: descendant })).toMatchObject({
+            intercepted: true, mime: "font/woff2", network: [],
+        });
+        expect(await resumed("fetch", { ...client, request: { url: f.asset, destination: "script" } })).toMatchObject({
+            body: "/* saved asset */", network: [],
+        });
+        await f.journal.endOwner(f.owner.epoch);
+        expect(await f.spawn()("fetch", { ...client, request: descendant })).toMatchObject({
+            responseType: "error", network: [],
+        });
+    });
+}
+
+test("Healthy RPC and typed static requests do not touch storage or fetch through a cold worker", async () => {
+    const f = await workerFixture();
+    const ready = await f.stage();
+    expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null)).toBe(true);
+    await f.navigate();
+    for (const request of [
+        { method: "POST", url: "/web/dataset/call_kw/crm.lead/web_read", destination: "" },
+        { url: f.asset, destination: "script" },
+    ]) {
+        expect(await f.spawn()("fetch", { clientId: f.precursor.id, request })).toMatchObject({
+            intercepted: false, network: [], cacheCalls: 0,
+        });
+    }
 });
 
 for (const [kind, webResponse, expires, probes] of [
@@ -2486,6 +2575,213 @@ test("Ending a captured mount drops its model and late RPC data, not the success
     expect(successorReads).toBe(1);
 });
 
+test("A peer owner end hides memoized autocomplete choices and discards a late result", () =>
+    autocompleteOwnerEnd("notice")
+);
+
+for (const handoff of ["logout_pending", "signed_out", "replacement", "disconnected replacement"]) {
+    test(`Reopening memoized autocomplete before notice with ${handoff}`, () =>
+        autocompleteOwnerEnd(handoff)
+    );
+}
+
+async function autocompleteOwnerEnd(handoff) {
+    const storage = nativeStorage();
+    workerBoundary();
+    onlineIdentity();
+    const { scope } = newPage();
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const notices = new browser.BroadcastChannel(CHANNEL);
+    const publishNotice = () => notices.postMessage({ type: "offline_owner_ended", epoch: owner.epoch });
+    const navigations = [];
+    const logoutRequests = [];
+    patchWithCleanup(mockLocation, { assign: (url) => navigations.push(url) });
+    patchWithCleanup(browser, {
+        fetch(url, options) {
+            if (url === "/web/session/logout") {
+                logoutRequests.push(options.method);
+            }
+            return super.fetch(url, options);
+        },
+    });
+    if (handoff === "disconnected replacement") {
+        patchWithCleanup(browser.navigator, { onLine: false });
+    }
+    let confirmation;
+    patchWithCleanup(journal, {
+        async getOwnerEnd(epoch) {
+            const pending = confirmation;
+            if (pending) {
+                confirmation = undefined;
+                pending.entered.resolve();
+                await pending.release.promise;
+            }
+            return super.getOwnerEnd(epoch);
+        },
+    });
+    async function holdNotice() {
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(() => release.resolve());
+        confirmation = { entered, release };
+        publishNotice();
+        await entered.promise;
+        return release.resolve;
+    }
+
+    const previousBody = [...document.body.childNodes];
+    after(() => document.body.replaceChildren(...previousBody));
+    after(() => rpc.setCache(null));
+    mockService("menu", () => ({}));
+    const label = "Saved salesperson";
+    const late = Promise.withResolvers();
+    const requested = Promise.withResolvers();
+    after(() => late.resolve([]));
+    let navigationTask;
+    const boot = bootEntrypoint({
+        ...scope,
+        navigateAfterOfflineSignOut(...args) {
+            return (navigationTask = scope.navigateAfterOfflineSignOut(...args));
+        },
+    }, async (Client, target) => {
+        const app = await makeTestApp();
+        getService(UIPlugin).isSmall.set(false);
+        const offline = getService(OfflinePlugin);
+        patchWithCleanup(offline, {
+            async searchMany2XRecords(model, query) {
+                expect.step([model, query]);
+                return [{ id: 7, display_name: label }];
+            },
+        });
+        offline.setOffline(true);
+        patchWithCleanup(getService("orm"), {
+            async call(model, method, args, kwargs) {
+                if (model === "res.partner" && method === "web_name_search") {
+                    expect.step(kwargs.name || "offline lookup");
+                    if (kwargs.name) {
+                        requested.resolve();
+                        return late.promise;
+                    }
+                    throw new ConnectionLostError("/web/dataset/call_kw/res.partner/web_name_search");
+                }
+                return super.call(model, method, args, kwargs);
+            },
+        });
+        const root = await app.createRoot(Client).mount(target);
+        return { app, root };
+    });
+    class AutocompleteClient extends Component {
+        static components = { Many2XAutocomplete };
+        static template = xml`
+            <div>
+                <Many2XAutocomplete id="'saved-choice'" t-props="this.choiceProps"/>
+                <Many2XAutocomplete id="'late-choice'" t-props="this.choiceProps"/>
+            </div>`;
+        choiceProps = {
+            activeActions: {},
+            fieldString: "Salesperson",
+            getDomain: () => [],
+            resModel: "res.partner",
+            update: () => expect.step("unexpected selection"),
+        };
+    }
+    const { app } = await boot(AutocompleteClient);
+    const savedInput = document.querySelector("#saved-choice");
+    const dropdown = ".o-autocomplete--dropdown-menu";
+    const savedChoice = () => document.querySelector("#saved-choice_0_0");
+    savedInput.click();
+    await waitUntil(() => savedChoice()?.textContent.trim() === label);
+    expect(savedChoice()).toBeVisible();
+    savedInput.click();
+    await waitUntil(() => !savedChoice());
+    savedInput.click();
+    await waitUntil(() => savedChoice()?.textContent.trim() === label);
+    expect.verifySteps(["offline lookup", ["res.partner", ""]]);
+
+    const releaseUnconfirmed = await holdNotice();
+    expect(savedChoice()).not.toBeVisible();
+    expect(app.destroyed).toBe(false);
+    releaseUnconfirmed();
+    await waitUntil(() => savedChoice()?.getClientRects().length > 0);
+    expect(savedChoice()).toBeVisible();
+
+    const lateInput = document.querySelector("#late-choice");
+    lateInput.value = "Late";
+    lateInput.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    await requested.promise;
+    expect(savedChoice()).toBeVisible();
+    let endedReason;
+    after(scope.registerLocalOwnerEnd((reason) => { endedReason = reason; }));
+    let successor;
+    let successorScope;
+    if (handoff !== "notice") {
+        savedInput.click();
+        await waitUntil(() => !savedChoice());
+    }
+    if (handoff.endsWith("replacement")) {
+        const { owner: active } = await journal.activateOwner({
+            db: owner.db,
+            uid: owner.uid + 1,
+            registryHash: session.registry_hash,
+        });
+        successor = active;
+        expect(successor.epoch).not.toBe(owner.epoch);
+        onlineIdentity(successor.db, successor.uid, NEXT_READ_SECRET);
+        ({ scope: successorScope } = newPage());
+        await storage.journal(successorScope);
+        expect(await successorScope.registerOnlineOwner()).toEqual(successor);
+    } else {
+        expect(await journal.endOwner(owner.epoch, "logout_pending")).toBe(true);
+        if (handoff === "signed_out") {
+            expect(await journal.confirmSignOut(owner.epoch)).toBe(true);
+        }
+    }
+    expect(app.destroyed).toBe(false);
+    if (handoff === "notice") {
+        const releaseConfirmed = await holdNotice();
+        expect(savedChoice()).not.toBeVisible();
+        expect(app.destroyed).toBe(false);
+        releaseConfirmed();
+        await waitUntil(() => app.destroyed);
+    } else {
+        savedInput.click();
+        await waitUntil(() => app.destroyed || savedChoice()?.textContent.trim() === label);
+        expect(savedChoice()).toBe(null);
+    }
+    expect(app.destroyed).toBe(true);
+    expect(endedReason).toBe(successor ? "owner_changed" : handoff === "signed_out" ? "session_expired" : "logout_pending");
+    const recovery = document.querySelector("main button");
+    expect(recovery).toHaveText(successor ? "Open Odoo" : handoff === "signed_out" ? "Sign in" : "Retry logout");
+
+    late.resolve([{ id: 8, display_name: "Late salesperson" }]);
+    await animationFrame();
+    expect(document.querySelector(dropdown)).toBe(null);
+    expect(document.body.textContent).not.toInclude(label);
+    expect(document.body.textContent).not.toInclude("Late salesperson");
+    expect.verifySteps(["Late"]);
+
+    if (successor || handoff === "signed_out") {
+        await navigationTask;
+    }
+    if (handoff === "replacement" || handoff === "signed_out") {
+        expect(navigations).toEqual(["/web/login"]);
+    } else {
+        expect(navigations).toEqual([]);
+    }
+    if (successor) {
+        expect(await successorScope.isOwnerActive(successor)).toBe(true);
+        expect(await successorScope.getReadKey()).not.toBe(null);
+    }
+    if (handoff === "logout_pending") {
+        expect(await journal.confirmSignOut(owner.epoch)).toBe(true);
+        publishNotice();
+        await navigationTask;
+        expect(navigations).toEqual(["/web/login"]);
+    }
+    expect(logoutRequests).toEqual([]);
+}
+
 test("A page without journal storage cannot gain offline authority", async () => {
     patchWithCleanup(browser, { indexedDB: undefined });
     workerBoundary();
@@ -2588,19 +2884,23 @@ for (const outcome of ["completed", "failed", "interrupted", "expired", "superse
             retry.click();
             expect(await login.promise).toBe("/web/login");
         } else {
+            let successor;
             if (outcome === "superseded") {
-                await journal.activateOwner({ db: owner.db, uid: owner.uid + 1, registryHash: session.registry_hash });
+                ({ owner: successor } = await journal.activateOwner({
+                    db: owner.db, uid: owner.uid + 1, registryHash: session.registry_hash,
+                }));
             }
             response.resolve({ status: 200, url: loginUrl });
             expect(await logout).toBe(loginUrl);
-            if (outcome === "completed") {
-                expect(await login.promise).toBe("/web/login");
-            } else {
-                workerMessage(worker, owner.epoch, registration.active);
-                retry.click();
-                await waitUntil(() => !retry.isConnected);
-                expect(document.querySelector("main button")?.textContent).toBe("Open Odoo");
+            if (successor) {
                 expect(navigations).toEqual([]);
+                workerMessage(worker, owner.epoch, registration.active);
+                expect(await journal.getActiveOwner()).toEqual(successor);
+            }
+            expect(await login.promise).toBe("/web/login");
+            expect(navigations).toEqual(["/web/login"]);
+            if (successor) {
+                expect(await journal.getActiveOwner()).toEqual(successor);
             }
         }
         expect(document.querySelector(".hoot-private-header")).toBe(null);

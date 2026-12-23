@@ -87,6 +87,10 @@
         </section>
     </t>
     <t t-name="crm.KanbanRenderer" t-inherit="web.KanbanRenderer" t-inherit-mode="primary">
+        <xpath expr="//div[hasclass('o_kanban_renderer')]" position="attributes">
+            <attribute name="t-att-data-crm-offline-refusal">this.env.crmOffline?.isDegraded() and this.stageDragDecision().reason === 'unsafe' ? 'unsafe' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">this.env.crmOffline?.isDegraded() ? 'stage_drag' : undefined</attribute>
+        </xpath>
         <xpath expr="//t[@t-foreach='this.getGroupsOrRecords()']" position="before">
             <t t-set="savedColumnNotices" t-value="this.savedCrmColumnNotices"/>
             <t t-set="canDragCards" t-value="!this.env.crmOffline?.isDegraded() or this.canMoveRecords"/>

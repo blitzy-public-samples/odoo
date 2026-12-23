@@ -823,6 +823,16 @@ def _activity_shape(args, kwargs):
 
 _CONTACT_INVERSES = {'email_from': '_inverse_email_from', 'phone': '_inverse_phone'}
 _TRACKED_TRANSITIONS = frozenset({'stage_id', 'user_id', 'team_id', 'type', 'active', 'probability', 'lost_reason_id'})
+_SAVE_CREATE_HOOK = ('crm.lead', 'create')
+_SAVE_TRACKING_HOOK = ('crm.lead', 'message_post')
+_SAVE_ASSIGNMENT_HOOK = ('crm.lead', 'message_notify')
+_SAVE_ATTACHMENT_HOOK = ('ir.attachment', 'write')
+_SAVE_INTENT_PATHS = {
+    _SAVE_CREATE_HOOK: ('create',),
+    _SAVE_TRACKING_HOOK: tuple(f'field:{field}' for field in _TRACKED_TRANSITIONS),
+    _SAVE_ASSIGNMENT_HOOK: ('other_assignee',),
+    _SAVE_ATTACHMENT_HOOK: ('pending_attachments',),
+}
 
 _PATHS = {
     ('call_kw', 'crm.lead', 'web_save'): (
@@ -1136,7 +1146,7 @@ def _web_push_configured(env):
             and bool(env['mail.push.device'].sudo().search_count([], limit=1)))
 
 
-def _unsafe_hooks(env, pending, allowed, rules):
+def _hook_effects(env, pending, allowed, rules):
     visited_hooks, visited_models = set(), set()
     while pending:
         model, method = hook = pending.pop()
@@ -1144,13 +1154,13 @@ def _unsafe_hooks(env, pending, allowed, rules):
             continue
         visited_hooks.add(hook)
         if model not in env or _untrusted_method(env.registry[model], method, allowed):
-            return True
+            return None
         if model == 'crm.lead' and any(method == inverse and env.registry[model]._fields[name].inverse != inverse
                                        for name, inverse in _CONTACT_INVERSES.items()):
-            return True
+            return None
         if method in ('name_create', 'copy', 'copy_data', 'default_get'):
             if (creation_hooks := _creation_action_hooks(env, model, method)) is None:
-                return True
+                return None
             pending.extend(creation_hooks)
         pending.extend(_native_hooks(env, model, method))
         if model in visited_models or model not in rules:
@@ -1162,16 +1172,29 @@ def _unsafe_hooks(env, pending, allowed, rules):
             action_class = env.registry[action._name]
             runner = f'_run_action_{action.state}'
             if any(_untrusted_method(action_class, name, allowed) for name in ('run', '_get_runner', runner, f'{runner}_multi')):
-                return True
+                return None
             if action.state == 'multi':
                 actions.extend(action.child_ids)
             elif (hooks := _action_hooks(action)) is None:
-                return True
+                return None
             else:
                 pending.extend(hooks)
     can_notify = any(method == '_notify_thread_by_web_push' for _model, method in visited_hooks)
     can_enable_push = any(model in ('ir.config_parameter', 'mail.push.device') for model, _method in visited_hooks)
-    return can_notify and (can_enable_push or _web_push_configured(env))
+    return can_notify, can_enable_push
+
+
+def _unsafe_hook_effects(env, effects, push_configured=None):
+    if effects is None:
+        return True
+    can_notify, can_enable_push = effects
+    return can_notify and (can_enable_push or (
+        _web_push_configured(env) if push_configured is None else push_configured
+    ))
+
+
+def _unsafe_hooks(env, pending, allowed, rules):
+    return _unsafe_hook_effects(env, _hook_effects(env, pending, allowed, rules))
 
 
 def _active_automation(env):
@@ -1185,32 +1208,58 @@ def _path_hooks(path):
 
 def _unsafe_paths(env, paths):
     allowed, rules = _allowed_modules(), _active_automation(env)
+    push_configured = _web_push_configured(env)
     for path in paths:
+        _, model, method = path
+        name = f'{model}.{method}'
         hooks = _path_hooks(path)
-        if path == ('call_kw', 'crm.lead', 'web_save'):
-            hooks.extend(('crm.lead', inverse) for inverse in _CONTACT_INVERSES.values())
-        if _unsafe_hooks(env, hooks, allowed, rules):
-            yield path
+        save = path == ('call_kw', 'crm.lead', 'web_save')
+        base_hooks = [*hooks, *(('crm.lead', inverse) for inverse in _CONTACT_INVERSES.values())] if save else hooks
+        effects = _hook_effects(env, base_hooks, allowed, rules)
+        base_unsafe = _unsafe_hook_effects(env, effects, push_configured)
+        if base_unsafe:
+            yield name
+        if not save:
+            continue
+        intents = dict(_SAVE_INTENT_PATHS)
+        if not base_unsafe:
+            intents.update({('crm.lead', inverse): (f'field:{field}',) for field, inverse in _CONTACT_INVERSES.items()})
+        notifies, enables_push = [], []
+        for hook, suffixes in intents.items():
+            effects = _hook_effects(env, [*hooks, hook], allowed, rules)
+            if _unsafe_hook_effects(env, effects, push_configured):
+                yield from (f'{name}:{suffix}' for suffix in suffixes)
+            elif not base_unsafe:
+                can_notify, can_enable_push = effects
+                if can_notify:
+                    notifies.extend(suffixes)
+                if can_enable_push:
+                    enables_push.extend(suffixes)
+        if notifies and enables_push:
+            yield from (f'{name}:notifies:{suffix}' for suffix in notifies)
+            yield from (f'{name}:enables_push:{suffix}' for suffix in enables_push)
 
 
 def _save_intent_hooks(operation):
     ids, values = operation.args
     if not ids:
-        yield 'crm.lead', 'create'
+        yield _SAVE_CREATE_HOOK
     else:
         if values.keys() & _TRACKED_TRANSITIONS:
-            yield 'crm.lead', 'message_post'
+            yield _SAVE_TRACKING_HOOK
         yield from (('crm.lead', _CONTACT_INVERSES[field]) for field in values.keys() & _CONTACT_INVERSES.keys())
     if values.get('user_id') and values['user_id'] != operation.env.uid:
-        yield 'crm.lead', 'message_notify'
+        yield _SAVE_ASSIGNMENT_HOOK
     if len(ids) <= 1 and operation.env.context.get(PENDING_ATTACHMENTS_KEY):
-        yield 'ir.attachment', 'write'
+        yield _SAVE_ATTACHMENT_HOOK
 
 
 def _feedback_attachment_hooks(operation):
     if operation.kwargs.get('attachment_ids'):
         yield 'ir.attachment', 'write'
     activity = operation.env['mail.activity'].browse(operation.args[0])
+    if not activity.exists():
+        return
     if not activity.has_access('write') or operation.env['ir.attachment'].sudo().search_count([
         ('res_model', '=', 'mail.activity'), ('res_id', 'in', activity.ids),
     ], limit=1):
@@ -1284,7 +1333,7 @@ def _readiness(env):
         'registry_hash': _registry_hash(env),
         'v': _PROTOCOL_VERSION,
         'onchange_fields': _onchange_fields(env),
-        'unsafe_paths': sorted(f'{model}.{method}' for _, model, method in _unsafe_paths(env, _PATHS)),
+        'unsafe_paths': sorted(_unsafe_paths(env, _PATHS)),
         'access_signature': hmac(env(su=True), 'crm.offline.access', signature, secret=secret),
         'wrap_key': stdlib_hmac.digest(secret.encode(), f'crm.offline.queue:{_owner(env)}'.encode(), 'sha256').hex(),
     }

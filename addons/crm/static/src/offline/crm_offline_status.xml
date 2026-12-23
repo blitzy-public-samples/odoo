@@ -31,12 +31,18 @@
                         data-available-offline="" data-crm-offline-action="recovery"
                         t-on-click="this.toggleReasons" t-out="this.labels.why_unavailable"/>
             </div>
-            <ul t-if="status.canExplain and this.reasonsOpen()"
-                class="o_crm_offline_status_reasons list-unstyled d-flex flex-column align-items-start gap-1 m-0 p-0 text-break">
-                <li t-foreach="this.unavailableReasons()" t-as="row" t-key="row.kind" dir="auto">
-                    <strong t-out="row.label"/> <t t-foreach="row.reasons" t-as="reason" t-key="reason"><t t-if="!reason_first"> </t><bdi t-out="reason"/></t>
-                </li>
-            </ul>
+            <div t-if="status.canExplain and this.reasonsOpen()"
+                 class="o_crm_offline_status_reasons_container" t-att-class="{ 'overflow-auto': this.ui.isSmall }"
+                 t-att-role="this.ui.isSmall ? 'region' : undefined"
+                 t-att-tabindex="this.ui.isSmall ? '0' : undefined"
+                 t-att-aria-label="this.ui.isSmall ? this.labels.why_unavailable : undefined"
+                 t-att-data-crm-offline-action="this.ui.isSmall ? 'recovery' : undefined">
+                <ul class="o_crm_offline_status_reasons list-unstyled d-flex flex-column align-items-start gap-1 m-0 p-0 text-break">
+                    <li t-foreach="this.unavailableReasons()" t-as="row" t-key="row.kind" dir="auto">
+                        <strong t-out="row.label"/> <t t-foreach="row.reasons" t-as="reason" t-key="reason"><t t-if="!reason_first"> </t><bdi t-out="reason"/></t>
+                    </li>
+                </ul>
+            </div>
         </div>
     </t>
 

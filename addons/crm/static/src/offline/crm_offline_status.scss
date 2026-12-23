@@ -3,6 +3,11 @@
     overflow-wrap: anywhere;
 }
 
+.o_crm_offline_status_reasons_container.overflow-auto {
+    max-block-size: 25vh;
+    max-block-size: 25svb;
+}
+
 .o_action .o_crm_offline_refused_native[aria-disabled="true"] {
     cursor: not-allowed;
     opacity: $o-opacity-disabled;

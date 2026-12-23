@@ -1,14 +1,19 @@
-import { useApp, whenReady } from "@odoo/owl";
+import { onWillDestroy, onWillStart, Plugin, useApp, useEnv, whenReady } from "@odoo/owl";
 import { hasTouch } from "@web/core/browser/feature_detection";
 import { localization } from "@web/core/l10n/localization";
 import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
+import { LegacyServiceStarterPlugin } from "@web/core/legacy_service_starter";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
 import { isRPCCacheDisabled, RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
 import {
     captureOnlineOwner,
+    checkBoundOfflineOwner,
     fallbackTranslation,
+    getActiveOwner,
+    getBoundOfflineOwner,
     getOfflineBootEpoch,
     getReadKey,
+    hasOfflineChoiceOwner,
     invalidateBootReadiness,
     isOwnerActive,
     navigateAfterOfflineSignOut,
@@ -19,11 +24,41 @@ import {
 } from "@web/core/offline/offline_scope";
 import { services } from "@web/core/services";
 import { user } from "@web/core/user";
+import { patch } from "@web/core/utils/patch";
 import { mountComponent } from "@web/env";
 import { session } from "@web/session";
+import { Many2XAutocomplete } from "@web/views/fields/relational_utils";
 import { _t } from "./core/l10n/translation";
 
 let currentMount;
+let hiddenPage;
+
+function fenceAutocompleteMemo(app, isCurrent) {
+    return patch(Many2XAutocomplete.prototype, {
+        setup() {
+            super.setup();
+            if (useApp() !== app) {
+                return;
+            }
+            const search = this.memoizedSearch.bind(this);
+            this.memoizedSearch = async (name) => {
+                if (!isCurrent()) {
+                    return [];
+                }
+                const previous = this.previousSearch?.records;
+                const captured = getBoundOfflineOwner();
+                const records = await search(name);
+                if (records.length && records === previous && isCurrent()) {
+                    const active = await (captured ? checkBoundOfflineOwner(captured) : getActiveOwner());
+                    if (!active) {
+                        return [];
+                    }
+                }
+                return isCurrent() ? records : [];
+            };
+        },
+    });
+}
 
 function renderOwnerEndRecovery(reason) {
     const main = document.createElement("main");
@@ -62,7 +97,38 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
     let mounted;
     let cache;
     let ended = false;
+    let pendingEndChecks = 0;
     const ownerEnd = Promise.withResolvers();
+    function resumeDisplay() {
+        if (hiddenPage?.mount === mount) {
+            const { style, display, priority } = hiddenPage;
+            style.setProperty("display", display, priority);
+            hiddenPage = undefined;
+        }
+    }
+    function hideUntilEndCheck(check) {
+        if (currentMount !== mount) {
+            return;
+        }
+        if (!pendingEndChecks++) {
+            if (!hiddenPage) {
+                const { style } = document.documentElement;
+                hiddenPage = {
+                    style,
+                    display: style.getPropertyValue("display"),
+                    priority: style.getPropertyPriority("display"),
+                };
+                style.setProperty("display", "none", "important");
+            }
+            hiddenPage.mount = mount;
+        }
+        const finish = () => {
+            if (!--pendingEndChecks) {
+                resumeDisplay();
+            }
+        };
+        void check.then(finish, finish);
+    }
     function destroyClient() {
         const instance = app ?? mounted?.app;
         if (instance && !instance.destroyed) {
@@ -85,6 +151,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
         const signInMessage = needsRecovery &&
             fallbackTranslation(null, _t("Sign in again to send your changes"));
         destroyClient();
+        resumeDisplay();
         if (needsRecovery && isCurrent()) {
             void navigateAfterOfflineSignOut(signInMessage, isCurrent);
             if (document.body) {
@@ -93,7 +160,15 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                 void whenReady().then(() => isCurrent() && renderOwnerEndRecovery(reason));
             }
         }
-    });
+    }, { onCheck: hideUntilEndCheck });
+    class OwnerFencedWebClient extends Webclient {
+        setup() {
+            app = useApp();
+            onWillDestroy(fenceAutocompleteMemo(app, () => !ended && !app.destroyed && currentMount === mount));
+            super.setup();
+        }
+    }
+    const Client = window.isSecureContext && hasOfflineChoiceOwner() ? OwnerFencedWebClient : Webclient;
     if (epoch === null) {
         if (!ended && window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
             cache = new RPCCache("rpc", session.registry_hash, session.browser_cache_secret);
@@ -102,7 +177,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
         try {
             await whenReady();
             if (!ended) {
-                mounted = await mountComponent(Webclient, document.body, config);
+                mounted = await mountComponent(Client, document.body, config);
             }
         } catch (error) {
             unregister();
@@ -123,6 +198,8 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
 
     let bootInputs;
     const useTranslations = (inputs) => (bootInputs = inputs);
+    const routeChecks = [];
+    const deferRouteCheck = (check) => routeChecks.push(check);
     async function readRouteRpc(url, params, settings) {
         if (!settings?.cache || !cache || ended || currentMount !== mount) {
             throw new ConnectionLostError(url);
@@ -140,7 +217,9 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                 setRPCCache(cache, { diskOnly: true });
             }
             if (
-                (await runOfflineBootChecks({ useTranslations, readRouteRpc: cache ? readRouteRpc : undefined })) &&
+                (await runOfflineBootChecks({
+                    useTranslations, deferRouteCheck, readRouteRpc: cache ? readRouteRpc : undefined,
+                })) &&
                 bootInputs && cache && !ended && currentMount === mount
             ) {
                 const { translations } = bootInputs;
@@ -161,7 +240,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                 const route = Promise.withResolvers();
                 let loadingRoute;
                 let booting = true;
-                class OfflineWebClient extends Webclient {
+                class OfflineWebClient extends Client {
                     loadRouterState() {
                         if (!booting) {
                             return super.loadRouterState();
@@ -175,12 +254,30 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                     }
                 }
 
-                mounted = await mountComponent(OfflineWebClient, document.body, {
-                    ...config,
-                    plugins: services.items().map((plugin) =>
-                        plugin.id === LocalizationPlugin.id ? OfflineLocalization : plugin
-                    ),
-                });
+                class OfflineRouteChecks extends Plugin {
+                    static id = "OfflineRouteChecks";
+                    static sequence = LegacyServiceStarterPlugin.sequence + 1;
+
+                    setup() {
+                        const env = useEnv();
+                        const isCurrent = () => !ended && currentMount === mount;
+                        onWillStart(async () => {
+                            for (const check of routeChecks) {
+                                if (!isCurrent() || !(await check(env, isCurrent)) || !isCurrent()) {
+                                    throw new ConnectionLostError(window.location.pathname);
+                                }
+                            }
+                        });
+                    }
+                }
+
+                const plugins = services.items().map((plugin) =>
+                    plugin.id === LocalizationPlugin.id ? OfflineLocalization : plugin
+                );
+                if (routeChecks.length) {
+                    plugins.push(OfflineRouteChecks);
+                }
+                mounted = await mountComponent(OfflineWebClient, document.body, { ...config, plugins });
                 if (
                     (await Promise.race([route.promise, ownerEnd.promise])) &&
                     (await isOwnerActive(epoch)) && !ended && currentMount === mount

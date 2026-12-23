@@ -99,7 +99,7 @@ from scenarios import (
     _open_outcome_lead,
     _ordinary_action,
     _prepare,
-    _prime_pending_create,
+    _prime_create_pipeline,
     _queue_changes,
     _ready_for_primary,
     _require_no_baseline_save,
@@ -149,8 +149,9 @@ _JS = Path('/opt/odoo-js-tooling/node_modules/.bin')
 _RTL = Path('/opt/odoo-rtlcss/node_modules/.bin')
 _FFMPEG = Path('/opt/ffmpeg-n8.1/bin')
 _PG_CONTAINER = 'odoo-pg16'
-_A = ('TestCrmOfflineGuard', 'TestCrmOfflineLedger', 'TestCrmOfflineRoutes')
-_B = ('TestCrmOfflineMobile', 'TestCrmOfflineDesktop')
+_A = ('TestCrmOfflineGuard', 'TestCrmOfflineLedger', 'TestCrmOfflineRoutes', 'TestCrmOfflineDeletedActivity')
+_B_SMS = 'TestCrmOfflineMobile.test_sms_blocks_offline_stage_and_quick_create_controls'
+_B = ('TestCrmOfflineMobile', 'TestCrmOfflineDesktop', f'-{_B_SMS}')
 _NATIVE_TIMEOUT = 900
 _STAGE = VARIANTS[0]
 _STAGE_ROUTE = '/web/dataset/call_kw/crm.lead/web_save'
@@ -530,12 +531,14 @@ class _Runtime:
 
     def scenario_factory(self, fixtures, dump, *, installed=False, upgrade=True):
         @asynccontextmanager
-        async def open_target(label, *, arm, viewport):
+        async def open_target(label, *, arm, viewport, prepare_bundle=False):
             database = await _restore_fixture(self.restore, fixtures, dump)
             try:
                 target = self.target(fixtures, database, label, branch=arm == 'branch')
                 if upgrade and arm in ('branch', 'pin-a', 'pin-b'):
                     await _owned_thread(self.upgrade, fixtures, database, target.directory, source=target.source)
+                if prepare_bundle:
+                    await _prepare_backend_bundle(target)
                 async with self.linked_browser(target, viewport, installed=installed) as browser_target:
                     yield browser_target
             finally:
@@ -548,6 +551,9 @@ class _Runtime:
             target = self.target(fixtures, database, 'primary-seed')
             await _owned_thread(self.upgrade, fixtures, database, target.directory)
             snapshot = await _owned_thread(fixtures.snapshot, database, source=target.source)
+            if database.spec.skip_auto_install:
+                _require(snapshot['modules']['installed'] == database.evidence['modules']['installed'],
+                         'The deployed fixture did not retain its pinned module inventory.')
             deployed = replace(database, evidence=database.evidence | {'revision': self.revision, 'snapshot': snapshot})
             deployed_dump = await _owned_thread(fixtures.dump, deployed)
         finally:
@@ -1242,9 +1248,23 @@ def _p1_guard_costs(ui):
             'guard_sql_evidence': str(target.directory / 'guard-sql.json')}
 
 
-def _native_tests(fixtures, database, directory, classes, *, upgrade, cancelled):
-    args = ('--test-enable', '--stop-after-init', '--log-level=test', '--test-tags',
-            ','.join(f'/crm:{cls}' for cls in classes))
+async def _prepare_backend_bundle(target):
+    statement = ("attachment = env['ir.qweb']._get_asset_bundle('web.assets_web', css=False).js()\n"
+                 "if not attachment.file_size:\n"
+                 "    raise RuntimeError('The backend JavaScript bundle is empty.')\n"
+                 "env.cr.commit()\n")
+    cancelled = Event()
+    _, command = await _owned_thread(
+        _run_command, target.directory, target.fixtures, 'prepare-backend-js', target.source, target.database.name,
+        ('--no-http',), statement=statement, native_limit=(_NATIVE_TIMEOUT, cancelled), cancel=cancelled)
+    _require(command['exit'] == 0 and not command['errors'],
+             'Could not prepare the backend JavaScript bundle. See prepare-backend-js-outcome.json.')
+
+
+def _native_tests(fixtures, database, directory, selectors, *, upgrade, cancelled):
+    tags = ','.join(f'-/crm:{selector[1:]}' if selector.startswith('-') else f'/crm:{selector}'
+                    for selector in selectors)
+    args = ('--test-enable', '--stop-after-init', '--log-level=test', '--test-tags', tags)
     if upgrade:
         args = ('-u', 'crm', *args)
     rows, command = _run_command(directory, fixtures, 'native', fixtures.repository, database.name, args,
@@ -1252,15 +1272,30 @@ def _native_tests(fixtures, database, directory, classes, *, upgrade, cancelled)
     results = _python_evidence(rows)
     command['errors'] += _native_completion(rows, command, database.name, len(results['collected']), results['failures'])
     _write(directory / 'native-outcome.json', command)
-    selected = {key.rsplit(':', 1)[-1].split('.', 1)[0] for key in results['collected']}
     cases = results['cases']
     counts = Counter(case['result'] for case in cases.values())
     errors = [*command['errors'], *results['errors']]
-    if selected != set(classes):
-        errors.append('Not every selected test class ran.')
+    included = {selector for selector in selectors if not selector.startswith('-')}
+    excluded = {selector[1:] for selector in selectors if selector.startswith('-')}
+    covered = set()
+    for case in results['collected']:
+        method = case.rsplit(':', 1)[-1]
+        names = {method, method.split('.', 1)[0]}
+        matches = names & included
+        if not matches or names & excluded:
+            errors.append(f'Unexpected native test: {case}.')
+        covered.update(matches)
+    if missing := sorted(included - covered):
+        errors.append(f'Native test selectors did not run: {", ".join(missing)}.')
     verdict = ('failed' if command['exit'] or counts['failed'] else
                'unverified' if errors or not counts['passed'] else 'skipped' if counts['skipped'] else 'passed')
     return {'verdict': verdict, 'counts': dict(counts), 'cases': cases, 'errors': errors, 'command': command}
+
+
+def _guard_envelope(target, uid, registry_hash):
+    return {'v': 1, 'op': str(uuid4()), 'owner': f'{target.database.name}:{uid}', 'journal': str(uuid4()),
+            'seq': 1, 'settled': 0, 'time': time.time_ns() // 1_000_000, 'resend': False,
+            'intake': 'online', 'ready': registry_hash, 'trace': {'trace_id': uuid4().hex, 'span_id': uuid4().hex[:16]}}
 
 
 def _test_guard(target, expected):
@@ -1277,11 +1312,8 @@ def _test_guard(target, expected):
                'args': [[target.database.records['leads']['stage']],
                         {'stage_id': target.database.records['stages']['qualified']}],
                'kwargs': {'specification': {}}}
-    key = str(uuid4())
-    envelope = {'v': 1, 'op': key, 'owner': f'{target.database.name}:{uid}', 'journal': str(uuid4()),
-                'seq': 1, 'settled': 0, 'time': time.time_ns() // 1_000_000, 'resend': False,
-                'intake': 'online', 'ready': ready.get('registry_hash') or 'guard-absent',
-                'trace': {'trace_id': uuid4().hex, 'span_id': uuid4().hex[:16]}}
+    envelope = _guard_envelope(target, uid, ready.get('registry_hash') or 'guard-absent')
+    key = envelope['op']
 
     def request(**changes):
         status, body = rpc(_STAGE.route, command | {'offline': envelope | changes})
@@ -1315,39 +1347,111 @@ def _test_guard(target, expected):
             'guard_attempts_only': True}
 
 
-async def _checkpoint_native(runtime, fixtures, dump, label, classes):
+def _test_sms_refusals(target):
+    opener, uid = _authenticated(target)
+    records = target.database.records
+    status, report = _json_rpc(opener, target.origin, '/crm/offline/ready', {})
+    ready = report.get('result', {})
+    _require(status == 200 and ready.get('ready') is True and target.observer.readiness()['ready']
+             and 'sms' in target.database.evidence['modules']['installed']
+             and {'crm.lead.message_post', 'mail.activity.action_feedback'} <= set(ready['unsafe_paths']),
+             'The mixed registry did not report the installed SMS hook and unsafe chatter paths.')
+    leads = records['leads']
+    activity = records['activities']['activity']
+    context = {'allowed_company_ids': records['companies'][:2]}
+    cases = {
+        'stage': (_STAGE.route, {'model': 'crm.lead', 'method': 'web_save',
+                                 'args': [[leads['stage']], {'stage_id': records['stages']['qualified']}],
+                                 'kwargs': {'context': context, 'specification': {}}}),
+        'note': ('/crm/offline/message_post', {'thread_model': 'crm.lead', 'thread_id': leads['note'], 'context': context,
+                                              'post_data': {'subtype_xmlid': 'mail.mt_note', 'body': 'Offline SMS refusal note'}}),
+        'feedback': ('/crm/offline/call_kw/mail.activity/action_feedback', {
+            'model': 'mail.activity', 'method': 'action_feedback', 'args': [[activity]],
+            'kwargs': {'context': context, 'feedback': 'Offline SMS refusal feedback'},
+        }),
+    }
+    sample = partial(target.observer.business_snapshot, [leads[name] for name in ('stage', 'note', 'activity')],
+                     activity_ids=[activity], attachment_ids=[records['attachments']['activity']],
+                     cron_ids=[records['enrichment_cron']])
+    before = sample()
+    _require(any(row['id'] == activity and row['active'] for row in before['rows']['mail_activity'])
+             and _stage_id(target) != records['stages']['qualified'], 'The SMS refusal targets are not actionable.')
+    deliveries = target.fixtures.webhook.count
+    results = {}
+    for case, (route, params) in cases.items():
+        envelope = _guard_envelope(target, uid, ready['registry_hash'])
+        key = envelope['op']
+        status, reply = _json_rpc(opener, target.origin, route, params | {'offline': envelope})
+        error = reply.get('error', {}).get('data', {})
+        proof = error.get('context', {}).get('offline_refusal')
+        _require(status == 200 and error.get('name') == 'odoo.addons.crm.controllers.offline.OfflineOperationRefused'
+                 and error.get('message') == 'unsafe' and proof == {'key': key, 'code': 'unsafe', 'replay': False},
+                 f'The mixed registry did not return a durable unsafe refusal for {case}.')
+        rows = target.observer.ledger(keys=[key])
+        _require(len(rows) == 1 and rows[0]['user_id'] == uid and rows[0]['journal'] == envelope['journal']
+                 and rows[0]['sequence'] == envelope['seq'] and rows[0]['outcome'] == 'rejected'
+                 and rows[0]['rejection_code'] == 'OfflineOperationRefused:unsafe',
+                 f'The {case} refusal did not commit a rejection for the submitted journal position.')
+        _require(sample() == before and target.fixtures.webhook.count == deliveries,
+                 f'The {case} refusal changed committed business state or triggered a webhook.')
+        results[case] = {'route': route, 'status': status, 'outcome': rows[0]['outcome'], 'proof': proof,
+                         'business_unchanged': True}
+    return {'verdict': 'passed', 'unsafe_paths': ready['unsafe_paths'], 'cases': results}
+
+
+def _checkpoint_guard(runtime, fixtures, dump, label, check, *, branch=True, upgrade=False):
+    database = runtime.restore(fixtures, dump)
+    try:
+        target = runtime.target(fixtures, database, label, branch=branch)
+        try:
+            if upgrade:
+                runtime.upgrade(fixtures, database, target.directory)
+            target.start()
+            result = check(target)
+            _write(target.directory / 'guard-check.json', result)
+            return result
+        finally:
+            target.stop()
+    finally:
+        runtime.release(fixtures, database)
+
+
+async def _checkpoint_native(runtime, fixtures, dump, label, selectors):
     cancelled = Event()
     database = await _restore_fixture(runtime.restore, fixtures, dump)
     try:
         directory = fixtures.run_dir / f'checkpoint-{label}-native'
         directory.mkdir(mode=0o700)
-        return await _owned_thread(_native_tests, fixtures, database, directory, classes, upgrade=True,
+        return await _owned_thread(_native_tests, fixtures, database, directory, selectors, upgrade=True,
                                    cancelled=cancelled, cancel=cancelled)
     finally:
         await _owned_thread(runtime.release, fixtures, database)
 
 
-async def _checkpoint_a(runtime, fixtures, dump, report):
+async def _checkpoint_a_native(runtime, fixtures, mixed_dump, enrichment_dump):
+    profiles = {}
+    for profile, dump in (('mixed', mixed_dump), ('enrichment', enrichment_dump)):
+        profiles[profile] = await _checkpoint_native(runtime, fixtures, dump, f'a-{profile}', _A)
+    mixed, enrichment = profiles.values()
+    result = {'profiles': profiles}
+    if any(run['verdict'] == 'failed' for run in profiles.values()):
+        return result | {'verdict': 'failed'}
+    if (any(run['verdict'] not in ('passed', 'skipped') for run in profiles.values())
+            or mixed['cases'].keys() != enrichment['cases'].keys()):
+        return result | {'verdict': 'unverified', 'reason': 'Native registry runs did not cover the same cases.'}
+    uncovered = sorted(case for case in mixed['cases']
+                       if all(run['cases'][case]['result'] != 'passed' for run in profiles.values()))
+    return result | {'verdict': 'skipped', 'uncovered': uncovered} if uncovered else result | {'verdict': 'passed'}
+
+
+async def _checkpoint_a(runtime, fixtures, mixed_dump, isolated_dump, enrichment_dump, report):
     controls = {'pin': 404, 'before-update': 'not_ready', 'upgraded': 'ready'}
     results = dict.fromkeys(('server_only', *controls), _blocked('This server check has not started.'))
-
-    def guard(label, expected):
-        database = runtime.restore(fixtures, dump)
-        try:
-            target = runtime.target(fixtures, database, label, branch=label != 'pin')
-            try:
-                if label == 'upgraded':
-                    runtime.upgrade(fixtures, database, target.directory)
-                target.start()
-                return _test_guard(target, expected)
-            finally:
-                target.stop()
-        finally:
-            runtime.release(fixtures, database)
-
-    await _record_check(results, 'server_only', lambda: _checkpoint_native(runtime, fixtures, dump, 'a', _A), report)
+    await _record_check(results, 'server_only', lambda: _checkpoint_a_native(runtime, fixtures, mixed_dump, enrichment_dump), report)
     for label, expected in controls.items():
-        await _record_check(results, label, lambda: _owned_thread(guard, label, expected), report)
+        await _record_check(results, label, lambda: _owned_thread(
+            _checkpoint_guard, runtime, fixtures, isolated_dump, label, partial(_test_guard, expected=expected),
+            branch=label != 'pin', upgrade=label == 'upgraded'), report)
     return _group(results)
 
 
@@ -1447,19 +1551,28 @@ async def _checkpoint_desktop(target):
     return {'verdict': 'passed', 'baseline_write': True, 'guarded_or_readiness_requests': 0, 'offline_ui': False}
 
 
-async def _checkpoint_b(runtime, fixtures, dump, open_target, report):
-    results = dict.fromkeys(('mobile_and_desktop_tests', 'phone', 'desktop'), _blocked('This browser check has not started.'))
-    if runtime.native_browser is None:
-        await _record_check(results, 'mobile_and_desktop_tests', lambda: _checkpoint_native(runtime, fixtures, dump, 'b', _B), report)
-    else:
-        results['mobile_and_desktop_tests'] = runtime.native_browser
-        report(results)
+async def _checkpoint_b(runtime, fixtures, isolated_dump, mixed_dump, report):
+    native = {
+        'mobile_and_desktop_tests': (isolated_dump, 'b', _B),
+        'sms_browser_test': (mixed_dump, 'b-sms', (_B_SMS,)),
+    }
+    results = dict.fromkeys((*native, 'phone', 'desktop', 'sms_refusals'),
+                            _blocked('This checkpoint check has not started.'))
+    for name, (dump, label, selectors) in native.items():
+        if runtime.native_browser is None:
+            await _record_check(results, name, partial(_checkpoint_native, runtime, fixtures, dump, label, selectors), report)
+        else:
+            results[name] = runtime.native_browser
+            report(results)
+    await _record_check(results, 'sms_refusals', lambda: _owned_thread(
+        _checkpoint_guard, runtime, fixtures, mixed_dump, 'checkpoint-b-sms', _test_sms_refusals, upgrade=True), report)
     if runtime.browser is not None:
         results.update(phone=runtime.browser, desktop=runtime.browser)
         return _group(results)
+    open_target = runtime.scenario_factory(fixtures, isolated_dump)
     for label, viewport, test in (('phone', MOBILE, _checkpoint_mobile), ('desktop', DESKTOP, _checkpoint_desktop)):
         async def run(label=label, viewport=viewport, test=test):
-            async with open_target(f'checkpoint-b-{label}', arm='branch', viewport=viewport) as target:
+            async with open_target(f'checkpoint-b-{label}', arm='branch', viewport=viewport, prepare_bundle=True) as target:
                 return await test(target)
         await _record_check(results, label, run, report)
     return _group(results)
@@ -1537,9 +1650,7 @@ async def _checkpoint_c(runtime, fixtures, dump):
     return await run_checkpoint_c(runtime.scenario_factory(fixtures, dump, installed=True))
 
 
-async def _checkpoints(runtime, fixtures, dump, checkpoints):
-    open_target = runtime.scenario_factory(fixtures, dump)
-
+async def _checkpoints(runtime, fixtures, mixed_dump, isolated_dump, enrichment_dump, checkpoints):
     def persist(results):
         _write(runtime.directory / 'checkpoints.json', results)
 
@@ -1547,12 +1658,12 @@ async def _checkpoints(runtime, fixtures, dump, checkpoints):
         checkpoints[name] = _group(parts)
         persist(checkpoints)
 
-    await _record_check(checkpoints, 'A', lambda: _checkpoint_a(runtime, fixtures, dump, lambda parts: partial('A', parts)),
-                        persist)
+    await _record_check(checkpoints, 'A', lambda: _checkpoint_a(
+        runtime, fixtures, mixed_dump, isolated_dump, enrichment_dump, lambda parts: partial('A', parts)), persist)
     if checkpoints['A']['verdict'] == 'passed':
-        await _record_check(checkpoints, 'B', lambda: _checkpoint_b(runtime, fixtures, dump, open_target,
-                                                                   lambda parts: partial('B', parts)), persist)
-        await _record_check(checkpoints, 'C', lambda: _checkpoint_c(runtime, fixtures, dump), persist)
+        await _record_check(checkpoints, 'B', lambda: _checkpoint_b(
+            runtime, fixtures, isolated_dump, mixed_dump, lambda parts: partial('B', parts)), persist)
+        await _record_check(checkpoints, 'C', lambda: _checkpoint_c(runtime, fixtures, mixed_dump), persist)
         await _record_check(checkpoints, 'D', lambda: _observe(runtime), persist)
     else:
         checkpoints.update(dict.fromkeys('BCD', _blocked('Checkpoint A did not pass.')))
@@ -1561,7 +1672,6 @@ async def _checkpoints(runtime, fixtures, dump, checkpoints):
             'not_delivered': checkpoints['D'].get('not_delivered', ['Live readiness, metrics, dashboard or trace proof did not pass.']),
         }
     persist(checkpoints)
-    return open_target
 
 
 async def _observe(runtime, label='observability'):
@@ -1655,8 +1765,6 @@ async def _mixed_batch(*, target, variants, controls):
     deliveries = fixtures.webhook.count
     tab = await asyncio.to_thread(chrome.new_tab)
     plans = {variant.id: variant for variant in variants}
-    plans['V6'] = replace(plans['V6'], fixture='batch_move')
-    plans['V17'] = replace(plans['V17'], fixture='bare')
     high = await asyncio.to_thread(observer.lead_high_watermark)
     before = await asyncio.to_thread(_batch_snapshots, target, plans)
     order = ['V9', *(variant.id for variant in variants if variant.id != 'V9')]
@@ -1669,19 +1777,17 @@ async def _mixed_batch(*, target, variants, controls):
             for name in order:
                 variant = plans[name]
                 proxy.restore()
-                await asyncio.to_thread(_prepare, ui, variant)
-                if variant.pipeline and name != 'V4':
-                    # The batch's manager must see the rep's cards, not just their own opportunities.
-                    await asyncio.to_thread(_show_all_pipeline, ui)
+                await asyncio.to_thread(_prepare, ui, variant, batch=True)
                 await asyncio.to_thread(_ready_for_primary, ui)
-                if name == 'V9':
-                    await asyncio.to_thread(_prime_pending_create, ui)
+                offline = variant.offline_only or name == 'V8'
+                if name in ('V8', 'V9'):
+                    await asyncio.to_thread(_prime_create_pipeline, ui)
                 previous = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
-                if variant.offline_only:
+                if offline:
                     proxy.cut()
                     await asyncio.to_thread(ui.go_degraded)
                 mark = len(proxy.events)
-                await asyncio.to_thread(_ordinary_action, ui, variant, offline=variant.offline_only)
+                await asyncio.to_thread(_ordinary_action, ui, variant, offline=offline)
                 expected = 2 if name == 'V9' else 1
                 entries = await _wait_intake(chrome, proxy, previous, expected, after=mark,
                                              reason=f'{name} did not journal its changes for the flapping batch.')
@@ -1697,6 +1803,7 @@ async def _mixed_batch(*, target, variants, controls):
                         return record && !record.dirty && !record.model.crmSave;
                     }})()''')
                 entries_by_variant[name] = entries
+            proxy.restore()
             await asyncio.to_thread(ui.pipeline)
             await asyncio.to_thread(_show_all_pipeline, ui)
             await asyncio.to_thread(_ready_for_primary, ui)
@@ -1809,26 +1916,49 @@ async def _offline(runtime, details):
         persist(phase)
 
     with runtime.fixtures('reconnection', webhook=True) as fixtures:
-        seed = await _owned_thread(fixtures.build, 'gate_seed', FixtureSpec(preset='gate', size='focused', seed=SEED))
-        dump = await _owned_thread(fixtures.dump, seed)
+        async def pinned_dump(preset):
+            seed = await _owned_thread(fixtures.build, f'{preset}_seed', FixtureSpec(preset=preset, size='focused', seed=SEED))
+            return await _owned_thread(fixtures.dump, seed)
+
+        dump = await pinned_dump('gate')
+        isolated_dump = await pinned_dump('crm_only')
+        enrichment_dump = await pinned_dump('enrichment')
         checks = details['checkpoints']
-        open_target = await _checkpoints(runtime, fixtures, dump, checks)
+        await _checkpoints(runtime, fixtures, dump, isolated_dump, enrichment_dump, checks)
+        open_target = runtime.scenario_factory(fixtures, dump)
+        isolated_target = runtime.scenario_factory(fixtures, isolated_dump)
 
         deployment = partial(runtime.compatibility_server, dump=dump)
         primary_probes = {'I9': _mixed_batch, 'G5': partial(run_g5_remaining, deployment=deployment),
                           'G6': run_g6, 'G7': partial(run_g7, second_browser=runtime.second_browser)}
 
         async def primary_run():
-            matrix_target = open_target
+            mixed, isolated, enrichment = open_target, isolated_target, None
             if all(checks[name]['verdict'] == 'passed' for name in ('B', 'C')):
-                matrix_target = await runtime.primary_factory(fixtures, dump)
-            return _matrix(await run_primary(matrix_target, checkpoint_b=checks['B'], checkpoint_c=checks['C'],
-                                             probes=primary_probes, progress=primary_progress))
+                mixed = await runtime.primary_factory(fixtures, dump)
+                isolated = await runtime.primary_factory(fixtures, isolated_dump)
+                enrichment = await runtime.primary_factory(fixtures, enrichment_dump)
+
+            def isolated_case(label, *, arm, viewport):
+                prepare_bundle = label.partition('-')[0] in ('V18', 'V19', 'G5')
+                return isolated(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
+
+            def enrichment_case(label, *, arm, viewport):
+                prepare_bundle = label.startswith(('G5-', 'G6-', 'I9-'))
+                return enrichment(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
+
+            return _matrix(await run_primary(
+                mixed, isolated_target=isolated_case, enrichment_target=enrichment_case if enrichment else None,
+                checkpoint_b=checks['B'], checkpoint_c=checks['C'], probes=primary_probes, progress=primary_progress))
+
+        async def concurrent_case(*, seed, **_context):
+            return await run_s1(open_target=partial(isolated_target, prepare_bundle=True),
+                                second_browser=runtime.second_browser, seed=seed)
 
         await _record_check(details, 'primary', primary_run, lambda _results: persist('primary'))
         await _record_check(details, 'secondary', lambda: run_secondary(
             open_target, primary=details['primary'],
-            probes={'S1': partial(run_s1, second_browser=runtime.second_browser),
+            probes={'S1': concurrent_case,
                     'S2-mid-send': partial(_s2_mid_send_provider, runtime, fixtures),
                     'S2-upgrade': _arrange_pending_upgrade,
                     'S2-client-migration': partial(run_s2_client_migration, upgrade=lambda target: s2_activate_branch(

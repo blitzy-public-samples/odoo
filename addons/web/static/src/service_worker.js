@@ -15,10 +15,8 @@ const candidates = new Map();
 const sessions = new Map();
 const endingEpochs = new Map();
 const offlineClients = new Set();
-const onlineClients = new Set();
 const reapableClients = new Set();
 let inventoryTask;
-let inventoryReady = false;
 const documentParameter = "__odoo_offline_document";
 const neutralPath = `${homepageURL}/.offline-continuation`;
 const neutralPrefix = `${cachePrefix}neutral/`;
@@ -170,7 +168,6 @@ const replacementId = (event) => precedingIds(event).includes(event.resultingCli
 
 async function recordOfflineClient(cache, id, binding) {
     await cache.put(clientKey(id), jsonResponse(binding));
-    onlineClients.delete(id);
     offlineClients.add(id);
 }
 
@@ -197,17 +194,18 @@ async function offlineNavigation(event, url, cache, owner, previous) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
         return null;
     }
-    let html;
+    const documentToken = self.crypto.randomUUID();
     if (clientId) {
-        html = rewriteBootAssets(manifest);
-        await recordOfflineClient(cache, clientId, { epoch, generation, resources });
+        await recordOfflineClient(cache, clientId, { epoch, generation, resources, documentToken });
     } else {
-        html = await grantDocument(cache, url, manifest, precedingIds(event));
+        await saveDocumentGrant(cache, cacheKey(epoch, "document"), documentToken, {
+            generation, url: url.href, previousIds: precedingIds(event),
+        });
     }
     if ((await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation || !(await isCurrentEpoch(epoch))) {
         return null;
     }
-    return new Response(html, { headers: manifest.headers });
+    return new Response(rewriteBootAssets(manifest, documentToken), { headers: manifest.headers });
 }
 
 function sameResources(a, b) {
@@ -235,16 +233,20 @@ function neutralImage() {
     });
 }
 
-async function readOfflineAsset(clientId, url, destination) {
+async function readOfflineAsset(clientId, url, destination, documentToken) {
     const isImage = destination === "image";
     const binding = await readClientBinding(clientId, homepageURL);
-    if (!binding?.generation && !binding?.offline) {
+    if (documentToken && binding?.documentToken !== documentToken) {
+        return Response.error();
+    }
+    if (!hasOfflineBinding(binding)) {
         return null;
     }
     const { epoch, generation, resources } = binding;
     if (!isId(generation) || !(await isCurrentEpoch(epoch))) {
         return Response.error();
     }
+    offlineClients.add(clientId);
     if (!resources?.includes(url)) {
         return isImage ? neutralImage() : null;
     }
@@ -258,24 +260,16 @@ async function readOfflineAsset(clientId, url, destination) {
         : Response.error();
 }
 
-function markOnline(clientId) {
-    onlineClients.add(clientId);
-    if (onlineClients.size > 128) {
-        onlineClients.delete(onlineClients.keys().next().value);
-    }
-}
-
 function loadClientInventory() {
     inventoryTask ??= (async () => {
         const cache = await caches.open(cacheName);
         const keys = (await cache.keys()).filter(({ url }) => url.startsWith(clientPrefix));
         await Promise.all(keys.map(async (key) => {
             const binding = await (await cache.match(key))?.json().catch(() => null);
-            if (binding?.generation || binding?.offline) {
+            if (hasOfflineBinding(binding)) {
                 offlineClients.add(decodeURIComponent(key.url.slice(clientPrefix.length)));
             }
         }));
-        inventoryReady = true;
     })().catch(() => { inventoryTask = null; });
     return inventoryTask;
 }
@@ -351,6 +345,7 @@ async function offlineDocument(event, url) {
     const previous = await navigationPredecessor(event, owner?.epoch).catch(() => deniedBinding);
     const cache = await caches.open(cacheName);
     const clientId = replacementId(event);
+    await loadClientInventory();
     await reapClients(cache, clientId).catch(() => null);
     const shell = await offlineNavigation(event, url, cache, owner, previous);
     if (shell) {
@@ -459,17 +454,19 @@ async function reapClients(cache, keepId) {
     await Promise.all(keys.filter((key) => key.url.startsWith(clientPrefix)).map(async (key) => {
         const id = decodeURIComponent(key.url.slice(clientPrefix.length));
         const binding = await (await cache.match(key))?.json().catch(() => null);
-        if (live.has(id) || candidates.has(id) || offlineClients.has(id) && !reapableClients.has(id)) {
+        const offline = hasOfflineBinding(binding) || offlineClients.has(id);
+        if (live.has(id) || candidates.has(id) || offline && !reapableClients.has(id)) {
             retained.add(id);
             inUse.add(binding?.generation);
+            if (offline) {
+                reapableClients.add(id);
+            } else {
+                reapableClients.delete(id);
+            }
         } else {
             offlineClients.delete(id);
-            await cache.delete(key);
-        }
-        if (offlineClients.has(id)) {
-            reapableClients.add(id);
-        } else {
             reapableClients.delete(id);
+            await cache.delete(key);
         }
     }));
     if (!owner) {
@@ -509,9 +506,6 @@ function captureNavigation(event, url, network) {
     const resultingClientId = replacementId(event);
     const owner = journal.getActiveOwner();
     const candidate = network.then(async (response) => {
-        if (resultingClientId && response.ok) {
-            markOnline(resultingClientId);
-        }
         if (isAmbiguousSessionRedirect(response)) {
             const epoch = await navigationEpoch(event, url, owner);
             if (epoch && (await losesSession(epoch))) {
@@ -602,34 +596,53 @@ self.addEventListener("fetch", (event) => {
         }
         event.respondWith(network.catch((error) => displayOfflinePage(event, url, error)));
     } else if (event.request.method === "GET" && url.origin === self.location.origin) {
-        const { destination } = event.request;
-        const typedRequest = Object.hasOwn(assetTypes, destination);
+        const { request, clientId } = event;
+        const { destination } = request;
+        if (!Object.hasOwn(assetTypes, destination)) {
+            return;
+        }
         if (destination === "image" && url.pathname === neutralPath && url.searchParams.has(documentParameter)) {
             const token = url.searchParams.get(documentParameter);
-            event.respondWith(bindNeutralDocument(event.clientId, token).catch(() => Response.error()));
-        } else if (typedRequest && url.searchParams.has(documentParameter)) {
-            const key = url.searchParams.get(documentParameter);
-            const suffix = `${documentParameter}=${key}`;
-            event.respondWith((async () => {
-                if (event.clientId && url.href.endsWith(suffix) && await bindGrantedDocument(event.clientId, key)) {
-                    const original = url.href.slice(0, -suffix.length - 1);
-                    return (await readOfflineAsset(event.clientId, original, destination)) || Response.error();
-                }
-                return Response.error();
-            })().catch(() => Response.error()));
-        } else if (event.clientId && typedRequest && (offlineClients.has(event.clientId) ||
-            (!inventoryReady && !onlineClients.has(event.clientId)))) {
-            event.respondWith((async () => {
-                if (!inventoryReady && !offlineClients.has(event.clientId)) {
-                    await loadClientInventory();
-                }
-                const saved = offlineClients.has(event.clientId) &&
-                    await readOfflineAsset(event.clientId, url.href, destination).catch(() => Response.error());
-                return saved || fetch(event.request);
-            })());
+            event.respondWith(bindNeutralDocument(clientId, token).catch(() => Response.error()));
+        } else if (url.searchParams.has(documentParameter)) {
+            event.respondWith(readTaggedAsset(clientId, url, destination).catch(() => Response.error()));
+        } else {
+            const token = referrerDocumentToken(request.referrer);
+            if (clientId && (offlineClients.has(clientId) || token)) {
+                event.respondWith((async () => {
+                    const saved = await readOfflineAsset(clientId, url.href, destination, token).catch(() => Response.error());
+                    return saved || fetch(request);
+                })());
+            }
         }
     }
 });
+
+function referrerDocumentToken(referrer) {
+    if (referrer?.includes(`${documentParameter}=`)) {
+        const url = new URL(referrer);
+        const token = url.searchParams.get(documentParameter);
+        if (url.origin === self.location.origin && isId(token)) {
+            return token;
+        }
+    }
+}
+
+async function readTaggedAsset(clientId, url, destination) {
+    const token = url.searchParams.get(documentParameter);
+    const suffix = `${documentParameter}=${token}`;
+    if (!clientId || !url.href.endsWith(suffix) || !(await bindGrantedDocument(clientId, token))) {
+        return Response.error();
+    }
+    const original = url.href.slice(0, -suffix.length - 1);
+    const saved = await readOfflineAsset(clientId, original, destination, token);
+    if (saved?.ok && (destination === "script" || destination === "style")) {
+        return new Response(saved.body, {
+            headers: decodedHeaders(saved), status: saved.status, statusText: saved.statusText,
+        });
+    }
+    return saved || Response.error();
+}
 
 /**
  * Resolvers of the pending `waitingMessage` calls, keyed by the id of the
@@ -781,7 +794,7 @@ function rewriteBootAssets(shell, documentToken) {
     const parts = [];
     let last = 0;
     for (const { url, valueRange: [start, end] } of declaredShellAssets(shell)) {
-        const href = documentToken ? `${url}${url.includes("?") ? "&" : "?"}${documentParameter}=${documentToken}` : url;
+        const href = `${url}${url.includes("?") ? "&" : "?"}${documentParameter}=${documentToken}`;
         parts.push(shell.html.slice(last, start), `"${href.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`);
         last = end;
     }
@@ -819,13 +832,6 @@ async function saveDocumentGrant(cache, prefix, token, grant) {
     await cache.put(prefix + token, jsonResponse(grant));
     const grants = (await cache.keys()).filter((request) => request.url.startsWith(prefix));
     await Promise.all(grants.slice(0, -8).map((grant) => cache.delete(grant)));
-}
-
-async function grantDocument(cache, url, manifest, previousIds) {
-    const { epoch, generation } = manifest;
-    const key = self.crypto.randomUUID();
-    await saveDocumentGrant(cache, cacheKey(epoch, "document"), key, { generation, url: url.href, previousIds });
-    return rewriteBootAssets(manifest, key);
 }
 
 async function bindGrantedDocument(clientId, key) {
@@ -1046,7 +1052,6 @@ async function bindShell(source, owner, sessionInfo) {
     const cache = await caches.open(cacheName);
     candidate.priorEpoch = epoch;
     await cache.put(clientKey(source.id), jsonResponse(onlineShellBinding(epoch, candidate)));
-    markOnline(source.id);
     await reapClients(cache, source.id).catch(() => null);
     if (sessionInfo) {
         candidate = { ...candidate, html: writeSession(candidate.html, { ...candidate.sessionInfo, ...sessionInfo }) };

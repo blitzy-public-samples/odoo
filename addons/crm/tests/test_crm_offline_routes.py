@@ -259,6 +259,7 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
         account_installed = 'account' in self.env.registry._init_modules
         self._sign_in(self._test_user)
         ready = self._result(_READY)
+        self.assertEqual('crm.lead.web_save:pending_attachments' in ready['unsafe_paths'], account_installed)
         name = self.lead.name
         envelope = self._envelope(ready, intake='online')
         values = {'name': 'CRM edit with pending attachment'}
@@ -551,7 +552,9 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
         with self._stable_http_registry(), mute_logger('odoo.http'):
             report = self._result(_READY)
             self.assertEqual(report.keys(), ready.keys())
-            self.assertEqual(set(report['unsafe_paths']), {*ready['unsafe_paths'], 'crm.lead.web_save'})
+            self.assertEqual(set(report['unsafe_paths']), {
+                *ready['unsafe_paths'], 'crm.lead.web_save', 'crm.lead.web_save:create',
+            })
             values = {'expected_revenue': 300}
             self.assertEqual(self._save(self._envelope(report), values)['result'], [{'id': self.lead.id, **values}])
             for field, value, partner_field in contact_changes:
@@ -775,7 +778,17 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
         self.assertIn('sms', sources)
         self.assertTrue(offline._untrusted_method(type(self.lead), 'message_post', offline._allowed_modules()))
         ready = self._result(_READY)
-        self.assertTrue({'crm.lead.message_post', 'mail.activity.action_feedback'} <= set(ready['unsafe_paths']))
+        self.assertTrue({
+            'crm.lead.message_post', 'mail.activity.action_feedback', 'crm.lead.web_save_multi',
+            'crm.lead.web_save:create', 'crm.lead.web_save:field:stage_id', 'crm.lead.web_save:field:user_id',
+            'crm.lead.web_save:other_assignee',
+        } <= set(ready['unsafe_paths']))
+        self.assertFalse({
+            'crm.lead.web_save:field:name', 'crm.lead.web_save:field:priority',
+            'crm.lead.web_save:field:expected_revenue',
+        } & set(ready['unsafe_paths']))
+        if 'account' not in self.env.registry._init_modules:
+            self.assertNotIn('crm.lead.web_save', ready['unsafe_paths'])
         messages = self.lead.message_ids
         name = self.lead.name
         with mute_logger('odoo.http'):

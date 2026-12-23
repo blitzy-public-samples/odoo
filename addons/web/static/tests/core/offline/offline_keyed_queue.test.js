@@ -22,7 +22,7 @@ import {
 } from "@web/core/offline/offline_scope";
 import { Registry, registry } from "@web/core/registry";
 import { user } from "@web/core/user";
-import { _OriginalIndexedDB as NativeIndexedDB } from "@web/core/utils/indexed_db";
+import { IndexedDB, _OriginalIndexedDB as NativeIndexedDB } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 import { WebClient } from "@web/webclient/webclient";
 import {
@@ -460,7 +460,7 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
     expect(SYSTRAY).toHaveCount(0);
 });
 
-test("A missing legacy queue read clears the scheduled list", async () => {
+test("A missing legacy queue read keeps the scheduled list", async () => {
     freezeTime();
     await makeTestApp();
     const plugin = getService(OfflinePlugin);
@@ -469,8 +469,8 @@ test("A missing legacy queue read clears the scheduled list", async () => {
     expect(plugin.hasScheduledCalls).toBe(true);
 
     patchWithCleanup(plugin._idb, { getAllEntries: () => Promise.resolve(undefined) });
-    await plugin._updateScheduledORMList();
-    expect(plugin.hasScheduledCalls).toBe(false);
+    expect(await plugin._updateScheduledORMList()).toBe(false);
+    expect(plugin.hasScheduledCalls).toBe(true);
 });
 
 for (const destroyBeforeRead of [true, false]) {
@@ -504,6 +504,111 @@ for (const destroyBeforeRead of [true, false]) {
         expect.verifySteps([]);
     });
 }
+
+function mockLegacyLists(...lists) {
+    patchWithCleanup(IndexedDB.prototype, {
+        getAllEntries(table) {
+            if (this.name === "offline" && table === LEGACY_TABLE && lists.length) {
+                expect.step("read legacy list");
+                return Promise.resolve(lists.shift());
+            }
+            return super.getAllEntries(table);
+        },
+    });
+}
+
+for (const [phase, result] of [
+    ["an unavailable startup read", undefined],
+    [
+        "a populated startup read",
+        [{ key: "legacy", value: JSON.stringify(seedRow("res.partner", "Pending", 10)) }],
+    ],
+    ["the startup delay", []],
+]) {
+    test(`The legacy queue does not start replay after teardown during ${phase}`, async () => {
+        serverState.db = "";
+        freezeTime();
+        const list = Promise.withResolvers();
+        mockLegacyLists(list.promise);
+        patchWithCleanup(navigator.locks, {
+            request(name, ...args) {
+                if (name === "db-sync") {
+                    expect.step("request legacy lock");
+                    return Promise.resolve();
+                }
+                return super.request(name, ...args);
+            },
+        });
+
+        const app = await makeTestApp();
+        const plugin = getService(OfflinePlugin);
+        if (phase === "the startup delay") {
+            list.resolve(result);
+            await animationFrame();
+        }
+        destroyApp(app);
+        list.resolve(result);
+        await animationFrame();
+        await advanceTime(3000);
+
+        expect(plugin._ormToSync()).toEqual({});
+        expect.verifySteps(["read legacy list"]);
+    });
+}
+
+test("The legacy queue does not publish a replay list received after teardown", async () => {
+    serverState.db = "";
+    const locks = scopedLocks("legacy-replay-after-teardown");
+    freezeTime();
+    const list = Promise.withResolvers();
+    mockLegacyLists([], list.promise);
+    onRpc("res.partner", "web_save", () => {
+        expect.step("send legacy row");
+        return true;
+    });
+    const app = await makeTestApp();
+    const plugin = getService(OfflinePlugin);
+    await animationFrame();
+    await advanceTime(3000);
+    await waitUntil(() => plugin.syncingORM());
+
+    destroyApp(app);
+    list.resolve([{ key: "legacy", value: JSON.stringify(seedRow("res.partner", "Pending", 10)) }]);
+    await locks.request("db-sync", () => {});
+
+    expect(plugin._ormToSync()).toEqual({});
+    expect(plugin.syncingORM()).toBe(false);
+    expect.verifySteps(["read legacy list", "read legacy list"]);
+});
+
+test("The legacy queue retains pending rows when its list is unavailable and replays on a later read", async () => {
+    serverState.db = "";
+    const locks = scopedLocks("legacy-replay-unavailable-list");
+    freezeTime();
+    const list = Promise.withResolvers();
+    mockLegacyLists(list.promise, undefined);
+    onRpc("res.partner", "web_save", () => {
+        expect.step("send legacy row");
+        return true;
+    });
+    await makeTestApp();
+    const plugin = getService(OfflinePlugin);
+    const { model, method, args, kwargs, extras } = seedRow("res.partner", "Pending", 10);
+    const key = plugin.scheduleORM(model, method, args, kwargs, { extras });
+
+    list.resolve();
+    await animationFrame();
+    expect(Object.keys(plugin._ormToSync())).toEqual([key]);
+    await advanceTime(3000);
+    await locks.request("db-sync", () => {});
+    expect(Object.keys(plugin._ormToSync())).toEqual([key]);
+    expect(plugin.syncingORM()).toBe(false);
+    expect.verifySteps(["read legacy list", "read legacy list"]);
+
+    await plugin._syncORM();
+    expect(plugin._ormToSync()).toEqual({});
+    expect.verifySteps(["send legacy row"]);
+});
 
 async function confirmRead(wire) {
     const response = rpc(READ);

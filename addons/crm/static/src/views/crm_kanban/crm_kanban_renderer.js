@@ -137,16 +137,32 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         });
     }
 
+    sortStart(params) {
+        this.stageDragRoot = params.element.hasAttribute("data-crm-stage-drag") ? this.rootRef() : null;
+        return super.sortStart(params);
+    }
+
+    sortStop(params) {
+        const root = this.stageDragRoot;
+        if (root) {
+            this.stageDragRoot = null;
+            for (const column of root.querySelectorAll(":scope > .o_kanban_group.o_kanban_hover")) {
+                column.classList.remove("o_kanban_hover");
+            }
+        }
+        return super.sortStop(params);
+    }
+
     sortRecordDrop(dataRecordId, params) {
         if (this.usesStageOnlyDrag()) {
             const { element, parent, x, y } = params;
             const hitGroup = element.ownerDocument.elementFromPoint(x, y)?.closest(".o_kanban_group");
-            if (
-                !this.canMoveRecords || !parent || parent !== hitGroup ||
-                parent === element.parentElement ||
-                !this.props.list.records.some(({ id }) => id === dataRecordId)
-            ) {
+            if (!parent || parent !== hitGroup || parent === element.parentElement) {
                 parent?.classList.remove("o_kanban_hover");
+                return;
+            }
+            if (!this.canMoveRecords || !this.props.list.records.some(({ id }) => id === dataRecordId)) {
+                parent.classList.remove("o_kanban_hover");
                 this.env.crmOffline.announce(this.stageDragDecision().reason ?? "not_available");
                 return;
             }

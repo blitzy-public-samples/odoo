@@ -22,7 +22,7 @@ import { crmModels, defineCrmModels } from "@crm/../tests/crm_test_helpers";
 import { insertText } from "@mail/../tests/mail_test_helpers";
 import { Store as MailStoreData } from "@mail/../tests/mock_server/store";
 import { LONG_PRESS_DELAY } from "@mail/utils/common/hooks";
-import { after, describe, expect, getFixture, globals, mockLocation, mockTouch, press, test, waitUntil } from "@odoo/hoot";
+import { after, beforeEach, describe, expect, getFixture, globals, mockLocation, mockTouch, press, test, waitUntil } from "@odoo/hoot";
 import {
     animationFrame, click, drag, pointerDown, pointerUp, queryFirst, rightClick, select, waitFor, waitForNone,
 } from "@odoo/hoot-dom";
@@ -252,6 +252,50 @@ test("The durable journal and current guard report control protected intake", ()
     assertDecision(A.FORM_CREATE, {}, S.UNAVAILABLE, "needs_connection");
 });
 
+test("Save intent readiness blocks only the matching control", () => {
+    const report = {
+        ...readiness,
+        unsafe_paths: [
+            "crm.lead.web_save:create", "crm.lead.web_save:field:stage_id", "crm.lead.web_save_multi",
+            "crm.lead.web_save:other_assignee", "crm.lead.web_save:pending_attachments",
+        ],
+    };
+    for (const [action, facts] of [
+        [A.STAGE_DRAG, stageMove],
+        [A.STAGE_MOVE, stageMove],
+        [A.STAGE_MOVE, { ...stageMove, multi: true }],
+        [A.PENDING_STAGE_MOVE, { ...stageMove, pendingCreate: true }],
+        [A.STATUSBAR_STAGE, { record: opportunity, stagesSaved: true }],
+        [A.FORM_FIELD, { stagesSaved: true, fieldName: "stage_id", fieldType: "many2one" }],
+        [A.FORM_SAVE, { values: { stage_id: 2, name: "Harbor" } }],
+        [A.FORM_CREATE, {}],
+        [A.QUICK_CREATE, { columnSaved: true, quickCreateViewSaved: true }],
+    ]) {
+        assertDecision(action, { ...facts, readiness: report }, S.UNAVAILABLE, "unsafe");
+        if (action !== A.PENDING_STAGE_MOVE) {
+            assertDecision(action, { ...facts, readiness: report, degraded: false, protectOnline: true }, S.ONLINE);
+        }
+    }
+    assertDecision(A.FORM_FIELD, {
+        readiness: report, fieldName: "name", fieldType: "char",
+    }, S.PROTECTED_WRITE);
+    assertDecision(A.FORM_SAVE, {
+        readiness: report, values: { priority: "2", expected_revenue: 25 },
+    }, S.PROTECTED_WRITE);
+    assertDecision(A.FORM_SAVE, {
+        readiness: report, values: { priority: "2" }, hasAttachments: true,
+    }, S.UNAVAILABLE, "unsafe");
+    const otherAssignee = user.userId === 2 ? 3 : 2;
+    for (const [action, facts] of [
+        [A.KANBAN_SALESPERSON, { salespeopleSaved: true }],
+        [A.FORM_FIELD, { salespeopleSaved: true, fieldName: "user_id", fieldType: "many2one" }],
+    ]) {
+        assertDecision(action, { ...facts, readiness: report }, S.PROTECTED_WRITE);
+        assertDecision(action, { ...facts, readiness: report, values: { user_id: user.userId } }, S.PROTECTED_WRITE);
+        assertDecision(action, { ...facts, readiness: report, values: { user_id: otherAssignee } }, S.UNAVAILABLE, "unsafe");
+    }
+});
+
 const fieldChoices = [
     ["stage_id", "many2one", "stagesSaved"],
     ["user_id", "many2one", "salespeopleSaved"],
@@ -358,6 +402,10 @@ class LostWizard extends models.Model {
     lost_reason_id = fields.Many2one({ relation: "crm.lost.reason" });
 }
 defineModels([Stage, CapabilityLead, LostReason, LostWizard]);
+
+beforeEach(() => {
+    patchWithCleanup(browser, { requestIdleCallback: (callback) => queueMicrotask(callback) });
+});
 
 function isolateCapabilityJournal() {
     const factory = window.indexedDB;
@@ -773,7 +821,7 @@ test("The CRM gate stops unsupported controls before they change state", async (
     const [originalId, reasonId] = unsaved.getAttribute("aria-describedby").split(" ");
     expect(originalId).toBe("original-hint");
     expect(document.getElementById(reasonId).textContent).toBe("Not saved on this device.");
-    expect(String(crm.state.reason)).toBe("Not saved on this device.");
+    expect(String(crm.getStatus().reason)).toBe("Not saved on this device.");
     expect(activate(queryFirst("#form"), "submit", { submitter: queryFirst("#submit") })).toBe(false);
     const altKey = !/Mac/i.test(navigator.userAgent);
     for (const key of ["v", "g"]) {
@@ -976,6 +1024,36 @@ function leadForm(header) {
         <field name="won_status" invisible="1"/><field name="name"/>
     </sheet></form>`;
 }
+
+test("Manual Save previews a dirty stage before activation", async () => {
+    const { crm, setDegraded, setReport } = await setupCoordinator({ scopeChecked: true });
+    const [id] = await getService("orm").create("crm.lead", [{ name: "Harbor", stage_id: 1, ...opportunity }]);
+    crm.state.leadIds = new Set([id]);
+    const view = await mountView({
+        type: "form", resModel: "crm.lead", resId: id,
+        arch: leadForm(`<field name="stage_id"/>`),
+    });
+    const controller = findComponent(view, (component) => typeof component.crmActionFacts === "function");
+    const { root } = controller.model;
+    const save = 'button.o_form_button_save[aria-label="Save manually"]';
+    const requests = watchRequests((url) => WRITE_ROUTE.test(url));
+    const queued = recordQueuedRequests(crm);
+    setReport({ ...readiness, unsafe_paths: ["crm.lead.web_save:field:stage_id"] });
+    await root.update({ name: "Harbor draft" });
+    setDegraded(true);
+    await waitFor(`${save}:visible:enabled[data-available-offline]`);
+    setDegraded(false);
+    await root.update({ stage_id: { id: 2, display_name: "Qualified" } }, { withoutOnchange: true });
+    await waitFor(`${save}:visible:enabled[data-available-offline]`);
+    expect(controller.crmActionFacts(A.FORM_SAVE).values).toBe(undefined);
+    setDegraded(true);
+    await waitFor(`${save}:visible:disabled[data-crm-offline-refusal="unsafe"]:not([data-available-offline])`);
+    expect(root._getChanges()).toEqual({ name: "Harbor draft", stage_id: 2 });
+    expect(crm.getUnavailableReasons().some(({ kind, reasons }) =>
+        kind === A.FORM_SAVE && reasons.includes("unsafe"))).toBe(true);
+    expect(queued).toEqual([]);
+    expect(requests).toEqual([]);
+});
 
 test("Form buttons use the exact Lost action from readiness", async () => {
     const { crm, setDegraded, setReport } = await setupCoordinator({ scopeChecked: true });
@@ -1376,8 +1454,15 @@ test("Desktop Lost uses reason choices loaded by the wizard for the current comp
     const { crm, setDegraded } = await setupCoordinator();
     crm.state.lists = {};
     const captured = [];
+    const captureComplete = Promise.withResolvers();
     patchWithCleanup(crm, {
         isPhoneOrApp: () => false,
+        async saveLostReasons() {
+            await super.saveLostReasons(...arguments);
+            if (this.state.lists.lostReasons) {
+                captureComplete.resolve();
+            }
+        },
         getStore: () => ({
             getAccessVersion: async () => ({ version: null }),
             async savePrimedList(name, values, { isCurrent }) {
@@ -1393,7 +1478,7 @@ test("Desktop Lost uses reason choices loaded by the wizard for the current comp
         type: "form", resModel: "crm.lead.lost",
         arch: '<form js_class="crm_lead_lost_form"><field name="lost_reason_id" widget="badges_many2one"/></form>',
     });
-    await waitUntil(() => crm.state.lists.lostReasons);
+    await captureComplete.promise;
     const reasons = [{ id: 3, name: "Budget" }];
     expect(captured).toEqual([{ name: "lostReasons", values: reasons }]);
 
@@ -1474,7 +1559,43 @@ test("The statusbar marks saved destinations, not the current stage", async () =
     setDegraded(true);
     await animationFrame();
     expect(stageMarker).toHaveCount(0);
+
+    setReport({ ...readiness, unsafe_paths: ["crm.lead.web_save:field:stage_id"] });
+    const unavailableStage = small ? stageToggle : 'button[data-value="2"]';
+    await waitFor(`${unavailableStage}:disabled[data-crm-offline-refusal="unsafe"]`);
+    expect(crm.getUnavailableReasons().some(({ kind, reasons }) =>
+        kind === A.STATUSBAR_STAGE && reasons.includes("unsafe"))).toBe(true);
+    expect(stageMarker).toHaveCount(0);
 });
+
+for (const [label, values, attributes, edit] of [
+    ["lost", { won_status: "lost" }, `readonly="won_status == 'lost' or not active"`, true],
+    ["archived", { active: false }, `readonly="won_status == 'lost' or not active"`, true],
+    ["readonly field", {}, 'readonly="1"', true],
+    ["non-clickable field", {}, null, true],
+    ["readonly form", {}, "", false],
+]) {
+    test(`The native statusbar does not report an offline refusal for a ${label} fixture`, async () => {
+        const { crm, setDegraded, setReport } = await setupCoordinator({ scopeChecked: true });
+        const [id] = await getService("orm").create("crm.lead", [{ name: "Harbor", stage_id: 1, ...opportunity, ...values }]);
+        crm.state.leadIds = new Set([id]);
+        const field = `<field name="stage_id" widget="statusbar" options="{'clickable': ${attributes === null ? "False" : "True"}}" ${attributes ?? ""}/>`;
+        await mountView({
+            type: "form", resModel: "crm.lead", resId: id,
+            arch: leadForm(field).replace('<form js_class="crm_form">', `<form js_class="crm_form" edit="${edit ? "1" : "0"}">`),
+        });
+        const statusbar = ".o_statusbar_status";
+        const stage = getService("ui").isSmall ? "button.dropdown-toggle:visible" : 'button[data-value="2"]';
+        await waitFor(`${statusbar} ${stage}:disabled`);
+        setReport({ ...readiness, unsafe_paths: ["crm.lead.web_save:field:stage_id"] });
+        setDegraded(true);
+        await animationFrame();
+        expect(`${statusbar} ${stage}:disabled`).toHaveCount(1);
+        expect(`${statusbar} [data-crm-offline-refusal], ${statusbar} [data-crm-offline-action]`).toHaveCount(0);
+        expect(crm.getUnavailableReasons().some(({ kind, reasons }) =>
+            kind === A.STATUSBAR_STAGE && reasons.includes("unsafe"))).toBe(false);
+    });
+}
 
 for (const small of [false, true]) {
     test(small ? "The compact header keeps More unavailable outside CRM" : "Shared templates keep the web button rule outside CRM", async () => {
@@ -2021,21 +2142,27 @@ test("After regrouping on a phone, only valid stage drops move cards", async () 
     const { crm, setDegraded } = await setupCoordinator();
     const fixture = getFixture();
     fixture.innerHTML = `
-        <div id="source" data-id="stage-1" class="o_kanban_group"><div data-id="card"></div></div>
-        <div id="target" data-id="stage-2" class="o_kanban_group o_kanban_hover"></div>`;
+        <div class="o_kanban_renderer">
+            <div id="source" data-id="stage-1" class="o_kanban_group"><div data-id="card"></div></div>
+            <div id="target" data-id="stage-2" class="o_kanban_group"></div>
+            <div id="other" data-id="stage-3" class="o_kanban_group"></div>
+        </div>`;
+    let root = queryFirst(".o_kanban_renderer");
     const source = queryFirst("#source");
     const target = queryFirst("#target");
+    const other = queryFirst("#other");
     const element = source.firstElementChild;
-    let hit = target;
-    patchWithCleanup(document, { elementFromPoint: () => hit });
+    let hit;
+    patchWithCleanup(document, { elementFromPoint: (x, y) => x === 10 && y === 20 ? hit : null });
     const card = { id: "card" };
+    const savedStages = new Set([1, 2]);
     const list = {
         resModel: "crm.lead", context: {}, isGrouped: true, orderBy: [], records: [card],
-        groups: [{ value: 1, records: [card] }, { value: 2, records: [] }],
+        groups: [{ value: 1, records: [card] }, { value: 2, records: [] }, { value: 3, records: [] }],
         groupByField: { name: "user_id", type: "many2one" },
         fields: { stage_id: {}, user_id: {} },
         model: {},
-        crmSavedStageIds: () => new Set([1, 2]),
+        crmSavedStageIds: () => savedStages,
         moveRecords: (...args) => expect.step(args),
         resequence: (...args) => expect.step(args),
     };
@@ -2044,6 +2171,7 @@ test("After regrouping on a phone, only valid stage drops move cards", async () 
     Object.defineProperties(renderer, {
         env: { value: { crmOffline: crm } },
         props: { value: { list, archInfo } },
+        rootRef: { value: () => root },
         uiService: { value: { isSmall: true } },
         toggleProcessing: { value: (id, processing) => expect.step([id, processing]) },
     });
@@ -2065,24 +2193,61 @@ test("After regrouping on a phone, only valid stage drops move cards", async () 
     const requests = watchRequests();
     await renderer.sortGroupDrop(source.dataset.id, { element: source, previous: target });
     expect(String(crm.state.reason)).toBe("Needs a connection.");
-    expect(list.groups.map(({ value }) => value)).toEqual([1, 2]);
+    expect(list.groups.map(({ value }) => value)).toEqual([1, 2, 3]);
     expect(source.nextElementSibling).toBe(target);
     expect(requests).toEqual([]);
 
-    hit = source;
-    source.classList.add("o_kanban_hover");
-    await renderer.sortRecordDrop("card", { element, parent: source });
-    target.classList.add("o_kanban_hover");
-    hit = null;
-    await renderer.sortRecordDrop("card", { element, parent: target });
-    expect(target.classList.contains("o_kanban_hover")).toBe(false);
-    hit = target;
-    await renderer.sortRecordDrop("card", { element, parent: null });
-    await renderer.sortRecordDrop("stale", { element, parent: target });
+    const dragParams = { element, group: source };
+    crm.state.reason = "";
+    element.setAttribute("data-crm-stage-drag", "true");
+    renderer.sortStart(dragParams);
+    renderer.sortRecordGroupEnter({ group: target });
+    expect(target).toHaveClass("o_kanban_hover");
+    element.removeAttribute("data-crm-stage-drag");
+    root = null;
+    renderer.sortStop(dragParams);
+    expect(".o_kanban_hover").toHaveCount(0);
+    expect(element).not.toHaveClass("shadow");
+    expect(element.parentElement).toBe(source);
+    expect(String(crm.state.reason)).toBe("");
+    expect(requests).toEqual([]);
+    expect.verifySteps([]);
+
+    const drop = (recordId, parent, releaseHit) => {
+        hit = releaseHit;
+        parent?.classList.add("o_kanban_hover");
+        return renderer.sortRecordDrop(recordId, { element, parent, x: 10, y: 20 });
+    };
+    for (const [label, parent, releaseHit] of [
+        ["Release in the source column", source, element],
+        ["Release outside the board", target, null],
+        ["Release in a different column from the placeholder", target, other],
+        ["Release without a placeholder column", null, target],
+    ]) {
+        crm.state.reason = "";
+        await drop("card", parent, releaseHit);
+        expect(String(crm.state.reason)).toBe("", { message: label });
+        expect(".o_kanban_hover").toHaveCount(0, { message: label });
+        expect.verifySteps([], { message: label });
+    }
+    await drop("stale", target, target);
+    expect(String(crm.state.reason)).toBe("Not available offline.");
     expect.verifySteps([]);
     expect(source.contains(element)).toBe(true);
-    await renderer.sortRecordDrop("card", { element, parent: target });
+    await drop("card", target, target);
     expect.verifySteps([["card", true], [["card"], null, "stage-2"], ["card", false]]);
+
+    savedStages.clear();
+    await drop("card", target, target);
+    expect(String(crm.state.reason)).toBe("Not saved on this device.");
+    expect.verifySteps([]);
+
+    setDegraded(false);
+    renderer.uiService.isSmall = false;
+    renderer.sortStart(dragParams);
+    await drop("card", source, element);
+    renderer.sortStop(dragParams);
+    expect.verifySteps([["card", true], [["card"], null, "stage-1"], ["card", false]]);
 });
 
 test("A degraded drop checks the exact selection and current saved extent before writing", async () => {
@@ -2354,6 +2519,7 @@ for (const [label, actionId, actionXmlId, header, icon] of [
                 listCompanyScopes: () => [],
                 forCompanyScope() { return this; },
                 getRetainedLeadIds: () => ({ ids: [], next: null }),
+                getSnapshotMembership: () => [],
                 savePipeline: () => false,
                 getPipeline: () => undefined,
                 listPipelineChoices: () => [],
@@ -2633,6 +2799,7 @@ for (const [label, selector, markup, reason = "Needs a connection."] of unavaila
         mail.ensureInitialized();
         await mail.isReadyPromise;
         getFixture().innerHTML = `<div class="o_action o-overlay-container">${markup}</div>`;
+        await mountWithCleanup(CrmOfflineStatus, { componentEnv: { crmOffline: crm } });
         const target = queryFirst(selector);
         const effects = [];
         target.addEventListener("click", (event) => {
@@ -2643,8 +2810,8 @@ for (const [label, selector, markup, reason = "Needs a connection."] of unavaila
         await animationFrame();
         const requests = watchRequests();
         expect(activate(target)).toBe(false);
-        expect(String(crm.state.reason)).toBe(reason);
         await animationFrame();
+        expect('.o_crm_offline_status_text[role="status"][aria-live="polite"]:visible').toHaveText(reason);
         expect(effects).toEqual([]);
         expect(requests).toEqual([]);
         setDegraded(false);
@@ -2838,6 +3005,7 @@ test("A saved empty pipeline is not reported missing", async () => {
     const { crm } = await setupCoordinator({
         store: {
             getAccessVersion: () => ({ version: 1 }),
+            getSnapshotMembership: () => [],
             savePipeline(state) {
                 saved = state;
                 return true;

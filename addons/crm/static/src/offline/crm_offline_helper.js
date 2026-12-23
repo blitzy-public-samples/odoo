@@ -4,6 +4,7 @@ import { ConnectionLostError, rpcBus } from "@web/core/network/rpc";
 import { readCachedRPC } from "@web/core/network/rpc_cache";
 import { CRM_OFFLINE_SCOPE } from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
+import { deepEqual } from "@web/core/utils/objects";
 import { crmOfflineReasons, formatSavedPipelineLabel } from "./crm_offline_reasons";
 
 const PIPELINE_XML_ID = "crm.crm_lead_action_pipeline";
@@ -35,7 +36,22 @@ export async function readSavedCrmPipelineAction(actionId) {
     }
 }
 
-export async function openSavedCrmPipeline(crm, saved, isCurrent, heldToken) {
+export function matchesCrmPipelineReadState(pipeline, readState) {
+    const { extent, viewType } = pipeline;
+    const expected = readState.extent;
+    if (!extent || extent.offset !== expected.offset || extent.limit !== expected.limit ||
+        !["domain", "groupBy", "orderBy"].every((key) => deepEqual(pipeline[key], readState[key]))) {
+        return false;
+    }
+    if (viewType !== "kanban" || !readState.groupBy.length) {
+        return true;
+    }
+    const columnExtent = ({ value, loadedCount, offset, limit, folded }) => [value, loadedCount, offset, limit, folded];
+    return Boolean(expected.columns && extent.columns &&
+        deepEqual(extent.columns.map(columnExtent), expected.columns.map(columnExtent)));
+}
+
+export async function openSavedCrmPipeline(crm, saved, isCurrent, { heldToken, readState } = {}) {
     const canNavigate = () => isCurrent() && (crm.canUseSavedData() ||
         (heldToken && crm.canNavigateHeldPipeline(heldToken)));
     if (!canNavigate()) {
@@ -67,13 +83,17 @@ export async function openSavedCrmPipeline(crm, saved, isCurrent, heldToken) {
     if (!canNavigate()) {
         return;
     }
-    const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt };
+    const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt, readState };
+    const globalState = { searchModel: JSON.stringify(crm.isDegraded() ? { crmOfflinePipeline } : searchState) };
     return action.doAction({
         ...target,
         ...(target.help && { help: markup(target.help) }),
         mobile_view_mode: viewType,
-        globalState: { searchModel: JSON.stringify(crm.isDegraded() ? { crmOfflinePipeline } : searchState) },
-    }, { clearBreadcrumbs: true, noEmptyTransition: true, viewType });
+        globalState: readState ? undefined : globalState,
+    }, {
+        clearBreadcrumbs: true, noEmptyTransition: true, viewType,
+        ...(readState && { props: { globalState } }),
+    });
 }
 
 function pipelineKey({ path, actionId, viewType, teamId, search, savedAt }) {
@@ -226,6 +246,8 @@ export class CrmOfflineHelper extends Component {
         if (sameView) {
             return searchModel.applySearch(crm.isDegraded() ? saved : { ...saved.search, teamId: saved.teamId });
         }
-        return openSavedCrmPipeline(crm, saved, () => this.isCurrent(token), this.props.held ? token : undefined);
+        return openSavedCrmPipeline(crm, saved, () => this.isCurrent(token), {
+            heldToken: this.props.held ? token : undefined,
+        });
     }
 }

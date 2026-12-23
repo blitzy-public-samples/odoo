@@ -1,14 +1,14 @@
-import { parseHTML } from "@html_editor/utils/html";
 import "@mail/chatter/web/chatter_patch";
 import { Chatter } from "@mail/chatter/web_portal_project/chatter";
 import { Activity } from "@mail/core/common/activity_model";
 import { Composer } from "@mail/core/common/composer";
+import { Message } from "@mail/core/common/message_model";
 import { Store } from "@mail/core/common/store_service";
 import { SUGGESTION_DELIMITERS } from "@mail/core/common/suggestion_hook";
 import { Thread as MailThread } from "@mail/core/common/thread";
 import { Thread } from "@mail/core/common/thread_model";
 import "@mail/core/web/activity_model_patch";
-import { htmlEscape, markRaw, markup, signal, status, useListener, useOnChange } from "@odoo/owl";
+import { htmlEscape, markRaw, markup, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
@@ -74,6 +74,7 @@ const queuedNoteCallbacks = new WeakSet();
 const submittingNotes = new WeakSet();
 const composerNoteTexts = new WeakMap();
 const noteTextsByRequest = new WeakMap();
+const withheldFormHistory = new WeakMap();
 
 class RetiredCrmThreadError extends DOMException {
     constructor() {
@@ -519,6 +520,12 @@ function showPendingNote(thread, key, text, state) {
     thread.messages.add(pending.message);
     return pending;
 }
+
+patch(Message.prototype, {
+    computeIsEmpty() {
+        return !this.crmOfflineNoteState && super.computeIsEmpty(...arguments);
+    },
+});
 
 function canShowPending(thread, crm) {
     return (
@@ -1177,13 +1184,27 @@ patch(Chatter.prototype, {
 
     setup() {
         super.setup(...arguments);
-        const { crmOffline: crm } = this.env;
+        const { chatter, crmFormController, crmOffline: crm } = this.env;
         if (!crm) {
             return;
         }
         let pendingRead;
         let noteRead;
-        this.crmHistoryRefreshRequest = signal(null);
+        let refreshRequest = null;
+        if (crmFormController && this.threadModel() === LEAD) {
+            const id = this.threadId();
+            if (id && withheldFormHistory.get(crmFormController) === id && !chatter.fetchThreadData) {
+                refreshRequest = markRaw({ id });
+            }
+            withheldFormHistory.delete(crmFormController);
+            onWillUnmount(() => {
+                const id = this.threadId();
+                if (id && crmFormController.getOfflineLeadHelper()?.reason === "held_read") {
+                    withheldFormHistory.set(crmFormController, id);
+                }
+            });
+        }
+        this.crmHistoryRefreshRequest = signal(refreshRequest);
         this.crmHistoryReplacement = signal(null);
         this.crmHistoryRestoring = signal(null);
         this.crmOfflineActivityRefresh = signal(null);
@@ -1239,7 +1260,7 @@ patch(Chatter.prototype, {
                         !crm.offline.isKeyedFirstAttempt(key)
                     );
                     syncPendingNotes(thread, notes.map(({ key, state, input }) => ({
-                        key, state, text: input.noteText ?? parseHTML(document, input.body).textContent,
+                        key, state, text: input?.noteText ?? "",
                     })));
                 }
             }

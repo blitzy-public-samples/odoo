@@ -246,7 +246,16 @@ export class CrmKanbanRecord extends KanbanRecord {
 
     getCardClasses() {
         if (!this.isPendingCreate()) {
-            const classes = super.getCardClasses();
+            const { crmOffline } = this.env;
+            const { record } = this.props;
+            let classes = super.getCardClasses();
+            if (crmOffline?.isDegraded() && !record.model.useSampleModel) {
+                const cardClasses = classes.split(" ").filter((name) => name !== "o_disabled_offline");
+                if (!crmOffline.isLeadSaved(record.resId)) {
+                    cardClasses.push("o_disabled_offline");
+                }
+                classes = cardClasses.join(" ");
+            }
             return this.offlineStatus() ? `${classes} flex-column` : classes;
         }
         const classes = `o_card_record d-flex flex-column o_kanban_record ${this.props.archInfo.cardClassName}`;

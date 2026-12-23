@@ -212,12 +212,24 @@ function missingLeadSteps(destination, button, open, restore) {
             trigger: `${MISSING_LEAD} ${button}`,
             content: destination,
             async run() {
+                if (navigator.onLine || queryFirst(".o_form_renderer")) {
+                    throw new Error("The missing-lead helper did not replace the form while offline.");
+                }
                 checkLayout(this.anchor.closest(HELPER));
                 await tapButton.call(this);
             },
         },
-        { trigger: `${SOURCE} .o_column_title`, content: "Check the saved pipeline." },
-        { trigger: `${QUIET} ${card(SOURCE, UNCACHED_LEAD)}`, content: restore },
+        {
+            trigger: `body:not(:has(${HELPER})) ${uncachedCard}`,
+            content: "Check the saved pipeline while still offline.",
+            run() {
+                if (navigator.onLine || window.location.pathname !== "/odoo/crm") {
+                    throw new Error("The saved pipeline did not return while offline.");
+                }
+                checkLayout(this.anchor.closest(PIPELINE));
+            },
+        },
+        { trigger: `${QUIET} ${uncachedCard}`, content: restore },
     ];
 }
 
@@ -306,7 +318,16 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     }
                 },
             },
-            { trigger: `${SOURCE}:not(:has(.o_kanban_quick_create))` },
+            {
+                trigger: `${SOURCE}:not(:has(.o_kanban_quick_create))`,
+                content: "Reload the team pipeline and wait for the updated board to be saved.",
+                async run() {
+                    const { openPipeline, waitFor } = window.crmOfflineTest;
+                    await openPipeline(Date.now());
+                    await waitFor(() => queryFirst(card(SOURCE, CREATED_LEAD)) && queryFirst(card(TARGET, DRAG_LEAD)),
+                        "The refreshed pipeline did not show the created and moved opportunities.");
+                },
+            },
             {
                 trigger: `${ROTTING}[title='Rotting']:not([role], [tabindex], [data-crm-offline-action])`,
                 content: "Check the stock rotting badge while online.",
@@ -453,6 +474,61 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                         throw new Error("A card still shows offline work after the journal drained.");
                     }
                     checkLayout(pipeline);
+                },
+            },
+        ];
+    },
+});
+
+registry.category("web_tour.tours").add("crm_offline_mobile_helper_back_tour", {
+    steps: () => {
+        let savedScroll;
+        return [
+            ...missingLeadSteps(
+                "Go back from the missing lead.",
+                `button${RECOVERY}:text(Back)`,
+                "Open the uncached lead before the read drops.",
+                "Wait for the connection after Back."
+            ),
+            {
+                trigger: TARGET,
+                content: "Scroll to Mobile Review and open a lead while online.",
+                async run() {
+                    const { active, waitFor } = window.crmOfflineTest;
+                    const crm = window.odoo.__WOWL_DEBUG__.root.env.crmOffline;
+                    const column = await waitFor(() =>
+                        !active.size && crm.canCapture() && queryFirst(TARGET),
+                        "The pipeline did not finish its online refresh."
+                    );
+                    const pipeline = column.closest(PIPELINE);
+                    column.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
+                    column.scrollTop = 80;
+                    await animationFrame();
+                    savedScroll = { left: pipeline.scrollLeft, top: column.scrollTop };
+                    const lead = [...column.querySelectorAll(".o_kanban_record")].find(isCenterReachable);
+                    if (!savedScroll.left || !savedScroll.top || !lead) {
+                        throw new Error("The grouped pipeline did not scroll on both axes before opening a lead.");
+                    }
+                    await tap(lead);
+                },
+            },
+            {
+                trigger: `body:has(${LEAD_NAME}) button.o_back_button`,
+                content: "Go back from the saved lead while online.",
+                run: tapAnchor,
+            },
+            {
+                trigger: TARGET,
+                content: "Check horizontal and column scroll after ordinary Back.",
+                async run() {
+                    const { waitFor } = window.crmOfflineTest;
+                    await waitFor(() => {
+                        const column = queryFirst(TARGET);
+                        const renderer = column?.closest(PIPELINE);
+                        return renderer && navigator.onLine && renderer.scrollLeft === savedScroll.left &&
+                            column.scrollTop === savedScroll.top;
+                    }, `The pipeline did not restore scroll to (${savedScroll.left}, ${savedScroll.top}).`);
+                    console.log(`CRM grouped scroll restored to (${savedScroll.left}, ${savedScroll.top}).`);
                 },
             },
         ];

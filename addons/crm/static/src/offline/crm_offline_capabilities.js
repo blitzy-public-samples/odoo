@@ -1,4 +1,5 @@
 import { x2ManyCommands } from "@web/core/orm_plugin";
+import { user } from "@web/core/user";
 
 export const CRM_OFFLINE_STATUS = Object.freeze({
     ONLINE: "online",
@@ -119,11 +120,35 @@ function storageRefusal({ storageAvailable, strictDurability }) {
     return strictDurability ? null : "durability";
 }
 
-export function getCrmUnsafePathRefusal(readiness, path) {
-    return readiness.unsafe_paths?.includes(path) ? "unsafe" : null;
+export function getCrmUnsafePathRefusal(readiness, path, { creates, values = {}, field, hasAttachments } = {}) {
+    const blocked = readiness.unsafe_paths;
+    if (blocked?.includes(path)) {
+        return "unsafe";
+    }
+    if (!blocked || path !== leadSave.path) {
+        return null;
+    }
+    const suffixes = creates ? ["create"] : Object.keys(values).map((name) => `field:${name}`);
+    if (!creates && field) {
+        suffixes.push(`field:${field}`);
+    }
+    if (values.user_id && values.user_id !== user.userId) {
+        suffixes.push("other_assignee");
+    }
+    if (hasAttachments) {
+        suffixes.push("pending_attachments");
+    }
+    const isBlocked = (suffix) => blocked.includes(`${path}:${suffix}`);
+    if (suffixes.some(isBlocked) || (
+        suffixes.some((suffix) => isBlocked(`notifies:${suffix}`)) &&
+        suffixes.some((suffix) => isBlocked(`enables_push:${suffix}`))
+    )) {
+        return "unsafe";
+    }
+    return null;
 }
 
-function previewAssuranceRefusal({ keyAvailable, readiness, registryHash }, path) {
+function previewAssuranceRefusal({ keyAvailable, readiness, registryHash }, path, intent) {
     if (
         !readiness?.ready ||
         readiness.v !== 1 ||
@@ -137,7 +162,7 @@ function previewAssuranceRefusal({ keyAvailable, readiness, registryHash }, path
     if (!keyAvailable) {
         return "key_unavailable";
     }
-    return getCrmUnsafePathRefusal(readiness, path);
+    return getCrmUnsafePathRefusal(readiness, path, intent);
 }
 
 function isTagDelta(command) {
@@ -251,10 +276,16 @@ function previewFieldRefusal(action, rule, context) {
 
 function previewWriteRefusal(action, rule, context) {
     const path = action === A.STAGE_MOVE && context.multi ? "crm.lead.web_save_multi" : rule.path;
+    const intent = {
+        creates: action === A.FORM_CREATE || action === A.QUICK_CREATE,
+        field: action === A.FORM_FIELD ? context.fieldName : rule.field,
+        values: context.values,
+        hasAttachments: context.hasAttachments,
+    };
     return (
         scopeRefusal(context) ||
         storageRefusal(context) ||
-        previewAssuranceRefusal(context, path) ||
+        previewAssuranceRefusal(context, path, intent) ||
         actionRefusal(action, rule, context, context.hasAttachments) ||
         previewFieldRefusal(action, rule, context) ||
         getCrmSaveValuesRefusal(context.values ?? {}, context, { quickCreate: action === A.QUICK_CREATE })

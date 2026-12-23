@@ -4,6 +4,7 @@ import { markup } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { _t } from "@web/core/l10n/translation";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
+import { readCachedRPC } from "@web/core/network/rpc_cache";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { offlineBusyKey } from "@web/core/offline/offline_scope";
 import { UPDATE_METHODS } from "@web/core/orm_plugin";
@@ -216,6 +217,21 @@ function trackRecordSaves(model, crmOffline) {
     };
 }
 
+async function readSavedBoardPage(url, params, cache, isCurrent) {
+    if (!cache || cache.noCache || !isCurrent()) {
+        throw new ConnectionLostError(url);
+    }
+    const data = await readCachedRPC(url, params, (source) => {
+        if (isCurrent()) {
+            cache.onSource?.(source);
+        }
+    });
+    if (data === undefined || !isCurrent()) {
+        throw new ConnectionLostError(url);
+    }
+    return data;
+}
+
 export function makeCrmKeyedOrm(
     orm,
     model,
@@ -223,7 +239,12 @@ export function makeCrmKeyedOrm(
 ) {
     const recordSave = recordSaves ? trackRecordSaves(model, crmOffline) : undefined;
     function keyedRpc(...rpcArgs) {
-        const [url, params] = rpcArgs;
+        const [url, params, settings] = rpcArgs;
+        const readSavedBoard = model.env?.config?.crmSavedBoardRead;
+        if (readSavedBoard && crmOffline.state.bootOffline && params.model === "crm.lead" &&
+            ["web_read_group", "web_search_read"].includes(params.method)) {
+            return readSavedBoardPage(url, params, settings?.cache, readSavedBoard);
+        }
         const send = () => orm.rpc(...rpcArgs);
         if (
             activityThread?.model === "crm.lead" &&
