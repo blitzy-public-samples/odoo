@@ -1,7 +1,18 @@
-import { after, advanceTime, describe, expect, freezeTime, test, tick } from "@odoo/hoot";
+import { after, advanceTime, describe, expect, freezeTime, globals, test, tick } from "@odoo/hoot";
+import { mockFetch } from "@odoo/hoot-mock";
 import { patchWithCleanup } from "@web/../tests/web_test_helpers";
-import { ConnectionLostError } from "@web/core/network/rpc";
-import { RPCCache } from "@web/core/network/rpc_cache";
+import { browser } from "@web/core/browser/browser";
+import { CRYPTO_ALGO } from "@web/core/crypto";
+import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
+import { readCachedRPC, RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
+import {
+    getOfflineJournal,
+    getReadKey,
+    readRPCDiskEntries,
+    registerOnlineOwner,
+} from "@web/core/offline/offline_scope";
+import { _OriginalIndexedDB as IndexedDB } from "@web/core/utils/indexed_db";
+import { session } from "@web/session";
 
 describe.current.tags("headless");
 
@@ -78,25 +89,64 @@ function observe() {
     };
 }
 
-function expectTimes(record, savedAt, maxAge = MAX_AGE) {
-    expect(record.timestamp).toBe(savedAt);
-    expect(record.expires).toBe(savedAt + maxAge);
+function expectTimes(record, startedAt, savedAt, maxAge = MAX_AGE) {
+    expect(record.timestamp).toBe(startedAt);
+    expect(record.expires).toBe(startedAt + maxAge);
+    expect(record.savedAt).toBe(savedAt);
 }
 
 async function seedDisk(fixture, value = SAVED) {
-    const savedAt = Date.now();
+    const startedAt = Date.now();
     const reply = Promise.withResolvers();
     const written = fixture.waitForWrite();
     const delivery = fixture.read(() => reply.promise, { type: "disk", maxAge: MAX_AGE });
     await advanceTime(25);
+    const savedAt = Date.now();
     reply.resolve(value);
     expect(await delivery).toEqual(value);
     await written;
     const record = await fixture.readRecord();
-    expectTimes(record, savedAt);
-    expectTimes(fixture.cache.ramCache.read(TABLE, KEY), savedAt);
+    expectTimes(record, startedAt, savedAt);
+    expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, savedAt);
     return record;
 }
+
+test("Cache-only RPC lookup shares disk entries and invalidation without sending requests", async () => {
+    const { cache, waitForWrite } = makeCache();
+    setRPCCache(cache);
+    after(() => setRPCCache(null));
+    const url = "/web/action/load";
+    const params = { action_id: "crm", context: { allowed_company_ids: [1, 2] } };
+    mockFetch(() => {
+        expect.step("network");
+        return { result: SAVED };
+    });
+    expect(await readCachedRPC(url, params)).toBe(undefined);
+    expect.verifySteps([]);
+    const written = waitForWrite();
+    const observer = observe();
+    const settings = { cache: { type: "disk", maxAge: MAX_AGE } };
+    expect(await rpc(url, params, { cache: { ...settings.cache, ...observer.settings } })).toEqual(SAVED);
+    await written;
+    const savedSource = observe();
+    expect(await readCachedRPC(url, params, savedSource.settings.onSource)).toEqual(SAVED);
+    expect(observer.sources).toEqual([{ source: "network", savedAt: Date.now() }]);
+    expect(savedSource.sources).toEqual([{ source: "disk", savedAt: observer.sources[0].savedAt }]);
+    expect(await readCachedRPC(url, { ...params, action_id: 123 })).toBe(undefined);
+    expect(await readCachedRPC(url, { ...params, context: { allowed_company_ids: [2, 1] } })).toBe(undefined);
+    expect(await rpc(url, params, settings)).toEqual(SAVED);
+    expect.verifySteps(["network"]);
+
+    rpcBus.trigger("CLEAR-CACHES", url);
+    expect(await readCachedRPC(url, params)).toBe(undefined);
+    expect.verifySteps([]);
+    const refreshed = waitForWrite();
+    expect(await rpc(url, params, settings)).toEqual(SAVED);
+    await refreshed;
+    expect.verifySteps(["network"]);
+    setRPCCache(null);
+    expect(await readCachedRPC(url, params)).toBe(undefined);
+});
 
 test("RAM hits keep their age until an equal refresh confirms them", async () => {
     const { read } = makeCache();
@@ -112,11 +162,11 @@ test("RAM hits keep their age until an equal refresh confirms them", async () =>
     expect.verifySteps([]);
 
     const refresh = observe();
-    const refreshAt = Date.now();
     expect(await read(network.fallback, { ...refresh.settings, update: "always" })).toEqual(SAVED);
     expect(refresh.sources).toEqual([{ source: "ram", savedAt }]);
     expect(refresh.updates).toEqual([]);
     await advanceTime(50);
+    const refreshAt = Date.now();
     network.resolve(SAVED);
     await tick();
     expect(refresh.sources).toEqual([
@@ -136,7 +186,6 @@ test("Readers joining a disk refresh before and after delivery get their own sou
     const network = holdNetwork();
     const [legacy, early, late] = [observe(), observe(), observe()];
     await advanceTime(50);
-    const refreshAt = Date.now();
     const first = fixture.read(network.fallback, { type: "disk", callback: legacy.settings.callback });
     const second = fixture.read(network.fallback, { type: "disk", ...early.settings });
     expect(await disk.captured).toEqual(stored);
@@ -146,8 +195,8 @@ test("Readers joining a disk refresh before and after delivery get their own sou
     expect(await second).toEqual(SAVED);
     expect(await fixture.read(network.fallback, { type: "disk", ...late.settings })).toEqual(SAVED);
 
-    const diskSource = { source: "disk", savedAt: stored.timestamp };
-    const ramSource = { source: "ram", savedAt: stored.timestamp };
+    const diskSource = { source: "disk", savedAt: stored.savedAt };
+    const ramSource = { source: "ram", savedAt: stored.savedAt };
     expect(early.sources).toEqual([diskSource]);
     expect(late.sources).toEqual([ramSource]);
     for (const { updates } of [legacy, early, late]) {
@@ -155,6 +204,7 @@ test("Readers joining a disk refresh before and after delivery get their own sou
     }
     const written = fixture.waitForWrite();
     await advanceTime(50);
+    const refreshAt = Date.now();
     network.resolve(SAVED);
     await written;
     const networkSource = { source: "network", savedAt: refreshAt };
@@ -175,7 +225,7 @@ test("A failed refresh keeps the saved value and age", async () => {
     const observer = observe();
     await advanceTime(50);
     expect(await fixture.read(network.fallback, { type: "disk", ...observer.settings })).toEqual(SAVED);
-    const diskSource = { source: "disk", savedAt: stored.timestamp };
+    const diskSource = { source: "disk", savedAt: stored.savedAt };
     expect(observer.sources).toEqual([diskSource]);
     expect(observer.updates).toEqual([]);
 
@@ -188,29 +238,90 @@ test("A failed refresh keeps the saved value and age", async () => {
     expect(fixture.writes).toHaveLength(1);
     const retained = observe();
     expect(await fixture.read(network.fallback, retained.settings)).toEqual(SAVED);
-    expect(retained.sources).toEqual([{ source: "ram", savedAt: stored.timestamp }]);
+    expect(retained.sources).toEqual([{ source: "ram", savedAt: stored.savedAt }]);
     expect(retained.updates).toEqual([]);
     expect.verifySteps(["fallback"]);
 });
 
-test("A pipeline can handle a disconnected refresh without hiding cache misses", async () => {
+test("A legacy disk copy keeps its timestamp and a cache miss still rejects", async () => {
     const fixture = makeCache();
-    const stored = await seedDisk(fixture);
+    const { data, expires, timestamp } = await seedDisk(fixture);
+    const legacy = { data, expires, timestamp };
+    await fixture.cache.indexedDB.write(TABLE, KEY, legacy);
     fixture.cache.ramCache.invalidate();
     const network = holdNetwork();
     const observer = observe();
-    const settings = { type: "disk", ...observer.settings, ignoreOfflineRefreshError: true };
+    const settings = { type: "disk", ...observer.settings };
     expect(await fixture.read(network.fallback, settings)).toEqual(SAVED);
+    expect(observer.sources).toEqual([{ source: "disk", savedAt: timestamp }]);
+    expect(observer.updates).toEqual([]);
+    expect(await fixture.readRecord()).toEqual(legacy);
 
     const error = new ConnectionLostError("/test/provenance");
-    network.reject(error);
-    await tick();
-    expect(observer.sources).toEqual([{ source: "disk", savedAt: stored.timestamp }]);
-    expect(observer.updates).toEqual([]);
-    expect(await fixture.readRecord()).toEqual(stored);
     const miss = fixture.read(() => Promise.reject(error), { ...settings, noCache: true });
     expect(await miss.catch((cause) => cause)).toBe(error);
+    network.resolve(SAVED);
+    await tick();
     expect.verifySteps(["fallback"]);
+});
+
+test("Boot proof waits for the exact RPC disk write and cannot use RAM after eviction", async () => {
+    const secret = "00".repeat(32);
+    const version = "rpc-cache-boot-proof";
+    const native = Reflect.get(globals, "indexedDB", window);
+    const crypto = Reflect.get(globals, "crypto", window);
+    const prefix = `${version}-${crypto.randomUUID()}-`;
+    patchWithCleanup(browser, {
+        crypto,
+        indexedDB: {
+            open: (name, ...args) => native.open(prefix + name, ...args),
+            deleteDatabase: (name) => native.deleteDatabase(prefix + name),
+        },
+    });
+    patchWithCleanup(session, { registry_hash: version, browser_cache_secret: secret });
+    const journal = await getOfflineJournal();
+    after(() => {
+        journal.close();
+        return new Promise((resolve, reject) => {
+            const request = native.deleteDatabase(`${prefix}offline_queue`);
+            request.onsuccess = resolve;
+            request.onerror = () => reject(request.error);
+            request.onblocked = () => reject(new Error("Test journal is still open"));
+        });
+    });
+    expect(await registerOnlineOwner()).not.toBe(null);
+    const readKey = await getReadKey();
+    expect(readKey).toBeInstanceOf(CryptoKey);
+    const cache = new RPCCache("rpc", version, secret);
+    cache.indexedDB = new IndexedDB("rpc", version + CRYPTO_ALGO);
+    after(() => cache.indexedDB.deleteDatabase());
+    const gate = Promise.withResolvers();
+    after(gate.resolve);
+    patchWithCleanup(cache.indexedDB, {
+        async write(...args) {
+            await gate.promise;
+            return super.write(...args);
+        },
+    });
+    let reference;
+    expect(await cache.read(TABLE, KEY, async () => SAVED, {
+        type: "disk",
+        onDiskRead: (entry) => { reference = entry; },
+    })).toEqual(SAVED);
+    let completed = false;
+    const proof = readRPCDiskEntries([reference], version, readKey).finally(() => {
+        completed = true;
+    });
+    expect(
+        await readRPCDiskEntries([{ table: TABLE, key: `${KEY}-other` }], version, readKey)
+    ).toBe(undefined);
+    expect(completed).toBe(false);
+    gate.resolve();
+    expect(await proof).toEqual([SAVED]);
+    expect(await readRPCDiskEntries([reference], `${version}-other`, readKey)).toBe(undefined);
+    expect(await readRPCDiskEntries([reference], version, readKey)).toEqual([SAVED]);
+    await cache.indexedDB.delete(TABLE, KEY);
+    expect(await readRPCDiskEntries([reference], version, readKey)).toBe(undefined);
 });
 
 test("A saved false value reports disk before network", async () => {
@@ -221,17 +332,17 @@ test("A saved false value reports disk before network", async () => {
     const network = holdNetwork();
     const observer = observe();
     await advanceTime(50);
-    const refreshAt = Date.now();
     const delivery = fixture.read(network.fallback, { type: "disk", ...observer.settings });
     expect(await decryption.captured).toBe(false);
     decryption.release();
     expect(await delivery).toBe(false);
     const written = fixture.waitForWrite();
+    const refreshAt = Date.now();
     network.resolve(true);
     await written;
 
     expect(observer.sources).toEqual([
-        { source: "disk", savedAt: stored.timestamp },
+        { source: "disk", savedAt: stored.savedAt },
         { source: "network", savedAt: refreshAt },
     ]);
     expect(observer.updates).toEqual([[true, false]]);
@@ -254,7 +365,7 @@ for (const delay of ["a late disk read", "late decryption"]) {
                 settings.onSource = observer.settings.onSource;
             }
             await advanceTime(50);
-            const refreshAt = Date.now();
+            const startedAt = Date.now();
             const delivery = fixture.read(network.fallback, settings);
             expect(await disk.captured).toEqual(stored);
             if (delay === "late decryption") {
@@ -265,6 +376,7 @@ for (const delay of ["a late disk read", "late decryption"]) {
             expect(observer.updates).toEqual([]);
             const written = fixture.waitForWrite();
             await advanceTime(50);
+            const refreshAt = Date.now();
             network.resolve(UPDATED);
             expect(await delivery).toEqual(UPDATED);
             await written;
@@ -279,7 +391,7 @@ for (const delay of ["a late disk read", "late decryption"]) {
             expect(observer.sources).toEqual(sources);
             expect(observer.updates).toEqual([[UPDATED, false]]);
             expect(await fixture.read(network.fallback)).toEqual(UPDATED);
-            expectTimes(await fixture.readRecord(), refreshAt);
+            expectTimes(await fixture.readRecord(), startedAt, refreshAt);
             expect.verifySteps(["fallback"]);
         });
     }
@@ -294,7 +406,7 @@ for (const hasChanged of [true, false]) {
         const network = holdNetwork();
         const [first, second] = [observe(), observe()];
         await advanceTime(50);
-        const refreshAt = Date.now();
+        const startedAt = Date.now();
         const read = ({ settings }) =>
             fixture.read(network.fallback, { type: "disk", maxAge: MAX_AGE, callback: settings.callback });
         const [firstValue, secondValue] = await Promise.all([read(first), read(second)]);
@@ -307,14 +419,15 @@ for (const hasChanged of [true, false]) {
         const result = hasChanged ? UPDATED : SAVED;
         const written = fixture.waitForWrite();
         await advanceTime(50);
+        const refreshAt = Date.now();
         network.resolve(result);
         await written;
         expect(first.updates).toEqual([[result, hasChanged]]);
         expect(second.updates).toEqual([[result, hasChanged]]);
         expect(first.updates[0][0].lead).not.toBe(second.updates[0][0].lead);
         expect(first.updates[0][0].lead).not.toBe(result.lead);
-        expectTimes(await fixture.readRecord(), refreshAt);
-        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), refreshAt);
+        expectTimes(await fixture.readRecord(), startedAt, refreshAt);
+        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, refreshAt);
         expect.verifySteps(["fallback"]);
     });
 }
@@ -332,15 +445,15 @@ for (const withSource of [true, false]) {
         }
         await advanceTime(stored.expires - Date.now() - 1);
         expect(await fixture.read(network.fallback, settings)).toEqual(SAVED);
-        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), stored.timestamp);
+        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), stored.timestamp, stored.savedAt);
         expect(await fixture.readRecord()).toEqual(stored);
-        const hitSources = withSource ? [{ source: "ram", savedAt: stored.timestamp }] : [];
+        const hitSources = withSource ? [{ source: "ram", savedAt: stored.savedAt }] : [];
         expect(observer.sources).toEqual(hitSources);
         expect(observer.updates).toEqual([]);
         expect.verifySteps([]);
 
         await advanceTime(2);
-        const refreshAt = Date.now();
+        const startedAt = Date.now();
         const delivered = [];
         const delivery = fixture.read(network.fallback, settings).then((value) => delivered.push(value));
         await tick();
@@ -349,6 +462,7 @@ for (const withSource of [true, false]) {
         expect(observer.updates).toEqual([]);
         const written = fixture.waitForWrite();
         await advanceTime(50);
+        const refreshAt = Date.now();
         network.resolve(UPDATED);
         await delivery;
         await written;
@@ -357,8 +471,8 @@ for (const withSource of [true, false]) {
             withSource ? [...hitSources, { source: "network", savedAt: refreshAt }] : []
         );
         expect(observer.updates).toEqual([[UPDATED, false]]);
-        expectTimes(await fixture.readRecord(), refreshAt, settings.maxAge);
-        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), refreshAt, settings.maxAge);
+        expectTimes(await fixture.readRecord(), startedAt, refreshAt, settings.maxAge);
+        expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, refreshAt, settings.maxAge);
         expect.verifySteps(["fallback"]);
     });
 }

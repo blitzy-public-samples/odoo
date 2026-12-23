@@ -1,12 +1,49 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
 
+    <t t-name="crm.FormSavedSalesperson" t-inherit="mail.Many2OneAvatarUserField" t-inherit-mode="primary">
+        <xpath expr="//t[Avatar[@resId='this.value.id']]" position="attributes">
+            <attribute name="t-if">this.value !== false and !this.env.model.crmOffline.isDegraded()</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormSavedChoiceAutocomplete" t-inherit="web.Many2XAutocomplete" t-inherit-mode="primary">
+        <xpath expr="//input[@t-on-click='this.onSearchMore']" position="attributes">
+            <attribute name="t-if">!this.savedOnly and this.uiService.isSmall and this.props.dropdown</attribute>
+        </xpath>
+        <xpath expr="//t[@t-call-slot='{{ optionScope.data.slotName }}']" position="replace">
+            <t t-if="this.savedOnly and this.props.resModel === 'res.users'" t-out="optionScope.label"/>
+            <t t-else="">$0</t>
+        </xpath>
+    </t>
+
     <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
+        <xpath expr="//Layout" position="before">
+            <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-buttons']/t[@t-if]" position="attributes">
+            <attribute name="t-if">!offlineLeadHelper and this.env.inDialog</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-buttons']/t[@t-else]" position="attributes">
+            <attribute name="t-else"/>
+            <attribute name="t-elif">!offlineLeadHelper</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-actions']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-additional-actions']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-additional-actions']/CogMenu" position="attributes">
+            <attribute name="t-if">!offlineLeadHelper</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
         <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
-            <CrmOfflineStatus leadId="this.model.root.resId || undefined" fields="this.model.root.fields"/>
+            <CrmOfflineStatus leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
         </xpath>
         <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">
-            <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
             <CrmOfflineHelper t-if="offlineLeadHelper"
                               reason="offlineLeadHelper.reason"
                               token="offlineLeadHelper.token"

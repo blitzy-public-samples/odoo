@@ -1,9 +1,22 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
+    <t t-name="crm.LostDialog.header" t-inherit="web.Dialog.header" t-inherit-mode="primary">
+        <xpath expr="//button[hasclass('btn-close')]" position="attributes">
+            <attribute name="t-att-disabled">this.isPending()</attribute>
+        </xpath>
+        <xpath expr="//button[@data-icon='arrow_back']" position="attributes">
+            <attribute name="t-att-disabled">this.isPending()</attribute>
+        </xpath>
+    </t>
+    <t t-name="crm.LostDialog" t-inherit="web.Dialog" t-inherit-mode="primary">
+        <xpath expr="//t[@t-call='web.Dialog.header']" position="attributes">
+            <attribute name="t-call">crm.LostDialog.header</attribute>
+        </xpath>
+    </t>
     <t t-name="crm.LostOfflineDialog">
         <t t-set="formId" t-value="'o_crm_lost_offline_' + this.env.dialogData.id"/>
-        <Dialog title.translate="Lost Lead" size="'md'" contentClass="'o_crm_lost_offline_dialog'"
-                modalRef="this.modalRef">
+        <CrmLostDialog title.translate="Lost Lead" size="'md'" contentClass="'o_crm_lost_offline_dialog'"
+                       modalRef="this.modalRef" isPending="() => this.state.pending">
             <form t-att-id="formId" class="d-flex flex-column gap-3" t-on-submit.prevent="this.submit"
                   t-att-aria-busy="this.state.pending ? 'true' : 'false'"
                   data-available-offline="" data-crm-offline-action="lost">
@@ -38,6 +51,6 @@
                         t-on-click="this.cancel" t-att-disabled="this.state.pending"
                         data-available-offline="" data-crm-offline-action="recovery">Cancel</button>
             </t>
-        </Dialog>
+        </CrmLostDialog>
     </t>
 </templates>

@@ -1,4 +1,4 @@
-import { click, press, queryFirst, waitUntil } from "@odoo/hoot-dom";
+import { animationFrame, click, press, queryFirst, waitUntil } from "@odoo/hoot-dom";
 import { registry } from "@web/core/registry";
 
 const PIPELINE = ".o_opportunity_kanban .o_kanban_renderer.o_kanban_grouped";
@@ -8,6 +8,7 @@ const DRAG_LEAD = "Mobile Drag Lead";
 const EDIT_LEAD = "Mobile Edit Lead";
 const SAVED_LEAD = "Mobile Edit Lead Saved";
 const CREATED_LEAD = "Mobile Created Lead";
+const PENDING_LEAD = "Mobile Pending Preview";
 const UNCACHED_LEAD = "Mobile Uncached Lead";
 const QUICK_NAME = ".o_kanban_quick_create .o_field_widget[name='name'] input";
 const LEAD_NAME = ".o_form_renderer .o_field_widget[name='name']";
@@ -23,6 +24,10 @@ const REASONS = `${STATUS} button${RECOVERY}:text(Why are some actions unavailab
 const SEARCH_REASON = "Search needs a connection.";
 const ROTTING = `${SOURCE} .o_kanban_header .badge.text-bg-danger`;
 const PENDING = ".o_crm_offline_card_status";
+const PREVIEW_BUTTON = `button${OFFLINE}[data-crm-offline-action='pending_lead'][aria-haspopup='dialog']`;
+const PREVIEW_DIALOG = "[role='dialog']:has(.modal-title:text(New opportunity))";
+const PREVIEW_STATUS = `${PREVIEW_DIALOG} [role='status']:text(Waiting to send)`;
+const PREVIEW_BACK = `${PREVIEW_DIALOG} .modal-footer button${RECOVERY}:text(Back)`;
 const REVIEW = `[role='dialog'][aria-label='Review']:has(.o_crm_offline_review)`;
 const HELPER = ".o_crm_offline_helper";
 const MISSING_LEAD = `${HELPER}:has([role='status']:text("This lead isn't saved on this device."))`;
@@ -188,8 +193,21 @@ function rottingRefusal(keyboard) {
 }
 
 function missingLeadSteps(destination, button, open, restore) {
+    const uncachedCard = card(SOURCE, UNCACHED_LEAD);
     return [
-        { trigger: card(SOURCE, UNCACHED_LEAD), content: open, run: tapAnchor },
+        {
+            trigger: uncachedCard,
+            content: open,
+            async run() {
+                const { active, waitFor } = window.crmOfflineTest;
+                const crm = window.odoo.__WOWL_DEBUG__.root.env.crmOffline;
+                const lead = await waitFor(() =>
+                    !active.size && crm.canCapture() && queryFirst(uncachedCard),
+                    "The pipeline did not finish its online refresh."
+                );
+                await tap(lead);
+            },
+        },
         {
             trigger: `${MISSING_LEAD} ${button}`,
             content: destination,
@@ -237,8 +255,15 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 content: "Wait for the touch drag to Mobile Review.",
                 async run() {
                     await finishGesture();
-                    if (queryFirst(card(SOURCE, DRAG_LEAD))) {
-                        throw new Error("The moved card still appears in its old stage.");
+                    const evidence = window.crmOfflineTest;
+                    const { status, applied, refusal } = await evidence.waitFor(
+                        () => evidence.dragReply, "The touch drag did not receive its guarded reply."
+                    );
+                    if (status !== 200 || !applied) {
+                        throw new Error(`The guarded drag was not applied (HTTP ${status}, ${refusal ?? "no saved record"}).`);
+                    }
+                    if (!queryFirst(card(TARGET, DRAG_LEAD)) || queryFirst(card(SOURCE, DRAG_LEAD))) {
+                        throw new Error("The saved card is not in its new stage only.");
                     }
                 },
             },
@@ -311,7 +336,21 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
             {
                 trigger: ".o_form_button_save",
                 content: "Save the edit before the send drops.",
-                run: tapAnchor,
+                async run() {
+                    const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+                    const { resId } = crm.action.currentController.props;
+                    const { active } = window.crmOfflineTest;
+                    const store = await crm.getStore();
+                    const deadline = performance.now() + 8000;
+                    while (!(await store?.getLead(resId)) || active.size ||
+                           !crm.offline.getKeyedReadiness("crm")?.ready) {
+                        if (performance.now() >= deadline) {
+                            throw new Error("The lead was not saved locally or its requests were still running.");
+                        }
+                        await animationFrame();
+                    }
+                    await tapAnchor.call(this);
+                },
             },
             {
                 trigger: `.o_form_renderer.o_form_saved .o_field_widget[name='name']:has(textarea:value(/^${SAVED_LEAD}$/), span:text(${SAVED_LEAD}))`,
@@ -325,6 +364,10 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
             {
                 trigger: `${card(SOURCE, SAVED_LEAD)} ${PENDING}:text(Waiting to send)`,
                 content: "Check the pending card.",
+                run() {
+                    checkLayout(this.anchor.closest(PIPELINE));
+                    console.log("CRM offline tour rendered the pending edit.");
+                },
             },
             { trigger: `${LIVE_STATUS}:contains(Saved ):contains(1 change waiting to send)` },
             {
@@ -405,9 +448,114 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     if (window.location.pathname !== "/odoo/crm") {
                         throw new Error("The tour did not return to the saved pipeline.");
                     }
-                    checkLayout(this.anchor.closest(PIPELINE));
+                    const pipeline = this.anchor.closest(PIPELINE);
+                    if (pipeline.querySelector(PENDING)) {
+                        throw new Error("A card still shows offline work after the journal drained.");
+                    }
+                    checkLayout(pipeline);
                 },
             },
+        ];
+    },
+});
+
+function checkReadOnlyPreview(status, activated) {
+    const dialog = status.closest("[role='dialog']");
+    if (!activated || !dialog.querySelector(".modal-body").textContent.includes(PENDING_LEAD) ||
+        dialog.querySelector("input, textarea, select, [contenteditable=true], .o_form_view")) {
+        throw new Error("The input did not open a read-only preview of the pending opportunity.");
+    }
+}
+
+registry.category("web_tour.tours").add("crm_offline_pending_preview_tour", {
+    steps: () => {
+        const quickAdd = `${SOURCE} button.o_kanban_quick_add`;
+        const pendingCard = card(SOURCE, PENDING_LEAD);
+        const preview = `${pendingCard} ${PREVIEW_BUTTON}`;
+        const previewClosed = `body:not(:has([role='dialog'])) ${preview}`;
+        let trustedSpace = false;
+        let keyboardClick = false;
+        let touchClick = false;
+
+        function showControl(element) {
+            element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" });
+        }
+
+        async function openQuickCreate() {
+            showControl(this.anchor);
+            await tapAnchor.call(this);
+        }
+
+        return [
+            { trigger: quickAdd, run: openQuickCreate },
+            {
+                trigger: `${SOURCE} .o_kanban_quick_create button.o_kanban_cancel`,
+                run: tapAnchor,
+            },
+            {
+                trigger: `${SOURCE}:not(:has(.o_kanban_quick_create))`,
+                async run() {
+                    console.log("Cut the connection before creating the pending opportunity.");
+                    const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+                    await waitUntil(() => !navigator.onLine && crm.isDegraded(), {
+                        message: "CRM did not detect the offline connection.",
+                    });
+                },
+            },
+            { trigger: `${quickAdd}${OFFLINE}`, run: openQuickCreate },
+            { trigger: `${SOURCE} ${QUICK_NAME}`, run: `edit ${PENDING_LEAD}` },
+            { trigger: `${SOURCE} .o_kanban_quick_create button.o_kanban_add`, run: tapButton },
+            {
+                trigger: preview,
+                run() {
+                    this.anchor.focus();
+                    if (document.activeElement !== this.anchor) {
+                        throw new Error("The pending preview button did not receive focus.");
+                    }
+                    this.anchor.addEventListener("keydown", (event) => {
+                        trustedSpace = event.isTrusted && event.code === "Space";
+                    }, { once: true });
+                    this.anchor.addEventListener("click", (event) => {
+                        keyboardClick = event.isTrusted && event.detail === 0;
+                    }, { once: true });
+                    console.log("Press Space on the pending opportunity preview.");
+                },
+            },
+            {
+                trigger: PREVIEW_STATUS,
+                content: "Check the read-only preview opened by Space.",
+                run() {
+                    checkReadOnlyPreview(this.anchor, trustedSpace && keyboardClick);
+                },
+            },
+            { trigger: PREVIEW_BACK, run: tapButton },
+            {
+                trigger: previewClosed,
+                run() {
+                    showControl(this.anchor);
+                    checkTapTarget(this.anchor);
+                    this.anchor.addEventListener("click", (event) => {
+                        touchClick = event.isTrusted && event.pointerType === "touch";
+                    }, { once: true });
+                    const { left, top, width, height } = this.anchor.getBoundingClientRect();
+                    console.log("Tap the pending opportunity preview.", left + width / 2, top + height / 2);
+                },
+            },
+            {
+                trigger: PREVIEW_STATUS,
+                content: "Check the read-only preview opened by touch.",
+                run() {
+                    checkReadOnlyPreview(this.anchor, touchClick);
+                },
+            },
+            { trigger: PREVIEW_BACK, run: tapButton },
+            {
+                trigger: previewClosed,
+                run() {
+                    console.log("Restore the connection after the pending preview closes.");
+                },
+            },
+            { trigger: `${QUIET} ${pendingCard}:not(:has(${PENDING}, ${PREVIEW_BUTTON}))` },
         ];
     },
 });

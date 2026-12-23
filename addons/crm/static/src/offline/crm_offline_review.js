@@ -12,7 +12,7 @@ import {
 } from "@odoo/owl";
 import { parseHTML } from "@html_editor/utils/html";
 import { Dialog } from "@web/core/dialog/dialog";
-import { formatList } from "@web/core/l10n/utils";
+import { formatList } from "@web/core/l10n/utils/format_list";
 import { canRetryCrmOperation as canRetry } from "./crm_offline_operations";
 import {
     crmOfflineReasons,
@@ -32,7 +32,7 @@ function getInputLines(input) {
         return input.noteText.split("\n").filter(Boolean);
     }
     const lostReason = input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
-    const html = input.lost_feedback;
+    const html = input.lost_feedback ?? input.body;
     if (html) {
         const fragment = parseHTML(document, html);
         for (const element of fragment.querySelectorAll("p, div, li, br")) {
@@ -67,19 +67,34 @@ export class CrmOfflineReview extends Component {
         close: t.function(),
     });
     modalRef = signal.ref();
+    cursors = signal([0]);
     rowActions = signal(new Map());
     labels = crmOfflineReasons;
 
     setup() {
         const offline = this.env.crmOffline;
+        this.pageRequest = computed(() => ({
+            after: this.cursors().at(-1),
+            scope: offline.reviewLeadScope(),
+            revision: offline.state.queueRevision,
+            localEntries: offline.queueProjection ? null : offline.state.entries.map(({ key, state }) => `${key}:${state}`),
+        }));
+        this.page = asyncComputed(async () => {
+            const request = this.pageRequest();
+            return { request, ...await offline.getReviewPage(request.after) };
+        });
         this.snapshot = computed(() => {
             const status = offline.getStatus();
             if (!status.ownerActive || status.paused) {
                 return { guidance: formatQueueStatus(status)[0], entries: [] };
             }
-            const entries = offline.getEntries().filter(({ state }) => state !== "paused");
+            const page = this.page();
+            const current = page?.request === this.pageRequest();
             return {
-                entries,
+                entries: current ? page.entries.filter(({ state }) => state !== "paused") : [],
+                loading: !current,
+                previous: this.cursors().length > 1,
+                next: current && page.next,
                 persistence: status.persistence,
                 evicted: status.evicted,
                 sendingKey: status.sending?.key,
@@ -149,8 +164,8 @@ export class CrmOfflineReview extends Component {
                         ? (key === sendingKey ? this.labels.sending : this.labels.pending)
                         : this.labels.not_sent,
                     leadLabel,
-                    reasonText: blockedBy
-                        ? formatBlockedReason(crmOfflineReviewActions[blockedBy])
+                    reasonText: state === "blocked"
+                        ? formatBlockedReason(crmOfflineReviewActions[entry.dependencyAction ?? blockedBy ?? "create"])
                         : reason && getCrmOfflineReason(reason),
                     inputLines: canDiscard(entry) ? getInputLines(input) : [],
                     canOpen: pending && Boolean(labels?.has(leadId)),
@@ -160,6 +175,17 @@ export class CrmOfflineReview extends Component {
             }),
         };
     });
+
+    previousPage() {
+        this.cursors.set(this.cursors().slice(0, -1));
+    }
+
+    nextPage() {
+        const next = this.snapshot().next;
+        if (next) {
+            this.cursors.set([...this.cursors(), next]);
+        }
+    }
 
     _setRowAction(key, action) {
         const actions = new Map(this.rowActions());
@@ -174,9 +200,10 @@ export class CrmOfflineReview extends Component {
     async _runAction(key, permission, execute, error, closeOnSuccess = false) {
         const scope = this.actionScope();
         const current = this.rowActions().get(key);
-        const allowed = () => this.env.crmOffline.getEntries().some(
-            (entry) => entry.key === key && permission(entry)
-        );
+        const allowed = () => {
+            const entry = this.env.crmOffline.getReviewEntry(key);
+            return entry && permission(entry);
+        };
         if (!scope.length || (current?.scope === scope && current.busy) || !allowed()) {
             return;
         }
@@ -200,7 +227,9 @@ export class CrmOfflineReview extends Component {
     open(key) {
         return this._runAction(
             key,
-            (entry) => entry.state === "pending" && entry.leadId,
+            (entry) => entry.state === "pending" && this.review().entries.some(
+                (row) => row.key === entry.key && row.canOpen
+            ),
             () => this.env.crmOffline.openReviewLead(key),
             this.labels.open_failed,
             true

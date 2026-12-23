@@ -1,33 +1,51 @@
-import { browser } from "@web/core/browser/browser";
+import { browser, location } from "@web/core/browser/browser";
 import { CRYPTO_ALGO, Crypto, importReadKey, unwrapQueueKey, wrapQueueKey } from "@web/core/crypto";
 import { _t } from "@web/core/l10n/translation";
 import { jsToPyLocale } from "@web/core/l10n/utils";
 import { post } from "@web/core/network/http_service";
 import { rpc, rpcBus } from "@web/core/network/rpc";
-import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { getRPCDiskReference } from "@web/core/network/rpc_cache";
+import {
+    clearOfflineShell,
+    getOfflineShellRetirement,
+    isOfflineShellRetired,
+    openOfflineJournal,
+    retireOfflineShell,
+} from "@web/core/offline/offline_journal";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
 import { IndexedDB, VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 
+export const CRM_SCOPED_APP_ID = "crm";
+export const CRM_OFFLINE_SCOPE = `/scoped_app/${CRM_SCOPED_APP_ID}`;
+export const offlineBootChecks = registry.category("offline_boot_checks");
+export const offlineHandlers = registry.category("offline_handlers");
+
 const CHANNEL = "odoo-offline-scope";
 const WORKER_SCRIPTS = [
     ["/odoo", "/web/service-worker.js"],
-    ["/scoped_app/crm", "/crm/offline/service-worker.js"],
+    [CRM_OFFLINE_SCOPE, `/${CRM_SCOPED_APP_ID}/offline/service-worker.js`],
 ];
 const SCOPES = WORKER_SCRIPTS.map(([scope]) => scope);
 const OWNER_ENDED = "offline_owner_ended";
+const KEYED_SENDER = "offline_keyed_sender";
+const KEYED_NOTICES = new Set(["revision", "join"]);
+const KEYED_TIMED_PROOFS = new Set(["watch_flight", "watch_storage", "success"]);
+const keyedListeners = new Set();
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
-const bootChecks = registry.category("offline_boot_checks");
-const purgeHooks = new Set();
+const bootChecks = offlineBootChecks;
+const purgeHooks = new Map();
 const localEndHooks = new Set();
-const keyedRequests = new WeakSet();
+const keyedRequests = new WeakMap();
 const precaches = new Map();
 let journalTask;
+let journalVersionChanged = false;
 let onlineBoot;
 let ownerBackedShell = false;
 let bindingTask;
 let readSetupTask;
+let pendingOnlineBinding;
 let owner;
 let interestedOwner;
 let stopped = false;
@@ -42,6 +60,11 @@ let journalListeners;
 let menuClients = 0;
 let releaseMenuJournal = false;
 let scopeCheck;
+let listensForExpiry;
+
+export function offlineBusyKey({ db, uid }) {
+    return `crm_offline_busy:${db}:${uid}`;
+}
 
 export function getOfflineBootEpoch() {
     return document.documentElement.getAttribute("data-odoo-offline-epoch");
@@ -82,13 +105,16 @@ async function registeredOfflineWorkers(workers = serviceWorkers()) {
         .map(({ active }) => active);
 }
 
-export function registerPurge(fn) {
-    purgeHooks.add(fn);
+export function registerPurge(fn, { onUnboundVersionChange = false } = {}) {
+    purgeHooks.set(fn, onUnboundVersionChange);
+    if (onUnboundVersionChange && journalVersionChanged) {
+        fn(null, "versionchange");
+    }
     return () => purgeHooks.delete(fn);
 }
 
 export function registerLocalOwnerEnd(fn) {
-    if (stopped) {
+    if (stopped && stopReason !== "versionchange") {
         fn(stopReason);
     } else {
         localEndHooks.add(fn);
@@ -110,47 +136,74 @@ function isKeyedReply(body, id) {
     if (Object.hasOwn(body, "result")) {
         return matches && !Object.hasOwn(body, "error");
     }
-    return (matches || isAuthenticationReply(body.id, error)) && Number.isInteger(error?.code) && typeof error.message === "string";
+    return (matches || (id !== undefined && isAuthenticationReply(body.id, error))) &&
+        Number.isInteger(error?.code) && typeof error.message === "string";
+}
+
+function readKeyedFrame(xhr, id) {
+    if (xhr.status !== 200) {
+        return false;
+    }
+    try {
+        return isKeyedReply(JSON.parse(xhr.response), id);
+    } catch {
+        return false;
+    }
 }
 
 export function createKeyedRequest(getRpcId) {
-    const xhr = new (class extends browser.XMLHttpRequest {
-        get response() {
-            if (this.status !== 200) {
-                return "";
-            }
-            const raw = super.response;
-            let body;
-            try {
-                body = JSON.parse(raw);
-            } catch {
-                return raw;
-            }
-            return isKeyedReply(body, getRpcId()) ? raw : "";
+    const xhr = new browser.XMLHttpRequest();
+    keyedRequests.set(xhr, false);
+    xhr.addEventListener("load", (event) => {
+        if (readKeyedFrame(xhr, getRpcId())) {
+            keyedRequests.set(xhr, true);
+        } else {
+            event.stopImmediatePropagation();
+            xhr.dispatchEvent(new Event("error"));
         }
-    })();
-    keyedRequests.add(xhr);
+    }, { once: true });
     return xhr;
 }
 
-function purge(epochOwner, reason) {
-    return Promise.allSettled([...purgeHooks].map(async (fn) => fn(epochOwner, reason)));
+export function isKeyedRequest(xhr) {
+    return keyedRequests.has(xhr);
+}
+
+export function hasKeyedReply(xhr) {
+    return keyedRequests.get(xhr) === true;
+}
+
+async function purge(epochOwner, reason, completion = Promise.resolve()) {
+    const notice = reason === "session_expired" && epochOwner && await getOwnerEndNotice(epochOwner.epoch);
+    return Promise.allSettled(
+        [...purgeHooks].map(async ([fn, onUnboundVersionChange]) => {
+            if (epochOwner || (onUnboundVersionChange && reason === "versionchange")) {
+                return fn(epochOwner, reason, Boolean(notice), completion);
+            }
+        })
+    );
 }
 
 function stopLocal(reason, affected = owner ?? interestedOwner) {
-    if (!stopped) {
+    if (!stopped || (stopReason === "versionchange" && reason !== stopReason)) {
         stopped = true;
         stopReason = reason;
+        pendingOnlineBinding?.resolve(null);
         for (const precache of precaches.values()) {
             precache.cancel();
         }
         precaches.clear();
-        const cleanup = [...localEndHooks];
-        localEndHooks.clear();
-        purging = Promise.allSettled([
-            affected && purge(affected, reason),
-            ...cleanup.map(async (fn) => fn(reason)),
-        ]);
+        if (reason === "versionchange") {
+            // Keep the client mounted to show the journal reload control.
+            purging = purge(null, reason);
+        } else {
+            const cleanup = [...localEndHooks];
+            localEndHooks.clear();
+            purging = Promise.allSettled([
+                affected && purge(affected, reason, endTask),
+                ...cleanup.map(async (fn) => fn(reason)),
+            ]);
+        }
     }
     return purging;
 }
@@ -165,7 +218,10 @@ async function observeEnd(epoch) {
     if (!captured || (epoch !== undefined && captured.epoch !== epoch)) {
         return;
     }
-    const state = await getOwnerEnd(captured.epoch).catch(() => "owner_changed");
+    let state = await getOwnerEnd(captured.epoch).catch(() => journalVersionChanged ? null : "owner_changed");
+    if (!state && await isOfflineShellRetired(captured.epoch).catch(() => false)) {
+        state = "ended";
+    }
     if (state && captured.epoch === (owner ?? interestedOwner)?.epoch) {
         const reason = state === "signed_out" ? "session_expired" :
             state === "logout_pending" ? state : "owner_changed";
@@ -173,6 +229,49 @@ async function observeEnd(epoch) {
         if (state === "signed_out") {
             signOut.resolve(captured.epoch);
         }
+    }
+}
+
+export function registerKeyedListener(listener) {
+    keyedListeners.add(listener);
+    return () => keyedListeners.delete(listener);
+}
+
+export function postKeyedSignal(expectedOwner, kind, token, startedAt) {
+    if (!expectedOwner || expectedOwner !== getBoundOfflineOwner()) {
+        return;
+    }
+    try {
+        channel?.postMessage({
+            type: KEYED_SENDER, epoch: expectedOwner.epoch, kind, token,
+            ...(startedAt !== undefined && { startedAt }),
+        });
+    } catch (error) {
+        if (error.name !== "InvalidStateError") {
+            throw error;
+        }
+    }
+}
+
+function observeKeyedSignal({ epoch, kind, token, startedAt }) {
+    const bound = getBoundOfflineOwner();
+    const hasToken = typeof token === "string" && token.length === 36;
+    const known = KEYED_TIMED_PROOFS.has(kind)
+        ? hasToken && Number.isFinite(startedAt) && startedAt > 0
+        : startedAt === undefined && (kind === "watch_end" ? hasToken : KEYED_NOTICES.has(kind));
+    if (bound && epoch === bound.epoch && known) {
+        for (const listener of keyedListeners) {
+            listener(bound, kind, token, startedAt);
+        }
+    }
+}
+
+async function getOwnerEndNotice(epoch) {
+    try {
+        const journal = await getOfflineJournal();
+        return Boolean(await journal?.getOwnerEndNotice(epoch));
+    } catch {
+        return false;
     }
 }
 
@@ -186,6 +285,8 @@ function listenForEndingEvents(signal) {
     channel?.addEventListener("message", ({ data }) => {
         if (data?.type === OWNER_ENDED && typeof data.epoch === "string") {
             void observeEnd(data.epoch);
+        } else if (data?.type === KEYED_SENDER) {
+            observeKeyedSignal(data);
         }
     }, options);
     browser.addEventListener("storage", ({ key, storageArea, oldValue, newValue }) => {
@@ -201,12 +302,20 @@ function listenForEndingEvents(signal) {
             }
         }
     }, options);
+    listenForExpiry();
+    rpcBus.addEventListener("CLEAR-CACHES", () => void invalidateBootReadiness(), options);
+}
+
+function listenForExpiry() {
+    if (listensForExpiry) {
+        return;
+    }
+    listensForExpiry = true;
     rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
-        if (detail.error?.exceptionName === SESSION_EXPIRED && !keyedRequests.has(detail.settings?.xhr)) {
+        if (detail.error?.exceptionName === SESSION_EXPIRED && !isKeyedRequest(detail.settings?.xhr)) {
             void endOfflineOwner("session_expired");
         }
-    }, options);
-    rpcBus.addEventListener("CLEAR-CACHES", () => void invalidateBootReadiness(), options);
+    });
 }
 
 export function retainOfflineMenuScope() {
@@ -219,12 +328,23 @@ export function retainOfflineMenuScope() {
         }
         const task = journalTask;
         journalTask = bindingTask = readSetupTask = owner = interestedOwner = undefined;
+        pendingOnlineBinding?.resolve(null);
+        pendingOnlineBinding = undefined;
         journalListeners?.abort();
         journalListeners = undefined;
         channel?.close();
         channel = undefined;
         void task?.then((journal) => journal?.close());
     };
+}
+
+function onJournalVersionChange() {
+    journalVersionChanged = true;
+    if (stopped) {
+        void purge(null, "versionchange");
+    } else {
+        void stopLocal("versionchange");
+    }
 }
 
 export function getOfflineJournal() {
@@ -235,7 +355,11 @@ export function getOfflineJournal() {
         const listeners = (journalListeners = new AbortController());
         journalTask = openOfflineJournal({
             makeCodec: (key) => new Crypto(key),
-            onVersionChange: () => !listeners.signal.aborted && void stopLocal("versionchange"),
+            onVersionChange: () => {
+                if (!listeners.signal.aborted) {
+                    onJournalVersionChange();
+                }
+            },
         })
             .then((journal) => {
                 if (!listeners.signal.aborted) {
@@ -245,7 +369,12 @@ export function getOfflineJournal() {
                 journal.close();
                 return null;
             })
-            .catch(() => null);
+            .catch((error) => {
+                if (!listeners.signal.aborted && error.name === "VersionError") {
+                    onJournalVersionChange();
+                }
+                return null;
+            });
     }
     return journalTask;
 }
@@ -287,6 +416,12 @@ function captureNavigationOwner() {
                 identity: { ...identity, registryHash: session.registry_hash },
                 navigationAt,
             };
+            if (browser.isSecureContext) {
+                listenForExpiry();
+                if (odoo.isReady === false) {
+                    pendingOnlineBinding ??= Promise.withResolvers();
+                }
+            }
         }
     }
     return onlineBoot?.navigationAt;
@@ -302,20 +437,43 @@ async function bindShell(identity, bootEpoch, readSecret) {
     }
     if (bootEpoch !== null) {
         const active = await journal.getActiveOwner();
-        if (live() && sameIdentity(active, identity) && active.epoch === bootEpoch) {
+        if (sameIdentity(active, identity) && active.epoch === bootEpoch &&
+            !(await isOfflineShellRetired(bootEpoch)) && live()) {
             owner = Object.freeze(active);
         }
     } else {
-        const { owner: active, previous } = await journal.activateOwner(identity, onlineBoot.navigationAt);
-        if (previous) {
-            void notifyEnded(previous.epoch);
-            void purge(previous, "owner_changed");
+        const cleanUpPrevious = (previous) => {
+            if (previous) {
+                void Promise.allSettled([
+                    clearOfflineShell(previous.epoch),
+                    notifyEnded(previous.epoch),
+                    purge(previous, "owner_changed"),
+                ]);
+            }
+        };
+        const { navigationAt } = onlineBoot;
+        const first = await journal.activateOwner(identity, navigationAt);
+        let active = first.owner;
+        cleanUpPrevious(first.previous);
+        if (active && live()) {
+            const at = await getOfflineShellRetirement(active.epoch);
+            if (at !== null && live()) {
+                const replacement = await journal.activateOwner(identity, navigationAt, { epoch: active.epoch, at });
+                cleanUpPrevious(replacement.previous);
+                active = replacement.owner;
+                if (!active && live()) {
+                    active = await journal.getShellOwner(identity, navigationAt);
+                }
+                if (active && live() && await isOfflineShellRetired(active.epoch)) {
+                    active = null;
+                }
+            }
         }
-        if (!live()) {
+        if (stopped || (!active && !signal?.aborted)) {
+            void stopLocal("owner_changed");
             return null;
         }
-        if (!active) {
-            void stopLocal("owner_changed");
+        if (!live()) {
             return null;
         }
         owner = Object.freeze(active);
@@ -340,10 +498,41 @@ async function bindShell(identity, bootEpoch, readSecret) {
 }
 
 function bindOnlineOwner() {
-    if (stopped || endTask || getOfflineBootEpoch() !== null || !captureNavigationOwner()) {
+    if (stopped || endTask || getOfflineBootEpoch() !== null || captureNavigationOwner() === undefined) {
+        pendingOnlineBinding?.resolve(null);
         return null;
     }
-    return (bindingTask ??= bindShell(onlineBoot.identity, null, session.browser_cache_secret).catch(() => null));
+    bindingTask ??= bindShell(onlineBoot.identity, null, session.browser_cache_secret).catch(() => null);
+    pendingOnlineBinding?.resolve(bindingTask);
+    return bindingTask;
+}
+
+export function expectOnlineOwnerBinding() {
+    if (!stopped && !endTask && !bindingTask && browser.isSecureContext && captureNavigationOwner() !== undefined) {
+        pendingOnlineBinding ??= Promise.withResolvers();
+        listenForExpiry();
+    }
+}
+
+export function cancelOnlineOwnerBinding() {
+    if (!bindingTask) {
+        pendingOnlineBinding?.resolve(null);
+        pendingOnlineBinding = undefined;
+    }
+}
+
+export function scheduleStandaloneOwnerBinding() {
+    if (pendingOnlineBinding || bindingTask || getOfflineBootEpoch() !== null) {
+        return;
+    }
+    expectOnlineOwnerBinding();
+    if (pendingOnlineBinding) {
+        if (browser.requestIdleCallback) {
+            browser.requestIdleCallback(registerOnlineOwner);
+        } else {
+            void registerOnlineOwner();
+        }
+    }
 }
 
 export function registerOnlineOwner() {
@@ -351,7 +540,24 @@ export function registerOnlineOwner() {
 }
 
 export function bindOfflineChoiceOwner() {
-    return getOfflineBootEpoch() === null ? bindOnlineOwner() : getActiveOwner();
+    if (getOfflineBootEpoch() !== null) {
+        return getActiveOwner();
+    }
+    return !bindingTask && pendingOnlineBinding ? pendingOnlineBinding.promise : bindOnlineOwner();
+}
+
+export async function hasTrustedOfflineBinding(expectedOwner) {
+    const epoch = getOfflineBootEpoch();
+    const generation = getOfflineBootGeneration();
+    const scope = getOfflineWorkerScope();
+    if (!epoch || !scope || !generation || !(await isOwnerActive(expectedOwner)) ||
+        getBoundOfflineOwner()?.epoch !== epoch) {
+        return false;
+    }
+    const journal = await getOfflineJournal();
+    const ready = await journal?.getBootReadiness(scope, epoch);
+    return ready?.generation === generation && ready.registryHash === session.registry_hash &&
+        (await isOwnerActive(expectedOwner));
 }
 
 export function getBoundOfflineOwner() {
@@ -381,7 +587,9 @@ export async function getActiveOwner() {
             bindingTask = bindShell(identity, bootEpoch).catch(() => null);
         }
     }
-    await bindingTask;
+    if (!stopped) {
+        await (bindingTask ?? pendingOnlineBinding?.promise);
+    }
     await readSetupTask;
     return checkBoundOfflineOwner(owner);
 }
@@ -397,11 +605,14 @@ export async function checkBoundOfflineOwner(captured, options) {
     try {
         const journal = await getOfflineJournal();
         await journal.assertOwner(captured, options);
-        return isBoundOfflineChoiceOwner(captured) ? captured : null;
+        if (!(await isOfflineShellRetired(captured.epoch))) {
+            return isBoundOfflineChoiceOwner(captured) ? captured : null;
+        }
     } catch {
-        await observeEnd(captured.epoch);
-        return null;
+        // An unreadable owner record cannot authorize the tab.
     }
+    await observeEnd(captured.epoch);
+    return null;
 }
 
 export async function isOwnerActive(expectedOwner) {
@@ -447,7 +658,10 @@ async function confirmSignOut(epoch) {
         return;
     }
     const journal = await getOfflineJournal();
-    const confirmed = await journal?.confirmSignOut(epoch).catch(() => false);
+    let confirmed = await journal?.confirmSignOut(epoch).catch(() => false);
+    if (!confirmed && await isOfflineShellRetired(epoch).catch(() => false)) {
+        confirmed = await journal?.endOwner(epoch, "signed_out").catch(() => false);
+    }
     if (confirmed || (await getOwnerEnd(epoch).catch(() => null)) === "signed_out") {
         signOut.resolve(epoch);
     }
@@ -458,40 +672,54 @@ async function confirmSignOut(epoch) {
 
 export function endOfflineOwner(reason = "ended") {
     if (endTask && reason === "session_expired") {
-        const captured = owner ?? interestedOwner;
-        return captured ? confirmSignOut(captured.epoch) : endTask.then(confirmSignOut);
+        return endTask.then(confirmSignOut);
     }
-    endTask ??= (async () => {
-        const captured = owner;
+    if (!endTask) {
+        const captured = owner ?? interestedOwner;
         const bootEpoch = getOfflineBootEpoch();
         const navigationAt = captured ? undefined : captureNavigationOwner();
         const identity = bootEpoch === null ? onlineBoot?.identity : shellIdentity();
         const handoff = reason === "session_expired" ? "signed_out" :
             reason === "logout_pending" ? reason : undefined;
-        let ended;
-        try {
+        endTask = Promise.resolve().then(async () => {
             const journal = await getOfflineJournal();
-            if (captured) {
-                if (await journal?.endOwner(captured.epoch, handoff)) {
-                    ended = captured;
+            let affected = captured;
+            let ended = false;
+            let unconfirmed = false;
+            try {
+                if (captured) {
+                    ended = await journal.endOwner(captured.epoch, handoff);
+                } else if (identity) {
+                    affected = await journal?.endShellOwner(identity, bootEpoch, navigationAt, handoff);
+                    ended = Boolean(affected);
                 }
-            } else if (identity) {
-                ended = await journal?.endShellOwner(identity, bootEpoch, navigationAt, handoff);
+            } catch {
+                unconfirmed = true;
+                if (!affected && identity) {
+                    affected = await journal?.getEndingShellOwner(identity, bootEpoch, navigationAt).catch(() => null);
+                }
             }
-        } catch {
-            // Local access is withheld even if storage fails.
-        }
-        const cleanup = stopLocal(reason, ended ?? captured);
-        if (reason === "session_expired") {
-            if (ended) {
-                signOut.resolve(ended.epoch);
-            } else {
-                await confirmSignOut((captured ?? interestedOwner)?.epoch);
+            const epoch = affected?.epoch;
+            const cleanup = [localCleanup];
+            if (epoch && (ended || unconfirmed)) {
+                const proof = unconfirmed ? retireOfflineShell(epoch).catch(() => null) : Promise.resolve();
+                cleanup.push(proof.then(() => clearOfflineShell(epoch)), proof.then(() => notifyEnded(epoch)));
+                if (!captured) {
+                    cleanup.push(purge(affected, reason, endTask));
+                }
             }
-        }
-        await Promise.all([cleanup, ended && notifyEnded(ended.epoch)]);
-        return ended?.epoch;
-    })();
+            if (reason === "session_expired" && epoch) {
+                if (ended) {
+                    signOut.resolve(epoch);
+                } else {
+                    cleanup.push(confirmSignOut(epoch));
+                }
+            }
+            await Promise.allSettled(cleanup);
+            return epoch;
+        });
+        const localCleanup = stopLocal(reason, captured);
+    }
     return endTask;
 }
 
@@ -516,11 +744,20 @@ export async function logoutWithOfflineOwner(request) {
     return (await submitLogout(request, epoch)).url;
 }
 
-export async function navigateAfterOfflineSignOut(isCurrent) {
+export async function afterOfflineLogout(redirect, isCurrent = () => true) {
     const epoch = await signOut.promise;
+    await endTask;
+    const notice = await getOwnerEndNotice(epoch);
     if ((await getOwnerEnd(epoch).catch(() => null)) === "signed_out" && !logoutRequest && isCurrent()) {
-        browser.location.assign("/web/login");
+        redirect(notice);
     }
+}
+
+export function navigateAfterOfflineSignOut(message, isCurrent) {
+    return afterOfflineLogout((notice) => {
+        const params = notice ? `?${new URLSearchParams({ message })}` : "";
+        browser.location.assign(`/web/login${params}`);
+    }, isCurrent);
 }
 
 export async function retryOfflineLogout() {
@@ -533,7 +770,7 @@ export async function retryOfflineLogout() {
     if (state === "owner_changed") {
         return state;
     }
-    if (state === "logout_pending" || (!epoch && logoutRequest)) {
+    if (state === "logout_pending" || (!state && logoutRequest)) {
         const { url, status } = await submitLogout(logoutRequest ?? (() =>
             post("/web/session/logout", { csrf_token: odoo.csrf_token }, "response")
         ), epoch);
@@ -761,10 +998,8 @@ function useExistingCache(name, table, mode, work) {
         return Promise.resolve(undefined);
     }
     return new Promise((resolve) => {
+        // Aborting the initial upgrade can strand concurrent opens in Chromium.
         const open = browser.indexedDB.open(name);
-        if (name !== MENU_DB) {
-            open.onupgradeneeded = () => open.transaction.abort();
-        }
         open.onerror = open.onblocked = () => resolve(undefined);
         open.onsuccess = () => {
             const db = open.result;
@@ -837,7 +1072,7 @@ export async function captureOfflineMenuScope(signal) {
         if (!active && online && onlineBoot) {
             active = await journal?.getShellOwner(onlineBoot.identity, navigationAt);
         }
-        if (local() && active && sameIdentity(active, identity)) {
+        if (active && sameIdentity(active, identity) && !(await isOfflineShellRetired(active.epoch)) && local()) {
             interestedOwner = active;
         } else {
             active = null;
@@ -852,7 +1087,14 @@ export async function captureOfflineMenuScope(signal) {
                 return null;
             }
             try {
-                return await journal.withOwner(expected, () => local() && work(), registryHash);
+                if (!(await isOfflineShellRetired(expected.epoch))) {
+                    const value = await journal.withOwner(expected, () => local() && work(), registryHash);
+                    if (!(await isOfflineShellRetired(expected.epoch)) && local()) {
+                        return value;
+                    }
+                }
+                void observeEnd(expected.epoch);
+                return null;
             } catch (error) {
                 if (error.code === "owner_changed" || error.name === "InvalidStateError") {
                     void observeEnd(expected.epoch);
@@ -881,6 +1123,36 @@ function readExistingCache(name, table, key, version = session.registry_hash) {
         };
         return () => entry?.result;
     }).then((entry) => entry ?? null);
+}
+
+export async function readRPCDiskEntries(references, registryHash, readKey, notBefore = 0) {
+    const active = await getActiveOwner();
+    if (!active || registryHash !== session.registry_hash || !readKey) {
+        return;
+    }
+    const codec = new Crypto(readKey);
+    const version = registryHash + CRYPTO_ALGO;
+    try {
+        const values = await Promise.all(references.map(async ({ table, key, committed }) => {
+            const writtenAt = await committed?.();
+            const entry = await readExistingCache("rpc", table, key, version);
+            if (entry?.expires >= Date.now() && entry.timestamp >= Math.max(notBefore, writtenAt ?? 0)) {
+                return codec.decrypt(entry.data);
+            }
+        }));
+        if (values.every((value) => value !== undefined) && (await isOwnerActive(active))) {
+            return values;
+        }
+    } catch {
+        return;
+    }
+}
+
+export async function getCachedOfflineRpc(url, params, registryHash, notBefore = 0) {
+    const { table, key } = getRPCDiskReference(url, params);
+    const readKey = await getReadKey();
+    const values = await readRPCDiskEntries([{ table, key }], registryHash, readKey, notBefore);
+    return values?.[0] ?? null;
 }
 
 export async function getCachedOfflineMenus(debug = Boolean(odoo.debug)) {
@@ -932,7 +1204,7 @@ bootChecks.add("web.translations", async ({ useTranslations, scope, generation }
 bootChecks.add("web.readKey", async () => Boolean(await getReadKey()));
 
 export function getOfflineWorkerScope() {
-    const path = browser.location.pathname;
+    const path = location.pathname;
     return SCOPES.find((scope) => path === scope || path.startsWith(`${scope}/`)) ?? null;
 }
 
@@ -988,13 +1260,17 @@ export async function runOfflineBootChecks(context = {}) {
     return false;
 }
 
-function bootAssetURL(value) {
+export function getOfflineBootAssetURL(value) {
     try {
         const url = new URL(value, browser.location.href);
+        const path = decodeURIComponent(url.pathname);
         url.hash = "";
-        return url.origin === browser.location.origin && !url.username && !url.password &&
-            !/%|\\/.test(url.pathname) && /^\/(?:[\w]+\/static\/|web\/assets\/)[^/]/.test(url.pathname)
-            ? url.href : null;
+        return url.origin === browser.location.origin && /^https?:$/.test(url.protocol) &&
+            !url.username && !url.password && !url.searchParams.has("access_token") &&
+            !/^\/(?:crm\/offline|mail\/(?:store|message|thread)|web\/(?:action|binary|content|dataset|image|session|webclient\/(?:load_menus|translations)))(?:\/|$)/.test(path) &&
+            !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+            ? url.href
+            : null;
     } catch {
         return null;
     }
@@ -1007,8 +1283,8 @@ function isGeneration(value) {
 function validPrecacheAck({ generation, previousGeneration, registryHash, resources }, urls) {
     return registryHash === session.registry_hash &&
         isGeneration(generation) && (previousGeneration === null || isGeneration(previousGeneration)) &&
-        Array.isArray(resources) && resources.length > 0 && resources.length <= 512 &&
-        resources.every((url, i) => typeof url === "string" && bootAssetURL(url) === url && (!i || resources[i - 1] < url)) &&
+        Array.isArray(resources) && resources.length > 0 &&
+        resources.every((url, i) => typeof url === "string" && getOfflineBootAssetURL(url) === url && (!i || resources[i - 1] < url)) &&
         urls.every((url) => resources.includes(url));
 }
 
@@ -1021,17 +1297,19 @@ async function getPrecacheWorker(workers, scope) {
         ? registration.active : null;
 }
 
-function requestPrecache(workers, { scope, active, urls, requestId }) {
+function requestPrecache(workers, { scope, active, urls, assets, requestId, generation }) {
     const { epoch, uid } = active;
     const { port1, port2 } = new MessageChannel();
     const stop = new AbortController();
     const options = { signal: stop.signal };
     const precache = { cancel: () => stop.abort() };
-    const superseded = precaches.get(scope);
-    superseded?.cancel();
-    precaches.set(scope, precache);
-    if (superseded?.ack && !superseded.publishing) {
-        superseded.release?.(superseded.ack.generation);
+    if (generation === undefined) {
+        const superseded = precaches.get(scope);
+        superseded?.cancel();
+        precaches.set(scope, precache);
+        if (superseded?.ack && !superseded.publishing) {
+            superseded.release?.(superseded.ack.generation);
+        }
     }
     precache.result = new Promise((resolve) => {
         stop.signal.addEventListener("abort", () => {
@@ -1055,7 +1333,9 @@ function requestPrecache(workers, { scope, active, urls, requestId }) {
             }
         };
         getPrecacheWorker(workers, scope).then((worker) => {
-            if (!worker || worker.state === "redundant" || stop.signal.aborted) {
+            const script = WORKER_SCRIPTS.find(([path]) => path === scope)?.[1];
+            if (!worker || worker.state === "redundant" || stop.signal.aborted ||
+                (generation !== undefined && worker.scriptURL !== browser.location.origin + script)) {
                 precache.cancel();
                 return;
             }
@@ -1069,12 +1349,19 @@ function requestPrecache(workers, { scope, active, urls, requestId }) {
                     precache.cancel();
                 }
             }, options);
+            if (generation !== undefined) {
+                worker.postMessage({ type: "offline_precache", epoch, requestId, generation, assets }, [port2]);
+                return;
+            }
             const sessionInfo = { ...session, uid };
             delete sessionInfo.browser_cache_secret;
             delete sessionInfo.bus_info;
             delete sessionInfo.storeData;
             worker.postMessage({ type: "offline_session", epoch, requestId, sessionInfo });
-            worker.postMessage({ type: "offline_precache", epoch, urls, requestId }, [port2]);
+            worker.postMessage(
+                { type: "offline_precache", epoch, urls, ...(assets && { assets }), requestId },
+                [port2]
+            );
             precache.release = async (generation) => {
                 try {
                     worker.postMessage({ type: "offline_precache_settled", epoch, requestId, generation });
@@ -1088,18 +1375,21 @@ function requestPrecache(workers, { scope, active, urls, requestId }) {
     return precache;
 }
 
-export async function precacheOfflineShell({ scope = getOfflineWorkerScope(), urls } = {}) {
+export async function precacheOfflineShell({ scope = getOfflineWorkerScope(), urls = [], assets } = {}) {
     const workers = serviceWorkers();
     const active = await getActiveOwner();
     if (!workers || !active || !SCOPES.includes(scope) || getOfflineBootEpoch() !== null) {
         return null;
     }
-    const resources = urls ?? browser.performance.getEntriesByType("resource").map(({ name }) => name);
-    const assets = [...new Set(resources.map(bootAssetURL).filter(Boolean))];
-    if (assets.length > 512 || assets.some((url) => url.length > 4096)) {
+    const resources = assets?.map(({ url }) => url) ?? urls;
+    const normalized = resources.map(getOfflineBootAssetURL);
+    if (assets && normalized.some((url, i) => !url || url !== resources[i])) {
         return null;
     }
-    const precache = requestPrecache(workers, { scope, active, urls: assets, requestId: browser.crypto.randomUUID() });
+    const precache = requestPrecache(workers, {
+        scope, active, urls: [...new Set(normalized.filter(Boolean))], assets,
+        requestId: browser.crypto.randomUUID(),
+    });
     try {
         const ack = await precache.result;
         if (ack && (await isOwnerActive(active)) && precaches.get(scope) === precache) {
@@ -1117,7 +1407,55 @@ export async function precacheOfflineShell({ scope = getOfflineWorkerScope(), ur
     }
 }
 
-export async function setOfflineBootReady(ack) {
+export async function restoreOfflinePrecache(ready, assets = []) {
+    const workers = serviceWorkers();
+    const active = await getActiveOwner();
+    const { scope, epoch, generation, registryHash, resources } = ready ?? {};
+    if (!workers || !active || active.epoch !== epoch || !scope || scope !== getOfflineWorkerScope() ||
+        getOfflineBootEpoch() !== null || !isGeneration(generation) || registryHash !== session.registry_hash ||
+        !Array.isArray(resources)) {
+        return null;
+    }
+    try {
+        const journal = await getOfflineJournal();
+        const matches = (record) => record?.generation === generation && record.registryHash === registryHash &&
+            JSON.stringify(record.resources) === JSON.stringify(resources);
+        if (matches(await journal.getBootReadiness(scope, epoch))) {
+            const { result } = requestPrecache(workers, {
+                scope, active, urls: assets.map(({ url }) => url), assets, generation,
+                requestId: browser.crypto.randomUUID(),
+            });
+            if (matches(await result) && matches(await journal.getBootReadiness(scope, epoch)) &&
+                await isOwnerActive(active)) {
+                return Object.freeze({ scope, epoch, generation, registryHash, resources: Object.freeze([...resources]) });
+            }
+        }
+    } catch {
+        return null;
+    }
+    return null;
+}
+
+async function webBootInputsPresent(owner, scope) {
+    for (const key of ["web.menus", "web.translations", "web.readKey"]) {
+        if (!(await offlineBootChecks.get(key)({ owner, scope }))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+export async function isOfflineBootReady({ scope, epoch, generation }) {
+    const active = await getActiveOwner();
+    const journal = await getOfflineJournal();
+    return Boolean(active?.epoch === epoch && generation &&
+        (await journal.getBootReadiness(scope, epoch))?.generation === generation &&
+        (await webBootInputsPresent(active, scope)) &&
+        (await journal.getBootReadiness(scope, epoch))?.generation === generation &&
+        (await isOwnerActive(active)));
+}
+
+export async function setOfflineBootReady(ack, { isCurrent = () => true, save } = {}) {
     const scope = ack?.scope;
     const precache = precaches.get(scope);
     if (!precache?.ack || precache.ack !== ack || precache.publishing) {
@@ -1129,17 +1467,16 @@ export async function setOfflineBootReady(ack) {
         if (!active || active.epoch !== ack.epoch || precaches.get(scope) !== precache) {
             return false;
         }
-        for (const key of ["web.menus", "web.translations", "web.readKey"]) {
-            if (!(await bootChecks.get(key)({ owner: active, scope }))) {
-                return false;
-            }
+        if (!(await webBootInputsPresent(active, scope)) || !isCurrent() || (save && !(await save()))) {
+            return false;
         }
         const journal = await getOfflineJournal();
-        if (precaches.get(scope) !== precache || !(await isOwnerActive(active))) {
+        const current = () => precaches.get(scope) === precache && isCurrent();
+        if (!(await isOwnerActive(active)) || !current()) {
             return false;
         }
         const { generation, registryHash, resources, previousGeneration } = ack;
-        return await journal.setBootReady(active, scope, { generation, registryHash, resources }, previousGeneration);
+        return await journal.setBootReady(active, scope, { generation, registryHash, resources }, previousGeneration, current);
     } catch {
         return false;
     } finally {

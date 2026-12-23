@@ -27,8 +27,12 @@ const KIND = "data-crm-offline-action";
 const REFUSAL = "data-crm-offline-refusal";
 const REFUSED_KIND = "data-crm-offline-refused-kind";
 const PIPELINE_VIEW = "data-crm-pipeline-view";
+const PENDING_PREVIEW = "data-crm-pending-preview";
 const NOTE_EDITOR = "data-crm-offline-editor";
+const REFUSED_NATIVE = "o_crm_offline_refused_native";
 const SHORTCUT = "[data-hotkey],[accesskey]";
+export const CRM_KANBAN_ASSIGN_SELECTOR = ".o_kanban_record .o_field_widget[name=user_id] .o_quick_assign";
+const LEAD_RECORDS = ".o_kanban_record:not(button),.o_data_cell,.o_data_row";
 const EDITABLE =
     "input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])";
 const NAVIGATION = `a[href],[data-menu-xmlid],[data-action-id],.o_switch_view,.o_back_button,[${PIPELINE_VIEW}]`;
@@ -100,6 +104,7 @@ const CONTROL_KINDS = [
     [".o_searchview,.o_searchview_dropdown,.o_searchview_facet,.o_searchview_input", A.SEARCH],
     [".o_kanban_load_more,.o_pager_next,.o_pager_previous", A.LOAD_MORE],
     [".o_column_progress", A.PROGRESS_FILTER],
+    [".o-mail-ActivityMenu .list-group-item", A.UNAVAILABLE_VIEW],
     [".o_m2o_dropdown_option_create,.o_m2o_dropdown_option_create_edit", A.RELATED_CREATE],
     [".o_m2o_dropdown_option_search_more", A.SEARCH],
     [".o_form_button_create", A.FORM_NEW],
@@ -107,6 +112,7 @@ const CONTROL_KINDS = [
     ['.o_form_view a[name="action_set_automated_probability"][type="object"]', A.CONNECTION_ACTION],
     [".o_kanban_quick_add,.o_kanban_quick_create .o_kanban_add", A.QUICK_CREATE],
     [".o_kanban_record .o_priority_star", A.KANBAN_PRIORITY],
+    [CRM_KANBAN_ASSIGN_SELECTOR, A.KANBAN_SALESPERSON],
     [".o_form_view .o_field_widget[name=priority] .o_priority_star", A.FORM_FIELD],
     [".o_crm_offline_archive", A.ARCHIVE],
     [".o_crm_offline_unarchive", A.UNARCHIVE],
@@ -165,13 +171,17 @@ function controlKind(target) {
     ) {
         return input.closest(".o_list_view") ? A.LIST_WRITE : A.FORM_FIELD;
     }
+    const app = target.closest(".o_app[data-menu-xmlid]");
+    if (app && app.dataset.menuXmlid !== "crm.crm_menu_root") {
+        return A.UNAVAILABLE_VIEW;
+    }
     if (
         target.matches(NAVIGATION) &&
         !target.closest(".o_menu_systray,.o-dropdown--kanban-record-menu")
     ) {
         return A.SAVED_STATE;
     }
-    if (target.matches(".o_kanban_record:not(button),.o_data_cell,.o_data_row")) {
+    if (target.matches(LEAD_RECORDS)) {
         return A.LEAD;
     }
     return A.CONNECTION_ACTION;
@@ -247,7 +257,7 @@ function stop(event) {
 }
 
 /** Install capture for the active CRM action. Dispose when it leaves degraded mode. */
-export function installCrmOfflineGate({ isActive, decide, announceReason }) {
+export function installCrmOfflineGate({ isActive, decide, announceReason, markNativeControls = false }) {
     const descriptions = new Map();
     const disabledControls = new Map();
     const navbarMarkers = new Set();
@@ -292,19 +302,21 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
                 target.removeAttribute("aria-describedby");
             }
         }
-        if (target.getAttribute("aria-disabled") === "true") {
+        if (previous.markDisabled && target.getAttribute("aria-disabled") === "true") {
             if (previous.disabled === null) {
                 target.removeAttribute("aria-disabled");
             } else {
                 target.setAttribute("aria-disabled", previous.disabled);
             }
         }
+        target.classList.remove(REFUSED_NATIVE);
         disabledControls.delete(target);
     }
 
     function describe(target, reason) {
+        const markDisabled = !target.matches(`article.o_kanban_record[${PENDING_PREVIEW}]`);
         const previous = disabledControls.get(target);
-        if (previous?.reason === reason) {
+        if (previous?.reason === reason && previous.markDisabled === markDisabled) {
             return;
         }
         restore(target);
@@ -312,8 +324,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
         const describedBy = target.getAttribute("aria-describedby");
         const disabled = target.getAttribute("aria-disabled");
         const written = describedBy ? `${describedBy} ${id}` : id;
-        disabledControls.set(target, { reason, id, describedBy, disabled, written });
-        target.setAttribute("aria-disabled", "true");
+        disabledControls.set(target, { reason, id, describedBy, disabled, written, markDisabled });
+        if (markDisabled) {
+            target.setAttribute("aria-disabled", "true");
+        }
         target.setAttribute("aria-describedby", written);
     }
 
@@ -326,10 +340,12 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
     function updateDescription(target, event) {
         const action = controlKind(target);
         const reason = controlRefusal(decideControl, target, event, action);
-        if (reason && target.matches(SEMANTIC_CONTROL) && !target.matches(CONTROL_CONTAINER) &&
-            (action === A.UNAVAILABLE_VIEW || target.hasAttribute(PIPELINE_VIEW) ||
-                !target.matches("button,input,select,textarea"))) {
+        const native = target.matches("button,input,select,textarea");
+        const markNative = markNativeControls && native && Boolean(target.closest(".o_action"));
+        if (reason && (markNative || (target.matches(SEMANTIC_CONTROL) && !target.matches(CONTROL_CONTAINER) &&
+            (action === A.UNAVAILABLE_VIEW || target.hasAttribute(PIPELINE_VIEW) || !native)))) {
             describe(target, reason);
+            target.classList.toggle(REFUSED_NATIVE, markNative);
         } else {
             restore(target);
         }
@@ -490,7 +506,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: [KIND, REFUSAL, NOTE_EDITOR, PIPELINE_VIEW, AVAILABLE, "href", "data-menu-xmlid", "data-hotkey", "accesskey"],
+        attributeFilter: [
+            KIND, REFUSAL, NOTE_EDITOR, PIPELINE_VIEW, PENDING_PREVIEW, AVAILABLE,
+            "href", "data-menu-xmlid", "data-hotkey", "accesskey",
+        ],
     });
 
     function onFocus(event) {
@@ -526,7 +545,16 @@ export function installCrmOfflineGate({ isActive, decide, announceReason }) {
         }
         descriptions.clear();
     }
-
+    dispose.refreshLeadMembership = () => {
+        if (isActive()) {
+            document.querySelectorAll(LEAD_RECORDS).forEach(inspect);
+        }
+    };
+    dispose.refreshSalespersonChoices = (root) => {
+        if (isActive()) {
+            root?.querySelectorAll(CRM_KANBAN_ASSIGN_SELECTOR).forEach(inspect);
+        }
+    };
     dispose.refresh = (selector) => {
         if (isActive()) {
             document.querySelectorAll(selector).forEach(inspect);

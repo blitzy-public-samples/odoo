@@ -9,39 +9,62 @@ import os
 import platform
 import re
 import shutil
+import signal
 import socket
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections import Counter
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from functools import partial
 from http.cookiejar import CookieJar
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
+from importlib.util import find_spec
 from pathlib import Path
 from threading import Event
 from traceback import extract_tb
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 if __name__ == '__main__':
+    if sys.platform != 'linux':
+        sys.exit('The CRM offline gate needs Linux with /proc mounted.')
     sys.dont_write_bytecode = True
 
 from cdp_client import ChromeSession, Viewport
 from fixtures import PIN, FixtureSpec, GateFixtures
-from observability_check import _log_config, _log_environment, run_observability
+from observability_check import (
+    _GRAFANA,
+    _PROMETHEUS,
+    _log_config,
+    _log_environment,
+    run_observability,
+)
 from parity import (
+    CONFIGURATIONS,
     SAMPLES,
     ParitySetupFailure,
     ParityTarget,
+    _prime,
+    capture_theme_rendering,
+    compare_theme_rendering,
     measure_phone_costs,
     run_p1,
 )
 from pg_observer import PgObserver
 from scenarios import (
+    _F10_LANGUAGE,
+    _F10_MODES,
+    _PIPELINE,
+    _S2_SAVE_VARIANT,
     COVERAGE,
     DESKTOP,
     DURABILITY_CYCLES,
@@ -51,31 +74,61 @@ from scenarios import (
     MOBILE,
     PERFORMANCE_TARGETS,
     PLANNED_OUTAGE,
+    S4_ENTRIES,
+    S4_LEADS,
+    S4_VIEWPORT,
     SECONDARY,
     SEED,
     VARIANTS,
     VERDICTS,
     EvidenceFailure,
+    _batch_snapshots,
     _check_order,
+    _check_pending_dependency,
     _entry_settled,
     _eventually,
-    _fresh_entries,
+    _f7_logout,
+    _f10_catalog,
+    _f10_mirroring,
+    _f10_mode,
     _hold_sender,
     _journal,
+    _key_digest,
     _keys,
+    _model_root,
+    _open_outcome_lead,
     _ordinary_action,
     _prepare,
+    _prime_pending_create,
+    _queue_changes,
+    _ready_for_primary,
+    _require_no_baseline_save,
+    _require_no_primary_write,
+    _s2_effect_counts,
+    _S2Action,
+    _show_all_pipeline,
     _Ui,
+    _verify_batch_effects,
     _wait_commit,
+    _wait_intake,
     drain_window,
+    measure_s4_profile,
     run_checkpoint_c,
+    run_f8_compatibility,
     run_further,
+    run_g5_remaining,
+    run_g6,
+    run_g7,
     run_primary,
+    run_s1,
+    run_s2_client_migration,
+    run_s2_mid_send,
+    run_s3,
     run_secondary,
+    s2_activate_branch,
+    s4_parameters,
 )
-from suite_report import (
-    _git as _evidence_git,
-)
+from suite_report import _git as _evidence_git
 from suite_report import (
     _native_completion,
     _python_evidence,
@@ -91,10 +144,14 @@ __all__ = ['main']
 _REPOSITORY = Path(__file__).resolve().parents[4]
 _CONFIG = Path('/opt/odoo-shared/odoo.conf')
 _CHROME = Path('/opt/chrome-for-testing/152.0.7977.82/chrome-linux64/chrome')
+_CHROME_INSTALLED = Path(shutil.which('google-chrome') or '/usr/bin/google-chrome')
 _JS = Path('/opt/odoo-js-tooling/node_modules/.bin')
-_PG = ('docker', 'exec', '-i', '-e', 'PGUSER=odoo', 'odoo-pg16')
+_RTL = Path('/opt/odoo-rtlcss/node_modules/.bin')
+_FFMPEG = Path('/opt/ffmpeg-n8.1/bin')
+_PG_CONTAINER = 'odoo-pg16'
 _A = ('TestCrmOfflineGuard', 'TestCrmOfflineLedger', 'TestCrmOfflineRoutes')
 _B = ('TestCrmOfflineMobile', 'TestCrmOfflineDesktop')
+_NATIVE_TIMEOUT = 900
 _STAGE = VARIANTS[0]
 _STAGE_ROUTE = '/web/dataset/call_kw/crm.lead/web_save'
 _OFFLINE_UI = ('.o_crm_offline_status, [data-crm-offline-status], .o_crm_offline_review, '
@@ -156,7 +213,7 @@ def _wait_health(process, origin):
                 health = json.load(response)
                 if health.get('status') == 'pass' and health.get('db_server_status') is True:
                     return
-        except URLError:
+        except (TimeoutError, URLError):
             time.sleep(.1)
     message = 'The fixture server did not pass its health check.'
     raise TimeoutError(message)
@@ -172,15 +229,51 @@ def _stop_process(process, abrupt=False):
             process.wait()
 
 
+async def _owned_thread(operation, *args, cancel=None, **kwargs):
+    task = asyncio.create_task(asyncio.to_thread(operation, *args, **kwargs))
+    try:
+        await asyncio.wait((task,))
+    except asyncio.CancelledError as interrupted:
+        if cancel is not None:
+            cancel.set()
+        while not task.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait((task,))
+        if not task.cancelled() and (error := task.exception()) is not None:
+            interrupted.add_note(f'Owned operation ended with {type(error).__name__}.')
+        raise
+    return task.result()
+
+
+async def _restore_fixture(restore, *args):
+    cancelled = Event()
+    return await _owned_thread(restore, *args, cancelled=cancelled, cancel=cancelled)
+
+
+@contextmanager
+def _browser_cleanup(action):
+    original = sys.exception()
+    try:
+        yield
+    except asyncio.CancelledError:
+        raise
+    except BaseException as error:
+        if original is None:
+            raise
+        original.add_note(f'{action} also failed ({type(error).__name__}).')
+
+
 class _Target:
-    def __init__(self, fixtures, database, observer, source, directory, *, sql=False):
+    def __init__(self, fixtures, database, observer, source, directory, *, pg_logs, pg_user, sql=False, peers=()):
         self.fixtures, self.database, self.observer = fixtures, database, observer
         self.source, self.directory = source, directory
+        self.pg_logs, self.pg_user = pg_logs, pg_user
         self.origin = f'http://127.0.0.1:{fixtures.http_port}'
         self.process = self.proxy = self.chrome = None
         self.commands = []
         logging = _log_config(directory, database.name)
-        self.command = fixtures.odoo_command(database.name, '--log-config', str(logging), source=source)
+        self.command = fixtures.odoo_command(database.name, '--log-config', str(logging), source=source,
+                                             other_databases=tuple(peer.name for peer in peers))
         options = '-c client_connection_check_interval=100ms'
         if sql:
             options += ' -c log_statement=all'
@@ -202,7 +295,7 @@ class _Target:
 
     async def start_server(self):
         self.spawn()
-        await asyncio.to_thread(_wait_health, self.process, self.origin)
+        await _owned_thread(_wait_health, self.process, self.origin)
 
     def stop(self, *, abrupt=False):
         if self.process is not None:
@@ -210,14 +303,18 @@ class _Target:
             self.process = None
 
     async def stop_server(self, *, abrupt=False):
-        await asyncio.to_thread(self.stop, abrupt=abrupt)
+        await _owned_thread(self.stop, abrupt=abrupt)
 
     def sql_statements(self):
-        command = ['docker', 'logs', '--since', self.started_at, 'odoo-pg16']
+        return [row['statement'] for row in self.sql_log()]
+
+    def sql_log(self):
+        docker, container = self.pg_logs
+        command = [docker, 'logs', '--since', self.started_at, container]
         output = subprocess.run(command, cwd=self.directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, check=True, timeout=30).stdout
-        app = f'db={self.database.name} user=odoo app=odoo-{self.process.pid} '
-        pattern = re.compile(re.escape(app) + r'.*?\b(?:statement:|execute [^:]*:) (.*)')
+        app = f'db={self.database.name} user={self.pg_user} app=odoo-{self.process.pid} '
+        pattern = re.compile(r'\[(\d+)\] ' + re.escape(app) + r'.*?\b(?:statement:|execute [^:]*:) (.*)')
         statements = []
         capture = False
         for line in output.splitlines():
@@ -225,9 +322,9 @@ class _Target:
                 match = pattern.search(line)
                 capture = match is not None
                 if capture:
-                    statements.append(match[1])
+                    statements.append({'backend': int(match[1]), 'statement': match[2]})
             elif capture:
-                statements[-1] += '\n' + line
+                statements[-1]['statement'] += '\n' + line
         return statements
 
     async def guard_spans(self, key):
@@ -237,34 +334,43 @@ class _Target:
         retry = any(row.get('name') == 'odoo.http' and row.get('event') == 'serialization_retry' for row in records)
         routes = [event.route for event in self.proxy.events if event.op == key and event.kind == 'forwarded']
         return {'applied_and_duplicate': events['applied'] == events['duplicate'] == 1,
+                'committed_applies': events['applied'], 'committed_duplicates': events['duplicate'],
                 'serialization_retry': retry and len(routes) >= 2 and len(set(routes)) == 1}
 
 
 class _Runtime:
-    def __init__(self, directory, port, revision):
+    def __init__(self, directory, port, revision, tools):
         self.directory, self.port, self.revision = directory, port, revision
+        self.tools = tools
         self.database_options = self._database_options()
-        self.chrome = str(_CHROME)
-        self.pg = _PG
+        self.chrome = str(tools.chrome)
+        self.pg = (str(tools.docker), 'exec', '-i', '-e', f'PGUSER={self.database_options["user"]}',
+                   tools.postgres_container)
+        self.path = os.pathsep.join(map(str, (Path(sys.executable).parent, tools.js_bin, tools.rtlcss_bin,
+                                             tools.ffmpeg_bin, os.defpath)))
+        self.prerequisites = _prerequisites(tools, self.path)
+        self.browser = _dependencies(self.prerequisites, ('chrome', 'websocket-client'))
+        self.native_browser = _dependencies(self.prerequisites, ('chrome-native', 'websocket-client'))
+        self.installed_browser = _dependencies(self.prerequisites, ('chrome-installed', 'websocket-client'))
         self.count = 0
 
-    @staticmethod
-    def _database_options():
+    def _database_options(self):
         config = configparser.ConfigParser(interpolation=None)
-        with _CONFIG.open(encoding='utf-8') as source:
-            config.read_file(source)
-        options = config['options']
-        _require(options['db_host'] == '127.0.0.1' and options['db_user'] == 'odoo',
-                 'The gate needs the local fixture PostgreSQL server.')
-        return {'host': options['db_host'], 'port': options.getint('db_port'), 'user': options['db_user'],
-                'password': options['db_password']}
+        try:
+            with self.tools.odoo_config.open(encoding='utf-8') as source:
+                config.read_file(source)
+            options = config['options']
+            _require(options['db_host'] == '127.0.0.1', 'Set db_host to 127.0.0.1 in the Odoo configuration.')
+            return {'host': options['db_host'], 'port': options.getint('db_port'), 'user': options['db_user'],
+                    'password': options['db_password']}
+        except (OSError, KeyError, ValueError, configparser.Error):
+            message = 'Provide a readable Odoo configuration with db_host, db_port, db_user and db_password.'
+            raise EvidenceFailure(message) from None
 
     @contextmanager
     def fixtures(self, label, *, webhook=False):
-        env = {'ODOO_BROWSER_BIN': self.chrome, 'CI': 'true', 'HOME': str(self.directory),
-               'PATH': os.pathsep.join((str(Path(sys.executable).parent), str(_JS), '/opt/odoo-rtlcss/node_modules/.bin',
-                                        '/opt/ffmpeg-n8.1/bin', os.defpath)),
-               'NODE_PATH': '/opt/odoo-js-tooling/node_modules'}
+        env = {'ODOO_BROWSER_BIN': str(self.tools.chrome_native), 'CI': 'true', 'HOME': str(self.directory),
+               'PATH': self.path, 'NODE_PATH': str(self.tools.js_bin.parent), 'GIT_OPTIONAL_LOCKS': '0'}
         with tempfile.TemporaryDirectory(dir=self.directory, prefix='.tmp-') as tmp:
             fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
             try:
@@ -272,7 +378,7 @@ class _Runtime:
                 env['TMPDIR'] = f'/proc/{os.getpid()}/fd/{fd}'
                 with GateFixtures(self.directory / label, _REPOSITORY, http_port=self.port, pg_command=self.pg,
                                   environment=env, webhook_port=self.port + 8 if webhook else None,
-                                  odoo_options=('-c', str(_CONFIG), '--no-database-list',
+                                  odoo_options=('-c', str(self.tools.odoo_config), '--no-database-list',
                                                 f'--gevent-port={self.port + 1}')) as fixtures:
                     yield fixtures
             finally:
@@ -287,41 +393,45 @@ class _Runtime:
         directory.mkdir(mode=0o700)
         return directory
 
-    def target(self, fixtures, database, label, *, branch=True, sql=False, directory=None):
-        directory = directory or self.target_directory(fixtures, label)
-        source = fixtures.repository if branch else fixtures.export_pin()
-        target = _Target(fixtures, database, self.observer(fixtures, database), source, directory, sql=sql)
+    def target(self, fixtures, database, label, *, branch=True, sql=False, source=None, peers=(), directory=None):
+        if directory is None:
+            directory = self.target_directory(fixtures, label)
+        source = source or (fixtures.repository if branch else fixtures.export_pin())
+        target = _Target(fixtures, database, self.observer(fixtures, database), source, directory, sql=sql, peers=peers,
+                         pg_logs=(self.tools.docker, self.tools.postgres_container), pg_user=self.database_options['user'])
         _write(directory / 'target.json', {'database': database.name, 'oid': fixtures._oids[database.name],
                                           'revision': self.revision if branch else PIN, 'fixture': asdict(database.spec),
                                           'modules': database.evidence['modules']['installed']})
         return target
 
-    def upgrade(self, fixtures, database, directory):
+    def upgrade(self, fixtures, database, directory, *, source=None):
         command = fixtures.odoo_command(database.name, '-u', 'crm', '--stop-after-init', '--no-http',
-                                        source=fixtures.repository)
+                                        source=source or fixtures.repository)
+        path = directory / 'upgrade.json'
         evidence = {'argv': command, 'cwd': str(directory), 'log': 'upgrade.log'}
-        _write(directory / 'upgrade.json', evidence)
-        with (directory / 'upgrade.log').open('xb') as log:
-            result = subprocess.run(command, cwd=directory, env=fixtures.environment, stdin=subprocess.DEVNULL,
-                                    stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False)
-        _write(directory / 'upgrade.json', evidence | {'exit': result.returncode})
+        _write(path, evidence)
+        try:
+            with (directory / evidence['log']).open('xb') as log:
+                result = subprocess.run(command, cwd=directory, env=fixtures.environment, stdin=subprocess.DEVNULL,
+                                        stdout=log, stderr=subprocess.STDOUT, timeout=300, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            _write(path, evidence | {'exit': None, 'error': type(error).__name__})
+            raise
+        _write(path, evidence | {'exit': result.returncode})
         result.check_returncode()
 
-    def restore(self, fixtures, dump):
-        return fixtures.restore(dump, f'target_{self.count + 1}')
+    def restore(self, fixtures, dump, *, cancelled=None, label=None, restore_record=None):
+        return fixtures.restore(dump, label or f'target_{self.count + 1}', cancelled=cancelled,
+                                restore_record=restore_record)
 
     @staticmethod
-    def release(fixtures, database):
-        fixtures._require_database(database.name)
-        fixtures._postgres('dropdb', database.name, capture_output=True)
-        del fixtures._oids[database.name]
-        del fixtures.databases[database.name]
-        if database.filestore.is_dir():
-            shutil.rmtree(database.filestore)
+    def release(fixtures, database, original=None):
+        fixtures.release(database, original=sys.exception() if original is None else original)
 
-    def chrome_session(self, target, viewport, origin):
+    def chrome_session(self, target, viewport, origin, *, installed=False):
         profile = target.directory / 'profile'
-        return ChromeSession(origin, target.directory, profile=profile, chrome=self.chrome, viewport=viewport)
+        chrome = self.tools.chrome_installed if installed else self.chrome
+        return ChromeSession(origin, target.directory, profile=profile, chrome=chrome, viewport=viewport)
 
     @staticmethod
     def browser_evidence(target):
@@ -347,74 +457,171 @@ class _Runtime:
                     try:
                         yield chrome
                     finally:
-                        self.browser_evidence(target)
+                        with _browser_cleanup('Writing Chrome evidence'):
+                            self.browser_evidence(target)
             finally:
                 if stage is not None and not (target.directory / 'browser.json').is_file():
-                    self.browser_evidence(target)
+                    with _browser_cleanup('Writing Chrome startup evidence'):
+                        self.browser_evidence(target)
         finally:
             try:
-                target.stop()
+                with _browser_cleanup('Stopping the fixture server'):
+                    target.stop()
             finally:
-                self.remove_profile(target)
+                with _browser_cleanup('Removing the Chrome profile'):
+                    self.remove_profile(target)
 
     @asynccontextmanager
-    async def linked_browser(self, target, viewport):
+    async def linked_browser(self, target, viewport, *, installed=False):
         try:
             await target.start_server()
             async with FixtureProxy(target.fixtures.http_port, listen_port=self.port + 6) as proxy:
                 target.proxy = proxy
-                target.chrome = self.chrome_session(target, viewport, proxy.url)
+                target.chrome = self.chrome_session(target, viewport, proxy.url, installed=installed)
                 try:
-                    await asyncio.to_thread(target.chrome.start)
+                    await _owned_thread(target.chrome.start)
                     yield target
                 finally:
                     try:
-                        await asyncio.to_thread(target.chrome.close)
-                        self.browser_evidence(target)
+                        with _browser_cleanup('Closing Chrome'):
+                            await _owned_thread(target.chrome.close)
+                        with _browser_cleanup('Writing Chrome evidence'):
+                            self.browser_evidence(target)
                     finally:
-                        _write(target.directory / 'transport.json', [
-                            asdict(event) | {'op': hashlib.sha256(event.op.encode()).hexdigest()} if event.op
-                            else asdict(event) for event in proxy.events
-                        ])
+                        with _browser_cleanup('Writing proxy evidence'):
+                            _write(target.directory / 'transport.json', [
+                                asdict(event) | {'op': hashlib.sha256(event.op.encode()).hexdigest()} if event.op
+                                else asdict(event) for event in proxy.events
+                            ])
         finally:
             try:
-                await target.stop_server()
+                with _browser_cleanup('Stopping the fixture server'):
+                    await target.stop_server()
             finally:
-                self.remove_profile(target)
+                with _browser_cleanup('Removing the Chrome profile'):
+                    self.remove_profile(target)
+
+    @asynccontextmanager
+    async def second_browser(self, target):
+        directory = target.directory / 'other-session'
+        directory.mkdir(mode=0o700)
+        chrome = ChromeSession(target.origin, directory, profile=directory / 'profile', chrome=self.chrome, viewport=DESKTOP)
+        try:
+            await _owned_thread(chrome.start)
+            try:
+                yield chrome
+            finally:
+                with _browser_cleanup('Writing Chrome evidence'):
+                    _write(directory / 'network.json', await _owned_thread(chrome.network_records))
+                    _write(directory / 'browser.json', chrome.metadata())
+        finally:
+            try:
+                with _browser_cleanup('Closing Chrome'):
+                    await _owned_thread(chrome.close)
+            finally:
+                if chrome.process is None and chrome.profile.is_dir():
+                    with _browser_cleanup('Removing the Chrome profile'):
+                        await _owned_thread(shutil.rmtree, chrome.profile)
 
     @staticmethod
     def remove_profile(target):
-        if target.chrome is not None and target.chrome.profile.is_dir():
+        if target.chrome is not None and target.chrome.process is None and target.chrome.profile.is_dir():
             shutil.rmtree(target.chrome.profile)
 
-    def scenario_factory(self, fixtures, dump):
+    def scenario_factory(self, fixtures, dump, *, installed=False, upgrade=True):
         @asynccontextmanager
         async def open_target(label, *, arm, viewport):
-            database = await asyncio.to_thread(self.restore, fixtures, dump)
-            target = self.target(fixtures, database, label, branch=arm == 'branch')
+            database = await _restore_fixture(self.restore, fixtures, dump)
             try:
-                if arm == 'branch':
-                    await asyncio.to_thread(self.upgrade, fixtures, database, target.directory)
-                async with self.linked_browser(target, viewport) as browser_target:
+                target = self.target(fixtures, database, label, branch=arm == 'branch')
+                if upgrade and arm in ('branch', 'pin-a', 'pin-b'):
+                    await _owned_thread(self.upgrade, fixtures, database, target.directory, source=target.source)
+                async with self.linked_browser(target, viewport, installed=installed) as browser_target:
                     yield browser_target
             finally:
-                await asyncio.to_thread(self.release, fixtures, database)
+                await _owned_thread(self.release, fixtures, database, sys.exception())
         return open_target
+
+    async def primary_factory(self, fixtures, dump):
+        database = await _restore_fixture(self.restore, fixtures, dump)
+        try:
+            target = self.target(fixtures, database, 'primary-seed')
+            await _owned_thread(self.upgrade, fixtures, database, target.directory)
+            snapshot = await _owned_thread(fixtures.snapshot, database, source=target.source)
+            deployed = replace(database, evidence=database.evidence | {'revision': self.revision, 'snapshot': snapshot})
+            deployed_dump = await _owned_thread(fixtures.dump, deployed)
+        finally:
+            await _owned_thread(self.release, fixtures, database, sys.exception())
+        return self.scenario_factory(fixtures, deployed_dump, upgrade=False)
+
+    @staticmethod
+    def _swap_fixture_databases(fixtures, active, staged):
+        fixtures._require_database(active)
+        fixtures._require_database(staged)
+        spare = f'{fixtures.namespace}_exchange'
+        query = '''
+            BEGIN;
+            ALTER DATABASE :"fixture_db" RENAME TO :"spare";
+            ALTER DATABASE :"staged" RENAME TO :"fixture_db";
+            ALTER DATABASE :"spare" RENAME TO :"staged";
+            COMMIT;
+        '''
+        fixtures._database_sql(active, query, '-v', f'staged={staged}', '-v', f'spare={spare}', cleanup=True)
+        fixtures._oids[active], fixtures._oids[staged] = fixtures._oids[staged], fixtures._oids[active]
+
+    @asynccontextmanager
+    async def compatibility_server(self, target, reason, *, dump):
+        fixtures, active = target.fixtures, target.database
+        ready_command = target.command
+        ready_oid = fixtures._oids[active.name]
+        log_index = ready_command.index('--log-config')
+        log_options = ready_command[log_index:log_index + 2]
+        staged = None
+        try:
+            if reason == 'not_ready':
+                staged = await _restore_fixture(fixtures.restore, dump, f'compat_{self.count}')
+            await target.stop_server()
+            if staged is not None:
+                await _owned_thread(self._swap_fixture_databases, fixtures, active.name, staged.name)
+            source = fixtures.repository if staged is not None else fixtures.export_pin()
+            target.command = fixtures.odoo_command(active.name, *log_options, source=source)
+            await target.start_server()
+            yield self.observer(fixtures, active)
+        finally:
+            await target.stop_server()
+            if staged is not None and fixtures._oids[active.name] != ready_oid:
+                await _owned_thread(self._swap_fixture_databases, fixtures, active.name, staged.name)
+            target.command = ready_command
+            try:
+                if staged is not None:
+                    await _owned_thread(self.release, fixtures, staged, sys.exception())
+            finally:
+                await target.start_server()
 
     def parity(self):
         with self.fixtures('parity') as fixtures:
-            dumps = {}
+            dumps, desktop_costs = {}, {}
+
+            def fixture_dump(preset, spec):
+                if preset not in dumps:
+                    seed = fixtures.build(f'{preset}_seed', spec)
+                    dumps[preset] = fixtures.dump(seed)
+                return dumps[preset]
+
+            def desktop_probe(preset, dump):
+                if preset not in desktop_costs:
+                    desktop_costs[preset] = _p1_collect(
+                        fixtures, preset, 'desktop', lambda: self.parity_desktop_costs(fixtures, dump, preset))
+                return desktop_costs[preset]
 
             @contextmanager
             def opened_target(preset, arm, label, *, viewport, language, sql, attempt):
                 branch = arm == 'branch'
                 revision = self.revision if branch else PIN
-                seed_label = f'{preset}_seed'
                 spec = FixtureSpec(preset=preset, size='large', seed=SEED)
                 source = fixtures.repository if branch else fixtures.pinned_root
-                attempt.update(pin=PIN, revision=revision, source=str(source), label=label, machine=self.directory.name,
-                               viewport=[viewport.width, viewport.height], touch=viewport.touch, fixture_spec=asdict(spec))
                 directory = self.target_directory(fixtures, label)
+                label_db = f'target_{self.count}'
                 artifacts = {'attempt': 'attempt.json', 'target': 'target.json', 'server': 'commands.json',
                              'browser': 'browser.json', 'network': 'network.json', 'restore_record': 'restore.json',
                              'restore_log': 'restore.log', 'logging': 'logging.json', 'server_events': 'events.jsonl',
@@ -423,23 +630,23 @@ class _Runtime:
                     artifacts.update(upgrade='upgrade.json', upgrade_log='upgrade.log')
                 if language != 'en':
                     artifacts.update(language='language.json', language_log='language.log')
-                records = {key: str(directory / path) for key, path in artifacts.items()}
-                records.update(seed=str(fixtures.run_dir / f'{seed_label}.json'),
-                               seed_log=str(fixtures.run_dir / f'{seed_label}-install.log'))
-                attempt['commands'] = records
+                records = {name: str(directory / path) for name, path in artifacts.items()}
+                records.update(seed=str(fixtures.run_dir / f'{preset}_seed.json'),
+                               seed_log=str(fixtures.run_dir / f'{preset}_seed-install.log'))
+                attempt.update(pin=PIN, revision=revision, source=str(source), label=label, machine=self.directory.name,
+                               viewport=[viewport.width, viewport.height], touch=viewport.touch, fixture_spec=asdict(spec),
+                               commands=records)
 
                 def stage(phase):
                     attempt['phase'] = phase
                     _write(directory / 'attempt.json', attempt)
 
                 stage('fixture')
-                if preset not in dumps:
-                    dumps[preset] = fixtures.dump(fixtures.build(seed_label, spec))
-                dump = dumps[preset]
-                label_db = f'target_{self.count}'
+                dump = fixture_dump(preset, spec)
+                costs = desktop_probe(preset, dump) if branch and not viewport.touch else None
                 attempt.update(fixture=dump.name, database=f'{fixtures.namespace}_{label_db}')
                 stage('restore')
-                database = fixtures.restore(dump, label_db, restore_record=directory / 'restore.json')
+                database = self.restore(fixtures, dump, label=label_db, restore_record=directory / 'restore.json')
                 try:
                     stage('target')
                     target = self.target(fixtures, database, label, branch=branch, sql=sql, directory=directory)
@@ -454,28 +661,218 @@ class _Runtime:
                     with self.direct_browser(target, viewport, stage=stage) as chrome:
                         stage('runtime')
                         yield ParityTarget(fixtures, database, chrome, target.observer, target.sql_statements,
-                                           revision, dump.name, options, self.directory.name, label, records)
+                                           revision, dump.name, options, self.directory.name, label,
+                                           command_records=records, cost_probe=(lambda: costs) if costs is not None else None)
                 finally:
                     self.release(fixtures, database)
 
-            def open_target(preset, arm, round, sample, *, dark, language, attempt):
+            def open_target(preset, arm, round, sample, *, dark, language, attempt=None):
                 label = f'{preset}-{arm}-{round}-{sample}-{language}-{"dark" if dark else "light"}'
+                if attempt is None:
+                    attempt = {'capture': True}
                 return opened_target(preset, arm, label, viewport=replace(DESKTOP, dark=dark), language=language,
-                                     sql=round < 0, attempt=attempt)
+                                     sql=attempt['capture'], attempt=attempt)
+
+            def phone_actions(preset):
+                with opened_target(preset, 'branch', f'{preset}-phone-actions', viewport=MOBILE,
+                                   language='en', sql=True, attempt={}) as target:
+                    return measure_phone_costs(target, _Ui(target, MOBILE))
 
             def supplemental(preset):
-                with opened_target(preset, 'branch', f'{preset}-phone-costs', viewport=MOBILE,
-                                   language='en', sql=True, attempt={}) as target:
-                    return measure_phone_costs(target, _Ui(target, viewport=MOBILE))
+                dump = fixture_dump(preset, FixtureSpec(preset=preset, size='large', seed=SEED))
+                desktop = desktop_probe(preset, dump)
+                phone = _p1_collect(fixtures, preset, 'phone', lambda: self.parity_phone_costs(fixtures, dump, preset))
+                actions = _p1_collect(fixtures, preset, 'phone-actions', lambda: phone_actions(preset))
+                return actions | desktop | phone | {
+                    'evidence_files': {kind: str(fixtures.run_dir / f'{preset}-{kind}-costs.json')
+                                       for kind in ('desktop', 'phone', 'phone-actions')},
+                }
 
-            return run_p1(fixtures.run_dir / 'results', open_target, seed=SEED, supplemental=supplemental,
-                          render_variants=((True, 'en'), (False, 'ar_001'), (True, 'ar_001')))
+            return run_p1(fixtures.run_dir / 'results', open_target, seed=SEED, supplemental=supplemental)
+
+    def _f10_archive(self, directory, archive):
+        command = ['git', '--no-optional-locks', 'archive', self.revision]
+        path = directory / 'archive.json'
+        facts = {'argv': command, 'source': str(_REPOSITORY), 'archive': str(archive), 'revision': self.revision}
+        _write(path, facts)
+        with (directory / 'archive.log').open('xb') as log, subprocess.Popen(
+                command, cwd=_REPOSITORY, stdout=subprocess.PIPE, stderr=log) as process:
+            try:
+                with process.stdout, tarfile.open(fileobj=process.stdout, mode='r|') as contents:
+                    contents.extractall(archive, filter='data')
+            finally:
+                _write(path, facts | {'exit': process.wait()})
+            subprocess.CompletedProcess(command, process.returncode).check_returncode()
+
+    def _f10_export(self, fixtures, database, root, arm):
+        for module in ('crm', 'web'):
+            stem = fixtures.run_dir / f'{arm}-{module}'
+            command = [sys.executable, '-B', str(root / 'odoo-bin'), 'i18n', 'export', '-c', str(self.tools.odoo_config),
+                       '-d', database.name, '-o', str(stem.with_suffix('.pot')), module]
+            _write(stem.with_suffix('.json'), {'argv': command, 'source': str(root), 'database': database.name})
+            with stem.with_suffix('.log').open('xb') as log:
+                result = subprocess.run(command, cwd=root, env=fixtures.environment, stdout=log,
+                                        stderr=subprocess.STDOUT, timeout=180, check=False)
+            _write(stem.with_suffix('.json'), {'argv': command, 'source': str(root), 'database': database.name,
+                                              'exit': result.returncode})
+            result.check_returncode()
+
+    async def f10(self):
+        if self.browser:
+            return self.browser
+        checks = {}
+        with self.fixtures('f10') as fixtures, tempfile.TemporaryDirectory(dir=fixtures.run_dir, prefix='branch-') as export:
+            archive = Path(export)
+            await _owned_thread(self._f10_archive, fixtures.run_dir, archive)
+            pin = await _owned_thread(fixtures.export_pin)
+            seed = await _owned_thread(fixtures.build, 'theme_seed', FixtureSpec(size='focused', seed=SEED))
+            dump = await _owned_thread(fixtures.dump, seed)
+            await _owned_thread(self._f10_export, fixtures, seed, pin, 'pin')
+            database = await _restore_fixture(self.restore, fixtures, dump)
+            try:
+                target = self.target(fixtures, database, 'export', source=archive)
+                await _owned_thread(self.upgrade, fixtures, database, target.directory, source=archive)
+                await _owned_thread(self._f10_export, fixtures, database, archive, 'branch')
+            finally:
+                await _owned_thread(self.release, fixtures, database)
+            overlay, terms = _f10_catalog(fixtures.run_dir, archive)
+            parity_modes = ((True, 'en_US'), (False, _F10_LANGUAGE), (True, _F10_LANGUAGE))
+            _write(fixtures.run_dir / 'plan.json', {'revision': self.revision, 'pin': PIN, 'seed': SEED,
+                                                  'modes': {name: asdict(view) for name, view in _F10_MODES.items()},
+                                                  'language': _F10_LANGUAGE, 'contrast_minimum': 4.5,
+                                                  'theme_input': 'Fixture QWeb context selects the native Odoo bundle.',
+                                                  'parity_presets': CONFIGURATIONS, 'parity_modes': parity_modes,
+                                                  'parity_arms': ('pin', 'aa', 'branch')})
+
+            async def mode(name, viewport, language):
+                database = await _restore_fixture(self.restore, fixtures, dump)
+                try:
+                    target = self.target(fixtures, database, name, source=archive)
+                    await _owned_thread(self.upgrade, fixtures, database, target.directory, source=archive)
+                    await _owned_thread(self.install_language, target, language, load=True, theme_fixture=True)
+                    async with self.linked_browser(target, viewport) as live:
+                        measurement = asyncio.create_task(_f10_mode(live, viewport, terms if language == _F10_LANGUAGE
+                                                                     else {key: key for key in terms}, language=language))
+                        try:
+                            result = await asyncio.shield(measurement)
+                        except asyncio.CancelledError:
+                            await asyncio.gather(measurement, return_exceptions=True)
+                            raise
+                    return result
+                finally:
+                    await _owned_thread(self.release, fixtures, database)
+
+            try:
+                for name, viewport in _F10_MODES.items():
+                    arabic = checks[name] = await _capture(lambda: mode(name, viewport, _F10_LANGUAGE))
+                    control = checks[name + '-ltr'] = await _capture(lambda: mode(name + '-ltr', viewport, 'en_US'))
+                    checks[name + '-mirror'] = _f10_mirroring(control, arabic)
+                    if viewport.dark:
+                        themes = [check.get('theme', {}) for check in (checks[name.removesuffix('-dark') + '-light'], arabic)]
+                        colours = [(theme.get('bodyColour'), theme.get('bodyBackground')) for theme in themes]
+                        distinct = all(all(pair) for pair in colours) and colours[0] != colours[1]
+                        checks[name + '-palette'] = {'verdict': 'passed' if distinct else 'failed', 'colours': colours}
+                    _write(fixtures.run_dir / 'results.json', _group(checks))
+            finally:
+                overlay.unlink()
+            for preset in CONFIGURATIONS:
+                seed = await _owned_thread(fixtures.build, f'{preset}_render_seed', FixtureSpec(preset=preset, seed=SEED))
+                parity_dump = await _owned_thread(fixtures.dump, seed)
+                for dark, language in parity_modes:
+                    name = f'{preset}-{language}-{"dark" if dark else "light"}'
+                    checks[name] = await _capture(lambda: _owned_thread(
+                        self._f10_parity, fixtures, parity_dump, archive, name, dark, language))
+                    _write(fixtures.run_dir / 'results.json', _group(checks))
+        return _group(checks) | {'evidence': str(fixtures.run_dir)}
+
+    def _f10_parity(self, fixtures, dump, archive, name, dark, language):
+        captures = {}
+        for arm in ('pin', 'aa', 'branch'):
+            database = self.restore(fixtures, dump)
+            try:
+                branch = arm == 'branch'
+                target = self.target(fixtures, database, f'{name}-{arm}', branch=branch, source=archive if branch else None)
+                if branch:
+                    self.upgrade(fixtures, database, target.directory, source=archive)
+                self.install_language(target, language, load=True, theme_fixture=True)
+                with self.direct_browser(target, replace(DESKTOP, dark=dark)) as chrome:
+                    captures[arm] = capture_theme_rendering(ParityTarget(
+                        fixtures, database, chrome, target.observer, target.sql_statements,
+                        self.revision if branch else PIN, dump.name, tuple(fixtures._odoo_options),
+                        self.directory.name, name), dark, language)
+            finally:
+                self.release(fixtures, database)
+        comparisons = fixtures.run_dir / name
+        comparisons.mkdir(mode=0o700)
+        return compare_theme_rendering(comparisons, captures)
+
+    def parity_desktop_costs(self, fixtures, dump, preset):
+        database = self.restore(fixtures, dump)
+        try:
+            pin = self.target(fixtures, database, f'{preset}-cost-pin', branch=False)
+            branch = self.target(fixtures, database, f'{preset}-cost-branch')
+            chrome = self.chrome_session(pin, DESKTOP, pin.origin)
+            pin.chrome = branch.chrome = chrome
+            result = {}
+            try:
+                pin.start()
+                with chrome:
+                    _p1_install_menu_probe(chrome)
+                    ui = _Ui(pin, DESKTOP)
+                    with chrome.script_trace() as trace:
+                        ui.login(database.records['action_owners']['default'])
+                        ui.visible('.o_kanban_renderer')
+                    result['pin_bundle'] = _p1_parse_bundle(trace, chrome.origin, _p1_bundle_requests(chrome))
+                    result['pin_bundle_parse_ms'] = result['pin_bundle']['ms']
+                    ui.pipeline()
+                    result['pinned_menu'] = ui.wait('window.__crmGateMenu?.reads.find(read => read.hit)')
+                pin.stop()
+                self.upgrade(fixtures, database, branch.directory)
+                branch.start()
+                with chrome:
+                    _p1_install_menu_probe(chrome)
+                    ui = _Ui(branch, DESKTOP)
+                    with chrome.script_trace() as trace:
+                        ui.pipeline()
+                    result['branch_bundle'] = _p1_parse_bundle(trace, chrome.origin, _p1_bundle_requests(chrome))
+                    result['bundle_parse_ms'] = result['branch_bundle']['ms']
+                    result.update(_p1_probe(lambda: _p1_menu_costs(ui), 'menu'))
+                    result.update(_p1_probe(lambda: _p1_marker_costs(ui), 'markers'))
+                return result
+            finally:
+                try:
+                    _write(pin.directory / 'desktop-costs.json', result)
+                    self.browser_evidence(pin)
+                finally:
+                    pin.stop()
+                    branch.stop()
+                    self.remove_profile(pin)
+        finally:
+            self.release(fixtures, database)
+
+    def parity_phone_costs(self, fixtures, dump, preset):
+        database = self.restore(fixtures, dump)
+        try:
+            target = self.target(fixtures, database, f'{preset}-cost-phone', sql=True)
+            self.upgrade(fixtures, database, target.directory)
+            with self.direct_browser(target, MOBILE):
+                return _p1_phone_costs(target)
+        finally:
+            self.release(fixtures, database)
 
     @staticmethod
-    def install_language(target, language):
+    def install_language(target, language, *, load=False, theme_fixture=False):
         uid = list(target.database.records['users'].values())
-        script = (f'env["res.lang"]._activate_lang({language!r})\n'
-                  f'env["res.users"].browse({uid!r}).write({{"lang": {language!r}}})\nenv.cr.commit()\n')
+        activate = '_activate_and_install_lang' if load else '_activate_lang'
+        script = (f'env["res.lang"].{activate}({language!r})\n'
+                  f'env["res.users"].browse({uid!r}).write({{"lang": {language!r}}})\n')
+        if theme_fixture:
+            arch = '''<xpath expr="//t[@t-if=&quot;color_scheme == 'dark'&quot;]" position="before">
+                <t t-set="color_scheme" t-value="request.httprequest.cookies.get('color_scheme', color_scheme)"/>
+            </xpath>'''
+            script += ('env["ir.ui.view"].create({"name": "CRM gate colour preference", "type": "qweb", '
+                       f'"inherit_id": env.ref("web.webclient_bootstrap").id, "arch": {arch!r}}})\n')
+        script += 'env.cr.commit()\n'
         command = target.fixtures.odoo_command(target.database.name, source=target.source, shell=True)
         _write(target.directory / 'language.json', {'language': language, 'argv': command})
         with (target.directory / 'language.log').open('xb') as log:
@@ -494,33 +891,367 @@ class _Runtime:
                 with self.direct_browser(target, DESKTOP) as chrome:
                     yield chrome
 
-            return run_p2(fixtures.run_dir / 'results', fixtures, seeds,
-                          observer=lambda database: self.observer(fixtures, database), open_smoke=smoke)
+            return run_p2(fixtures.run_dir / 'results', fixtures, seeds, open_smoke=smoke,
+                          observer=lambda database: self.observer(fixtures, database), smoke_prerequisite=self.browser)
 
-    async def compare_suites(self):
-        cancel = Event()
-
-        def compare():
-            with self.fixtures('suites') as fixtures:
-                return run_p3(fixtures.run_dir / 'results', fixtures, cancel=cancel)
-
-        task = asyncio.create_task(asyncio.to_thread(compare))
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancel.set()
-            await asyncio.gather(task, return_exceptions=True)
-            raise
+    def compare_suites(self, *, cancelled=None):
+        with self.fixtures('suites') as fixtures:
+            lint = {name: self.prerequisites[name] for name in ('pylint', 'eslint')}
+            return run_p3(fixtures.run_dir / 'results', fixtures, browser=self.native_browser, lint=lint, cancel=cancelled)
 
 
-def _native_tests(fixtures, database, directory, classes, *, upgrade):
+def _p1_probe(collect, name):
+    try:
+        return collect()
+    except (AssertionError, LookupError, OSError, RuntimeError, subprocess.SubprocessError) as error:
+        frames = [f'{Path(frame.filename).name}:{frame.lineno} in {frame.name}' for frame in extract_tb(error.__traceback__)]
+        return {f'{name}_error': {'reason': str(error), 'type': type(error).__name__, 'frames': frames}}
+
+
+def _p1_collect(fixtures, preset, kind, collect):
+    result = _p1_probe(collect, kind)
+    _write(fixtures.run_dir / f'{preset}-{kind}-costs.json', result)
+    return result
+
+
+def _p1_install_menu_probe(chrome):
+    chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': '''(() => {
+        const record = window.__crmGateMenu = { opens: [], reads: [], fetches: [], deletes: [] };
+        for (const name of ["open", "deleteDatabase"]) {
+            const original = IDBFactory.prototype[name];
+            IDBFactory.prototype[name] = function (db, ...args) {
+                const request = original.call(this, db, ...args);
+                if (db === "webclient_menu") {
+                    const entry = { start: performance.now() };
+                    (name === "open" ? record.opens : record.deletes).push(entry);
+                    request.addEventListener("success", () => entry.end = performance.now(), { once: true });
+                }
+                return request;
+            };
+        }
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (...args) {
+            const request = get.apply(this, args);
+            if (this.name === "menu" && this.transaction.db.name === "webclient_menu") {
+                this.transaction.addEventListener("complete", () => {
+                    record.reads.push({ end: performance.now(), hit: request.result !== undefined });
+                }, { once: true });
+            }
+            return request;
+        };
+        const json = Response.prototype.json;
+        Response.prototype.json = function (...args) {
+            const result = json.apply(this, args);
+            if (this.ok && this.url && new URL(this.url).pathname === "/web/webclient/load_menus") {
+                result.then(() => record.fetches.push(performance.now()), () => {});
+            }
+            return result;
+        };
+        const observer = new MutationObserver(() => {
+            if (document.querySelector(".o_kanban_renderer")) {
+                record.pipelineRendered = performance.now();
+                observer.disconnect();
+            }
+        });
+        observer.observe(document, { childList: true, subtree: true });
+    })()'''})
+
+
+def _p1_bundle_requests(chrome):
+    return {row['request_id']: row['url']['path'] for row in chrome.network_records(target_type='page')
+            if row['target'] == chrome.page and row['resource_type'] == 'Script' and row['state'] == 'finished'
+            and isinstance(row['url'].get('path'), str)
+            and re.fullmatch(r'/web/assets/[0-9a-f]+/web\.assets_web(?:_dark)?\.min\.js', row['url']['path'])}
+
+
+def _p1_parse_bundle(trace, origin, requests):
+    bundles, parses = [], []
+    renderers = {(int(pid), path) for key, path in requests.items() if (pid := key.split('.')[0]).isdigit()}
+    for row in trace:
+        if row['ph'] != 'X' or not row.get('dur'):
+            continue
+        if row['name'] in ('V8.ParseProgram', 'V8.ParseFunction', 'v8.parseOnBackgroundParsing'):
+            parses.append(row)
+        data = row.get('args', {}).get('data', {})
+        url = data.get('url', '')
+        if url.startswith(origin + '/'):
+            path = urlsplit(url).path
+            if ((row['name'] == 'v8.parseOnBackground' and requests.get(data.get('requestId')) == path)
+                    or (row['name'] == 'v8.compile' and (row['pid'], path) in renderers)):
+                bundles.append(row)
+    events = []
+    for bundle in bundles:
+        end = bundle['ts'] + bundle['dur']
+        children = [parse for parse in parses if (parse['pid'], parse['tid']) == (bundle['pid'], bundle['tid'])
+                    and bundle['ts'] <= parse['ts'] and parse['ts'] + parse['dur'] <= end]
+        outer = []
+        for parse in sorted(children, key=lambda row: (row['ts'], -row['dur'])):
+            if not outer or parse['ts'] >= outer[-1]['ts'] + outer[-1]['dur']:
+                outer.append(parse)
+        events.extend({'event': row['name'], 'duration_us': row['dur'], 'thread_us': row.get('tdur'),
+                       'timestamp_us': row['ts'], 'pid': row['pid'], 'tid': row['tid'],
+                       'path': urlsplit(bundle['args']['data']['url']).path} for row in outer)
+    events = list({(row['pid'], row['tid'], row['timestamp_us']): row for row in events}.values())
+    return {'ms': sum(row['thread_us'] for row in events) / 1000
+            if events and all(row['thread_us'] is not None for row in events) else None,
+            'events': events, 'url_tagged_events': Counter(row['name'] for row in bundles)}
+
+
+def _p1_menu_costs(ui):
+    record = ui.wait('window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu')
+    timing = ui.evaluate('''performance.getEntriesByType("resource")
+        .filter(entry => new URL(entry.name).pathname === "/web/webclient/load_menus")
+        .map(entry => ({ start: entry.startTime, end: entry.responseEnd, status: entry.responseStatus }))''')
+    _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
+    _require(len(timing) == len(record['fetches']) == 1 and timing[0]['status'] == 200 and record['deletes']
+             and record['reads'] and not record['reads'][0]['hit'],
+             'The upgraded boot did not show a version reset, a menu cache miss and a network response.')
+    miss, decoded = record['reads'][0]['end'], record['fetches'][0]
+    _require(max(miss, decoded) <= record['pipelineRendered'], 'Menus did not finish loading before the pipeline rendered.')
+    return {'changed_menu_fence_ms': miss - record['opens'][0]['start'],
+            'first_upgrade_menu_ms': decoded - timing[0]['start'],
+            'upgrade_menu': record | {'network': timing[0], 'wait_after_cache_miss_ms': max(0, decoded - miss)}}
+
+
+def _p1_action(ui, action, selector):
+    ui.evaluate(f'odoo.__WOWL_DEBUG__.root.env.services.action.doAction({json.dumps(action)}).then(() => true)')
+    ui.visible(selector)
+
+
+def _p1_form(ui, model, res_id):
+    action = dict(type='ir.actions.act_window', res_model=model, res_id=res_id, views=[[False, 'form']], target='current')
+    _p1_action(ui, action, '.o_form_view')
+
+
+def _p1_marker_costs(ui):
+    _require(ui.evaluate('odoo.__WOWL_DEBUG__.root.env.crmOffline.isDegraded() === false'),
+             'The desktop marker probe did not start on a healthy tab.')
+    ui.evaluate('''(() => {
+        const service = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+        const reads = window.__crmGateMarkerReads = {};
+        const methods = ["viewButtonMarker", "stageMarker", "quickAddMarker", "noteMarker",
+                         "activityDoneMarker", "isDegradedCrmAction"];
+        for (const method of methods) {
+            const original = service[method];
+            reads[method] = 0;
+            Object.defineProperty(service, method, { get() { reads[method]++; return original; } });
+        }
+    })()''')
+    _p1_form(ui, 'crm.lead', ui.records['leads']['activity'])
+    ui.visible('.o-mail-ActivityList')
+    collapsed = '.o-mail-ActivityList [data-icon=arrow_right]'
+    if ui.evaluate(f'Boolean(document.querySelector({json.dumps(collapsed)}))'):
+        ui.click(collapsed)
+    ui.click('.o-mail-Activity-markDone')
+    ui.visible('.o-mail-ActivityMarkAsDone')
+    ui.key('Escape')
+    ui.click('.o-mail-Chatter-logNote')
+    ui.visible('.o-mail-Composer')
+    _p1_form(ui, 'res.partner', ui.records['partners']['sync'])
+    ui.visible('.o-mail-Chatter-logNote')
+    _p1_action(ui, 'crm.crm_lead_action_pipeline', '.o_kanban_renderer')
+    reads = ui.evaluate('window.__crmGateMarkerReads')
+    _require(all(reads[name] > 0 for name in ('viewButtonMarker', 'stageMarker', 'quickAddMarker', 'noteMarker',
+                                              'activityDoneMarker')), 'The render probe did not reach the CRM marker controls.')
+    return {'marker_property_reads': sum(reads.values()), 'marker_reads_by_method': reads}
+
+
+def _p1_watch_phone(ui):
+    ui.evaluate('''(() => {
+        const started = new WeakMap();
+        const commits = new Map();
+        const attempts = [];
+        let lastRequest;
+        const transaction = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (...args) {
+            const start = performance.now();
+            const tx = transaction.apply(this, args);
+            if (this.name === "offline_queue" && tx.durability === "strict" && tx.objectStoreNames.contains("queue")) {
+                started.set(tx, start);
+            }
+            return tx;
+        };
+        const add = IDBObjectStore.prototype.add;
+        IDBObjectStore.prototype.add = function (entry, ...args) {
+            const start = started.get(this.transaction);
+            if (this.name === "queue" && start !== undefined) {
+                this.transaction.addEventListener("complete", () => {
+                    commits.set(entry.key, { start, end: performance.now() });
+                }, { once: true });
+            }
+            return add.call(this, entry, ...args);
+        };
+        const xhrRoutes = new WeakMap();
+        const open = XMLHttpRequest.prototype.open;
+        const send = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.open = function (method, url, ...args) {
+            const route = new URL(url, location.href);
+            if (route.origin === location.origin && method === "POST" && /^\\/crm\\/offline\\/call_/.test(route.pathname)) {
+                xhrRoutes.set(this, route.pathname);
+            }
+            return open.call(this, method, url, ...args);
+        };
+        XMLHttpRequest.prototype.send = function (body) {
+            const route = xhrRoutes.get(this);
+            if (route) {
+                const request = JSON.parse(body);
+                const key = request.params.offline.op;
+                attempts.push({ key, route, commit: commits.get(key), sent: performance.now() });
+                lastRequest = [route, request];
+            }
+            return send.call(this, body);
+        };
+        window.__crmGatePhone = { attempts, async repeat() {
+            const [route, request] = lastRequest;
+            request.params.offline.resend = true;
+            request.params.offline.trace = {
+                trace_id: crypto.randomUUID().replaceAll("-", ""),
+                span_id: crypto.randomUUID().replaceAll("-", "").slice(0, 16),
+            };
+            const response = await fetch(route, { method: "POST", headers: { "Content-Type": "application/json" },
+                                                 body: JSON.stringify(request) });
+            const reply = await response.json();
+            return response.ok && reply.result?.offline_applied?.key === request.params.offline.op;
+        } };
+    })()''')
+
+
+def _p1_tag_sql(sql, *, duplicate):
+    statement = ' '.join(sql.lower().replace('"', '').split())
+    if 'pg_advisory_xact_lock' in statement:
+        return 'operation_key_lock'
+    if statement.startswith('insert into crm_offline_journal '):
+        return 'journal_upsert'
+    if statement.startswith('insert into crm_offline_operation '):
+        return 'operation_insert'
+    if 'for update' in statement:
+        return 'journal_fence' if 'from crm_offline_journal ' in statement else 'record_lock'
+    if statement.startswith('update crm_offline_journal '):
+        return 'journal_watermark'
+    if statement.startswith('update crm_offline_operation set '):
+        return {'confirmed_date': 'confirmation_update', 'duplicate_count': 'duplicate_update',
+                'outcome': 'operation_result'}.get(statement.split()[3])
+    if statement.startswith('select ') and 'from crm_offline_operation where key =' in statement:
+        return 'operation_lookup'
+    if duplicate and statement.startswith('select ') and re.search(r'\bfrom crm_lead\b', statement):
+        return 'receipt_access_query'
+    return None
+
+
+def _p1_keyed_sql(rows, keys):
+    active, by_key = {}, {key: [] for key in keys}
+    for row in rows:
+        pid, statement = row['backend'], row['statement']
+        verb = statement.split(maxsplit=1)[0].casefold().rstrip(';') if statement.strip() else ''
+        if verb in ('begin', 'start'):
+            active[pid] = []
+        if pid not in active:
+            continue
+        active[pid].append(statement)
+        if re.fullmatch(r'(?:commit|rollback)\s*;?\s*', statement, re.I):
+            transaction = active.pop(pid)
+            for query in transaction:
+                match = re.search(r"pg_advisory_xact_lock\(hashtextextended\('crm\.offline:([\da-f-]+)'", query)
+                if match and match[1] in by_key:
+                    by_key[match[1]].append({'backend': pid, 'transaction_end': verb, 'statements': transaction})
+    return by_key
+
+
+def _p1_phone_network(chrome):
+    rows = chrome.network_records(target_type='page')
+    ready = [row for row in rows if row['url'].get('path') == '/crm/offline/ready']
+    prime = [row for row in rows if _prime(row)]
+    boot_reads = ready + prime
+    if not ready or len({row['url']['path'] for row in prime}) != 3:
+        return None
+    if any(row['state'] != 'finished' or row.get('status') != 200 or
+           'result' not in row.get('body', {}).get('value', {}) for row in boot_reads):
+        return None
+    return ready, prime
+
+
+def _p1_phone_submit(ui, kind, method, args, **kwargs):
+    intent = json.dumps({'kind': kind, 'params': {'model': 'crm.lead', 'method': method, 'args': args, 'kwargs': kwargs}})
+    _require(ui.evaluate(f'''(async () => {{
+        const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
+        const {{ user }} = odoo.loader.modules.get("@web/core/user");
+        const {{ submitCrmOperation }} = odoo.loader.modules.get("@crm/offline/crm_keyed_orm");
+        const intent = {intent};
+        intent.params.kwargs.context = user.context;
+        return (await submitCrmOperation(crm, crm.offline, intent)).applied === true;
+    }})()'''), f'The phone did not apply {method} through the production keyed transport.')
+
+
+def _p1_phone_costs(target):
+    ui = _Ui(target, MOBILE)
+    ui.login(ui.records['action_owners']['default'], redirect='/odoo/action-mail.action_discuss')
+    ui.ready()
+    ui.wait('odoo.__WOWL_DEBUG__.root.env.crmOffline.canCapture()')
+    _p1_action(ui, 'crm.crm_lead_action_pipeline', '.o_kanban_renderer')
+    deadline = time.monotonic() + 25
+    while (network := _p1_phone_network(target.chrome)) is None:
+        _require(time.monotonic() < deadline, 'The phone boot did not expose readiness and the three priming reads.')
+        time.sleep(.05)
+    ready, prime = network
+    return {'phone_readiness_requests': len(ready), 'phone_priming_requests': len(prime),
+            'phone_boot_routes': [row['url']['path'] for row in ready + prime]} | _p1_probe(lambda: _p1_guard_costs(ui), 'guard')
+
+
+def _p1_guard_costs(ui):
+    target = ui.target
+    _p1_watch_phone(ui)
+    leads = [ui.records['leads']['won']]
+    _p1_form(ui, 'crm.lead', leads[0])
+    _p1_phone_submit(ui, 'call_kw', 'web_save', [leads, {'name': 'P1 phone measured edit'}], specification={})
+    _p1_phone_submit(ui, 'call_button', 'action_set_won_rainbowman', [leads])
+    attempts = ui.evaluate('window.__crmGatePhone.attempts')
+    _require(len(attempts) == 2 and len({attempt['key'] for attempt in attempts}) == 2 and
+             all(a.get('commit') and a['commit']['start'] <= a['commit']['end'] <= a['sent'] for a in attempts),
+             'The two protected actions did not each dispatch after their own strict transaction completed.')
+    _require(ui.evaluate('window.__crmGatePhone.repeat()'), 'The repeated key did not return a duplicate receipt.')
+    keys = [attempt['key'] for attempt in attempts]
+    ledger = {row['key']: row for row in target.observer.ledger(keys=keys)}
+    _require(ledger.keys() == set(keys) and all(row['outcome'] == 'applied' for row in ledger.values()) and
+             [ledger[key]['duplicate_count'] for key in keys] == [0, 1],
+             'Committed rows did not corroborate the two applies and one duplicate receipt.')
+    log = target.sql_log()
+    catalog = [row for row in log if 'FROM pg_class c' in row['statement'] and
+               re.search(r"c\.relname IN \('crm_offline_(?:journal|operation)'\)", row['statement'])]
+    transactions = _p1_keyed_sql(log, keys)
+    _write(target.directory / 'guard-sql.json', {'readiness_catalog': catalog, 'keyed_transactions': transactions})
+    _require(len(catalog) == 2 and [len(transactions[k]) for k in keys] == [1, 2] and
+             all(tx['transaction_end'] == 'commit' for group in transactions.values() for tx in group),
+             'PostgreSQL did not expose the two table checks and one committed transaction per named attempt.')
+    measured = []
+    for index, attempt in enumerate(attempts):
+        for turn, tx in enumerate(transactions[attempt['key']]):
+            counts = Counter(tag for sql in tx['statements'] if (tag := _p1_tag_sql(sql, duplicate=bool(turn))))
+            required = {'journal_upsert', 'journal_fence', 'operation_key_lock', 'operation_lookup'}
+            required |= {'duplicate_update', 'receipt_access_query'} if turn else {'operation_insert', 'operation_result'}
+            if index and not turn:
+                required |= {'record_lock', 'journal_watermark', 'confirmation_update'}
+            _require(required <= counts.keys(), 'A keyed SQL transaction was missing an expected guard statement.')
+            measured.append({'key': attempt['key'], 'route': attempt['route'], 'duplicate': bool(turn),
+                             'backend': tx['backend'], 'guard_statements': dict(counts),
+                             'transaction_statements': len(tx['statements'])})
+    intake = [{'key': a['key'], 'route': a['route'], 'transaction_ms': a['commit']['end'] - a['commit']['start'],
+               'commit_before_send_ms': a['sent'] - a['commit']['end']} for a in attempts]
+    return {'phone_strict_intake_ms': sum(row['transaction_ms'] for row in intake) / len(intake),
+            'phone_guard_statements': sum(sum(row['guard_statements'].values()) for row in measured),
+            'phone_attempts': measured, 'strict_intakes': intake, 'readiness_catalog_queries': len(catalog),
+            'guard_sql_evidence': str(target.directory / 'guard-sql.json')}
+
+
+def _native_tests(fixtures, database, directory, classes, *, upgrade, cancelled):
     args = ('--test-enable', '--stop-after-init', '--log-level=test', '--test-tags',
             ','.join(f'/crm:{cls}' for cls in classes))
     if upgrade:
         args = ('-u', 'crm', *args)
-    rows, command = _run_command(directory, fixtures, 'native', fixtures.repository, database.name, args)
+    rows, command = _run_command(directory, fixtures, 'native', fixtures.repository, database.name, args,
+                                 native_limit=(_NATIVE_TIMEOUT, cancelled))
     results = _python_evidence(rows)
     command['errors'] += _native_completion(rows, command, database.name, len(results['collected']), results['failures'])
+    _write(directory / 'native-outcome.json', command)
     selected = {key.rsplit(':', 1)[-1].split('.', 1)[0] for key in results['collected']}
     cases = results['cases']
     counts = Counter(case['result'] for case in cases.values())
@@ -584,23 +1315,39 @@ def _test_guard(target, expected):
             'guard_attempts_only': True}
 
 
-def _checkpoint_a(runtime, fixtures, dump):
-    database = runtime.restore(fixtures, dump)
-    directory = fixtures.run_dir / 'checkpoint-a-native'
-    directory.mkdir(mode=0o700)
-    results = {'server_only': _native_tests(fixtures, database, directory, _A, upgrade=True)}
-    runtime.release(fixtures, database)
-    for label, expected in (('pin', 404), ('before-update', 'not_ready'), ('upgraded', 'ready')):
+async def _checkpoint_native(runtime, fixtures, dump, label, classes):
+    cancelled = Event()
+    database = await _restore_fixture(runtime.restore, fixtures, dump)
+    try:
+        directory = fixtures.run_dir / f'checkpoint-{label}-native'
+        directory.mkdir(mode=0o700)
+        return await _owned_thread(_native_tests, fixtures, database, directory, classes, upgrade=True,
+                                   cancelled=cancelled, cancel=cancelled)
+    finally:
+        await _owned_thread(runtime.release, fixtures, database)
+
+
+async def _checkpoint_a(runtime, fixtures, dump, report):
+    controls = {'pin': 404, 'before-update': 'not_ready', 'upgraded': 'ready'}
+    results = dict.fromkeys(('server_only', *controls), _blocked('This server check has not started.'))
+
+    def guard(label, expected):
         database = runtime.restore(fixtures, dump)
-        target = runtime.target(fixtures, database, label, branch=label != 'pin')
         try:
-            if label == 'upgraded':
-                runtime.upgrade(fixtures, database, target.directory)
-            target.start()
-            results[label] = _test_guard(target, expected)
+            target = runtime.target(fixtures, database, label, branch=label != 'pin')
+            try:
+                if label == 'upgraded':
+                    runtime.upgrade(fixtures, database, target.directory)
+                target.start()
+                return _test_guard(target, expected)
+            finally:
+                target.stop()
         finally:
-            target.stop()
             runtime.release(fixtures, database)
+
+    await _record_check(results, 'server_only', lambda: _checkpoint_native(runtime, fixtures, dump, 'a', _A), report)
+    for label, expected in controls.items():
+        await _record_check(results, label, lambda: _owned_thread(guard, label, expected), report)
     return _group(results)
 
 
@@ -700,20 +1447,21 @@ async def _checkpoint_desktop(target):
     return {'verdict': 'passed', 'baseline_write': True, 'guarded_or_readiness_requests': 0, 'offline_ui': False}
 
 
-async def _checkpoint_b(runtime, fixtures, dump, open_target):
-    database = await asyncio.to_thread(runtime.restore, fixtures, dump)
-    directory = fixtures.run_dir / 'checkpoint-b-native'
-    directory.mkdir(mode=0o700)
-    try:
-        native = await asyncio.to_thread(_native_tests, fixtures, database, directory, _B, upgrade=True)
-    finally:
-        await asyncio.to_thread(runtime.release, fixtures, database)
-    results = {'mobile_and_desktop_tests': native}
+async def _checkpoint_b(runtime, fixtures, dump, open_target, report):
+    results = dict.fromkeys(('mobile_and_desktop_tests', 'phone', 'desktop'), _blocked('This browser check has not started.'))
+    if runtime.native_browser is None:
+        await _record_check(results, 'mobile_and_desktop_tests', lambda: _checkpoint_native(runtime, fixtures, dump, 'b', _B), report)
+    else:
+        results['mobile_and_desktop_tests'] = runtime.native_browser
+        report(results)
+    if runtime.browser is not None:
+        results.update(phone=runtime.browser, desktop=runtime.browser)
+        return _group(results)
     for label, viewport, test in (('phone', MOBILE, _checkpoint_mobile), ('desktop', DESKTOP, _checkpoint_desktop)):
         async def run(label=label, viewport=viewport, test=test):
             async with open_target(f'checkpoint-b-{label}', arm='branch', viewport=viewport) as target:
                 return await test(target)
-        results[label] = await _capture(run)
+        await _record_check(results, label, run, report)
     return _group(results)
 
 
@@ -730,10 +1478,29 @@ async def _capture(operation):
         _require(result.get('verdict') in VERDICTS, 'A gate returned no recognized verdict.')
     except EvidenceFailure as error:
         return {'verdict': 'failed', 'reason': str(error)}
-    except (AssertionError, LookupError, OSError, ValueError, RuntimeError, subprocess.SubprocessError, ExceptionGroup) as error:
+    except (AssertionError, AttributeError, LookupError, OSError, TypeError, ValueError, RuntimeError,
+            subprocess.SubprocessError, ExceptionGroup) as error:
         frames = [f'{Path(frame.filename).name}:{frame.lineno} in {frame.name}' for frame in extract_tb(error.__traceback__)]
         return {'verdict': 'failed', 'reason': f'{type(error).__name__}. See the private evidence.', 'frames': frames}
     return result
+
+
+def _interrupted():
+    return {'verdict': 'failed', 'reason': 'Interrupted before this check finished.'}
+
+
+async def _record_check(checks, name, operation, report):
+    def save(outcome):
+        before = checks[name]
+        checks[name] = before | outcome if 'checks' in before and 'checks' not in outcome else outcome
+        report(checks)
+
+    try:
+        outcome = await _capture(operation)
+    except asyncio.CancelledError:
+        save(_interrupted())
+        raise
+    save(outcome)
 
 
 def _tour_proof(cases):
@@ -757,33 +1524,56 @@ def _matrix(primary):
     results = primary.get('matrix', {})
     _require(results.keys() == required and primary.get('inapplicable') == exclusions,
              'The reported matrix does not match the declared required and excluded cases.')
+    _require(all(cell.get('verdict') in {'passed', 'failed', 'not run'} for cell in results.values()),
+             'A required primary cell has an invalid verdict.')
     _require(primary.get('invariants', {}).keys() == set(INVARIANTS), 'The primary evidence omits an invariant.')
     _require(primary.get('matrix_counts') == _group(results)['counts'], 'The reported matrix counts do not match its cases.')
     return primary
 
 
-async def _checkpoints(runtime, fixtures, dump):
+async def _checkpoint_c(runtime, fixtures, dump):
+    if runtime.installed_browser is not None:
+        return runtime.installed_browser
+    return await run_checkpoint_c(runtime.scenario_factory(fixtures, dump, installed=True))
+
+
+async def _checkpoints(runtime, fixtures, dump, checkpoints):
     open_target = runtime.scenario_factory(fixtures, dump)
-    a = await _capture(lambda: asyncio.to_thread(_checkpoint_a, runtime, fixtures, dump))
-    if a['verdict'] == 'passed':
-        b = await _capture(lambda: _checkpoint_b(runtime, fixtures, dump, open_target))
-        c = await _capture(lambda: run_checkpoint_c(open_target))
+
+    def persist(results):
+        _write(runtime.directory / 'checkpoints.json', results)
+
+    def partial(name, parts):
+        checkpoints[name] = _group(parts)
+        persist(checkpoints)
+
+    await _record_check(checkpoints, 'A', lambda: _checkpoint_a(runtime, fixtures, dump, lambda parts: partial('A', parts)),
+                        persist)
+    if checkpoints['A']['verdict'] == 'passed':
+        await _record_check(checkpoints, 'B', lambda: _checkpoint_b(runtime, fixtures, dump, open_target,
+                                                                   lambda parts: partial('B', parts)), persist)
+        await _record_check(checkpoints, 'C', lambda: _checkpoint_c(runtime, fixtures, dump), persist)
+        await _record_check(checkpoints, 'D', lambda: _observe(runtime), persist)
     else:
-        b = c = _blocked('Checkpoint A did not pass.')
-    d = await _observe(runtime) if a['verdict'] == 'passed' else _blocked('Checkpoint A did not pass.')
-    if d['verdict'] != 'passed':
-        d.setdefault('not_delivered', ['Live readiness, metrics, dashboard or trace proof did not pass.'])
-    checkpoints = dict(A=a, B=b, C=c, D=d)
-    _write(runtime.directory / 'checkpoints.json', checkpoints)
-    return checkpoints, open_target
+        checkpoints.update(dict.fromkeys('BCD', _blocked('Checkpoint A did not pass.')))
+    if checkpoints['D']['verdict'] != 'passed':
+        checkpoints['D'] = checkpoints['D'] | {
+            'not_delivered': checkpoints['D'].get('not_delivered', ['Live readiness, metrics, dashboard or trace proof did not pass.']),
+        }
+    persist(checkpoints)
+    return open_target
 
 
-async def _observe(runtime):
+async def _observe(runtime, label='observability'):
+    prerequisite = _dependencies(runtime.prerequisites, ('prometheus', 'grafana'))
+    if prerequisite is not None:
+        return prerequisite
     try:
-        with runtime.fixtures('observability') as observed:
-            return await _capture(lambda: run_observability(observed, proxy_port=runtime.port + 6,
-                                                        prometheus_port=runtime.port + 4, grafana_port=runtime.port + 5,
-                                                        pg_options=runtime.database_options, chrome_binary=runtime.chrome))
+        with runtime.fixtures(label) as observed:
+            return await _capture(lambda: run_observability(
+                observed, proxy_port=runtime.port + 6, prometheus_port=runtime.port + 4, grafana_port=runtime.port + 5,
+                pg_options=runtime.database_options, chrome_binary=runtime.chrome, browser_prerequisite=runtime.browser,
+                prometheus_binary=runtime.tools.prometheus, grafana_home=runtime.tools.grafana_home))
     except (OSError, ValueError, RuntimeError, ExceptionGroup) as error:
         return {'verdict': 'failed', 'reason': f'{type(error).__name__} while setting up observability.'}
 
@@ -797,25 +1587,33 @@ def _registry_hash(target):
 
 
 async def _arrange_pending_upgrade(*, target, count):
-    ui = _Ui(target, MOBILE)
+    ui = await _open_outcome_lead(target, 'stage')
     lead = ui.records['leads']['stage']
-    await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
-    await asyncio.to_thread(ui.lead, 'stage')
-    await asyncio.to_thread(ui.ready)
-    initial_hash, _ = await asyncio.to_thread(_registry_hash, target)
+    owner = ui.records['users'][ui.records['action_owners']['default']]
+    initial_hash, ready = await asyncio.to_thread(_registry_hash, target)
+    _require(ready, 'The initial server did not report a ready guard.')
 
     def snapshot():
-        return target.observer.business_snapshot([lead])
+        return target.observer.business_snapshot([lead], cron_ids=[ui.records['enrichment_cron']])
 
     before = await asyncio.to_thread(snapshot)
-    target.proxy.cut()
+    proxy, chrome = target.proxy, target.chrome
+    cut = len(proxy.events)
+    webhook_count = target.fixtures.webhook.count
+    values = [str(value) for value in range(101, 101 + count)]
+    _require(not (await asyncio.to_thread(_journal, chrome))['queue'], 'The upgrade profile was not empty.')
+    proxy.cut()
     await asyncio.to_thread(ui.go_degraded)
-    for index in range(count):
-        value = 10000 + index
-        await asyncio.to_thread(ui.edit, '.o_form_view [name=expected_revenue] input', str(value))
-        await asyncio.to_thread(ui.click, '.o_form_button_save')
-        await _eventually(lambda index=index: len(_journal(target.chrome)['queue']) == index + 1,
-                          timeout=15, reason='An outage edit did not enter the pending upgrade batch.')
+    actions = []
+    edits = ({'expected_revenue': value} for value in values)
+    async for entry in _queue_changes(target, ui, *edits, align='center'):
+        _require(not entry['attempted'] and entry['state'] == 'pending' and entry['uid'] == owner
+                 and entry['db'] == target.database.name, 'An outage edit was not pending for the expected owner.')
+        actions.append(_S2Action(_S2_SAVE_VARIANT, values[len(actions)], entry))
+        _write(target.directory / 'upgrade-intake.json', {'lead': lead, 'count': count, 'initial_hash': initial_hash,
+                                                         'entries': [asdict(action) for action in actions]})
+    _require_no_primary_write(proxy, cut)
+    _require(await asyncio.to_thread(snapshot) == before, 'A pending edit changed committed business state before replay.')
 
     async def inspect():
         try:
@@ -825,61 +1623,83 @@ async def _arrange_pending_upgrade(*, target, count):
         finally:
             await target.stop_server()
 
-    async def verify(rows):
+    async def verify(rows, interrupted_hash):
         registry, ready = await asyncio.to_thread(_registry_hash, target)
         after = await asyncio.to_thread(snapshot)
-        tracking_delta = after['counts']['tracking_values'] - before['counts']['tracking_values']
-        return {'new_hash_ready': ready and registry != initial_hash,
-                'once_only_business_effects': len(rows) == count == tracking_delta
-                and after['rows']['crm_lead'][0]['expected_revenue'] == 9999 + count}
+        effects = _s2_effect_counts(before, after, actions)
+        network = await asyncio.to_thread(chrome.network_records, target_type='page')
+        saves = [event['post']['value']['params'] for event in network if event['url'].get('path') == _S2_SAVE_VARIANT.route
+                 and event.get('status') == 200 and 'result' in (event.get('body', {}).get('value') or {})]
+        replayed = {params['offline']['op']['sha256']: params for params in saves}
+        exact_saves = all((sent := replayed.get(_key_digest(action.key)['sha256']))
+                          and sent['args'] == [[lead], {'expected_revenue': int(action.value)}]
+                          and sent['offline']['ready'] == _key_digest(registry) for action in actions)
+        _require_no_baseline_save(target, cut)
+        _write(target.directory / 'upgrade-replay.json', {'ledger': rows, 'effects': effects, 'guarded_saves': saves,
+                                                          'initial_hash': initial_hash, 'interrupted_hash': interrupted_hash,
+                                                          'ready_hash': registry, 'final_revenue': after['rows']['crm_lead'][0]['expected_revenue']})
+        return {'new_hash_ready': ready and registry not in (initial_hash, interrupted_hash),
+                'once_only_business_effects': exact_saves and len(rows) == len(replayed) == count
+                and all(row['res_ids'] == {'crm.lead': [lead]} for row in rows)
+                and target.fixtures.webhook.count == webhook_count}
 
-    return {'inspect_interrupted_registry': inspect, 'verify': verify}
+    return {'inspect_interrupted_registry': inspect, 'verify': verify, 'ui': ui}
 
 
-async def _mixed_batch(*, target, variants):
+async def _mixed_batch(*, target, variants, controls):
     ui = _Ui(target, MOBILE)
     fixtures, observer, proxy, chrome = target.fixtures, target.observer, target.proxy, target.chrome
     records = ui.records
     await asyncio.to_thread(ui.login, records['action_owners']['delete'])
     await asyncio.to_thread(ui.ready)
-    high = await asyncio.to_thread(observer.lead_high_watermark)
-    lead_ids = [records['leads'][key] for key in (
-        'stage', 'contact', 'priority', 'salesperson', 'tags', 'move', 'multi_move', 'delete',
-        'archive', 'unarchive', 'won', 'restore', 'lost', 'bare', 'note', 'activity', 'concurrent',
-    )]
-
-    def snapshot():
-        return observer.business_snapshot(lead_ids, team_ids=records['teams'], created_after_id=high,
-                                          activity_ids=records['activities'].values(),
-                                          cron_ids=[records['enrichment_cron']])
-
-    before = await asyncio.to_thread(snapshot)
     deliveries = fixtures.webhook.count
     tab = await asyncio.to_thread(chrome.new_tab)
     plans = {variant.id: variant for variant in variants}
-    plans['V6'] = replace(plans['V6'], fixture='concurrent')
+    plans['V6'] = replace(plans['V6'], fixture='batch_move')
     plans['V17'] = replace(plans['V17'], fixture='bare')
+    high = await asyncio.to_thread(observer.lead_high_watermark)
+    before = await asyncio.to_thread(_batch_snapshots, target, plans)
     order = ['V9', *(variant.id for variant in variants if variant.id != 'V9')]
     entries_by_variant = {}
     try:
         holder = _Ui(target, MOBILE, tab)
         await asyncio.to_thread(holder.open, '/odoo/offline', 'body')
         async with _hold_sender(holder):
+            await asyncio.to_thread(chrome._page_call, 'Page.bringToFront')
             for name in order:
                 variant = plans[name]
                 proxy.restore()
                 await asyncio.to_thread(_prepare, ui, variant)
-                await asyncio.to_thread(ui.ready)
+                if variant.pipeline and name != 'V4':
+                    # The batch's manager must see the rep's cards, not just their own opportunities.
+                    await asyncio.to_thread(_show_all_pipeline, ui)
+                await asyncio.to_thread(_ready_for_primary, ui)
+                if name == 'V9':
+                    await asyncio.to_thread(_prime_pending_create, ui)
                 previous = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
                 if variant.offline_only:
                     proxy.cut()
                     await asyncio.to_thread(ui.go_degraded)
+                mark = len(proxy.events)
                 await asyncio.to_thread(_ordinary_action, ui, variant, offline=variant.offline_only)
                 expected = 2 if name == 'V9' else 1
-                entries = await _eventually(lambda: _fresh_entries(chrome, previous, expected), timeout=20,
-                                            reason=f'{name} did not journal its changes for the flapping batch.')
+                entries = await _wait_intake(chrome, proxy, previous, expected, after=mark,
+                                             reason=f'{name} did not journal its changes for the flapping batch.')
                 _require(len(entries) == expected, f'{name} journaled an unexpected number of changes.')
+                if name == 'V9':
+                    await asyncio.to_thread(_check_pending_dependency, ui, entries, check_card=True)
+                elif name == 'V10':
+                    await asyncio.to_thread(ui.visible, _PIPELINE)
+                elif name in ('V1', 'V2', 'V5'):
+                    # Durable intake can become visible before the form finishes its save and permits navigation.
+                    await asyncio.to_thread(ui.wait, f'''(() => {{
+                        const record = {_model_root(False)};
+                        return record && !record.dirty && !record.model.crmSave;
+                    }})()''')
                 entries_by_variant[name] = entries
+            await asyncio.to_thread(ui.pipeline)
+            await asyncio.to_thread(_show_all_pipeline, ui)
+            await asyncio.to_thread(_ready_for_primary, ui)
             proxy.cut()
     finally:
         await asyncio.to_thread(chrome.close_tab, tab)
@@ -887,59 +1707,182 @@ async def _mixed_batch(*, target, variants):
     _require(not await asyncio.to_thread(observer.ledger, keys=list(_keys(entries))),
              'The held sender dispatched before the flapping started.')
 
-    async def verify(rows):
-        after = await asyncio.to_thread(snapshot)
-        delta = {key: number - before['counts'][key] for key, number in after['counts'].items()}
-        by_key = {row['key']: row for row in rows}
-        creates = [by_key[entries_by_variant[name][0]['key']]['res_ids']['crm.lead'][0] for name in ('V8', 'V9', 'V10')]
-        dependent = by_key[entries_by_variant['V9'][1]['key']]['res_ids']['crm.lead']
-        retired = await _eventually(lambda: _entry_settled(chrome, entries), timeout=drain_window(FLAP_SECONDS),
-                                    reason='The flapping batch did not retire.')
-        return {'one_effect_per_action': len(by_key) == len(entries) and all(row['outcome'] == 'applied' for row in rows)
-                and len(set(creates)) == 3 and dependent == creates[1:2] and delta['crm_lead'] == 2
-                and delta['ir_cron_trigger'] == 3 and delta['crm_lead_lost'] == 2 and delta['archived_activities'] == 1
-                and fixtures.webhook.count - deliveries == 1,
-                'automatic_progress': len(by_key) == len(entries) and any(event.kind == 'restored' for event in proxy.events),
-                'retired_all_entries': not retired['queue']}
+    async def verify(rows, create_boundary):
+        effects = await asyncio.to_thread(_verify_batch_effects, target, plans, entries_by_variant, rows,
+                                          before, high, deliveries, controls, create_boundary)
+        return {'one_effect_per_action': True, 'automatic_progress': True, 'retired_all_entries': True}, effects
 
-    return {'variants': order, 'entries': entries, 'verify': verify}
+    return {'variants': order, 'entries': entries, 'create_move': entries_by_variant['V9'], 'verify': verify}
 
 
-async def _offline(runtime):
+async def _s2_mid_send_provider(runtime, fixtures, *, seed):
+    spec = FixtureSpec(preset='s3', size='focused', seed=seed)
+    database = await _owned_thread(fixtures.build, 's2_mid_send_seed', spec, branch_revision=runtime.revision)
+    try:
+        dump = await _owned_thread(fixtures.dump, database)
+    finally:
+        await _owned_thread(runtime.release, fixtures, database, sys.exception())
+    return await run_s2_mid_send(open_target=runtime.scenario_factory(fixtures, dump, upgrade=False), seed=seed)
+
+
+async def _s3_provider(runtime, fixtures):
+    seed = {}
+
+    async def restore(owner, label):
+        if owner not in seed:
+            spec = FixtureSpec(preset='s3', size='focused', seed=SEED, owner=owner)
+            database = await _owned_thread(fixtures.build, f's3_{owner}', spec, branch_revision=runtime.revision)
+            seed[owner] = await _owned_thread(fixtures.dump, database)
+        return await _restore_fixture(fixtures.restore, seed[owner], label)
+
+    @asynccontextmanager
+    async def open_target(label, *, arm, viewport):
+        database = await restore('primary', f's3_main_{runtime.count + 1}')
+        try:
+            target = runtime.target(fixtures, database, label, branch=arm == 'branch')
+            async with runtime.linked_browser(target, viewport):
+                yield target
+        finally:
+            await _owned_thread(runtime.release, fixtures, database)
+
+    @asynccontextmanager
+    async def open_shared(label):
+        primary = await restore('primary', f's3_main_{runtime.count + 1}')
+        try:
+            other = await restore('secondary', f's3_peer_{runtime.count + 1}')
+            try:
+                target = runtime.target(fixtures, primary, label, peers=(other,))
+                peer = runtime.target(fixtures, other, f'{label}-peer')
+                async with runtime.linked_browser(target, MOBILE):
+                    peer.chrome, peer.proxy = target.chrome, target.proxy
+                    yield target, peer
+            finally:
+                await _owned_thread(runtime.release, fixtures, other)
+        finally:
+            await _owned_thread(runtime.release, fixtures, primary)
+
+    return await run_s3(open_target, open_shared, progress=partial(_write, fixtures.run_dir / 's3.json'))
+
+
+def _s4_provider(runtime, fixtures):
+    scale = None
+
+    async def seed():
+        database = await _owned_thread(fixtures.build, 'scale_seed', FixtureSpec(preset='gate', size='large', seed=SEED),
+                                       branch_revision=runtime.revision)
+        return await _owned_thread(fixtures.dump, database)
+
+    async def probe(*, profile, options, viewport, leads, entries, window):
+        nonlocal scale
+        if scale is None:
+            scale = asyncio.create_task(seed())
+        dump = await scale
+        database = await _restore_fixture(runtime.restore, fixtures, dump)
+        try:
+            target = runtime.target(fixtures, database, f'S4-{profile}')
+            async with runtime.linked_browser(target, viewport):
+                evidence = await measure_s4_profile(target, profile=profile, options=options, viewport=viewport,
+                                                    leads=leads, entries=entries, window=window)
+                path = target.directory / 'performance.json'
+                _write(path, evidence)
+                return evidence | {'artifact': str(path)}
+        finally:
+            await _owned_thread(runtime.release, fixtures, database)
+
+    return probe
+
+
+async def _offline(runtime, details):
+    def persist(phase):
+        _write(runtime.directory / f'{phase}.json', details[phase])
+
+    def primary_progress(section, name, outcome):
+        primary = details['primary']
+        primary[section][name] = outcome
+        primary.update(_group(primary['matrix'] | primary['invariants']), matrix_counts=_group(primary['matrix'])['counts'])
+        persist('primary')
+
+    def progress(phase, name, outcome):
+        checks = details[phase]['checks']
+        checks[name] = outcome
+        details[phase] = _group(checks)
+        persist(phase)
+
     with runtime.fixtures('reconnection', webhook=True) as fixtures:
-        seed = await asyncio.to_thread(fixtures.build, 'gate_seed', FixtureSpec(preset='gate', size='focused', seed=SEED))
-        dump = await asyncio.to_thread(fixtures.dump, seed)
-        checks, open_target = await _checkpoints(runtime, fixtures, dump)
-        reason = 'Checkpoints B, C and D must pass first.'
-        allowed = all(checks[name]['verdict'] == 'passed' for name in ('B', 'C', 'D'))
-        primary = _matrix(await run_primary(open_target, checkpoint_b=checks['B'] if allowed else _blocked(reason),
-                                            checkpoint_c=checks['C'], probes={'I9': _mixed_batch}))
-        _write(runtime.directory / 'primary.json', primary)
-        secondary = await run_secondary(open_target, primary=primary, probes={'S2-upgrade': _arrange_pending_upgrade})
-        _write(runtime.directory / 'secondary.json', secondary)
-        if allowed:
+        seed = await _owned_thread(fixtures.build, 'gate_seed', FixtureSpec(preset='gate', size='focused', seed=SEED))
+        dump = await _owned_thread(fixtures.dump, seed)
+        checks = details['checkpoints']
+        open_target = await _checkpoints(runtime, fixtures, dump, checks)
+
+        deployment = partial(runtime.compatibility_server, dump=dump)
+        primary_probes = {'I9': _mixed_batch, 'G5': partial(run_g5_remaining, deployment=deployment),
+                          'G6': run_g6, 'G7': partial(run_g7, second_browser=runtime.second_browser)}
+
+        async def primary_run():
+            matrix_target = open_target
+            if all(checks[name]['verdict'] == 'passed' for name in ('B', 'C')):
+                matrix_target = await runtime.primary_factory(fixtures, dump)
+            return _matrix(await run_primary(matrix_target, checkpoint_b=checks['B'], checkpoint_c=checks['C'],
+                                             probes=primary_probes, progress=primary_progress))
+
+        await _record_check(details, 'primary', primary_run, lambda _results: persist('primary'))
+        await _record_check(details, 'secondary', lambda: run_secondary(
+            open_target, primary=details['primary'],
+            probes={'S1': partial(run_s1, second_browser=runtime.second_browser),
+                    'S2-mid-send': partial(_s2_mid_send_provider, runtime, fixtures),
+                    'S2-upgrade': _arrange_pending_upgrade,
+                    'S2-client-migration': partial(run_s2_client_migration, upgrade=lambda target: s2_activate_branch(
+                        runtime, target, _owned_thread)),
+                    'S3': partial(_s3_provider, runtime, fixtures), 'S4': _s4_provider(runtime, fixtures)},
+            progress=lambda name, result: progress('secondary', name, result)), lambda _results: persist('secondary'))
+
+        browser_ready = all(checks[name]['verdict'] == 'passed' for name in ('B', 'C'))
+        further_probes = {'F11': lambda: _capture(lambda: _observe(runtime, 'observability-f11'))}
+        installed_target = None
+        if browser_ready:
             async def phone_tour(**_context):
                 native = checks['B']['checks']['mobile_and_desktop_tests']['cases']
                 return await asyncio.to_thread(_tour_proof, native)
 
-            further = await run_further(open_target, checkpoint_c=checks['C'], checkpoint_d=checks['D'],
-                                       probes={'F5': phone_tour})
-        else:
-            further = _blocked_further(reason, checks['D'])
-        _write(runtime.directory / 'further.json', further)
-        return _group(checks | {'primary': primary, 'secondary': secondary, 'further': further})
+            async def logout_case(*, mode):
+                installed = runtime.scenario_factory(fixtures, dump, installed=True)
+                async with installed(f'F7-{mode}', arm='branch', viewport=MOBILE) as target:
+                    return await _f7_logout(target, mode)
+
+            async def compatibility_case(*, open_target):
+                async with open_target('F8-compatibility', arm='branch', viewport=MOBILE) as target:
+                    return await run_f8_compatibility(target, deployment=partial(runtime.compatibility_server, dump=dump))
+
+            async def arabic_themes():
+                return await _capture(runtime.f10)
+
+            further_probes.update({'F2-not-ready': runtime.scenario_factory(fixtures, dump, upgrade=False),
+                                   'F5': phone_tour, 'F8': compatibility_case, 'F10': arabic_themes})
+            if runtime.installed_browser is None:
+                further_probes['F7'] = logout_case
+                installed_target = runtime.scenario_factory(fixtures, dump, installed=True)
+
+        await _record_check(details, 'further', lambda: run_further(
+            open_target if browser_ready else None, checkpoint_c=checks['C'], checkpoint_d=checks['D'],
+            probes=further_probes, installed_target=installed_target, installed_unavailable=runtime.installed_browser,
+            progress=lambda name, result: progress('further', name, result)), lambda _results: persist('further'))
+    return _offline_result(details)
 
 
-def _no_offline(result):
-    why = 'No owned reconnection fixture was available.'
-    matrix = {cell.id: _blocked(why) for cell in COVERAGE if not cell.exclusion}
-    details = {'checkpoints': dict.fromkeys('ABCD', _blocked(why)),
-                   'primary': _group(matrix) | {'matrix': matrix, 'matrix_counts': _group(matrix)['counts'],
-                                                'invariants': dict.fromkeys(INVARIANTS, _blocked(why)),
-                                                'inapplicable': {cell.id: cell.exclusion for cell in COVERAGE if cell.exclusion}},
-                   'secondary': _group(dict.fromkeys(SECONDARY, _blocked(why))),
-                   'further': _blocked_further(why, _blocked(why))}
-    return result | {'details': details}
+def _offline_details():
+    reason = 'This check has not started.'
+    matrix = {cell.id: _blocked(reason) for cell in COVERAGE if not cell.exclusion}
+    invariants = dict.fromkeys(INVARIANTS, _blocked(reason))
+    return {'checkpoints': dict.fromkeys('ABCD', _blocked(reason)),
+            'primary': _group(matrix | invariants) | {'matrix': matrix, 'matrix_counts': _group(matrix)['counts'],
+                                                     'invariants': invariants,
+                                                     'inapplicable': {cell.id: cell.exclusion for cell in COVERAGE if cell.exclusion}},
+            'secondary': _group(dict.fromkeys(SECONDARY, _blocked(reason))),
+            'further': _blocked_further(reason, _blocked(reason))}
+
+
+def _offline_result(details):
+    return _group(details['checkpoints'] | {name: details[name] for name in ('primary', 'secondary', 'further')})
 
 
 def _version(command):
@@ -950,15 +1893,70 @@ def _version(command):
         return None
 
 
-def _package(name):
+def _command_tool(name, executable, *, path, version_pattern=r'.+', args=('--version',)):
+    if executable is None or not os.path.lexists(executable):
+        return {'verdict': 'skipped', 'reason': f'{name} is not installed.'}
+    env = {key: os.environ[key] for key in ('LANG', 'LC_ALL', 'TZ') if key in os.environ} | {'PATH': path}
     try:
-        return version(name)
-    except PackageNotFoundError:
-        return None
+        result = subprocess.check_output((executable, *args), stderr=subprocess.STDOUT, text=True, timeout=15, env=env)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        return {'verdict': 'failed', 'reason': f'{name} could not report its version ({type(error).__name__}).'}
+    if not re.search(version_pattern, result, re.MULTILINE):
+        return {'verdict': 'failed', 'reason': f'{name} reported an unsupported version.',
+                'version': result.splitlines()[0] if result else None}
+    return {'verdict': 'passed', 'version': result.splitlines()[0]}
 
 
-def _git(*args):
-    return _evidence_git(_REPOSITORY, *args).decode().strip()
+def _python_tool(name, module, *, path):
+    try:
+        if find_spec(module) is None:
+            try:
+                version(name)
+            except PackageNotFoundError:
+                return {'verdict': 'skipped', 'reason': f'{name} is not installed.'}
+            return {'verdict': 'failed', 'reason': f'{name} is installed but its module is missing.'}
+        if name == 'pylint':
+            return _command_tool(name, sys.executable, path=path, args=('-m', 'pylint', '--version'),
+                                 version_pattern=r'^pylint (?:1\.(?:[7-9]|[1-9]\d+)|(?:[2-9]|[1-9]\d+)\.\d+)\.')
+        websocket = import_module(module)
+        valid = (callable(websocket.create_connection) and issubclass(websocket.WebSocketException, Exception)
+                 and issubclass(websocket.WebSocketTimeoutException, Exception))
+        if valid:
+            return {'verdict': 'passed', 'version': version(name)}
+        return {'verdict': 'failed', 'reason': f'{name} does not expose its Chrome transport API.'}
+    except (ImportError, AttributeError, OSError, RuntimeError, SyntaxError, TypeError, ValueError) as error:
+        return {'verdict': 'failed', 'reason': f'{name} could not be loaded ({type(error).__name__}).'}
+
+
+def _prerequisites(tools, path):
+    eslint = tools.js_bin / 'eslint'
+    if not os.path.lexists(eslint):
+        eslint = shutil.which('eslint', path=path)
+    chrome_version = r'\bChrom(?:e|ium)\b.*\d+\.'
+    return {'websocket-client': _python_tool('websocket-client', 'websocket', path=path),
+            'pylint': _python_tool('pylint', 'pylint', path=path),
+            'eslint': _command_tool('ESLint 8', eslint, path=path, version_pattern=r'^v8\.\d+\.\d+$'),
+            'chrome': _command_tool('CDP Chrome (--chrome)', tools.chrome, path=path, version_pattern=chrome_version),
+            'chrome-native': _command_tool('Native tour Chrome (--chrome-native)', tools.chrome_native,
+                                           path=path, version_pattern=chrome_version),
+            'chrome-installed': _command_tool('Installed-mode Chrome (--chrome-installed)', tools.chrome_installed,
+                                              path=path, version_pattern=chrome_version),
+            'prometheus': _command_tool('Prometheus', tools.prometheus, path=path,
+                                        version_pattern=r'^prometheus, version \d+\.'),
+            'grafana': _command_tool('Grafana', tools.grafana_home / 'bin/grafana', path=path,
+                                     version_pattern=r'^(?:grafana version|Version) \d+\.')}
+
+
+def _dependencies(prerequisites, names):
+    for verdict in ('failed', 'skipped'):
+        reasons = [prerequisites[name]['reason'] for name in names if prerequisites[name]['verdict'] == verdict]
+        if reasons:
+            return {'verdict': verdict, 'reason': ' '.join(reasons)}
+    return None
+
+
+def _git(*args, cwd=_REPOSITORY):
+    return _evidence_git(cwd, *args).decode().strip()
 
 
 def _reserved_ports(port):
@@ -971,9 +1969,9 @@ def _reserved_ports(port):
 def _plan(runtime):
     return {'revision': runtime.revision, 'baseline': PIN, 'branch': _git('branch', '--show-current'),
             'merge_base': _git('merge-base', PIN, runtime.revision), 'seed': SEED,
-            'versions': {'python': platform.python_version(), 'chrome': _version((runtime.chrome, '--version')),
-                         'websocket-client': _package('websocket-client'), 'pylint': _package('pylint'),
-                         'eslint': _version((str(_JS / 'eslint'), '--version')),
+            'prerequisites': runtime.prerequisites,
+            'versions': {'python': platform.python_version(),
+                         **{name: check.get('version') for name, check in runtime.prerequisites.items()},
                          'pg_dump': _version((*runtime.pg, 'pg_dump', '--version')),
                          'postgres': _version((*runtime.pg, 'psql', '-XAtqc', 'SHOW server_version', '-d', 'postgres'))},
             'viewports': {name: asdict(size) for name, size in (('phone', MOBILE), ('desktop', DESKTOP),
@@ -981,66 +1979,225 @@ def _plan(runtime):
             'parity_samples': SAMPLES, 'parity_rerun_samples': SAMPLES * 2,
             'outage_seconds': PLANNED_OUTAGE, 'flap_seconds': FLAP_SECONDS, 'durability_cycles': DURABILITY_CYCLES,
             'drain_windows_seconds': {'outage': drain_window(PLANNED_OUTAGE), 'flapping': drain_window(FLAP_SECONDS)},
-            'performance_targets': PERFORMANCE_TARGETS, 'port_base': runtime.port,
+            'performance_targets': PERFORMANCE_TARGETS,
+            's4': {'viewport': asdict(S4_VIEWPORT), 'leads': S4_LEADS, 'entries': S4_ENTRIES,
+                   'profiles': s4_parameters()},
+            'port_base': runtime.port,
             'matrix': {cell.id: {'inapplicable': cell.exclusion} if cell.exclusion else {'required': True}
                        for cell in COVERAGE}}
 
 
 async def _run(runtime):
-    result = {}
-    for name, operation in (('offline', lambda: _offline(runtime)),
-                            ('P1', lambda: asyncio.to_thread(runtime.parity)),
-                            ('P2', lambda: asyncio.to_thread(runtime.compare_upgrade)),
-                            ('P3', runtime.compare_suites)):
-        result[name] = await _capture(operation)
-        if name == 'offline' and 'checks' not in result[name]:
-            result[name] = _no_offline(result[name])
-        _write(runtime.directory / f'{name}.json', result[name])
-    return _group(result)
+    p3_cancel = Event()
+    operations = {'offline': lambda: _offline(runtime, details), 'P1': lambda: _owned_thread(runtime.parity),
+                  'P2': lambda: _owned_thread(runtime.compare_upgrade),
+                  'P3': lambda: _owned_thread(runtime.compare_suites, cancelled=p3_cancel, cancel=p3_cancel)}
+    details = _offline_details()
+    results = dict.fromkeys(operations, _blocked('This check has not started.'))
+    interrupted = False
+    for name, operation in operations.items():
+        try:
+            outcome = (runtime.browser if name == 'P1' else None) or await _capture(operation)
+        except asyncio.CancelledError:
+            interrupted = True
+            outcome = _interrupted()
+        if name == 'offline' and 'checks' not in outcome:
+            outcome = _offline_result(details) | outcome | {'details': details}
+        results[name] = outcome
+        _write(runtime.directory / f'{name}.json', outcome)
+        if interrupted:
+            break
+    return _group(results) | ({'interrupted': True} if interrupted else {})
+
+
+async def _run_with_interrupt(runtime):
+    loop = asyncio.get_running_loop()
+    owner = asyncio.current_task()
+
+    def interrupt():
+        if not owner.cancelling():
+            owner.cancel()
+
+    loop.add_signal_handler(signal.SIGINT, interrupt)
+    try:
+        return await _run(runtime)
+    finally:
+        loop.remove_signal_handler(signal.SIGINT)
+
+
+def _absolute_path(path):
+    return Path('/', *path.absolute().parts[1:])
+
+
+def _fd_path(fd):
+    return Path(f'/proc/{os.getpid()}/fd/{fd}')
+
+
+def _check_ancestor(fd, *, stable):
+    info = os.fstat(fd)
+    _require(info.st_uid in {0, os.geteuid()}, 'Use trusted ancestors owned by you or root.')
+    _require(not stable or not info.st_mode & 0o022 or info.st_mode & stat.S_ISVTX,
+             'Live mode needs trusted ancestors. Use a private directory under your home '
+             'or another path where every group- or world-writable ancestor is sticky.')
+
+
+@contextmanager
+def _directory_fd(path, *, stable=False):
+    _require('..' not in path.parts, 'Use a directory path without ".." or symbolic links.')
+    flags = os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open('/', flags)
+    try:
+        for name in path.parts[1:]:
+            _check_ancestor(fd, stable=stable)
+            child = os.open(name, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _run_directory(scratch, *, staged):
+    scratch = _absolute_path(scratch)
+    _require(scratch != scratch.parent and not scratch.is_relative_to(_REPOSITORY),
+             'Use a scratch directory outside the checkout, not the filesystem root.')
+    with _directory_fd(scratch, stable=not staged) as fd:
+        info = os.fstat(fd)
+        _require(info.st_uid == os.geteuid() and not info.st_mode & 0o022,
+                 'Use a caller-owned scratch directory that only you can write to.')
+        anchored = Path(tempfile.mkdtemp(prefix='crm-offline-', dir=_fd_path(fd)))
+        yield anchored if staged else scratch / anchored.name
 
 
 def _arguments(argv):
-    parser = argparse.ArgumentParser(description='Test CRM offline on owned Odoo fixtures.')
-    parser.add_argument('--scratch', required=True, type=Path, help='Private directory outside the checkout.')
+    parser = argparse.ArgumentParser(
+        description='Test CRM offline on owned Odoo fixtures.',
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog='Requirements: Linux with /proc, Git with the pinned baseline, and Odoo Python dependencies.\n'
+               'The live gate uses loopback PostgreSQL with matching clients in a Docker container.\n'
+               'Native tours use Chrome for Testing 152 by default. CDP checks need websocket-client.\n'
+               'Checkpoint C needs Chrome with DevTools PWA.install and PWA.launch support, such as Chrome 159.\n'
+               'Suite lint needs Pylint and ESLint 8. Dashboard checks need Prometheus and Grafana.\n'
+               'Missing optional tools skip their checks.\n\n'
+               'Example (use your assigned port range):\n'
+               '  mkdir -m 700 "$HOME/crm-gate"\n'
+               '  python addons/crm/tests/offline_gate/run_gate.py --scratch "$HOME/crm-gate" --port-base 20200')
+    parser.add_argument('--scratch', required=True, type=Path,
+                        help='Caller-owned directory outside the checkout. Do not use symbolic links. '
+                             'With --port-base, every group- or world-writable ancestor must be sticky.')
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument('--port-base', type=int, help='First of ten reserved loopback ports for the live gate.')
-    mode.add_argument('--staged-review', type=Path, help='Read reviewer JSON and audit the Git index without staging.')
+    mode.add_argument('--staged-review', type=Path, help='Read a reviewer JSON object and audit the Git index.')
+    for option, default, label in (
+        ('odoo-config', _CONFIG, 'Odoo configuration file'), ('chrome', _CHROME, 'Chrome for ordinary CDP checks'),
+        ('chrome-native', os.environ.get('ODOO_BROWSER_BIN') or _CHROME, 'Chrome for Odoo tours (uses ODOO_BROWSER_BIN if set)'),
+        ('chrome-installed', _CHROME_INSTALLED, 'Chrome for the installed-app checks (Checkpoint C and F7)'),
+        ('js-bin', _JS, 'Directory containing ESLint and its tooling binaries'),
+        ('rtlcss-bin', _RTL, 'Directory containing rtlcss'), ('ffmpeg-bin', _FFMPEG, 'Directory containing ffmpeg'),
+        ('docker', Path(shutil.which('docker') or '/usr/bin/docker'), 'Docker executable'),
+        ('prometheus', _PROMETHEUS, 'Prometheus executable'), ('grafana-home', _GRAFANA, 'Grafana installation directory'),
+    ):
+        parser.add_argument(f'--{option}', type=lambda value: Path(value).expanduser().absolute(), default=default,
+                            help=f'{label}. Default: %(default)s.')
+    parser.add_argument('--postgres-container', default=_PG_CONTAINER,
+                        help='Docker container with PostgreSQL clients and logs. Default: %(default)s.')
     args = parser.parse_args(argv)
-    args.scratch = args.scratch.resolve()
-    if (not args.scratch.is_dir() or args.scratch.is_relative_to(_REPOSITORY)
-            or args.scratch.stat().st_mode & 0o022):
-        parser.error('Use a scratch directory outside the checkout that only you can write to.')
+    if sys.platform != 'linux' or not Path('/proc/self/fd').is_dir():
+        parser.error('The CRM offline gate needs Linux with /proc mounted.')
     if args.port_base is not None and not 1024 <= args.port_base <= 65526:
         parser.error('Reserve ten consecutive loopback ports above 1023.')
     return args
 
 
-def main(argv=None):
-    """Run the fixture gate or audit the staged index. Return a nonzero status without complete proof."""
-    args = _arguments(argv)
-    os.umask(0o077)
-    directory = Path(tempfile.mkdtemp(prefix='crm-offline-', dir=args.scratch))
+def _audit_review(path):
+    path = _absolute_path(path)
     try:
-        _require(_git('rev-parse', f'{PIN}^{{commit}}') == PIN, 'The exact pinned commit is not available.')
-        if args.staged_review is not None:
-            review = json.loads(args.staged_review.read_text(encoding='utf-8'))
-            result = run_staged_audit(_REPOSITORY, directory / 'staged', review=review, eslint=_JS / 'eslint')
-        else:
-            _require(not _git('status', '--porcelain=v1', '--untracked-files=normal'),
-                     'Commit the checkout before running the branch comparison.')
-            revision = _git('rev-parse', 'HEAD')
-            _reserved_ports(args.port_base)
-            runtime = _Runtime(directory, args.port_base, revision)
-            _write(directory / 'plan.json', _plan(runtime))
-            result = asyncio.run(_run(runtime))
-            if _git('rev-parse', 'HEAD') != revision or _git('status', '--porcelain=v1', '--untracked-files=normal'):
-                result = result | {'verdict': 'unverified', 'reason': 'The checkout changed during validation.'}
+        with _directory_fd(path.parent) as parent:
+            fd = os.open(path.name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            try:
+                info = os.fstat(fd)
+                _require(stat.S_ISREG(info.st_mode) and info.st_uid in {0, os.geteuid()} and not info.st_mode & 0o022,
+                         'Use a regular staged review file owned by you or root and not writable by others.')
+                review = json.loads(_fd_path(fd).read_text(encoding='utf-8'))
+            finally:
+                os.close(fd)
+    except (OSError, RecursionError, ValueError) as error:
+        raise EvidenceFailure(f'Cannot read staged review JSON ({type(error).__name__}).') from None
+    _require(isinstance(review, dict), 'Staged review JSON must be an object.')
+    return review
+
+
+def _verify_checkout(result, revision):
+    try:
+        changed = _git('rev-parse', 'HEAD') != revision or _git('status', '--porcelain=v1', '--untracked-files=normal')
+    except (OSError, subprocess.SubprocessError) as error:
+        reason = f'Could not verify the checkout after validation ({type(error).__name__}).'
+    else:
+        if not changed:
+            return result
+        reason = 'The checkout changed during validation.'
+    return result | {'verdict': 'unverified', 'reason': reason}
+
+
+def _check_pin(repository):
+    _require(_git('rev-parse', f'{PIN}^{{commit}}', cwd=repository) == PIN, 'The exact pinned commit is not available.')
+
+
+def _staged_review(args, directory):
+    review = _audit_review(args.staged_review)
+    with _directory_fd(_REPOSITORY) as fd:
+        info = os.fstat(fd)
+        _require(info.st_uid in {0, os.geteuid()} and not info.st_mode & 0o022,
+                 'Use a checkout owned by you or root and not writable by others.')
+        repository = _fd_path(fd)
+        _check_pin(repository)
+        return run_staged_audit(repository, directory / 'staged', review=review, eslint=args.js_bin / 'eslint')
+
+
+def _live_gate(args, directory):
+    _check_pin(_REPOSITORY)
+    _require(not _git('status', '--porcelain=v1', '--untracked-files=normal'),
+             'Commit the checkout before running the branch comparison.')
+    revision = _git('rev-parse', 'HEAD')
+    _reserved_ports(args.port_base)
+    runtime = _Runtime(directory, args.port_base, revision, args)
+    plan = _plan(runtime)
+    _write(directory / 'plan.json', plan)
+    _require(all(plan['versions'][tool] for tool in ('postgres', 'pg_dump')),
+             'Cannot reach PostgreSQL or pg_dump through the configured Docker container.')
+    result = asyncio.run(_run_with_interrupt(runtime))
+    return result if result.get('interrupted') else _verify_checkout(result, revision)
+
+
+def _execution(args, directory):
+    try:
+        result = _staged_review(args, directory) if args.staged_review is not None else _live_gate(args, directory)
     except EvidenceFailure as error:
         result = _blocked(str(error))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
         result = _blocked(f'{type(error).__name__} while opening the gate.')
     _write(directory / 'result.json', result)
-    sys.stdout.write(f'CRM offline gate: {result["verdict"]}. Evidence: {directory}\n')
+    return result
+
+
+def main(argv=None):
+    """Run the fixture gate or audit the staged index. Return a nonzero status without complete proof."""
+    args = _arguments(argv)
+    staged = args.staged_review is not None
+    os.umask(0o077)
+    try:
+        with _run_directory(args.scratch, staged=staged) as directory:
+            result = _execution(args, directory)
+            display = directory.parent.readlink() / directory.name if staged else directory
+    except (EvidenceFailure, OSError) as error:
+        sys.stderr.write(f'Cannot use the private evidence directory: {error}\n')
+        return 2
+    sys.stdout.write(f'CRM offline gate: {result["verdict"]}. Evidence: {display}\n')
+    if reason := result.get('reason'):
+        sys.stderr.write(f'{reason}\n')
+    if result.get('interrupted'):
+        return 130
     return 0 if result['verdict'] == 'passed' else 1
 
 

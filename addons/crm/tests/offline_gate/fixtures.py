@@ -9,11 +9,13 @@ import random
 import re
 import secrets
 import shutil
+import socket
 import subprocess
 import sys
 import tarfile
 import threading
-from contextlib import nullcontext
+import time
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,12 +24,18 @@ from pathlib import Path
 PIN = 'a240a91eb01223f59190f4853f748d675f68eaf2'
 GATE_MODULES = ('base_automation', 'crm_iap_enrich', 'crm_livechat')
 LEAD_COUNTS = {'focused': 48, 'large': 10_000}
-DATABASE_PRESETS = ('crm', 'dependents', 'gate')
+DATABASE_PRESETS = ('crm', 'dependents', 'gate', 's3')
 RESULT = 'OFFLINE_FIXTURE_RESULT='
 ENRICH_CRON = 'crm_iap_enrich.ir_cron_lead_enrichment'
 SENTINEL = 'Offline fixture automation ran'
 FIXTURE_TAG = 'Offline fixture seed'
 PIPELINE = '/odoo/action-crm.crm_lead_action_pipeline'
+_WEBHOOK_READ_TIMEOUT = 2
+_DATABASE_CLEANUP_TIMEOUT = 15
+_DATABASE_DROP_TIMEOUT = 180
+_RESTORE_TIMEOUT = 300
+_RESTORE_EXIT_GRACE = 5
+_DATABASE_NAME_LOCK = "SELECT pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended(:'fixture_db', 0));\n"
 
 
 @dataclass(frozen=True)
@@ -100,10 +108,29 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         if self.path != '/offline-fixture' or not 0 < length <= 4096:
             self.send_error(400)
             return
-        if len(self.rfile.read(length)) != length:
+        deadline = time.monotonic() + _WEBHOOK_READ_TIMEOUT
+        body = bytearray()
+        while length:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                message = 'Webhook body read timed out.'
+                raise TimeoutError(message)
+            self.connection.settimeout(remaining)
+            chunk = self.rfile.read1(length)
+            if not chunk:
+                self.send_error(400)
+                return
+            length -= len(chunk)
+            body.extend(chunk)
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
             self.send_error(400)
             return
-        self.server.record_delivery()
+        if not isinstance(data, dict) or data.get('_model') != 'crm.lead' or type(data.get('_id')) is not int:
+            self.send_error(400)
+            return
+        self.server.record_delivery(data['_id'])
         self.send_response(204)
         self.end_headers()
 
@@ -112,12 +139,32 @@ class _WebhookHandler(BaseHTTPRequestHandler):
 
 
 class WebhookSink(ThreadingHTTPServer):
+    daemon_threads = False
+
     def __init__(self, port):
         super().__init__(('127.0.0.1', port), _WebhookHandler)
         self._lock = threading.Lock()
-        self._count = 0
+        self._connections = set()
+        self._deliveries = []
         self._worker = threading.Thread(target=self.serve_forever, daemon=True)
         self._worker.start()
+
+    def process_request(self, request, client_address):
+        request.settimeout(_WEBHOOK_READ_TIMEOUT)
+        with self._lock:
+            self._connections.add(request)
+        super().process_request(request, client_address)
+
+    def close_request(self, request):
+        try:
+            super().close_request(request)
+        finally:
+            with self._lock:
+                self._connections.discard(request)
+
+    def handle_error(self, request, client_address):
+        if not isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError)):
+            super().handle_error(request, client_address)
 
     @property
     def url(self):
@@ -126,14 +173,23 @@ class WebhookSink(ThreadingHTTPServer):
     @property
     def count(self):
         with self._lock:
-            return self._count
+            return len(self._deliveries)
 
-    def record_delivery(self):
+    def deliveries(self, after):
         with self._lock:
-            self._count += 1
+            return tuple(self._deliveries[after:])
+
+    def record_delivery(self, lead_id):
+        with self._lock:
+            self._deliveries.append(lead_id)
 
     def close(self):
         self.shutdown()
+        with self._lock:
+            connections = tuple(self._connections)
+        for connection in connections:
+            with suppress(OSError):
+                connection.shutdown(socket.SHUT_RDWR)
         self.server_close()
         self._worker.join()
 
@@ -192,48 +248,134 @@ class GateFixtures:
         self._env['NO_PROXY'] = self._env['no_proxy']
         self.pinned_root = self.run_dir / 'pin'
         self._pin_exported = False
-        self.webhook = None if webhook_port is None else WebhookSink(webhook_port)
+        self._pin_created = False
         self.databases = {}
         self._oids = {}
+        self._pending_databases = {}
+        self._drop_attempted = set()
+        self._cleanup_failures = {}
+        self._closed = False
         self._dumps = {}
         self._profiles = set()
         self._passwords = {role: secrets.token_urlsafe(24) for role in ('admin', 'manager', 'a', 'b', 'c')}
         self._sequence = itertools.count(1)
+        self.webhook = None if webhook_port is None else WebhookSink(webhook_port)
 
     def __enter__(self):
         return self
 
-    def __exit__(self, *_exc):
-        self.close()
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            self.close()
+        except BaseException as cleanup_error:
+            if exc is None:
+                raise
+            exc.add_note(f'Fixture cleanup also failed: {cleanup_error} See {self.run_dir / "cleanup.json"}.')
 
     def credentials(self, role):
         return ('admin' if role == 'admin' else f'offline-gate-{role}', self._passwords[role])
 
-    def _postgres_command(self, program, *args):
-        return [*self._pg_command, program, '--no-password', *args]
+    def _postgres_command(self, program, *args, prefix=()):
+        return [*self._pg_command, *prefix, program, '--no-password', *args]
 
     def _postgres(self, program, *args, **kwargs):
         return subprocess.run(self._postgres_command(program, *args),
                               cwd=self.run_dir, env=self._env, check=True, **kwargs)
 
+    def _database_sql(self, name, query, *options, cleanup=False, timeout=None):
+        if cleanup:
+            query = "SET statement_timeout = '10s';\n" + query
+            options = ('-b', *options)
+            if timeout is None:
+                timeout = _DATABASE_CLEANUP_TIMEOUT
+        return self._postgres('psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', f'fixture_db={name}', *options,
+                              '-d', 'postgres', capture_output=True, text=True, input=query, timeout=timeout,
+                              start_new_session=cleanup).stdout.strip()
+
     def _oid(self, name):
-        query = "SELECT oid FROM pg_database WHERE datname = :'fixture_db';\n"
-        return self._postgres('psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-v', f'fixture_db={name}', '-d', 'postgres',
-                              capture_output=True, text=True, input=query).stdout.strip()
+        return self._database_sql(name, "SELECT oid FROM pg_catalog.pg_database WHERE datname = :'fixture_db';\n")
 
     def _require_database(self, database):
         if not (oid := self._oids.get(database)) or self._oid(database) != oid:
             message = 'That database does not belong to this fixture run.'
             raise ValueError(message)
 
+    def _pending_database_sql(self, name, limit, query, *, cleanup=False):
+        return self._database_sql(name, _DATABASE_NAME_LOCK + query, '-v', f'fixture_limit={limit}', cleanup=cleanup)
+
+    def _pending_oid(self, name, *, cleanup=False):
+        query = """
+            SELECT CASE WHEN datconnlimit = :'fixture_limit'::integer AND pg_catalog.pg_get_userbyid(datdba) = current_user
+                        THEN oid::text ELSE 'unowned' END
+              FROM pg_catalog.pg_database WHERE datname = :'fixture_db';
+        """
+        oid = self._pending_database_sql(name, self._pending_databases[name], query, cleanup=cleanup)
+        if oid == 'unowned':
+            raise ValueError(f'Database {name} does not have the fixture run\'s creation marker.')
+        return oid
+
     def _new_database(self, label):
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,24}', label):
             message = 'Use a lowercase fixture label of up to 25 characters.'
             raise ValueError(message)
         name = f'{self.namespace}_{label}'
-        self._postgres('createdb', '--template=template0', name, capture_output=True)
-        self._oids[name] = self._oid(name)
+        if name in self._oids or name in self._pending_databases:
+            raise ValueError(f'This fixture run has already allocated {name}.')
+        self._drop_attempted.discard(name)
+        limit = self._pending_databases[name] = (1 << 30) + secrets.randbelow(1 << 30)
+        self._pending_database_sql(name, limit, 'CREATE DATABASE :"fixture_db" TEMPLATE template0 CONNECTION LIMIT :fixture_limit;\n')
+        oid = self._pending_oid(name)
+        if not oid:
+            raise RuntimeError(f'Could not find the database just created: {name}.')
+        self._oids[name] = oid
+        del self._pending_databases[name]
         return name
+
+    def _drop_database(self, name):
+        if name in self._drop_attempted or (name not in self._oids and name not in self._pending_databases):
+            return False
+        self._drop_attempted.add(name)
+        if name not in self._oids and (oid := self._pending_oid(name, cleanup=True)):
+            self._oids[name] = oid
+        if name in self._oids:
+            query = _DATABASE_NAME_LOCK + r'''
+                SELECT EXISTS (SELECT FROM pg_catalog.pg_database
+                                 WHERE datname = :'fixture_db' AND oid = :'fixture_oid'::oid) AS fixture_owned
+                \gset
+                \if :fixture_owned
+                    SET lock_timeout = '10s';
+                    SET statement_timeout = 0;
+                    DROP DATABASE :"fixture_db";
+                \else
+                    \echo unowned
+                \endif
+            '''
+            oid = self._oids[name]
+            if self._database_sql(name, query, '-v', f'fixture_oid={oid}', cleanup=True,
+                                  timeout=_DATABASE_DROP_TIMEOUT) == 'unowned':
+                raise ValueError(f'Database {name} no longer matches fixture OID {oid}.')
+            del self._oids[name]
+        self._pending_databases.pop(name, None)
+        return True
+
+    def release(self, database, *, original=None):
+        name = database.name
+        resource = f'database {name}'
+        oid = self._oids.get(name)
+        try:
+            if self._drop_database(name):
+                self.databases.pop(name, None)
+                resource = f'filestore {name}'
+                self._remove_tree(self._data_dir() / 'filestore' / name)
+        except BaseException as error:
+            self._record_cleanup_failure(resource, error, database=name, oid=oid)
+            try:
+                self._write_evidence('cleanup', self._cleanup_failures)
+            except (OSError, ValueError, TypeError, KeyboardInterrupt, SystemExit) as evidence_error:
+                error.add_note(f'Could not write fixture cleanup evidence: {evidence_error}')
+            if original is None:
+                raise
+            original.add_note(f'Fixture cleanup also failed: {error}. See {self.run_dir / "cleanup.json"}.')
 
     def _data_dir(self):
         path = self.run_dir / 'data'
@@ -249,23 +391,39 @@ class GateFixtures:
         return profile
 
     def remove_profile(self, profile):
-        if profile not in self._profiles or profile.resolve() != profile:
+        if profile not in self._profiles:
             message = 'That browser profile does not belong to this fixture run.'
             raise ValueError(message)
-        shutil.rmtree(profile)
         self._profiles.remove(profile)
+        self._remove_tree(profile)
+
+    @staticmethod
+    def _remove_tree(path):
+        if path.resolve() != path:
+            raise ValueError(f'Refusing to remove the symlinked fixture directory {path}.')
+        with suppress(FileNotFoundError):
+            shutil.rmtree(path)
+
+    def _remove_pin(self):
+        self._pin_exported = self._pin_created = False
+        self._remove_tree(self.pinned_root)
 
     def export_pin(self):
         if not self._pin_exported:
             self.pinned_root.mkdir(mode=0o700)
+            self._pin_created = True
             archive = ['git', 'archive', PIN]
             try:
                 with subprocess.Popen(archive, cwd=self.repository, stdout=subprocess.PIPE, env=self._env) as process:
                     with tarfile.open(fileobj=process.stdout, mode='r|') as contents:
                         contents.extractall(self.pinned_root, filter='data')
                     subprocess.CompletedProcess(archive, process.wait()).check_returncode()
-            except BaseException:
-                shutil.rmtree(self.pinned_root)
+            except BaseException as error:
+                try:
+                    self._remove_pin()
+                except (OSError, ValueError, RuntimeError, KeyboardInterrupt, SystemExit) as cleanup_error:
+                    self._record_cleanup_failure('pinned export', cleanup_error)
+                    error.add_note(f'Could not remove the partial pinned export: {cleanup_error}.')
                 raise
             self._pin_exported = True
         return self.pinned_root
@@ -286,12 +444,13 @@ class GateFixtures:
     def environment(self):
         return self._env.copy()
 
-    def _shell(self, name, operation, *, source=None, **values):
+    def _shell(self, name, operation, *, source=None, timeout=None, **values):
         path = str(Path(__file__).resolve())
         root = source or self.export_pin()
         statement = f'import runpy\nrunpy.run_path({path!r})["_orm_entry"](env, {operation!r}, {values!r})\n'
         command = self.odoo_command(name, '--log-level=warn', source=root, shell=True)
-        result = subprocess.run(command, cwd=root, env=self._env, input=statement, text=True, capture_output=True, check=False)
+        result = subprocess.run(command, cwd=root, env=self._env, input=statement, text=True, capture_output=True,
+                                check=False, timeout=timeout)
         if result.returncode:
             exception_names = re.findall(r'^([A-Za-z_][\w.]*(?:Error|Exception|Violation)):', result.stderr, re.MULTILINE)
             kind = exception_names[-1] if exception_names else f'exit {result.returncode}'
@@ -301,8 +460,8 @@ class GateFixtures:
                 return json.loads(line.removeprefix(RESULT))
         raise FixtureEvidenceError(f'Odoo fixture operation {operation} returned no evidence in {name}.')
 
-    def build(self, label, spec, *, persist_install_log=True):
-        root = self.export_pin()
+    def build(self, label, spec, *, branch_revision=None, persist_install_log=True):
+        root = self.repository if branch_revision is not None else self.export_pin()
         inventory = module_inventory(root, spec)
         if spec.preset == 'gate' and self.webhook is None:
             message = 'The gate preset needs a loopback webhook sink.'
@@ -311,8 +470,10 @@ class GateFixtures:
         args = ['-i', ','.join(inventory['selected']), '--stop-after-init', '--no-http']
         if spec.preset == 'dependents':
             args.append('--with-demo')
-        command = self.odoo_command(name, *args)
-        evidence = {'database': name, 'revision': PIN, 'spec': asdict(spec), 'modules': inventory,
+        elif spec.preset == 's3':
+            args.append('--skip-auto-install')
+        command = self.odoo_command(name, *args, source=root)
+        evidence = {'database': name, 'revision': branch_revision or PIN, 'spec': asdict(spec), 'modules': inventory,
                     'install_command': command}
         output = (self.run_dir / f'{label}-install.log').open('x') if persist_install_log else nullcontext(subprocess.DEVNULL)
         with output as log:
@@ -320,7 +481,7 @@ class GateFixtures:
         evidence['install_exit'] = result.returncode
         self._write_evidence(label, evidence)
         result.check_returncode()
-        modules = self._shell(name, 'modules')
+        modules = self._shell(name, 'modules', source=root)
         missing = sorted(set(inventory['dependency_closure']) - set(modules['installed']))
         missing_demo = sorted(set(inventory['expected_demo']) - set(modules['demo']))
         evidence.update(modules=inventory | modules, missing_modules=missing, missing_demo=missing_demo)
@@ -328,11 +489,11 @@ class GateFixtures:
         if missing or missing_demo:
             raise FixtureEvidenceError(f'Missing fixture add-ons or demo data in {name}; see {label}.json.')
         roles = ('a', 'b') if spec.owner == 'primary' else ('c',)
-        evidence['records'] = self._shell(name, 'seed', spec=asdict(spec),
+        evidence['records'] = self._shell(name, 'seed', source=root, spec=asdict(spec),
                                           identities={r: self.credentials(r) for r in (*roles, 'manager', 'admin')},
                                           webhook=self.webhook.url if spec.preset == 'gate' else None)
         database = FixtureDatabase(name, self._data_dir(), spec, evidence)
-        evidence['snapshot'] = self.snapshot(database)
+        evidence['snapshot'] = self.snapshot(database, source=root)
         self._write_evidence(label, evidence)
         if evidence['snapshot']['leads'] != spec.lead_count:
             raise FixtureEvidenceError(f'The seed in {name} does not have {spec.lead_count} fixture leads.')
@@ -342,8 +503,8 @@ class GateFixtures:
     def _write_evidence(self, label, evidence):
         (self.run_dir / f'{label}.json').write_text(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
 
-    def snapshot(self, database):
-        facts = self._shell(database.name, 'snapshot', records=database.records)
+    def snapshot(self, database, *, source=None, timeout=None):
+        facts = self._shell(database.name, 'snapshot', source=source, timeout=timeout, records=database.records)
         filestore = database.filestore.resolve(strict=True)
         for attachment in facts['attachments']:
             path = (filestore / (attachment['store_fname'] or '')).resolve()
@@ -365,35 +526,147 @@ class GateFixtures:
         shutil.copytree(database.filestore, destination / 'filestore')
         return destination
 
-    def restore(self, dump, label, *, restore_record=None):
+    def _quiesce_restore(self, name, application):
+        query = _DATABASE_NAME_LOCK + r'''
+            SELECT EXISTS (SELECT FROM pg_catalog.pg_database
+                            WHERE datname = :'fixture_db' AND oid = :'fixture_oid'::oid) AS fixture_owned
+            \gset
+            \if :fixture_owned
+                ALTER DATABASE :"fixture_db" ALLOW_CONNECTIONS false;
+                WITH owned AS MATERIALIZED (
+                    SELECT pid FROM pg_catalog.pg_stat_activity
+                     WHERE datid = :'fixture_oid'::oid AND usename = current_user AND application_name = :'application'
+                ) SELECT pid FROM owned WHERE pg_catalog.pg_terminate_backend(pid, 3000);
+                SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity WHERE datid = :'fixture_oid'::oid
+                                AND usename = current_user AND application_name = :'application') AS restore_live
+                \gset
+                \if :restore_live
+                    \echo live
+                \endif
+            \else
+                \echo unowned
+            \endif
+        '''
+        rows = self._database_sql(name, query, '-v', f'fixture_oid={self._oids[name]}', '-v', f'application={application}',
+                                  cleanup=True).splitlines()
+        if any(not row.isdecimal() for row in rows):
+            raise RuntimeError(f'Cannot confirm restore backend exit for {name}.')
+        return [int(row) for row in rows]
+
+    @staticmethod
+    def _check_restore_cancelled(cancelled):
+        if cancelled is not None and cancelled.is_set():
+            message = 'Fixture restore was cancelled.'
+            raise InterruptedError(message)
+
+    def _wait_restore(self, process, command, cancelled):
+        deadline = time.monotonic() + _RESTORE_TIMEOUT
+        while (remaining := deadline - time.monotonic()) > 0:
+            self._check_restore_cancelled(cancelled)
+            try:
+                exit_code = process.wait(timeout=min(remaining, .1))
+            except subprocess.TimeoutExpired:
+                continue
+            if exit_code == 124:
+                break
+            subprocess.CompletedProcess(command, exit_code).check_returncode()
+            return
+        raise subprocess.TimeoutExpired(command, _RESTORE_TIMEOUT)
+
+    def _restore_archive(self, name, archive, cancelled, *, report=None, log=None):
+        application = f'crm_gate_restore_{secrets.token_hex(12)}'
+        runner = ['env', f'PGAPPNAME={application}', 'timeout', '--kill-after=2s', f'{_RESTORE_TIMEOUT}s']
+        command = self._postgres_command('pg_restore', '--exit-on-error', '--no-owner', '-d', name, prefix=runner)
+        label = f'restore-{name}-{application}'
+        evidence = {'argv': command, 'database': name, 'oid': self._oids[name], 'application': application,
+                    'archive': str(archive), 'stdin': str(archive), 'cwd': str(self.run_dir),
+                    'filestore': str(archive.parent / 'filestore'), 'exit': None,
+                    'timeout_seconds': _RESTORE_TIMEOUT, 'state': 'starting'}
+        if log is not None:
+            evidence['log'] = log.name
+
+        def save_evidence():
+            self._write_evidence(label, evidence)
+            if report is not None:
+                report.seek(0)
+                report.write(json.dumps(evidence, indent=2, sort_keys=True) + '\n')
+                report.truncate()
+                report.flush()
+
+        save_evidence()
+        process = None
+        try:
+            self._check_restore_cancelled(cancelled)
+            self._require_database(name)
+            with archive.open('rb') as stream:
+                process = subprocess.Popen(command, cwd=self.run_dir, env=self._env, stdin=stream,
+                                           stdout=log if log is not None else subprocess.DEVNULL,
+                                           stderr=subprocess.STDOUT)
+                evidence['client_pid'] = process.pid
+                self._wait_restore(process, command, cancelled)
+                evidence['state'] = 'completed'
+        except BaseException as error:
+            evidence.update(state='failed', error_type=type(error).__name__)
+            if process is not None:
+                try:
+                    evidence['terminated_backends'] = self._quiesce_restore(name, application)
+                except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as cleanup_error:
+                    self._drop_attempted.add(name)
+                    self._record_cleanup_failure(f'database {name}', cleanup_error, database=name)
+                    error.add_note(f'Restore backend exit is unverified; retained {name}.')
+                finally:
+                    try:
+                        process.wait(timeout=_RESTORE_EXIT_GRACE)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
+                        evidence['client_killed'] = True
+            raise
+        finally:
+            if process is not None:
+                evidence['exit'] = process.returncode
+            original = sys.exception()
+            try:
+                save_evidence()
+            except OSError as error:
+                if original is None:
+                    raise
+                original.add_note(f'Cannot save restore outcome ({type(error).__name__}).')
+        return evidence
+
+    def _verify_restore(self, database, source, snapshot):
+        if self.snapshot(database, source=source, timeout=_RESTORE_TIMEOUT) != snapshot:
+            raise FixtureEvidenceError(f'The restored fixture in {database.name} differs from its seed.')
+
+    def _restore_record(self, path):
+        path = self.run_dir / path
+        if path.suffix != '.json' or not path.is_relative_to(self.run_dir) or path.resolve() != path:
+            message = 'Keep restore evidence in an unused JSON path inside the fixture run directory.'
+            raise ValueError(message)
+        return path
+
+    def restore(self, dump, label, *, cancelled=None, restore_record=None):
         if dump not in self._dumps or dump.resolve() != dump:
             message = 'That dump does not belong to this fixture run.'
             raise ValueError(message)
+        path = self._restore_record(restore_record) if restore_record is not None else None
+        self._check_restore_cancelled(cancelled)
         original = self._dumps[dump]
         name = self._new_database(label)
-        argv = self._postgres_command('pg_restore', '--exit-on-error', '--no-owner', '-d', name)
-        restore = {'argv': argv, 'cwd': str(self.run_dir), 'stdin': str(dump / 'postgres.dump'),
-                   'exit': None, 'filestore': str(dump / 'filestore')}
-        if restore_record is None:
-            output = nullcontext()
-        else:
-            log = restore_record.with_suffix('.log')
-            restore['log'] = str(log)
-            output = log.open('xb')
-        with output as log, (dump / 'postgres.dump').open('rb') as stream:
-            if restore_record is not None:
-                self._write_evidence(restore_record.with_suffix(''), restore)
-            result = subprocess.run(argv, cwd=self.run_dir, env=self._env, check=False, stdin=stream,
-                                    stdout=log, stderr=subprocess.STDOUT if log else None)
-        restore['exit'] = result.returncode
-        if restore_record is not None:
-            self._write_evidence(restore_record.with_suffix(''), restore)
-        result.check_returncode()
-        restored = FixtureDatabase(name, self._data_dir(), original.spec,
-                                   original.evidence | {'database': name, 'restore': restore})
-        shutil.copytree(dump / 'filestore', restored.filestore)
-        if self.snapshot(restored) != original.evidence['snapshot']:
-            raise FixtureEvidenceError(f'The restored fixture in {name} differs from its seed.')
+        restored = FixtureDatabase(name, self._data_dir(), original.spec, original.evidence | {'database': name})
+        try:
+            with ExitStack() as files:
+                report = files.enter_context(path.open('x+', encoding='utf-8')) if path is not None else None
+                log = files.enter_context(path.with_suffix('.log').open('xb')) if path is not None else None
+                restored.evidence['restore'] = self._restore_archive(name, dump / 'postgres.dump', cancelled,
+                                                                    report=report, log=log)
+            self._check_restore_cancelled(cancelled)
+            shutil.copytree(dump / 'filestore', restored.filestore)
+            source = self.repository if original.evidence['revision'] != PIN else None
+            self._verify_restore(restored, source, original.evidence['snapshot'])
+        except BaseException as error:
+            self.release(restored, original=error)
+            raise
         self.databases[name] = restored
         return restored
 
@@ -410,33 +683,56 @@ class GateFixtures:
         login, password = self.credentials(role)
         return self._shell(database.name, 'login', login=login, password=password)
 
+    def _record_cleanup_failure(self, resource, error, *, database=None, oid=None):
+        error.add_note(f'Fixture resource: {resource}')
+        details = {'type': type(error).__name__, 'message': str(error)}
+        if database is not None:
+            details.update(database=database, oid=oid or self._oids.get(database))
+        for field in ('errno', 'returncode', 'timeout', 'cmd', 'stdout', 'stderr'):
+            if (value := getattr(error, field, None)) is not None:
+                if isinstance(value, bytes):
+                    value = value.decode(errors='replace')
+                elif field == 'cmd' and isinstance(value, (list, tuple)):
+                    value = [os.fsdecode(arg) for arg in value]
+                details[field] = value
+        self._cleanup_failures[resource] = details
+
     def close(self):
-        if self.webhook is not None:
-            self.webhook.close()
-            self.webhook = None
-        errors = []
-        for name in reversed(tuple(self._oids)):
+        if self._closed:
+            return
+        self._closed = True
+        errors = {}
+
+        def attempt(resource, cleanup, *args, **facts):
             try:
-                self._require_database(name)
-                self._postgres('dropdb', name, capture_output=True)
-            except (ValueError, subprocess.CalledProcessError) as error:
-                errors.append(error)
-            else:
-                del self._oids[name]
+                cleanup(*args)
+            except (OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError,
+                    KeyboardInterrupt, SystemExit, BaseExceptionGroup) as error:
+                errors[resource] = error
+                self._record_cleanup_failure(resource, error, **facts)
+
+        if self.webhook is not None:
+            webhook, self.webhook = self.webhook, None
+            attempt('webhook', webhook.close)
+        for name in reversed(tuple(self._oids | self._pending_databases)):
+            if name not in self._drop_attempted:
+                attempt(f'database {name}', self._drop_database, name, database=name)
         for profile in tuple(self._profiles):
-            self.remove_profile(profile)
-        paths = [*self._dumps, self._data_dir(), self.run_dir / 'cache']
-        if self._pin_exported:
-            paths.append(self.pinned_root)
-        for path in paths:
-            if path.exists():
-                shutil.rmtree(path)
-        self._pin_exported = False
-        self._dumps.clear()
+            attempt(f'profile {profile.name}', self.remove_profile, profile)
+        for path in tuple(self._dumps):
+            del self._dumps[path]
+            attempt(f'dump {path.name}', self._remove_tree, path)
+        if not any(resource.startswith(('database ', 'filestore ')) for resource in self._cleanup_failures):
+            attempt('data', self._remove_tree, self.run_dir / 'data')
+        attempt('cache', self._remove_tree, self.run_dir / 'cache')
+        if self._pin_created:
+            attempt('pinned export', self._remove_pin)
         self._passwords.clear()
+        if self._cleanup_failures:
+            attempt('cleanup evidence', self._write_evidence, 'cleanup', self._cleanup_failures)
         if errors:
-            message = 'Could not remove fixture databases.'
-            raise ExceptionGroup(message, errors)
+            message = f'Could not clean up fixture resources: {", ".join(errors)}.'
+            raise BaseExceptionGroup(message, list(errors.values()))
 
 
 def _filestore_checksum(path):
@@ -487,7 +783,7 @@ def _topology(env, identities):
     stages = env['crm.stage'].create([
         {'name': f'Offline Gate {name}', 'sequence': sequence, 'is_won': name == 'Won',
          'team_ids': [(6, 0, teams[:1].ids if name in ('New', 'Proposal') else [])]}
-        for name, sequence in (('New', 1), ('Qualified', 2), ('Proposal', 3), ('Won', 10))
+        for name, sequence in (('New', -2), ('Qualified', -1), ('Proposal', 3), ('Won', 10))
     ])
     tags = env['crm.tag'].create([{'name': name} for name in (FIXTURE_TAG, 'Offline Gate Follow-up', 'Offline Gate Priority')])
     reasons = env['crm.lost.reason'].create([{'name': f'Offline Gate {name}'} for name in ('Budget', 'Timing')])
@@ -496,7 +792,7 @@ def _topology(env, identities):
 
 CASE_NAMES = ('stage', 'contact', 'priority', 'salesperson', 'tags', 'move', 'multi_move', 'delete',
               'archive', 'unarchive', 'won', 'restore', 'lost', 'note', 'activity', 'revoked', 'concurrent',
-              'history', 'partial_history', 'bare', 'private', 'score_won')
+              'history', 'partial_history', 'bare', 'private', 'score_won', 'batch_move')
 
 
 def _lead_values(spec, teams, stages, tags, salesperson, partner, country_id):
@@ -514,7 +810,10 @@ def _lead_values(spec, teams, stages, tags, salesperson, partner, country_id):
         }
         if key == 'contact':
             values.update(partner_id=partner.id, email_from=partner.email, phone=partner.phone)
-        if key == 'revoked':
+        if key in ('move', 'multi_move', 'batch_move'):
+            values['stage_id'] = stages[0].id
+        if key in ('salesperson', 'revoked'):
+            # The ordinary kanban Assign control is available on an unassigned card.
             values['user_id'] = False
         yield key, name, values
 
@@ -607,6 +906,11 @@ def _seed(env, spec, identities, webhook):
         config.set_str('crm.iap.lead.enrich.setting', 'auto')
     case_ids, selectors, partner_ids = _make_leads(env, spec, teams, stages, tags, reasons, users[owner])
     activities, attachments = _seed_chatter(env, case_ids, users, owner)
+    meeting = env['calendar.event'].with_context(mail_create_nosubscribe=True).create({
+        'name': 'Offline Gate Delete Meeting', 'start': '2025-01-27 12:00:00', 'stop': '2025-01-27 12:30:00',
+        'res_model_id': env['ir.model']._get_id('crm.lead'), 'res_id': case_ids['delete'],
+        'opportunity_id': case_ids['delete'], 'user_id': users['manager'].id,
+    })
     webhook_id = None
     if webhook:
         rule = _priority_automation(env, 'Offline Gate Webhook', {'state': 'webhook', 'webhook_url': webhook},
@@ -616,7 +920,7 @@ def _seed(env, spec, identities, webhook):
     return {'users': {role: user.id for role, user in users.items()}, 'companies': companies.ids,
             'teams': teams.ids, 'stages': dict(zip(('new', 'qualified', 'proposal', 'won'), stages.ids)),
             'tags': tags.ids, 'lost_reasons': reasons.ids, 'leads': case_ids, 'selectors': selectors,
-            'activities': activities, 'attachments': attachments, 'partners': partner_ids,
+            'activities': activities, 'attachments': attachments, 'partners': partner_ids, 'meetings': {'delete': meeting.id},
             'enrichment_cron': enrichment.id if enrichment else None, 'webhook_rule': webhook_id,
             'webhook_watch': ['priority'] if webhook else [], 'pipeline': PIPELINE,
             'action_owners': {'default': owner, 'delete': 'manager', 'salesperson': 'b' if 'b' in users else 'manager'}}
@@ -670,9 +974,80 @@ def _check_login(env, login, password):
     return {'uid': user.id, 'internal': user._is_internal(), 'system': user.has_group('base.group_system')}
 
 
+def _s3_owner(env, role, uid, lead_id):
+    label = f'Offline gate S3 {role.upper()}'
+    user = env['res.users'].browse(uid)
+    lead = env['crm.lead'].browse(lead_id)
+    lead.with_context(tracking_disable=True).write({'name': f'{label} lead', 'user_id': uid})
+    if role == 'a':
+        env['ir.access'].create({'name': f'{label} lead visibility', 'operation': 'r',
+                                 'model_id': env['ir.model']._get_id('crm.lead'),
+                                 'domain': f"['|', ('id', '!=', {lead_id}), ('user_id', '=', user.id)]"})
+    action = env.ref('crm.crm_lead_action_pipeline')
+    group = env['res.groups'].create({'name': f'{label} menu access', 'user_ids': [(4, uid)]})
+    env['ir.ui.menu'].create({'name': f'{label} menu', 'action': f'{action._name},{action.id}',
+                              'group_ids': [(4, group.id)]})
+    tag = env['crm.tag'].create({'name': f'{label} tag'})
+    message = lead.with_user(user).message_post(body=f'{label} saved history', subtype_xmlid='mail.mt_note')
+    env.cr.commit()
+    return {'uid': uid, 'author': user.partner_id.id, 'lead': lead.id, 'name': lead.name,
+            'action': action.id, 'menu': f'{label} menu', 'tag': tag.id, 'choice': tag.name,
+            'message': message.id, 'history': f'{label} saved history', 'pending': f'{label} pending note'}
+
+
+def _s3_expire(env, uid):
+    sessions = env['res.session'].search([('user_id', '=', uid), ('revoked', '=', False)])
+    if not sessions:
+        message = 'No active fixture session was present on the server.'
+        raise ValueError(message)
+    sessions._revoke()
+    env.cr.commit()
+    return {'revoked_sessions': len(sessions)}
+
+
+def _s3_revoke(env, case, phase, records):
+    uid = records['users']['a']
+    user = env['res.users'].browse(uid)
+    lead_id = records['leads']['history' if case in ('rules', 'late') else 'contact']
+    activity = env['mail.activity'].browse(records['activities']['history'])
+    attachment = env['ir.attachment'].browse(records['attachments']['history'])
+    lead = env['crm.lead'].browse(lead_id)
+    partner = lead.partner_id
+    seller = env.ref('sales_team.group_sale_salesman')
+    access = env['ir.access']
+    if phase == 'prepare' and case == 'group':
+        access.create({'name': 'Offline gate S3 control lead', 'operation': 'r',
+                       'model_id': env['ir.model']._get_id('crm.lead'),
+                       'group_id': env.ref('base.group_user').id,
+                       'domain': repr([('id', '=', lead.id), ('user_id', '=', uid)])})
+        user.group_ids = [(4, env.ref('base.group_user').id)]
+    elif phase == 'prepare' and case == 'partner':
+        partner.write({'ref': 'Offline gate S3 partner reference', 'company_id': records['companies'][0]})
+    elif phase == 'revoke' and case in ('rules', 'late'):
+        access.create([{'name': f'Offline gate S3 restrict {record._name}', 'operation': 'r',
+                        'model_id': env['ir.model']._get_id(record._name),
+                        'domain': repr([('id', '!=', record.id)])} for record in (activity, attachment)])
+    elif phase == 'revoke' and case == 'group':
+        user.group_ids = [(3, seller.id)]
+    elif phase == 'revoke' and case == 'partner':
+        partner.company_id = records['companies'][2]
+    env.cr.commit()
+
+    def visible(record):
+        return record.with_user(user).has_access('read')
+
+    return {'lead': lead.id, 'lead_name': lead.name, 'lead_visible': visible(lead),
+            'activity_visible': visible(activity), 'attachment_visible': visible(attachment),
+            'activity_text': activity.summary, 'attachment_text': attachment.name,
+            'partner_visible': bool(partner) and visible(partner), 'partner_ref': partner.ref,
+            'field_visible': 'opportunity_count' in env['res.partner'].with_user(user).fields_get(['opportunity_count']),
+            'partner_id': partner.id}
+
+
 def _orm_entry(env, operation, values):
     operations = {'modules': _installed, 'seed': _seed, 'snapshot': _snapshot,
-                  'sentinel': _sentinel, 'sentinel_count': _sentinel_count, 'login': _check_login}
+                  'sentinel': _sentinel, 'sentinel_count': _sentinel_count, 'login': _check_login,
+                  's3_owner': _s3_owner, 's3_expire': _s3_expire, 's3_revoke': _s3_revoke}
     sys.stdout.write(RESULT + json.dumps(operations[operation](env, **values), sort_keys=True) + '\n')
 
 

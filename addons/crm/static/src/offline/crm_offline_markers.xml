@@ -205,6 +205,26 @@
         </xpath>
     </t>
 
+    <t t-inherit="web.NavBar.AppsMenu.Sidebar" t-inherit-mode="extension">
+        <xpath expr="//li[hasclass('o_app')]" position="attributes">
+            <attribute name="t-att-tabindex">this.env.crmOffline?.isDegradedCrmAction() ? 0 : undefined</attribute>
+            <attribute name="t-att-role">this.env.crmOffline?.isDegradedCrmAction() ? 'link' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.ActivityMenu" t-inherit-mode="extension">
+        <xpath expr="//span[contains(@t-custom-click, 'this.openMyActivities')]" position="attributes">
+            <attribute name="t-att-tabindex">this.env.crmOffline?.isDegradedCrmAction() ? 0 : undefined</attribute>
+            <attribute name="t-att-role">this.env.crmOffline?.isDegradedCrmAction() ? 'button' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.ShareTargetDialog" t-inherit-mode="extension">
+        <xpath expr="//button[@data-hotkey='S']" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">this.env.crmOffline?.isDegradedCrmAction() ? 'unavailable_view' : undefined</attribute>
+        </xpath>
+    </t>
+
     <t t-inherit="web.BurgerUserMenu" t-inherit-mode="extension">
         <xpath expr="//t[@t-component='element.contentComponent']" position="attributes">
             <attribute name="t-props">element.id === 'crm_install' ? { onMenuClicked: this.props.onMenuClicked } : {}</attribute>

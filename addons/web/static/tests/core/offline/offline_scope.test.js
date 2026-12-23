@@ -1,10 +1,11 @@
-import { after, expect, globals, mockLocation, test, tick, waitUntil } from "@odoo/hoot";
+import { after, before, expect, globals, mockLocation, test, tick, waitUntil } from "@odoo/hoot";
 import { App, Component, EventBus, onMounted, usePlugin, xml } from "@odoo/owl";
 import { globalCachedFetch } from "@web/../tests/_framework/module_set.hoot";
 import {
     contains,
     getService,
     makeMockServer,
+    makeServerError,
     makeTestApp,
     mockService,
     mountWithCleanup,
@@ -17,7 +18,9 @@ import { Crypto, importReadKey, unwrapQueueKey, wrapQueueKey } from "@web/core/c
 import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
 import { _t } from "@web/core/l10n/translation";
 import { jsToPyLocale } from "@web/core/l10n/utils";
-import { rpc } from "@web/core/network/rpc";
+import { rpc, rpcBus } from "@web/core/network/rpc";
+import { getRPCDiskReference } from "@web/core/network/rpc_cache";
+import * as offlineJournal from "@web/core/offline/offline_journal";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import * as offlineScope from "@web/core/offline/offline_scope";
 import { Registry } from "@web/core/registry";
@@ -29,7 +32,6 @@ import {
     VERSION_TABLE,
 } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
-import "@web/core/network/rpc_cache";
 import "@web/webclient/user_menu/user_menu_items";
 
 const READ_SECRET = "01".repeat(32);
@@ -80,6 +82,7 @@ function nativeStorage() {
     const databases = new Set();
     const journals = [];
     const channels = [];
+    let menuCache;
     const BroadcastChannel = browser.BroadcastChannel;
     const translate = (name) => {
         databases.add(prefix + name);
@@ -105,29 +108,56 @@ function nativeStorage() {
         for (const channel of channels) {
             channel.close();
         }
+        if (menuCache) {
+            const db = await requestResult(indexedDB.open(`${prefix}webclient_menu`));
+            try {
+                const tx = db.transaction("menu", "readwrite");
+                await new Promise((resolve, reject) => {
+                    tx.oncomplete = resolve;
+                    tx.onabort = () => reject(tx.error);
+                });
+            } finally {
+                db.close();
+            }
+        }
         await Promise.all(
             [...databases].map((name) => requestResult(indexedDB.deleteDatabase(name)))
         );
     });
+    async function readStore(table, read) {
+        const db = await requestResult(indexedDB.open(translate("offline_queue")));
+        try {
+            return await requestResult(read(db.transaction(table).objectStore(table)));
+        } finally {
+            db.close();
+        }
+    }
     return {
         journalName: `${prefix}offline_queue`,
         async journal(scope) {
+            menuCache ??= new IndexedDB("webclient_menu", session.registry_hash).write("menu", []);
+            await menuCache;
             const journal = await scope.getOfflineJournal();
             journals.push(journal);
             return journal;
         },
-        async records(store) {
-            const db = await requestResult(indexedDB.open(translate("offline_queue")));
-            try {
-                return await requestResult(db.transaction(store).objectStore(store).getAll());
-            } finally {
-                db.close();
-            }
+        activeRecord() {
+            return readStore("scope", (store) => store.get(["active"]));
+        },
+        keyRecords() {
+            const range = IDBKeyRange.bound(["key"], ["key", []], false, true);
+            return readStore("scope", (store) => store.getAll(range));
+        },
+        records(table) {
+            return readStore(table, (store) => store.getAll());
         },
     };
 }
 
-function newPage(responseStart = browser.performance.now(), noticeStorage = browser.localStorage, requestStart = responseStart) {
+function newPage(
+    responseStart = browser.performance.now(), noticeStorage = browser.localStorage,
+    requestStart = responseStart, journalOverrides = {}, pageBus = new EventBus(),
+) {
     const pageRegistry = new Registry();
     const performance = {
         timeOrigin: browser.performance.timeOrigin,
@@ -135,6 +165,7 @@ function newPage(responseStart = browser.performance.now(), noticeStorage = brow
     };
     const scope = pageModule(SCOPE, {
         "@web/core/browser/browser": {
+            location: mockLocation,
             browser: new Proxy(browser, {
                 get(target, key) {
                     if (key === "performance") {
@@ -151,8 +182,10 @@ function newPage(responseStart = browser.performance.now(), noticeStorage = brow
             }),
         },
         "@web/core/registry": { registry: pageRegistry },
+        "@web/core/offline/offline_journal": { ...offlineJournal, ...journalOverrides },
         "@web/core/utils/indexed_db": nativeIndexedDBModule,
-        "@web/core/network/rpc": { rpc, rpcBus: new EventBus() },
+        "@web/core/network/rpc": { rpc, rpcBus: pageBus },
+        "@web/core/network/rpc_cache": { getRPCDiskReference },
     });
     return { scope, pageRegistry };
 }
@@ -239,30 +272,56 @@ test("Online pages join the same epoch and a different user or database ends it"
     await storage.journal(same);
     expect(await same.registerOnlineOwner()).toEqual(owner);
     expect(await same.isOwnerActive(owner)).toBe(true);
-    const purge = Promise.withResolvers();
-    after(same.registerPurge(purge.resolve));
+    let purgedOwner;
+    after(same.registerPurge((ended) => {
+        purgedOwner = ended;
+        expect.step("Withhold the previous owner in the peer");
+    }));
 
-    onlineIdentity("scope_test", 28);
-    const { scope: differentUser } = newPage();
+    async function nextNavigation(db, uid) {
+        const { transitionAt, bootAt } = await storage.activeRecord();
+        const clock = browser.performance;
+        await waitUntil(() => clock.timeOrigin + clock.now() > Math.max(transitionAt, bootAt));
+        onlineIdentity(db, uid);
+        return newPage().scope;
+    }
+
+    const differentUser = await nextNavigation("scope_test", 28);
     await storage.journal(differentUser);
     const otherOwner = await differentUser.registerOnlineOwner();
     expect(otherOwner.uid).toBe(28);
     expect(otherOwner.epoch).not.toBe(owner.epoch);
+    await expect.waitForSteps(["Withhold the previous owner in the peer"]);
     expect(await same.getQueueKey()).toBe(null);
-    expect(await purge.promise).toEqual(owner);
+    expect(purgedOwner).toEqual(owner);
     expect(await differentUser.getQueueKey()).toBe(null);
-    expect((await storage.records("keys")).filter((key) => key instanceof CryptoKey)).toHaveLength(
-        1
-    );
+    expect((await storage.keyRecords()).filter((key) => key instanceof CryptoKey)).toHaveLength(1);
+    after(differentUser.registerPurge((ended) => expect.step(ended)));
 
-    onlineIdentity("other_db", 28);
-    const { scope: differentDb } = newPage();
+    const differentDb = await nextNavigation("other_db", 28);
     await storage.journal(differentDb);
     const dbOwner = await differentDb.registerOnlineOwner();
     expect(dbOwner.db).toBe("other_db");
     expect(dbOwner.epoch).not.toBe(otherOwner.epoch);
+    await expect.waitForSteps([otherOwner]);
     expect(await differentUser.getReadKey()).toBe(null);
     expect(await journal.getActiveOwner()).toEqual(dbOwner);
+});
+
+test("Concurrent lookups of a missing menu cache complete without saved data", async () => {
+    nativeStorage();
+    const { scope: first } = newPage();
+    const { scope: second } = newPage();
+    const lookups = [[first, false], [second, false], [second, true]];
+    const misses = await Promise.all(
+        lookups.map(([scope, debug]) =>
+            Promise.all([scope.readOfflineMenuCache(debug), scope.readOfflineMenuVersion()])
+        )
+    );
+    for (const [cache, version] of misses) {
+        expect(cache).toEqual({ menus: undefined, payload: undefined });
+        expect(version).toBe(undefined);
+    }
 });
 
 for (const transition of ["end", "owner change", "end and sign in again"]) {
@@ -306,7 +365,8 @@ for (const endSuccessor of [false, true]) {
         if (endSuccessor) {
             await later.endOfflineOwner();
         }
-        const [{ transitionAt }] = (await storage.records("scope")).filter((row) => row.epoch === successor.epoch);
+        const { epoch, transitionAt } = await storage.activeRecord();
+        expect(epoch).toBe(successor.epoch);
         onlineIdentity();
         const boundary = transitionAt - browser.performance.timeOrigin;
         for (const [responseStart, requestStart] of [
@@ -342,7 +402,7 @@ for (const existingOwner of [false, true]) {
         const journal = await storage.journal(first);
         await storage.journal(second);
         await Promise.all([first.captureOnlineOwner(), second.captureOnlineOwner()]);
-        expect(await storage.records("keys")).toHaveLength(existingOwner ? 2 : 0);
+        expect(await storage.keyRecords()).toHaveLength(existingOwner ? 2 : 0);
         const [a, b] = await Promise.all([first.registerOnlineOwner(), second.registerOnlineOwner()]);
         expect(a).toMatchObject({ db: "scope_test", uid: 27 });
         expect(b).toEqual(a);
@@ -424,6 +484,65 @@ test("Online shell registry change retires readiness for both scopes without cha
     expect(await delayed.registerOnlineOwner()).toBe(null);
 });
 
+for (const transition of ["replacement", "ending", "ending before binding", "same-owner sign-in"]) {
+    test(`An online tab delayed until after ${transition} cannot bind its old shell`, async () => {
+        const storage = nativeStorage();
+        workerBoundary();
+        onlineIdentity();
+        if (transition === "ending before binding") {
+            const { scope: first } = newPage();
+            await storage.journal(first);
+            await first.registerOnlineOwner();
+        }
+        const { scope: delayed } = newPage();
+        delayed.expectOnlineOwnerBinding();
+        const ended = Promise.withResolvers();
+        after(delayed.registerLocalOwnerEnd(ended.resolve));
+        after(delayed.registerPurge(() => expect.step("stale tab purged an owner")));
+
+        onlineIdentity("scope_test", transition === "replacement" ? 28 : 27);
+        const { scope: intervening } = newPage();
+        const journal = await storage.journal(intervening);
+        let newer = null;
+        if (transition !== "ending before binding") {
+            const bound = await intervening.registerOnlineOwner();
+            expect(bound.uid).toBe(user.userId);
+            await journal.setBootReady(bound, ROOT_SCOPE);
+            if (transition === "replacement") {
+                newer = bound;
+            }
+        }
+        if (!newer) {
+            await intervening.endOfflineOwner();
+        }
+        let activePage = intervening;
+        if (transition === "same-owner sign-in") {
+            activePage = newPage().scope;
+            await storage.journal(activePage);
+            newer = await activePage.registerOnlineOwner();
+            await journal.setBootReady(newer, ROOT_SCOPE);
+        }
+
+        await storage.journal(delayed);
+        expect(await delayed.registerOnlineOwner()).toBe(null);
+        expect(await ended.promise).toBe("owner_changed");
+        expect(await delayed.getActiveOwner()).toBe(null);
+        expect(await journal.getActiveOwner()).toEqual(newer);
+        if (newer) {
+            expect(await journal.isBootReady(ROOT_SCOPE, newer.epoch)).toBe(true);
+            expect(await activePage.getReadKey()).toBeInstanceOf(CryptoKey);
+        }
+        expect.verifySteps([]);
+
+        onlineIdentity();
+        const { scope: signedIn } = newPage();
+        await storage.journal(signedIn);
+        const owner = await signedIn.registerOnlineOwner();
+        expect(owner.uid).toBe(27);
+        expect(await journal.getActiveOwner()).toEqual(owner);
+    });
+}
+
 test("Only the same owner recovers queued work after signing in with a new read secret", async () => {
     const storage = nativeStorage();
     workerBoundary();
@@ -444,7 +563,7 @@ test("Only the same owner recovers queued work after signing in with a new read 
     expect(await scope.registerOnlineOwner()).toBe(null);
     await expect(journal.setBootReady(owner, ROOT_SCOPE)).rejects.toThrow();
 
-    const stored = await storage.records("keys");
+    const stored = await storage.keyRecords();
     expect(stored).toHaveLength(2);
     expect(stored.some((record) => record.wrappedKey instanceof ArrayBuffer)).toBe(true);
 
@@ -578,14 +697,62 @@ test("Session checks preserve company order and discard a response after logout"
     expect.verifySteps(["Check the session", "Check the session", "Check the session"]);
 });
 
+test("An expired session pauses pending work before another page reads the owner end", async () => {
+    const storage = nativeStorage();
+    workerBoundary();
+    onlineIdentity();
+    const pageBus = new EventBus();
+    const { scope } = newPage(undefined, undefined, undefined, {}, pageBus);
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    await scope.prepareQueueKey(WRAP_SECRET);
+    await journal.intake(owner, { value: { name: "First draft" } }, { assured: true });
+    await journal.intake(owner, { value: { name: "Next draft" } }, { assured: true });
+    const { scope: other } = newPage();
+    await storage.journal(other);
+    await other.registerOnlineOwner();
+    const ended = Promise.withResolvers();
+    after(
+        other.registerPurge((endedOwner, reason, notice) =>
+            ended.resolve({ endedOwner, reason, notice })
+        )
+    );
+    const endpoint = "/web/session/get_session_info";
+    onRpc(endpoint, () => {
+        throw makeServerError({
+            errorName: "odoo.http.session.SessionExpiredException",
+            message: "Session expired",
+        });
+    });
+    await makeMockServer();
+    const settings = { silent: true };
+    const forward = ({ detail }) => {
+        if (detail.settings === settings) {
+            pageBus.trigger("RPC:RESPONSE", detail);
+        }
+    };
+    rpcBus.addEventListener("RPC:RESPONSE", forward);
+    after(() => rpcBus.removeEventListener("RPC:RESPONSE", forward));
+
+    await expect(rpc(endpoint, {}, settings)).rejects.toThrow("Session expired");
+    expect(await ended.promise).toEqual({ endedOwner: owner, reason: "session_expired", notice: true });
+    const rows = (await storage.records("queue")).sort((left, right) => left.seq - right.seq);
+    expect(rows).toMatchObject([
+        { seq: 1, state: "paused", reason: "session_expired" },
+        { seq: 2, state: "paused", reason: "session_expired" },
+    ]);
+    expect(await other.getQueueKey()).toBe(null);
+    expect(await journal.getActiveOwner()).toBe(null);
+});
+
 test("Guarded transport readiness clears when the authenticated owner changes", async () => {
     const storage = nativeStorage();
     workerBoundary();
     onlineIdentity();
     let info = sessionInfo();
     onRpc("/web/session/get_session_info", () => info);
-    await makeTestApp();
     const journal = await storage.journal(offlineScope);
+    await makeTestApp();
     const plugin = getService(OfflinePlugin);
     plugin.configureKeyed("scope_test", {
         revalidate({ registryHash }) {
@@ -691,50 +858,273 @@ for (const channelThrows of [false, true]) {
     });
 }
 
-test("Never-bound logout ends the owner and notifies both registrations and other tabs", async () => {
-    const storage = nativeStorage();
-    const messages = [];
-    const unrelated = workerRegistration("/scoped_app/unrelated", (message) => messages.push(message));
-    workerBoundary({
-        registrations: [
-            ...[ROOT_SCOPE, "/scoped_app/crm"].map((scope) =>
-                workerRegistration(scope, (message) => messages.push({ scope, message }))
-            ),
-            unrelated,
-            { ...unrelated, scope: mockLocation.origin + ROOT_SCOPE },
-        ],
+for (const [bound, title] of [
+    [false, "Never-bound logout ends the owner and notifies both registrations and other tabs"],
+    [true, "Owner end reaches every registration and other pages without a controller"],
+]) {
+    test(title, async () => {
+        const storage = nativeStorage();
+        const messages = [];
+        const unrelated = workerRegistration("/scoped_app/unrelated", (message) => messages.push(message));
+        workerBoundary({
+            registrations: [
+                ...[ROOT_SCOPE, "/scoped_app/crm"].map((scope) =>
+                    workerRegistration(scope, (message) => messages.push({ scope, message }))
+                ),
+                unrelated,
+                { ...unrelated, scope: mockLocation.origin + ROOT_SCOPE },
+            ],
+        });
+        onlineIdentity();
+        const { scope } = newPage();
+        const journal = await storage.journal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const listener = new browser.BroadcastChannel(CHANNEL);
+        const broadcast = Promise.withResolvers();
+        listener.addEventListener("message", ({ data }) => broadcast.resolve(data), {
+            once: true,
+        });
+        const { scope: other } = newPage();
+        await storage.journal(other);
+        expect(await other.registerOnlineOwner()).toEqual(owner);
+        after(other.registerPurge(() => expect.step("Withhold the owner in the other page")));
+
+        const { scope: logoutPage } = newPage();
+        await storage.journal(logoutPage);
+        if (bound) {
+            expect(await logoutPage.registerOnlineOwner()).toEqual(owner);
+        } else {
+            expect(logoutPage.getBoundOfflineOwner()).toBe(null);
+        }
+        await logoutPage.endOfflineOwner();
+        expect(await journal.getActiveOwner()).toBe(null);
+        expect(await broadcast.promise).toEqual({
+            type: "offline_owner_ended",
+            epoch: owner.epoch,
+        });
+        expect(messages).toEqual(
+            ["/odoo", "/scoped_app/crm"].map((scope) => ({
+                scope,
+                message: { type: "offline_owner", state: "ended", epoch: owner.epoch },
+            }))
+        );
+        await expect.waitForSteps(["Withhold the owner in the other page"]);
+        expect(await other.registerOnlineOwner()).toBe(null);
     });
+
+}
+
+test("Only a registered offline worker can report that the current epoch ended", async () => {
+    const storage = nativeStorage();
+    const registration = workerRegistration(ROOT_SCOPE);
+    const worker = workerBoundary({ controlled: registration.active, registrations: [registration] });
     onlineIdentity();
     const { scope } = newPage();
     const journal = await storage.journal(scope);
     const owner = await scope.registerOnlineOwner();
-    const listener = new browser.BroadcastChannel(CHANNEL);
-    const broadcast = Promise.withResolvers();
-    listener.addEventListener("message", ({ data }) => broadcast.resolve(data), {
-        once: true,
+    after(scope.registerPurge(() => expect.step("Withhold the ended owner")));
+    await journal.endOwner(owner.epoch);
+
+    workerMessage(worker, browser.crypto.randomUUID());
+    workerMessage(worker, owner.epoch, {});
+    await tick();
+    expect.verifySteps([]);
+    workerMessage(worker, owner.epoch);
+    await expect.waitForSteps(["Withhold the ended owner"]);
+    expect(await scope.getReadKey()).toBe(null);
+});
+
+test("Ending after a journal failure still notifies both registrations and fences another page", async () => {
+    const storage = nativeStorage();
+    const retiring = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const notified = Promise.withResolvers();
+    const otherStopped = Promise.withResolvers();
+    workerBoundary({
+        registrations: [
+            workerRegistration(ROOT_SCOPE, () => {
+                expect.step("Notify root worker");
+                throw new DOMException("Worker stopped", "InvalidStateError");
+            }),
+            workerRegistration("/scoped_app/crm", (message) => {
+                expect.step("Notify scoped worker");
+                notified.resolve(message);
+            }),
+        ],
+    });
+    onlineIdentity();
+    const { scope } = newPage(undefined, undefined, undefined, {
+        async clearOfflineShell(epoch) {
+            retiring.resolve(epoch);
+            await release.promise;
+        },
+    });
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    after(async () => {
+        const cache = await window.caches.open("odoo-sw-cache");
+        await cache.delete(`/.odoo-offline-worker/v1/${owner.epoch}/retired/`);
     });
     const { scope: other } = newPage();
-    await storage.journal(other);
+    const otherJournal = await storage.journal(other);
     expect(await other.registerOnlineOwner()).toEqual(owner);
-    after(other.registerPurge(() => expect.step("Withhold the owner in the other page")));
+    after(other.registerPurge(otherStopped.resolve));
 
-    const { scope: logoutPage } = newPage();
-    await storage.journal(logoutPage);
-    expect(logoutPage.getBoundOfflineOwner()).toBe(null);
-    await logoutPage.endOfflineOwner();
-    expect(await journal.getActiveOwner()).toBe(null);
-    expect(await broadcast.promise).toEqual({
-        type: "offline_owner_ended",
-        epoch: owner.epoch,
+    journal.close();
+    expect(await scope.getActiveOwner()).toBe(null);
+    const ending = scope.endOfflineOwner();
+    let completed = false;
+    void ending.then(() => { completed = true; });
+    try {
+        expect(scope.endOfflineOwner()).toBe(ending);
+        expect(await retiring.promise).toBe(owner.epoch);
+        expect(await notified.promise).toEqual({ type: "offline_owner", state: "ended", epoch: owner.epoch });
+        expect(await otherStopped.promise).toEqual(owner);
+        expect(await otherJournal.getActiveOwner()).toEqual(owner);
+        expect(await other.getReadKey()).toBe(null);
+        expect(completed).toBe(false);
+        expect.verifySteps(["Notify root worker", "Notify scoped worker"]);
+    } finally {
+        release.resolve();
+        await ending;
+    }
+    expect(completed).toBe(true);
+});
+
+test("A failed end retires both cached shells until a verified online boot rotates the epoch", async () => {
+    const storage = nativeStorage();
+    workerBoundary();
+    onlineIdentity();
+    const { scope } = newPage();
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    patchWithCleanup(browser, { BroadcastChannel: undefined });
+    const { scope: unnotified } = newPage();
+    await storage.journal(unnotified);
+    expect(await unnotified.registerOnlineOwner()).toEqual(owner);
+    const staleNavigation = browser.performance.now();
+    const prefix = `/.odoo-offline-worker/v1/${owner.epoch}/`;
+    const untouched = `/.odoo-offline-worker/v1/${browser.crypto.randomUUID()}/boot/`;
+    const keys = [`${prefix}candidate/`, `${prefix}boot/`, untouched];
+    const cacheNames = ["odoo-sw-cache", "odoo-sw-cache:/scoped_app/crm"];
+    const caches = await Promise.all(cacheNames.map((name) => window.caches.open(name)));
+    after(() => Promise.all(caches.flatMap((cache) =>
+        [...keys, `${prefix}retired/`].map((key) => cache.delete(key))
+    )));
+    await Promise.all(caches.flatMap((cache) => keys.map((key) => cache.put(key, new Response("saved")))));
+
+    patchWithCleanup(journal._db, {
+        transaction(stores, mode, options) {
+            const tx = super.transaction(stores, mode, options);
+            if (mode === "readwrite") {
+                expect(tx.durability).toBe("strict");
+                queueMicrotask(() => tx.abort());
+            }
+            return tx;
+        },
     });
-    expect(messages).toEqual(
-        ["/odoo", "/scoped_app/crm"].map((scope) => ({
-            scope,
-            message: { type: "offline_owner", state: "ended", epoch: owner.epoch },
-        }))
-    );
-    await expect.waitForSteps(["Withhold the owner in the other page"]);
-    expect(await other.registerOnlineOwner()).toBe(null);
+    await scope.endOfflineOwner();
+    for (const cache of caches) {
+        expect(await cache.match(`${prefix}candidate/`)).toBe(undefined);
+        expect(await cache.match(`${prefix}boot/`)).toBe(undefined);
+        expect(await (await cache.match(untouched))?.text()).toBe("saved");
+    }
+    expect(await offlineJournal.isOfflineShellRetired(owner.epoch)).toBe(true);
+    expect(await unnotified.getReadKey()).toBe(null);
+    attribute(document.documentElement, BOOT_EPOCH, owner.epoch);
+    const { scope: offline } = newPage();
+    const pending = await storage.journal(offline);
+    expect(await pending.getActiveOwner()).toEqual(owner);
+    expect(await offline.getReadKey()).toBe(null);
+    document.documentElement.removeAttribute(BOOT_EPOCH);
+    const { scope: stale } = newPage(staleNavigation);
+    await storage.journal(stale);
+    expect(await stale.registerOnlineOwner()).toBe(null);
+    const { scope: signedIn } = newPage();
+    await storage.journal(signedIn);
+    const renewed = await signedIn.registerOnlineOwner();
+    expect(renewed.epoch).not.toBe(owner.epoch);
+    expect(await pending.endOwner(owner.epoch)).toBe(false);
+    expect(await signedIn.isOwnerActive(renewed)).toBe(true);
+    const { owner: nextUser } = await pending.activateOwner({ db: owner.db, uid: owner.uid + 1 });
+    const at = await offlineJournal.getOfflineShellRetirement(owner.epoch);
+    const navigationAt = browser.performance.timeOrigin + browser.performance.now();
+    expect(await pending.activateOwner(owner, navigationAt, { epoch: owner.epoch, at }))
+        .toEqual({ owner: null, previous: null });
+    expect(await pending.getActiveOwner()).toEqual(nextUser);
+});
+
+test("A journal version change preserves local end hooks until the epoch is retired", async () => {
+    const storage = nativeStorage();
+    const scoped = workerRegistration("/scoped_app/crm");
+    const worker = workerBoundary({ registrations: [scoped] });
+    onlineIdentity();
+    let retiredEpoch;
+    const { scope } = newPage(undefined, undefined, undefined, {
+        isOfflineShellRetired: async (epoch) => epoch === retiredEpoch,
+    });
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    after(scope.registerPurge((affected, reason) => expect.step([affected, reason]), {
+        onUnboundVersionChange: true,
+    }));
+    after(scope.registerLocalOwnerEnd((reason) => expect.step(reason)));
+    const unregister = scope.registerLocalOwnerEnd(() => expect.step("Unregistered listener"));
+    unregister();
+
+    const upgraded = await requestResult(browser.indexedDB.open("offline_queue", journal._db.version + 1));
+    upgraded.close();
+    expect.verifySteps([[null, "versionchange"]]);
+    expect(scope.getBoundOfflineOwner()).toBe(null);
+    workerMessage(worker, owner.epoch, scoped.active);
+    await tick();
+    expect.verifySteps([]);
+
+    retiredEpoch = owner.epoch;
+    workerMessage(worker, owner.epoch, scoped.active);
+    await expect.waitForSteps([[owner, "owner_changed"], "owner_changed"]);
+    expect(await scope.getReadKey()).toBe(null);
+    workerMessage(worker, owner.epoch, scoped.active);
+    await tick();
+    expect.verifySteps([]);
+});
+
+test("Session expiry fences the page before cache retirement and waits before navigation", async () => {
+    const storage = nativeStorage();
+    mockLocation.assign("/odoo");
+    const retiring = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    workerBoundary({ registrations: [workerRegistration(ROOT_SCOPE, () => expect.step("Notify worker"))] });
+    onlineIdentity();
+    const { scope } = newPage(undefined, undefined, undefined, {
+        async clearOfflineShell(epoch) {
+            retiring.resolve(epoch);
+            await release.promise;
+            expect.step("Retire cached shell");
+        },
+    });
+    const journal = await storage.journal(scope);
+    const owner = await scope.registerOnlineOwner();
+    after(scope.registerPurge((owner, reason, _notice, completion) => {
+        expect.step(reason);
+        void completion.then(() => expect.step("Navigate"));
+    }));
+
+    const navigation = scope.navigateAfterOfflineSignOut("Sign in again to send your changes", () => true);
+    const ending = scope.endOfflineOwner("session_expired");
+    try {
+        expect(scope.getBoundOfflineOwner()).toBe(null);
+        expect(await retiring.promise).toBe(owner.epoch);
+        expect(await journal.getActiveOwner()).toBe(null);
+        expect(mockLocation.pathname).toBe("/odoo");
+        expect.verifySteps(["session_expired", "Notify worker"]);
+    } finally {
+        release.resolve();
+        await ending;
+    }
+    await navigation;
+    expect(mockLocation.pathname).toBe("/web/login");
+    expect.verifySteps(["Retire cached shell", "Navigate"]);
 });
 
 for (const mismatch of ["user", "database"]) {
@@ -984,13 +1374,17 @@ const TRANSLATIONS = {
     },
 };
 
-async function seedBootInputs(scope, missing) {
+async function seedBootInputs(scope, owner, missing) {
     if (missing === "menus") {
         const legacyMenus = new IndexedDB("webclient_menu", session.registry_hash);
         await legacyMenus.write("menu", JSON.stringify({ debug: false }), JSON.stringify(MENUS));
     } else {
-        const menus = new scope.OfflineMenuDB(scope.getOfflineMenuVersion());
-        const key = scope.serializeOfflineMenuKey(false, session.db, user.userId);
+        const previousVersion = await scope.readOfflineMenuVersion();
+        const menus = new scope.OfflineMenuDB(scope.getOfflineMenuVersion(), {
+            epoch: owner.epoch,
+            previousVersion,
+        });
+        const key = scope.serializeOfflineMenuKey(false);
         await menus.write("menu", key, JSON.stringify(MENUS));
     }
     if (missing !== "translations") {
@@ -1011,14 +1405,30 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     const listeners = {};
     const network = [];
     let notices = [];
+    let failedNotices = [];
+    let ownerEndAborts = [];
     let windows = [];
     let webResponse = null;
     let expiry = false;
     let clientLookupFails = false;
     let bindingLookupFails = false;
+    let ownerEndFails = false;
     const storage = realm.caches;
     const nativeImport = realm.importScripts.bind(realm);
     const nativeOpen = realm.indexedDB.open.bind(realm.indexedDB);
+    const nativeTransaction = realm.IDBDatabase.prototype.transaction;
+    realm.IDBDatabase.prototype.transaction = function (stores, mode, options) {
+        const transaction = nativeTransaction.call(this, stores, mode, options);
+        if (ownerEndFails && this.name === journalName && mode === "readwrite" &&
+            stores.includes("scope") && stores.includes("placeholders")) {
+            transaction.addEventListener("abort", () => ownerEndAborts.push({
+                version: this.version, durability: transaction.durability,
+                stores: [...transaction.objectStoreNames],
+            }));
+            queueMicrotask(() => transaction.abort());
+        }
+        return transaction;
+    };
     const listen = realm.addEventListener.bind(realm);
     realm.registration = { scope: origin + path };
     realm.clients = {
@@ -1069,11 +1479,11 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             return response;
         }
         let body, mime;
-        if (url.href === asset) {
+        if (url.href === asset || webResponse?.resources?.[url.href]) {
             body = "/* saved asset */";
-            mime = "text/javascript";
+            mime = webResponse?.resources?.[url.href] ?? "text/javascript";
         } else if (webResponse?.shell && (typeof request === "string" || request.mode === "navigate")) {
-            body = `<!DOCTYPE html><html><head><script src="${asset}"></script><script>` +
+            body = `<!DOCTYPE html><html><head><script src="${asset}"></script>${webResponse.declarations ?? ""}<script>` +
                 `odoo.__session_info__ = ${JSON.stringify(webResponse.shell)};` +
                 "const { user_context } = odoo.__session_info__; odoo.loadMenusPromise = odoo.reloadMenus();" +
                 "</script></head><body>Saved pipeline</body></html>";
@@ -1096,7 +1506,14 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             if (data.windows) {
                 windows = data.windows.map((client) => ({
                     type: "window", ...client, url: origin + client.url,
-                    postMessage: (value) => notices.push([client.id, value.type, value.epoch]),
+                    postMessage(value) {
+                        const notice = [client.id, value.type, value.epoch];
+                        if (client.noticeFails) {
+                            failedNotices.push(notice);
+                            throw new DOMException("Window closed", "InvalidStateError");
+                        }
+                        notices.push(notice);
+                    },
                 }));
             }
             if ("webResponse" in data) {
@@ -1105,6 +1522,7 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             }
             clientLookupFails = data.clientLookupFails;
             bindingLookupFails = data.bindingLookupFails;
+            ownerEndFails = data.ownerEndFails;
             const count = network.length;
             const waits = [];
             let result;
@@ -1121,10 +1539,13 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             await Promise.all(waits);
             const response = await result;
             realm.postMessage({
-                ack, notices, intercepted: Boolean(result), network: network.slice(count),
+                ack, notices, failedNotices, ownerEndAborts,
+                intercepted: Boolean(result), network: network.slice(count),
                 body: await response?.text?.(), mime: response?.headers?.get("content-type"),
             });
             notices = [];
+            failedNotices = [];
+            ownerEndAborts = [];
         } catch (error) {
             realm.postMessage({ error: error.message });
         }
@@ -1150,6 +1571,11 @@ async function workerFixture(path = ROOT_SCOPE) {
             }
         }
     });
+    return workerScopeFixture(path, { owner, journal, origin, asset, namespace, storage, nativeCaches, cacheName });
+}
+
+async function workerScopeFixture(path, shared) {
+    const { owner, journal, origin, asset, namespace, storage, nativeCaches, cacheName } = shared;
     const spawn = () => {
         const config = { origin, path, namespace, journalName: storage.journalName, asset, neutral: NEUTRAL_DOCUMENT };
         const source = new Blob([`(${isolatedWorker.toString()})(${JSON.stringify(config)})`], { type: "text/javascript" });
@@ -1175,7 +1601,7 @@ async function workerFixture(path = ROOT_SCOPE) {
             source: source.id,
             windows: details.windows ?? [source],
             message: { type: "offline_session", epoch, requestId, sessionInfo: details.copy ?? copy },
-            webResponse: { shell: { ...(details.shell ?? copy), browser_cache_secret: READ_SECRET } },
+            webResponse: { ...details.webResponse, shell: { ...(details.shell ?? copy), browser_cache_secret: READ_SECRET } },
         });
         return (await run("message", {
             source: source.id,
@@ -1191,7 +1617,11 @@ async function workerFixture(path = ROOT_SCOPE) {
         windows, source: precursor.id,
         message: { type: "offline_precache_settled", epoch, requestId, generation },
     });
-    return { owner, journal, asset, run, spawn, stage, navigate, navigation, settle, cacheName, nativeCaches, origin, bootURL, precursor, install, copy };
+    return {
+        owner, journal, storage, asset, run, spawn, stage, navigate, navigation, settle, cacheName,
+        nativeCaches, origin, bootURL, precursor, install, copy,
+        atScope: (path) => workerScopeFixture(path, shared),
+    };
 }
 
 for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
@@ -1230,6 +1660,90 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         expect(await f.journal.getBootReadiness(path, f.owner.epoch)).toBe(undefined);
     });
 }
+
+test("Shell reuse checks the complete typed manifest and cache without fetching or staging", async () => {
+    patchWithCleanup(browser, { MessageChannel: globals.MessageChannel });
+    mockLocation.assign(ROOT_SCOPE);
+    const f = await workerFixture();
+    const font = `${f.origin}/fonts/pipeline.woff2`;
+    const image = `${f.origin}/theme/pipeline.svg`;
+    const script = { url: f.asset, kind: "script" };
+    const css = { url: image, kind: "css" };
+    const assets = [script, css];
+    const fontLink = (url) => `<link rel="preload" as="font" href="${url}">`;
+    const proof = await f.stage({
+        message: { assets },
+        webResponse: {
+            declarations: fontLink(font),
+            resources: { [font]: "font/woff2", [image]: "image/svg+xml" },
+        },
+    });
+    const resources = [font, image, f.asset].sort();
+    expect(proof).toMatchObject({ ready: true, resources });
+    expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, proof, null)).toBe(true);
+    await f.settle(proof);
+
+    const cache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
+    const { scope } = newPage();
+    let request;
+    const registration = workerRegistration(ROOT_SCOPE, (message, [port] = []) => {
+        if (port) {
+            request.resolve({ message, port });
+        }
+    });
+    workerBoundary({ controlled: registration.active });
+    await f.storage.journal(scope);
+    expect(await scope.registerOnlineOwner()).toEqual(f.owner);
+    const source = { id: "new-online-document", url: f.bootURL };
+    const capture = (declarations) => f.navigate({
+        windows: [source], resultingClientId: source.id, webResponse: { shell: f.copy, declarations },
+    });
+    await capture(fontLink(font));
+    const resumed = f.spawn();
+    const reuse = async (current, beforeReply) => {
+        request = Promise.withResolvers();
+        const result = scope.restoreOfflinePrecache(proof, current);
+        const { message, port } = await Promise.race([request.promise, result]);
+        expect(message).toMatchObject({ type: "offline_precache", generation: proof.generation, assets: current });
+        const { ack, network } = await resumed("message", { windows: [source], source: source.id, message });
+        expect(network).toEqual([]);
+        await beforeReply?.(ack);
+        port.postMessage(ack);
+        port.close();
+        return result;
+    };
+
+    const keys = (await cache.keys()).map(({ url }) => url);
+    const restored = await reuse([{ ...css, kind: "image" }, script, script]);
+    expect(restored).toMatchObject({ generation: proof.generation, resources });
+    expect(await scope.setOfflineBootReady(restored)).toBe(false);
+    expect((await cache.keys()).map(({ url }) => url)).toEqual(keys);
+    expect(await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).toEqual(proof);
+
+    for (const current of [
+        [script],
+        [...assets, { url: `${f.origin}/theme/extra.svg`, kind: "image" }],
+        [script, { ...css, kind: "style" }],
+    ]) {
+        expect(await reuse(current)).toBe(null);
+    }
+    for (const changed of ["", fontLink(`${f.origin}/fonts/new.woff2`), fontLink(font).replace('as="font"', 'as="style"')]) {
+        await capture(changed);
+        expect(await reuse(assets)).toBe(null);
+    }
+    await capture(fontLink(font));
+    const entry = keys.find((key) => key.endsWith(`/${encodeURIComponent(font)}`));
+    const saved = await cache.match(entry);
+    await cache.put(entry, new Response("Not a font", { headers: { "Content-Type": "text/html" } }));
+    expect(await reuse(assets)).toBe(null);
+    await cache.delete(entry);
+    expect(await reuse(assets)).toBe(null);
+    await cache.put(entry, saved);
+    expect(await reuse(assets, async (ack) => {
+        expect(ack.ready).toBe(true);
+        await f.journal.setBootReady(f.owner, ROOT_SCOPE, false, proof.generation);
+    })).toBe(null);
+});
 
 test("Worker handlers correlate refusals without accepting malformed or unproven messages", async () => {
     const f = await workerFixture();
@@ -1376,6 +1890,83 @@ for (const [kind, webResponse, expires, probes] of [
     });
 }
 
+test("Worker expiry retires both shells when the journal write and a window notification fail", async () => {
+    const scopedPath = "/scoped_app/crm";
+    const f = await workerFixture(scopedPath);
+    const root = await f.atScope(ROOT_SCOPE);
+    const { owner, journal } = f;
+    const prefix = `${f.origin}/.odoo-offline-worker/v1/${owner.epoch}/`;
+    const rootOffline = { id: "offline-root", url: root.bootURL };
+    const offline = { id: "offline-scoped", url: f.bootURL };
+    const scopes = [[root, ROOT_SCOPE, rootOffline], [f, scopedPath, offline]];
+    const rootCache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
+    const retirementKey = prefix + "retired/";
+    for (const [fixture, path, client] of scopes) {
+        const storeData = { savedRoute: fixture.bootURL };
+        const ack = await fixture.stage({ shell: { ...fixture.copy, storeData } });
+        expect(ack).toMatchObject({ ready: true, scope: path });
+        expect(await journal.setBootReady(owner, path, ack, null)).toBe(true);
+        await fixture.settle(ack);
+        const { body } = await fixture.navigate({ resultingClientId: client.id, windows: [client] });
+        expect(body).toInclude(ack.generation);
+        expect(body).toInclude(`"storeData":${JSON.stringify(storeData)}`);
+    }
+    expect(await journal.getActiveOwner()).toEqual(owner);
+    expect(await rootCache.match(retirementKey)).toBe(undefined);
+
+    const windows = [f.precursor, { ...offline, noticeFails: true }, rootOffline];
+    const result = await f.navigate({
+        replacesClientId: offline.id, windows, webResponse: "opaque", expiry: true, ownerEndFails: true,
+    });
+    expect(result).toMatchObject({
+        network: [f.bootURL, "/web/session/get_session_info"],
+        ownerEndAborts: [{
+            version: 3,
+            durability: "strict",
+            stores: ["counters", "placeholders", "queue", "scope"],
+        }],
+        failedNotices: [[offline.id, "offline_owner_ended", owner.epoch]],
+        notices: [
+            [f.precursor.id, "offline_owner_ended", owner.epoch],
+            [rootOffline.id, "offline_owner_ended", owner.epoch],
+        ],
+    });
+    expect(await journal.getActiveOwner()).toEqual(owner);
+    expect(await journal.getOwnerEnd(owner.epoch)).toBe(null);
+    const retirement = await rootCache.match(retirementKey);
+    const readNativeBody = new globals.Response().text;
+    expect(retirement?.status).toBe(200);
+    const at = Number(await readNativeBody.call(retirement));
+    expect(Number.isFinite(at) && at > 0).toBe(true);
+    for (const [fixture, path, client] of scopes) {
+        const cache = await f.nativeCaches.open(f.cacheName(path));
+        const ownerKeys = (await cache.keys()).map(({ url }) => url).filter((url) => url.startsWith(prefix));
+        expect(ownerKeys).toEqual(path === ROOT_SCOPE ? [retirementKey] : []);
+        const resumed = fixture.spawn();
+        expect((await resumed("fetch", fixture.navigation({ windows: [client] }))).body)
+            .toBe(NEUTRAL_DOCUMENT);
+        expect(await resumed("fetch", {
+            clientId: client.id, request: { url: f.asset, destination: "script" },
+        })).toMatchObject({ intercepted: true, body: "", network: [] });
+    }
+
+    const signedIn = { id: "signed-in-document", url: f.bootURL };
+    const navigationAt = browser.performance.timeOrigin + browser.performance.now();
+    expect((await f.navigate({
+        resultingClientId: signedIn.id, windows: [offline, signedIn], webResponse: { shell: f.copy },
+    })).body).toInclude("Saved pipeline");
+    const { owner: successor } = await journal.activateOwner({
+        ...owner, registryHash: f.copy.registry_hash,
+    }, navigationAt, { epoch: owner.epoch, at });
+    expect(successor.epoch).not.toBe(owner.epoch);
+    const ready = await f.stage({ epoch: successor.epoch, source: signedIn, windows: [offline, signedIn] });
+    expect(ready).toMatchObject({ ready: true });
+    expect(await journal.setBootReady(successor, scopedPath, ready, null)).toBe(true);
+    expect((await f.navigate({ replacesClientId: offline.id, windows: [offline, signedIn] })).body)
+        .toBe(NEUTRAL_DOCUMENT);
+    expect((await f.navigate({ resultingClientId: "fresh-scoped" })).body).toInclude(ready.generation);
+});
+
 test("Worker handlers keep the old document fenced after rotation and relay explicit end across scopes", async () => {
     const old = await workerFixture();
     const ack = await old.stage();
@@ -1458,7 +2049,7 @@ test("Only the current precache acknowledgement can mark the saved shell ready",
     });
     const journal = await storage.journal(scope);
     const owner = await scope.registerOnlineOwner();
-    await seedBootInputs(scope);
+    await seedBootInputs(scope, owner);
     const pending = scope.precacheOfflineShell({
         scope: ROOT_SCOPE,
         urls: [asset, asset, "/web/dataset/call_kw"],
@@ -1534,7 +2125,7 @@ async function markedBoot(missing) {
     const { scope: online } = newPage();
     const journal = await storage.journal(online);
     const owner = await online.registerOnlineOwner();
-    await seedBootInputs(online, missing);
+    await seedBootInputs(online, owner, missing);
     const generation = browser.crypto.randomUUID();
     await journal.setBootReady(owner, ROOT_SCOPE, { generation, registryHash: session.registry_hash, resources: [] });
 
@@ -1553,6 +2144,71 @@ async function markedBoot(missing) {
     after(() => rpc.setCache(null));
     return { scope, checks: pageRegistry.category("offline_boot_checks"), journal, owner };
 }
+
+test("Cold intake binding requires the active boot generation", async () => {
+    const { scope, journal, owner } = await markedBoot();
+    expect(await scope.hasTrustedOfflineBinding(owner)).toBe(true);
+    const ready = await journal.getBootReadiness(ROOT_SCOPE, owner.epoch);
+    await journal.setBootReady(owner, ROOT_SCOPE, { ...ready, generation: browser.crypto.randomUUID() }, ready.generation);
+    expect(await scope.hasTrustedOfflineBinding(owner)).toBe(false);
+    expect(await scope.getBoundOfflineOwner()).toEqual(owner);
+});
+
+test("The offline boot key decrypts an RPC disk result before the network answers", async () => {
+    const { scope, checks } = await markedBoot();
+
+    checks.add("test.after_web_checks", () => {
+        expect.step("Boot checks passed");
+        return true;
+    });
+    const url = "/offline-scope-test/cached-read";
+    const params = { id: 7 };
+    const diskResult = { name: "Saved lead" };
+    const freshResult = { name: "Current lead" };
+    const savedAt = Date.now() - 1000;
+    const disk = new IndexedDB("rpc", `${session.registry_hash}AES-GCM`);
+    await makeMockServer();
+    await disk.write(url, JSON.stringify({ url, params }), {
+        data: await new Crypto(READ_SECRET).encrypt(diskResult),
+        timestamp: savedAt,
+        expires: savedAt + 60000,
+    });
+    const network = Promise.withResolvers();
+    const written = Promise.withResolvers();
+    let networkRequested = false;
+    onRpc(url, () => {
+        networkRequested = true;
+        return network.promise;
+    });
+    patchWithCleanup(IndexedDB.prototype, {
+        async write(table, key, value) {
+            await super.write(table, key, value);
+            if (table === url) {
+                written.resolve();
+            }
+        },
+    });
+    const sources = [];
+    try {
+        expect(await scope.runOfflineBootChecks()).toBe(true);
+        expect.verifySteps(["Boot checks passed"]);
+        const { RPCCache } = pageModule("@web/core/network/rpc_cache", {
+            "@web/core/utils/indexed_db": nativeIndexedDBModule,
+        });
+        rpc.setCache(new RPCCache("rpc", session.registry_hash, await scope.getReadKey()));
+        const result = await rpc(url, params, {
+            cache: { type: "disk", onSource: (info) => sources.push(info) },
+        });
+        expect(networkRequested).toBe(true);
+        expect(result).toEqual(diskResult);
+        expect(sources).toEqual([{ source: "disk", savedAt }]);
+    } finally {
+        network.resolve(freshResult);
+        if (networkRequested) {
+            await written.promise;
+        }
+    }
+});
 
 async function loadStartupFactory() {
     // The web bundle owns start.js; evaluating only its factory leaves main.js idle.
@@ -1576,26 +2232,24 @@ async function loadStartupFactory() {
 }
 
 let startupFactory;
+before(async () => {
+    startupFactory = await loadStartupFactory();
+});
+
 function bootEntrypoint(scope, mountComponent) {
-    let startup;
-    return async (Webclient) => {
-        if (!startup) {
-            const factory = await (startupFactory ??= loadStartupFactory());
-            const overrides = {
-                [SCOPE]: scope,
-                "@web/core/network/rpc_cache": pageModule("@web/core/network/rpc_cache", {
-                    "@web/core/utils/indexed_db": nativeIndexedDBModule,
-                }),
-                "@web/env": { mountComponent },
-            };
-            startup = factory((dependency) =>
-                Object.hasOwn(overrides, dependency)
-                    ? overrides[dependency]
-                    : odoo.loader.require(dependency)
-            );
-        }
-        return startup.mountWebClient(Webclient);
+    const overrides = {
+        [SCOPE]: scope,
+        "@web/core/network/rpc_cache": pageModule("@web/core/network/rpc_cache", {
+            "@web/core/utils/indexed_db": nativeIndexedDBModule,
+        }),
+        "@web/env": { mountComponent },
     };
+    const { mountWebClient } = startupFactory((dependency) =>
+        Object.hasOwn(overrides, dependency)
+            ? overrides[dependency]
+            : odoo.loader.require(dependency)
+    );
+    return mountWebClient;
 }
 
 function expectBootFallback() {

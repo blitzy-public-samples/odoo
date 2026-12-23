@@ -5,20 +5,22 @@ import {
     expect,
     freezeTime,
     globals,
+    mockLocation,
     test,
     waitUntil,
 } from "@odoo/hoot";
+import { App, effect, EventBus, Resource } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { CRYPTO_ALGO, Crypto, unwrapQueueKey } from "@web/core/crypto";
 import { ConnectionLostError, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
-import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { openOfflineJournal, retireOfflineShell } from "@web/core/offline/offline_journal";
 import { OfflinePlugin, OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import {
     endOfflineOwner,
     getOfflineJournal,
     prepareQueueKey,
 } from "@web/core/offline/offline_scope";
-import { registry } from "@web/core/registry";
+import { Registry, registry } from "@web/core/registry";
 import { user } from "@web/core/user";
 import { _OriginalIndexedDB as NativeIndexedDB } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
@@ -27,6 +29,7 @@ import {
     contains,
     destroyApp,
     getService,
+    makeMockServer,
     makeTestApp,
     mountWithCleanup,
     onRpc,
@@ -38,6 +41,10 @@ const HANDLER = "keyed_queue_test";
 const MODEL = "crm.lead";
 const GUARD = "/crm/offline/call_kw/crm.lead/web_save";
 const READ = "/keyed-queue-test/read";
+const SESSION_INFO = "/web/session/get_session_info";
+const READY = "/crm/offline/ready";
+const PING = "/web/webclient/version_info";
+const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
 const BASELINE = "/web/dataset/call_kw";
 const ERROR_PREFIX = "odoo.addons.crm.controllers.offline.";
 const SYSTRAY = ".o_menu_systray .o_offline_systray";
@@ -90,13 +97,20 @@ const handler = {
             : { state: "retired" };
     },
     reason: () => "Odoo refused this change.",
+    intakeReason: (code) =>
+        ({
+            not_ready: "The server can't receive offline changes yet.",
+            storage_failed: "This change could not be saved on this device. It was not sent.",
+        })[code],
 };
 
 function registerHandler() {
     const handlers = registry.category("offline_handlers");
+    const unregister = () => handlers.remove(HANDLER);
     handlers.add(HANDLER, handler);
     handlers.entries = null;
-    after(() => handlers.remove(HANDLER));
+    after(unregister);
+    return unregister;
 }
 
 function nativeStorage(databases) {
@@ -153,8 +167,9 @@ function scopedLocks(namespace) {
     return browser.navigator.locks;
 }
 
-function setupWire(routes) {
+function setupWire(routes, onRequestReceived) {
     const requests = [];
+    let requestArrived = Promise.withResolvers();
     const sent = new Map();
     const received = new Map();
     const aborts = [];
@@ -197,6 +212,9 @@ function setupWire(routes) {
                     reply({ error: { code: 200, message, data: { name, message } } }),
             };
             requests.push(call);
+            requestArrived.resolve();
+            requestArrived = Promise.withResolvers();
+            onRequestReceived?.(call);
             return deferred.promise;
         },
         { pure: true }
@@ -213,22 +231,55 @@ function setupWire(routes) {
         requests,
         received,
         aborts,
+        async at(index) {
+            while (!requests[index]) {
+                await requestArrived.promise;
+            }
+            return requests[index];
+        },
         async take(...urls) {
-            const call = await waitUntil(
-                () => requests.find((call) => urls.includes(call.url) && !taken.has(call)),
-                { message: `No request to ${urls.join(" or ")}` }
-            );
+            let call;
+            while (!(call = requests.find((call) => urls.includes(call.url) && !taken.has(call)))) {
+                await requestArrived.promise;
+            }
             taken.add(call);
             return call;
         },
     };
 }
 
-function configure(plugin, readiness) {
+function configure(plugin, readiness, prepareKey = () => prepareQueueKey(TEST_WRAP_KEY)) {
     plugin.configureKeyed(HANDLER, {
-        revalidate: ({ registryHash }) => ({ ready: readiness.ready, registryHash }),
-        prepareQueueKey: () => prepareQueueKey(TEST_WRAP_KEY),
+        async revalidate() {
+            const { ready, registry_hash: registryHash, v } = await rpc(READY, {}, { silent: true });
+            return { ready, registryHash, v };
+        },
+        prepareQueueKey: prepareKey,
+        renewQueueKey: prepareKey,
+        onResponse: ({ data }) => readiness?.responses.push(data.id),
     });
+}
+
+function sessionInfo(registryHash) {
+    return {
+        db: session.db,
+        uid: user.userId,
+        is_internal_user: true,
+        registry_hash: registryHash,
+        user_companies: {
+            allowed_companies: Object.fromEntries(
+                serverState.companies.map((company) => [company.id, company])
+            ),
+            current_company: serverState.companies[0].id,
+        },
+    };
+}
+
+async function disconnectAfterDrain({ plugin, busy, locks, prepareKey }) {
+    await locks.request("offline-keyed-send", () => {});
+    expect(browser.localStorage.getItem(busy)).toBe(null);
+    expect(await prepareKey()).toBeInstanceOf(CryptoKey);
+    plugin.setOffline(true);
 }
 
 function inspect(call) {
@@ -242,10 +293,47 @@ function inspect(call) {
     return body.params.offline;
 }
 
-function turn(plugin, rpcCall) {
+async function turn(plugin, rpcCall) {
     const revision = plugin.keyedRevision();
-    rpcCall();
-    return waitUntil(() => plugin.keyedRevision() > revision);
+    const changed = Promise.withResolvers();
+    const dispose = effect(() => {
+        if (plugin.keyedRevision() > revision) {
+            changed.resolve();
+        }
+    });
+    after(dispose);
+    try {
+        rpcCall();
+        await changed.promise;
+    } finally {
+        dispose();
+    }
+}
+
+function observeKeyedReplies(plugin) {
+    const replies = new Map();
+    patchWithCleanup(plugin, {
+        async _receiveKeyed(attempt, ...args) {
+            try {
+                await super._receiveKeyed(attempt, ...args);
+                replies.get(attempt.rpcId)?.resolve();
+            } catch (error) {
+                replies.get(attempt.rpcId)?.reject(error);
+                throw error;
+            }
+        },
+    });
+    return async (call, reply) => {
+        const { id } = call.body;
+        const response = Promise.withResolvers();
+        replies.set(id, response);
+        try {
+            reply();
+            await response.promise;
+        } finally {
+            replies.delete(id);
+        }
+    };
 }
 
 function seedRow(model, label, timeStamp) {
@@ -265,17 +353,33 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
     registerHandler();
     const older = seedRow("lead", "First change", 10);
     const newer = seedRow("res.partner", "Second change", 20);
+    older.args[1].nested = { model: MODEL };
+    older.args[1].note = `Literal text: "model": "${MODEL}"`;
     const excluded = seedRow(MODEL, "Claimed change", 0);
-    const rows = { "opaque-a": newer, "opaque-b": excluded, "opaque-c": older };
+    const { model, ...payload } = excluded;
+    const rows = {
+        "opaque-a": JSON.stringify(newer),
+        "opaque-b": JSON.stringify(excluded),
+        "opaque-c": JSON.stringify(older),
+        "opaque-d": JSON.stringify({ ...payload, model }).replace(
+            /"model":"crm\.lead"}$/, String.raw`"mo\u0064el" : "crm\u002Elead" }`
+        ),
+    };
+    const claimedRows = [rows["opaque-b"], rows["opaque-d"]];
+    const entries = Object.entries(rows).map(([key, value]) => ({ key, value }));
     const version = session.registry_hash + CRYPTO_ALGO;
     const db = new NativeIndexedDB("offline", version);
-    await db.write(
-        LEGACY_TABLE,
-        Object.entries(rows).map(([key, value]) => ({
-            key,
-            value: JSON.stringify(value),
-        }))
-    );
+    await db.write(LEGACY_TABLE, entries);
+    const parsed = [];
+    patchWithCleanup(JSON, {
+        parse(text, ...args) {
+            const entry = entries.find(({ value }) => value === text);
+            if (entry) {
+                parsed.push(entry.key);
+            }
+            return super.parse(text, ...args);
+        },
+    });
     patchWithCleanup(OfflinePlugin.prototype, {
         setup() {
             this._idb = db;
@@ -301,6 +405,7 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
     await mountWithCleanup(WebClient);
     const plugin = getService(OfflinePlugin);
     await started.promise;
+    expect(parsed.sort()).toEqual(["opaque-a", "opaque-c"]);
     expect(Object.keys(plugin._ormToSync()).sort()).toEqual(["opaque-a", "opaque-c"]);
     expect(() => {
         plugin.scheduleORM(MODEL, "web_save", [], {}, { extras: {} });
@@ -339,11 +444,10 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
     second.succeed([{ id: 8 }]);
     await waitUntil(() => !plugin.syncingORM());
     const fresh = new NativeIndexedDB("offline", version);
-    const backed = new Map(
-        (await fresh.getAllEntries(LEGACY_TABLE)).map(({ key, value }) => [key, JSON.parse(value)])
-    );
-    expect(backed.get("opaque-b")).toEqual(excluded);
-    expect(backed.get("opaque-c").extras.error).toBe(
+    const backed = new Map((await fresh.getAllEntries(LEGACY_TABLE)).map(({ key, value }) => [key, value]));
+    expect(parsed.filter((key) => claimedRows.includes(rows[key]))).toHaveLength(0);
+    expect([backed.get("opaque-b"), backed.get("opaque-d")]).toEqual(claimedRows);
+    expect(JSON.parse(backed.get("opaque-c")).extras.error).toBe(
         "odoo.exceptions.UserError - Cannot save this contact"
     );
     expect(backed.has("opaque-a")).toBe(false);
@@ -351,7 +455,7 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
 
     await contains(".o_offline_systray_content button[data-icon='delete']").click();
     await contains(".modal-footer button:contains(Discard)").click();
-    expect(await fresh.getAllKeys(LEGACY_TABLE)).toEqual(["opaque-b"]);
+    expect(await fresh.getAllKeys(LEGACY_TABLE)).toEqual(["opaque-b", "opaque-d"]);
     await animationFrame();
     expect(SYSTRAY).toHaveCount(0);
 });
@@ -362,12 +466,240 @@ async function confirmRead(wire) {
     await response;
 }
 
+async function findTrace(journal, owner, envelope) {
+    return (await journal.listTraces(owner)).find(({ span_id }) => span_id === envelope.trace.span_id);
+}
+
+const invalidFrames = [
+    () => null,
+    () => [],
+    (id) => ({ id, result: true }),
+    (id) => ({ jsonrpc: "2.0", id: String(id), result: true }),
+    (id) => ({ jsonrpc: "2.0", id: id + 1, result: true }),
+    (id) => ({ jsonrpc: "2.0", id }),
+    (id) => ({ jsonrpc: "2.0", id, error: null }),
+    (id) => ({ jsonrpc: "2.0", id, error: { code: "100", message: "Invalid error" } }),
+    (id) => ({ jsonrpc: "2.0", id, error: { code: 100, message: 42 } }),
+    (id) => ({ jsonrpc: "2.0", id, result: true, error: { code: 100, message: "Both" } }),
+];
+
+async function checkInvalidKeyedFrame({ journal, locks, owner, submit, wire, respond }, frame) {
+    const pending = submit({ target: 12, label: "Keep the change until a proven reply" });
+    const call = await wire.take(GUARD);
+    const envelope = inspect(call);
+    call.raw(JSON.stringify(frame(call.body.id)), 200);
+    expect(await pending).toEqual({ queued: true });
+    expect((await findTrace(journal, owner, envelope)).acknowledged).toBe(false);
+    expect((await journal.next(owner)).key).toBe(envelope.op);
+    await locks.request("offline-keyed-send", () => {});
+    await confirmRead(wire);
+    const retry = await wire.take(GUARD);
+    expect(inspect(retry).op).toBe(envelope.op);
+    await respond(retry, () => retry.succeed(true));
+}
+
+async function checkKeyedResult({ journal, owner, submit, wire }, result) {
+    const response = submit({ target: 12, label: "Receive the original result" });
+    const call = await wire.take(GUARD);
+    call.succeed(result);
+    expect(await response).toEqual({ applied: true, result });
+    expect((await findTrace(journal, owner, inspect(call))).acknowledged).toBe(true);
+    expect(wire.requests.every(({ url }) => [GUARD, READ].includes(url))).toBe(true);
+    expect(wire.aborts).toEqual([]);
+}
+
+async function checkFailedKeyedSetup({ journal, locks, owner, submit, wire, respond }) {
+    const request = Promise.withResolvers();
+    const count = wire.requests.length;
+    const onRequest = ({ detail }) => {
+        if (detail.url === GUARD) {
+            request.resolve(detail.data);
+        }
+    };
+    rpcBus.addEventListener("RPC:REQUEST", onRequest);
+    after(() => rpcBus.removeEventListener("RPC:REQUEST", onRequest));
+    let failOpen = true;
+    patchWithCleanup(browser.XMLHttpRequest.prototype, {
+        open(method, url) {
+            if (failOpen && url === GUARD) {
+                failOpen = false;
+                throw new DOMException("XHR setup failed", "InvalidStateError");
+            }
+            return super.open(method, url);
+        },
+    });
+    const pending = submit({ target: 12, label: "Keep the change after failed setup" });
+    const { id, params: { offline: envelope } } = await request.promise;
+    rpcBus.removeEventListener("RPC:REQUEST", onRequest);
+    expect(Number.isInteger(id)).toBe(true);
+    expect(await pending).toEqual({ queued: true });
+    expect(wire.received.has(id)).toBe(false);
+    expect(wire.requests).toHaveLength(count);
+    expect((await findTrace(journal, owner, envelope)).acknowledged).toBe(false);
+    expect((await journal.next(owner)).key).toBe(envelope.op);
+    await locks.request("offline-keyed-send", () => {});
+    await confirmRead(wire);
+    const retry = await wire.take(GUARD);
+    expect(inspect(retry).op).toBe(envelope.op);
+    await respond(retry, () => retry.succeed(true));
+    expect(await journal.next(owner)).toBe(null);
+}
+
+async function checkTraceFailures({ journal, locks, name, owner, plugin, submit, wire, respond }) {
+    const database = name("offline_queue");
+    let failStart = true;
+    let finishFailure;
+    patchWithCleanup(IDBObjectStore.prototype, {
+        add(...args) {
+            if (failStart && this.name === "trace" && this.transaction.db.name === database) {
+                failStart = false;
+                throw new DOMException("Trace storage quota exceeded", "QuotaExceededError");
+            }
+            return super.add(...args);
+        },
+        put(record, ...args) {
+            if (
+                finishFailure && this.name === "trace" && this.transaction.db.name === database &&
+                finishFailure.spanId === record.span_id
+            ) {
+                const { name } = finishFailure;
+                finishFailure = null;
+                throw new DOMException("Could not finish trace", name);
+            }
+            return super.put(record, ...args);
+        },
+    });
+    const accepted = submit({ target: 12, label: "Send even if the trace cannot be saved" });
+    const call = await wire.take(GUARD);
+    const envelope = inspect(call);
+    expect(failStart).toBe(false);
+    expect(envelope.trace.trace_id).toMatch(/^[0-9a-f]{32}$/);
+    expect(envelope.trace.span_id).toMatch(/^[0-9a-f]{16}$/);
+    expect(await findTrace(journal, owner, envelope)).toBe(undefined);
+    call.succeed(true);
+    expect(await accepted).toEqual({ applied: true, result: true });
+    expect(await journal.next(owner)).toBe(null);
+
+    for (const [failure, lost] of [["QuotaExceededError", false], ["AbortError", true]]) {
+        await locks.request("offline-keyed-send", () => {});
+        const pending = submit({ target: 12, label: "Handle the result despite trace storage failure" });
+        const attempt = await wire.take(GUARD);
+        const envelope = inspect(attempt);
+        finishFailure = { spanId: envelope.trace.span_id, name: failure };
+        if (lost) {
+            attempt.raw("Bad gateway", 502);
+            expect(await pending).toEqual({ queued: true });
+            expect(plugin.isOffline()).toBe(true);
+            expect((await journal.next(owner)).key).toBe(envelope.op);
+            await confirmRead(wire);
+            const retry = await wire.take(GUARD);
+            expect(inspect(retry).op).toBe(envelope.op);
+            await respond(retry, () => retry.succeed(true));
+        } else {
+            attempt.succeed(true);
+            expect(await pending).toEqual({ applied: true, result: true });
+        }
+        expect(finishFailure).toBe(null);
+        expect((await findTrace(journal, owner, envelope)).endedAt).toBe(undefined);
+        expect(await journal.next(owner)).toBe(null);
+    }
+}
+
+async function checkCancelledLaunch({ journal, locks, owner, plugin, submit, wire, respond }) {
+    const prepared = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(() => release.resolve());
+    let hold = true;
+    patchWithCleanup(journal, {
+        async _appendTrace(owner, record) {
+            await super._appendTrace(owner, record);
+            if (hold) {
+                hold = false;
+                prepared.resolve(record);
+                await release.promise;
+            }
+        },
+    });
+    const sent = wire.requests.length;
+    const pending = submit({ target: 12, label: "Preserve the first send options" });
+    const preparedTrace = await prepared.promise;
+    plugin.setOffline(true);
+    release.resolve();
+    expect(await pending).toEqual({ queued: true });
+    await locks.request("offline-keyed-send", () => {});
+    expect(wire.requests).toHaveLength(sent);
+    const head = await journal.next(owner);
+    expect(head.attempted).toBe(false);
+    expect((await journal.listTraces(owner)).find(({ attempt }) => attempt === preparedTrace.attempt).outcome).toBe("cancelled");
+
+    await confirmRead(wire);
+    const first = await wire.take(GUARD);
+    expect(inspect(first)).toMatchObject({ op: head.key, resend: false });
+    expect(first.body.params.kwargs).toMatchObject({ specification: { id: {} }, next_id: 90 });
+    await respond(first, () => first.succeed(true));
+}
+
+async function checkSupersededExpiry({ journal, owner, submit, wire, respond }) {
+    for (const retired of [false, true]) {
+        const pending = submit({ target: 12, label: "Keep the current owner active" });
+        const stale = await wire.take(GUARD);
+        await confirmRead(wire);
+        const current = await wire.take(GUARD);
+        expect(await pending).toEqual({ queued: true });
+        if (retired) {
+            await respond(current, () => current.succeed(true));
+        }
+        await respond(stale, () => stale.fail(SESSION_EXPIRED, "Session expired"));
+        expect(await journal.getActiveOwner()).toEqual(owner);
+        if (!retired) {
+            expect((await journal.next(owner)).key).toBe(inspect(current).op);
+            await respond(current, () => current.succeed(true));
+        }
+    }
+}
+
+async function tickGuardPing(readiness, delay = 2000) {
+    const pings = readiness.pings;
+    const ping = (readiness.ping = Promise.withResolvers());
+    await advanceTime(delay);
+    await ping.promise;
+    expect(readiness.pings).toBe(pings + 1);
+}
+
+async function checkKeyedDelivery({ journal, locks, owner, readiness, submit, wire, respond }) {
+    const pending = submit({ target: 12, label: "Keep the change while the guard is unavailable" });
+    let key;
+    for (const code of ["not_ready", 404]) {
+        const call = await wire.take(GUARD);
+        const envelope = inspect(call);
+        key ??= envelope.op;
+        expect(envelope.op).toBe(key);
+        readiness.ready = false;
+        if (code === 404) {
+            call.raw("Not found", 404);
+        } else {
+            call.fail(`${ERROR_PREFIX}OfflineGuardUnavailable`, code);
+        }
+        expect(await pending).toEqual({ queued: true });
+        await locks.request("offline-keyed-send", () => {});
+        expect((await findTrace(journal, owner, envelope)).acknowledged).toBe(code !== 404);
+        expect((await journal.next(owner)).key).toBe(key);
+        readiness.ready = true;
+        await tickGuardPing(readiness);
+    }
+    const retry = await wire.take(GUARD);
+    expect(inspect(retry).op).toBe(key);
+    await respond(retry, () => retry.succeed(true));
+}
+
 async function checkGuardUnavailable(fixture, code) {
-    const { plugin, readiness, submit, wire } = fixture;
+    const { journal, owner, plugin, readiness, scopeWire, submit, wire, respond } = fixture;
     const pending = submit({ target: 12, label: "Retain this change" });
     const initial = await wire.take(GUARD);
     const envelope = inspect(initial);
-    const count = wire.requests.filter(({ url }) => url === GUARD).length;
+    const guarded = () => wire.requests.filter(({ url }) => url === GUARD);
+    const count = guarded().length;
+    let checks = scopeWire.requests.length;
     readiness.ready = false;
     if (code === 404) {
         initial.raw("Not found", 404);
@@ -378,40 +710,77 @@ async function checkGuardUnavailable(fixture, code) {
     const response = wire.received.get(initial.body.id);
     expect(response.settings.xhr.status).toBe(code === 404 ? 404 : 200);
     expect(response.error).toBeInstanceOf(code === 404 ? ConnectionLostError : RPCError);
-    await confirmRead(wire);
-    await plugin.revalidateKeyed(HANDLER);
     expect(plugin.getKeyedReadiness(HANDLER)).toBe(null);
     expect(await submit({ target: 12, label: "Do not accept this change" })).toEqual({
         refused: true,
         error: new OfflineUnavailableError("The server can't receive offline changes yet."),
     });
-    expect(wire.requests.filter(({ url }) => url === GUARD)).toHaveLength(count);
+    expect(scopeWire.requests).toHaveLength(checks);
+    expect(guarded()).toHaveLength(count);
     expect(plugin.isOffline()).toBe(false);
-    expect((await plugin.keyedEntries(HANDLER)).map(({ key, state }) => [key, state])).toEqual([
-        [envelope.op, "pending"],
-    ]);
+    const pendingEntry = [[envelope.op, "pending"]];
+    const entries = async () => (await plugin.keyedEntries(HANDLER)).map(({ key, state }) => [key, state]);
+    expect(await entries()).toEqual(pendingEntry);
 
     readiness.ready = true;
-    readiness.hash += "-next";
-    await plugin.revalidateKeyed(HANDLER);
-    const retry = await wire.take(GUARD);
-    const retried = inspect(retry);
-    expect(retried).toEqual({
-        ...envelope,
-        ready: readiness.hash,
-        resend: true,
-        trace: retried.trace,
-    });
-    expect(retry.body.params.args).toEqual(initial.body.params.args);
-    expect(retry.body.params.kwargs).toEqual({
-        context: initial.body.params.kwargs.context,
-        specification: {},
-    });
-    await turn(plugin, () => retry.succeed([{ id: 12 }]));
-    expect(await plugin.keyedEntries(HANDLER)).toEqual([]);
+    if (code === "changed") {
+        readiness.v = envelope.v + 1;
+        await tickGuardPing(readiness);
+        const incompatible = await scopeWire.at(checks + 1);
+        expect(incompatible.url).toBe(READY);
+        await plugin._keyedConfigs.get(HANDLER).check;
+        expect(plugin.getKeyedReadiness(HANDLER)).toBe(null);
+        expect(await journal.senderHold(owner)).toMatchObject({ reason: "changed", v: envelope.v });
+        expect(await entries()).toEqual(pendingEntry);
+        checks += 2;
+        readiness.v = envelope.v;
+        await advanceTime(2999);
+        expect(scopeWire.requests).toHaveLength(checks);
+        expect(guarded()).toHaveLength(count);
+        await tickGuardPing(readiness, 501);
+    } else {
+        readiness.hash += "-next";
+        await tickGuardPing(readiness);
+    }
+
+    const takeReplay = async () => {
+        const retry = await wire.take(GUARD);
+        expect(scopeWire.requests.slice(checks).map(({ url }) => url)).toEqual([SESSION_INFO, READY]);
+        const retried = inspect(retry);
+        expect(retried).toEqual({
+            ...envelope,
+            ready: readiness.hash,
+            resend: true,
+            trace: retried.trace,
+        });
+        expect(await journal.senderHold(owner)).toBe(undefined);
+        expect(retry.body.params.args).toEqual(initial.body.params.args);
+        expect(retry.body.params.kwargs).toEqual({
+            context: initial.body.params.kwargs.context,
+            specification: {},
+        });
+        return retry;
+    };
+    let retry = await takeReplay();
+    if (code === "changed") {
+        expect(readiness.hash).toBe(envelope.ready);
+        checks += 2;
+        await respond(retry, () => retry.fail(`${ERROR_PREFIX}OfflineGuardUnavailable`, code));
+        expect(await entries()).toEqual(pendingEntry);
+        await advanceTime(1999);
+        expect(scopeWire.requests).toHaveLength(checks);
+        expect(guarded()).toHaveLength(count + 1);
+        await tickGuardPing(readiness, 1);
+        retry = await takeReplay();
+    }
+    await respond(retry, () => retry.succeed([{ id: 12 }]));
+    expect(await entries()).toEqual([]);
 }
 
-async function checkLateReplies({ plugin, submit, wire, journal, owner }, firstWins) {
+async function checkLateReplies({ plugin, submit, wire, journal, owner, readiness, respond }, scenario) {
+    const firstWins = scenario === "original_wins";
+    const lateFailure = scenario === "original_fails";
+    const responseStart = readiness.responses.length;
     const earlier = rpc(READ);
     const oldRead = await wire.take(READ);
     const waiting = submit({ target: 12, label: "Wait for a reply" });
@@ -443,12 +812,26 @@ async function checkLateReplies({ plugin, submit, wire, journal, owner }, firstW
     const following = await wire.take(GUARD);
     expect(following.body.params.args[0]).toEqual([13]);
     expect(inspect(following).settled).toBe(first.seq);
-    late.succeed(firstWins ? receipt : [{ id: 12 }]);
-    await waitUntil(() => wire.received.has(late.body.id));
+    await respond(late, () => {
+        if (lateFailure) {
+            late.raw("Bad gateway", 502);
+        } else {
+            late.succeed(firstWins ? receipt : [{ id: 12 }]);
+        }
+    });
+    const lateResponse = wire.received.get(late.body.id);
+    expect(plugin.isKeyedRpc(lateResponse)).toBe(true);
+    if (lateFailure) {
+        expect(lateResponse.error).toBeInstanceOf(ConnectionLostError);
+    }
     expect(plugin.keyedSending().key).toBe(following.body.params.offline.op);
     expect((await journal.list(owner)).map(({ seq }) => seq)).toEqual([first.seq + 1]);
-    await turn(plugin, () => following.succeed([{ id: 13 }]));
+    await respond(following, () => following.succeed([{ id: 13 }]));
     expect(await journal.list(owner)).toEqual([]);
+    expect(plugin.isOffline()).toBe(false);
+    expect(readiness.responses.slice(responseStart)).toEqual(
+        firstWins ? [following.body.id] : [replay.body.id, following.body.id]
+    );
     for (const [call, envelope] of [
         [initial, first],
         [replay, duplicate],
@@ -460,7 +843,7 @@ async function checkLateReplies({ plugin, submit, wire, journal, owner }, firstW
         expect(trace.trace_id).toMatch(/^[a-f0-9]{32}$/);
         expect(trace.trace_id).toBe(envelope.trace.trace_id);
         expect(Number.isFinite(trace.endedAt) && trace.endedAt >= trace.startedAt).toBe(true);
-        expect(trace.acknowledged).toBe(true);
+        expect(trace.acknowledged).toBe(!(lateFailure && call === late));
         expect(Object.keys(trace).sort()).toEqual([
             "acknowledged",
             "attempt",
@@ -479,8 +862,9 @@ async function checkLateReplies({ plugin, submit, wire, journal, owner }, firstW
     }
 }
 
-async function checkDependencyOrder({ plugin, submit, journal, owner, wire }) {
-    plugin.setOffline(true);
+async function checkDependencyOrder(fixture) {
+    const { plugin, submit, journal, owner, wire, respond } = fixture;
+    await disconnectAfterDrain(fixture);
     expect(await submit({ label: "Create first", creates: true })).toEqual({ queued: true });
     const [create] = await journal.list(owner);
     expect(
@@ -508,13 +892,165 @@ async function checkDependencyOrder({ plugin, submit, journal, owner, wire }) {
     dependent.succeed([{ id: 85 }]);
     const independent = await wire.take(GUARD);
     expect(inspect(independent).seq).toBe(create.seq + 2);
-    await turn(plugin, () => independent.succeed([{ id: 15 }]));
+    await respond(independent, () => independent.succeed([{ id: 15 }]));
     expect(await journal.list(owner)).toEqual([]);
 }
 
-async function checkReviewOutcomes({ plugin, submit, journal, owner, wire }) {
+async function checkPeerCoordination({ plugin, submit, journal, owner, wire, locks, respond }) {
+    const peer = new browser.BroadcastChannel("odoo-offline-scope");
+    after(() => peer.close());
+    const messages = [];
+    peer.addEventListener("message", ({ data }) => messages.push(data));
+    const notice = (kind, token, startedAt, epoch = owner.epoch) => ({
+        type: "offline_keyed_sender", epoch, kind, token,
+        ...(startedAt !== undefined && { startedAt }),
+    });
+    const send = (...args) => peer.postMessage(notice(...args));
+    const proofFor = (watch) => messages.find(({ kind, token }) => kind === "success" && token === watch);
+    let now = browser.performance.now() + 10;
+    const restoreClock = patchWithCleanup(browser.performance, { now: () => now });
+    const tick = () => browser.performance.timeOrigin + ++now;
+
+    const read = rpc(READ);
+    const earlier = await wire.take(READ);
+    const watch = browser.crypto.randomUUID();
+    const dispatched = tick();
+    const tiedRead = rpc(READ);
+    const tied = await wire.take(READ);
+    const laterStart = tick();
+    const laterRead = rpc(READ);
+    const later = await wire.take(READ);
+    send("watch_flight", watch, dispatched);
+    await waitUntil(() => plugin._peerKeyedWatches.get("watch_flight")?.token === watch);
+    earlier.succeed(true);
+    tied.succeed(true);
+    await Promise.all([read, tiedRead]);
+    expect(plugin._peerKeyedWatches.get("watch_flight")?.token).toBe(watch);
+    expect(proofFor(watch)).toBe(undefined);
+    later.succeed(true);
+    await laterRead;
+    expect(await waitUntil(() => proofFor(watch))).toEqual(notice("success", watch, laterStart));
+
+    const delayed = browser.crypto.randomUUID();
+    const slowerRead = rpc(READ);
+    const slower = await wire.take(READ);
+    const delayedDispatch = tick();
+    const completedStart = tick();
+    await confirmRead(wire);
+    slower.succeed(true);
+    await slowerRead;
+    send("watch_flight", delayed, delayedDispatch);
+    expect(await waitUntil(() => proofFor(delayed))).toEqual(notice("success", delayed, completedStart));
+    restoreClock();
+
+    const held = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(release.resolve);
+    const competingSender = locks.request("offline-keyed-send", async () => {
+        held.resolve();
+        await release.promise;
+    });
+    await held.promise;
+    const count = wire.requests.length;
+    expect(await submit({ target: 12, label: "Accepted while another sender holds the lock" })).toEqual({ queued: true });
+    const [entry] = await journal.list(owner);
+    expect(wire.requests).toHaveLength(count);
+    await waitUntil(() => messages.some(({ kind }) => kind === "revision"));
+    expect(messages.find(({ kind }) => kind === "revision")).toEqual(notice("revision"));
+
+    const revision = plugin.keyedRevision();
+    send("revision", undefined, undefined, browser.crypto.randomUUID());
+    await animationFrame();
+    expect(plugin.keyedRevision()).toBe(revision);
+    send("revision");
+    await waitUntil(() => plugin.keyedRevision() > revision);
+    expect((await plugin.keyedEntries(HANDLER)).map(({ key }) => key)).toEqual([entry.key]);
+    release.resolve();
+    await competingSender;
+
+    const initial = await wire.take(GUARD);
+    const flight = await waitUntil(() => messages.find(({ kind }) => kind === "watch_flight"));
+    expect(flight).toEqual(notice("watch_flight", flight.token, flight.startedAt));
+    expect(flight.startedAt).toBeGreaterThan(0);
+    expect(inspect(initial).op).toBe(entry.key);
+    const peerStarted = flight.startedAt + 1;
+    send("success", flight.token, peerStarted, browser.crypto.randomUUID());
+    send("success", browser.crypto.randomUUID(), peerStarted);
+    for (const timestamp of [undefined, `${peerStarted}`, Infinity, flight.startedAt - 1, flight.startedAt]) {
+        send("success", flight.token, timestamp);
+    }
+    await animationFrame();
+    expect(wire.requests).toHaveLength(count + 1);
+    send("success", flight.token, peerStarted);
+    const replay = await wire.take(GUARD);
+    expect(inspect(replay).op).toBe(entry.key);
+    expect(inspect(replay).resend).toBe(true);
+    await respond(replay, () => replay.succeed(true));
+    await respond(initial, () => initial.succeed(true));
+    expect(await journal.list(owner)).toEqual([]);
+}
+
+async function checkOfflineBootTraces({ plugin, submit, journal, owner, wire, respond }) {
+    plugin.setOffline(true);
+    await submit({ target: 12, label: "Leave a trace open before boot" });
+    const head = await journal.next(owner);
+    const openWriter = () => openOfflineJournal({ makeCodec: (key) => new Crypto(key) });
+    const [liveWriter, abandonedWriter] = await Promise.all([openWriter(), openWriter()]);
+    after(() => liveWriter.close());
+    after(() => abandonedWriter.close());
+    const live = await liveWriter.startTrace(owner, head.key);
+    const abandoned = await abandonedWriter.startTrace(owner, head.key);
+    abandonedWriter.close();
+    const requests = wire.requests.length;
+    await plugin.bootKeyed(HANDLER, owner);
+    const traces = await journal.listTraces(owner);
+    expect(traces.find(({ attempt }) => attempt === live.attempt).endedAt).toBe(undefined);
+    expect(traces.find(({ attempt }) => attempt === abandoned.attempt).outcome).toBe("interrupted");
+    expect(plugin.isOffline()).toBe(true);
+    expect(wire.requests).toHaveLength(requests);
+    liveWriter.close();
+    await confirmRead(wire);
+    const resumed = await wire.take(GUARD);
+    expect(inspect(resumed).op).toBe(head.key);
+    await respond(resumed, () => resumed.succeed(true));
+}
+
+async function checkStorageRecovery({ locks, plugin, submit, journal, owner, wire, respond }) {
+    await locks.request("offline-keyed-send", () => {});
+    let fail = true;
+    patchWithCleanup(journal, {
+        next(...args) {
+            if (fail) {
+                fail = false;
+                throw new DOMException("Could not read the head", "AbortError");
+            }
+            return super.next(...args);
+        },
+    });
+    const earlier = rpc(READ);
+    const early = await wire.take(READ);
+    const sent = wire.requests.length;
+    expect(await submit({ target: 12, label: "Read the head again" })).toEqual({ queued: true });
+    expect(plugin.keyedStorageUnavailable()).toBe(true);
+    const [head] = await journal.list(owner);
+    early.succeed(true);
+    await earlier;
+    expect(wire.requests).toHaveLength(sent);
+    await confirmRead(wire);
+    const attempt = await wire.take(GUARD);
+    expect(inspect(attempt).op).toBe(head.key);
+    expect(inspect(attempt).resend).toBe(false);
+    await respond(attempt, () => attempt.succeed(true));
+    expect(plugin.keyedStorageUnavailable()).toBe(false);
+}
+
+async function checkReviewOutcomes(fixture) {
+    const { plugin, submit, journal, owner, wire, respond } = fixture;
     const waiting = submit({ target: 12, label: "Return the online error" });
     const immediate = await wire.take(GUARD);
+    const key = inspect(immediate).op;
+    expect(await plugin.keyedEntries(HANDLER, { keys: [key] })).toMatchObject([{ key }]);
+    expect(await plugin.keyedEntries(HANDLER, { keys: [key], includeAwaitingResponse: false })).toEqual([]);
     immediate.fail("odoo.exceptions.UserError", "The original error");
     const refusal = await waiting;
     expect(refusal.refused).toBe(true);
@@ -522,7 +1058,7 @@ async function checkReviewOutcomes({ plugin, submit, journal, owner, wire }) {
     expect(refusal.error.message).toBe("The original error");
     expect(await plugin.keyedEntries(HANDLER)).toEqual([]);
 
-    plugin.setOffline(true);
+    await disconnectAfterDrain(fixture);
     await submit({ label: "Reject this create", creates: true });
     const [parent] = await journal.list(owner);
     await submit({ target: parent.key, dependency: parent.key, label: "Block this move" });
@@ -534,27 +1070,47 @@ async function checkReviewOutcomes({ plugin, submit, journal, owner, wire }) {
     rejected.fail("odoo.exceptions.UserError", "Do not store this error in review");
     const paused = await wire.take(GUARD);
     expect(inspect(paused).seq).toBe(parent.seq + 2);
-    paused.fail(`${ERROR_PREFIX}OfflineOwnerMismatch`, "Different session user");
-    const later = await wire.take(GUARD);
-    expect(inspect(later).seq).toBe(parent.seq + 3);
-    await turn(plugin, () => later.fail(`${ERROR_PREFIX}OfflineOperationRefused`, "stale"));
+    const sent = wire.requests.length;
+    await respond(paused, () => paused.fail(`${ERROR_PREFIX}OfflineOwnerMismatch`, "Different session user"));
+    expect(wire.requests).toHaveLength(sent);
+    expect(plugin.getKeyedReadiness(HANDLER)).toBe(null);
+    expect((await journal.senderHold(owner)).reason).toBe("owner_mismatch");
+    const staleIntake = await journal.intake(owner, {
+        value: { ...handler.prepare({ target: 14, label: "Stale peer assurance" }), name: HANDLER, intake: "online" },
+    }, { assured: true }).catch((error) => error.code);
+    expect(staleIntake).toBe("not_ready");
     const entries = await plugin.keyedEntries(HANDLER);
     expect(entries.map(({ state, reason }) => [state, reason])).toEqual([
         ["rejected", "refused"],
         ["blocked", undefined],
         ["paused", "owner_mismatch"],
+        ["pending", undefined],
     ]);
     expect(JSON.stringify(entries)).not.toInclude("Do not store this error in review");
     expect(await plugin.discardKeyed(HANDLER, entries[2].key)).toBe(false);
     expect(await plugin.discardKeyed(HANDLER, parent.key)).toBe(true);
-    expect((await journal.list(owner)).map(({ state }) => state)).toEqual(["paused"]);
+    await confirmRead(wire);
+    const resumed = await wire.take(GUARD);
+    expect(inspect(resumed).op).toBe(inspect(paused).op);
+    resumed.succeed([{ id: 12 }]);
+    const later = await wire.take(GUARD);
+    expect(inspect(later).seq).toBe(parent.seq + 3);
+    await respond(later, () => later.fail(`${ERROR_PREFIX}OfflineOperationRefused`, "stale"));
+    expect(await journal.list(owner)).toEqual([]);
 }
 
-test("The keyed sender keeps CRM writes durable, ordered and bound to their owner", async () => {
-    const { name, namespace } = nativeStorage(["offline_queue"]);
+async function makeNativeSender({ checkInitialReadiness = false } = {}) {
+    const { name, namespace } = nativeStorage(
+        checkInitialReadiness ? ["offline_queue", "webclient_menu"] : ["offline_queue"]
+    );
+    if (checkInitialReadiness) {
+        await new NativeIndexedDB("webclient_menu", session.registry_hash).write("menu", []);
+    }
     const locks = scopedLocks(namespace);
     patchWithCleanup(session, { browser_cache_secret: "31".repeat(32) });
-    registerHandler();
+    const unregisterHandler = registerHandler();
+    const handlers = registry.category("offline_handlers");
+    expect(handlers.getEntries().map(([key]) => key)).toEqual([HANDLER]);
     const wire = setupWire([
         GUARD,
         READ,
@@ -562,43 +1118,91 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
         "/web/dataset/call_button",
         "/mail/message/post",
     ]);
-    const readiness = { ready: false, hash: session.registry_hash };
-    onRpc("/web/session/get_session_info", () => ({
-        db: session.db,
-        uid: user.userId,
-        is_internal_user: true,
-        registry_hash: readiness.hash,
-        user_companies: {
-            allowed_companies: Object.fromEntries(
-                serverState.companies.map((company) => [company.id, company])
-            ),
-            current_company: serverState.companies[0].id,
-        },
-    }));
+    const readiness = { ready: false, hash: session.registry_hash, pings: 0, v: 1, responses: [] };
+    const bootChecks = { held: false };
+    const readyReply = () => ({ ready: readiness.ready, registry_hash: readiness.hash, v: readiness.v });
+    const scopeWire = setupWire([SESSION_INFO, READY], (call) => {
+        if (!bootChecks.held) {
+            call.succeed(call.url === SESSION_INFO ? sessionInfo(readiness.hash) : readyReply());
+        }
+    });
+    let requestTime = browser.performance.now();
+    patchWithCleanup(browser.performance, { now: () => ++requestTime });
+    onRpc(PING, () => {
+        readiness.pings++;
+        readiness.ping?.resolve();
+        return true;
+    });
     freezeTime();
-    await makeTestApp();
-    let plugin = getService(OfflinePlugin);
+    let plugin;
+    let journal;
+    let prepareKey = () => prepareQueueKey(TEST_WRAP_KEY);
+    if (checkInitialReadiness) {
+        await makeTestApp();
+        plugin = getService(OfflinePlugin);
+        journal = await getOfflineJournal();
+        after(() => journal.close());
+    } else {
+        await makeMockServer();
+        const page = await makeSenderPage(TEST_WRAP_KEY);
+        ({ plugin, journal } = page);
+        prepareKey = () => page.scope.prepareQueueKey(TEST_WRAP_KEY);
+    }
+    const storageTasks = [];
+    const trackStorage = (task) => {
+        storageTasks.push(task);
+        return task;
+    };
+    patchWithCleanup(journal, {
+        noteTraceOutcome(...args) {
+            return trackStorage(super.noteTraceOutcome(...args));
+        },
+    });
+    const prepareTrackedKey = () => trackStorage(prepareKey());
+    const respond = observeKeyedReplies(plugin);
     const submit = (op) => plugin.submit(HANDLER, op);
     const unavailable = {
         refused: true,
         error: new OfflineUnavailableError("The server can't receive offline changes yet."),
     };
-    expect(await submit({ target: 12, label: "No readiness check" })).toEqual(unavailable);
-    configure(plugin, readiness);
-    expect(await plugin.revalidateKeyed(HANDLER)).toBe(null);
-    expect(await submit({ target: 12, label: "Server not ready" })).toEqual(unavailable);
-    expect(wire.requests).toEqual([]);
-    const journal = await getOfflineJournal();
-    after(() => journal.close());
+    if (checkInitialReadiness) {
+        expect(await submit({ target: 12, label: "No readiness check" })).toEqual(unavailable);
+    }
+    configure(plugin, readiness, prepareTrackedKey);
+    after(() => Promise.all(storageTasks));
+    if (checkInitialReadiness) {
+        expect(await plugin.revalidateKeyed(HANDLER)).toBe(null);
+        expect(await submit({ target: 12, label: "Server not ready" })).toEqual(unavailable);
+        expect(wire.requests).toEqual([]);
+    }
     const owner = await journal.getActiveOwner();
     expect(await journal.list(owner)).toEqual([]);
     readiness.ready = true;
     const assurance = await plugin.revalidateKeyed(HANDLER);
-    expect(assurance).toEqual({ ready: true, owner, registryHash: readiness.hash });
+    expect(assurance).toEqual({ ready: true, owner, registryHash: readiness.hash, v: readiness.v });
     if (!assurance) {
         throw new Error("The test owner could not establish guard readiness");
     }
-    expect(await prepareQueueKey(TEST_WRAP_KEY)).toBeInstanceOf(CryptoKey);
+    expect(await prepareTrackedKey()).toBeInstanceOf(CryptoKey);
+
+    const busy = `crm_offline_busy:${owner.db}:${owner.uid}`;
+    after(() => {
+        browser.localStorage.removeItem(busy);
+        expect(wire.requests.every(({ url }) => [GUARD, READ].includes(url))).toBe(true);
+        expect(wire.aborts).toEqual([]);
+    });
+    return {
+        plugin, submit, readiness, scopeWire, wire, journal, name, owner, locks, busy, respond,
+        bootChecks, readyReply, unregisterHandler, handlers, prepareKey: prepareTrackedKey,
+    };
+}
+
+test("The keyed sender keeps CRM writes durable, ordered and bound to their owner", async () => {
+    const fixture = await makeNativeSender({ checkInitialReadiness: true });
+    const { readiness, scopeWire, wire, journal, name, owner, locks, busy, bootChecks,
+        readyReply, unregisterHandler, handlers } = fixture;
+    let { plugin, respond } = fixture;
+    const submit = (op) => plugin.submit(HANDLER, op);
 
     let interruptIntake = true;
     patchWithCleanup(IDBObjectStore.prototype, {
@@ -622,11 +1226,13 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     });
     expect(await journal.journalState(owner)).toBe(null);
     expect(wire.requests).toEqual([]);
+    await locks.request("offline-keyed-send", () => {});
 
     const legacyHold = Promise.withResolvers();
     const holdingLegacy = locks.request("db-sync", () => legacyHold.promise);
     after(() => legacyHold.resolve());
     const committed = Promise.withResolvers();
+    let locksAtCommit;
     let observeIntake = true;
     patchWithCleanup(IDBDatabase.prototype, {
         transaction(stores, mode, options) {
@@ -640,6 +1246,7 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
                 observeIntake = false;
                 expect(tx.durability).toBe("strict");
                 tx.addEventListener("complete", () => {
+                    locksAtCommit = locks.query();
                     expect.step("intake committed");
                     committed.resolve();
                 });
@@ -656,10 +1263,9 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     rpcBus.addEventListener("RPC:REQUEST", observeRequest);
     after(() => rpcBus.removeEventListener("RPC:REQUEST", observeRequest));
     const waiting = submit({ target: 12, label: "First accepted change" });
-    const busy = `crm_offline_busy:${owner.db}:${owner.uid}`;
     expect(browser.localStorage.getItem(busy)).toBe("1");
-    after(() => browser.localStorage.removeItem(busy));
     await committed.promise;
+    expect((await locksAtCommit).held.map(({ name }) => name)).toInclude("offline-keyed-send");
     const [stored] = await journal.list(owner);
     expect(stored.seq).toBe(1);
     const first = await wire.take(GUARD);
@@ -699,53 +1305,14 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     expect(trace.endedAt).toBe(undefined);
     first.succeed([{ id: 90 }]);
     expect(await waiting).toEqual({ applied: true, result: [{ id: 90 }] });
-    await waitUntil(() => !browser.localStorage.getItem(busy));
+    await locks.request("offline-keyed-send", () => {});
+    expect(browser.localStorage.getItem(busy)).toBe(null);
     expect(await journal.list(owner)).toEqual([]);
     legacyHold.resolve();
     await holdingLegacy;
 
-    const fixture = { plugin, submit, readiness, wire, journal, owner };
-    await checkLateReplies(fixture, true);
-    await checkLateReplies(fixture, false);
-    for (const code of [404, "not_ready", "changed"]) {
-        await checkGuardUnavailable(fixture, code);
-    }
     await checkDependencyOrder(fixture);
 
-    const replyOnly = submit({ target: 12, label: "Receipt is not a business result" });
-    const receipt = await wire.take(GUARD);
-    plugin.setOffline(true);
-    receipt.succeed({
-        offline_applied: { key: inspect(receipt).op, res_ids: { id: 12 }, withheld: false },
-    });
-    expect(await replyOnly).toEqual({ queued: true });
-    expect(plugin.isOffline()).toBe(true);
-    await confirmRead(wire);
-    await waitUntil(() => plugin.getKeyedReadiness(HANDLER));
-
-    const connectionLost = submit({ target: 12, label: "Connection drops" });
-    const lost = await wire.take(GUARD);
-    lost.raw("Bad gateway", 502);
-    expect(await connectionLost).toEqual({ queued: true });
-    expect(wire.received.get(lost.body.id).error).toBeInstanceOf(ConnectionLostError);
-    expect(plugin.isOffline()).toBe(true);
-    await confirmRead(wire);
-    const recovered = await wire.take(GUARD);
-    expect(inspect(recovered).op).toBe(inspect(lost).op);
-    const { op, trace: recoveredTrace } = inspect(recovered);
-    await turn(plugin, () => recovered.raw(JSON.stringify({
-        jsonrpc: "2.0", id: lost.body.id, result: [{ id: 12 }],
-    }), 200));
-    expect(wire.received.get(recovered.body.id).error).toBeInstanceOf(ConnectionLostError);
-    expect((await journal.list(owner)).map(({ key, state }) => [key, state])).toEqual([[op, "pending"]]);
-    expect((await journal.listTraces(owner)).find(({ span_id }) => span_id === recoveredTrace.span_id).acknowledged).toBe(false);
-    await confirmRead(wire);
-    const resend = await wire.take(GUARD);
-    expect(inspect(resend)).toMatchObject({ op, resend: true });
-    await turn(plugin, () => resend.succeed([{ id: 12 }]));
-    expect(await journal.list(owner)).toEqual([]);
-
-    await checkReviewOutcomes(fixture);
     plugin.setOffline(true);
     await submit({ target: 12, label: "Recover after a page restarts" });
     const head = await journal.next(owner);
@@ -753,16 +1320,51 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     after(() => previousPage.close());
     const interrupted = await previousPage.startTrace(owner, head.key);
     previousPage.close();
+    unregisterHandler();
     destroyApp();
     registry.category("offline_handlers").remove(HANDLER);
     registerHandler();
+    expect(handlers.getEntries().map(([key]) => key)).toEqual([HANDLER]);
     await makeTestApp();
     plugin = getService(OfflinePlugin);
-    configure(plugin, readiness);
-    await plugin.revalidateKeyed(HANDLER);
+    respond = observeKeyedReplies(plugin);
+    configure(plugin, readiness, fixture.prepareKey);
+    expect(plugin.isOffline()).toBe(false);
+    browser.localStorage.removeItem(busy);
+
+    bootChecks.held = true;
+    const sentBeforeBoot = wire.requests.length;
+    const checksBeforeBoot = scopeWire.requests.length;
+    const boot = plugin.bootKeyed(HANDLER, owner);
+    const sessionCheck = await scopeWire.at(checksBeforeBoot);
+    expect(sessionCheck.url).toBe(SESSION_INFO);
+    await locks.request("offline-keyed-send", () => {});
+    expect(scopeWire.received.has(sessionCheck.body.id)).toBe(false);
+    expect(scopeWire.requests).toHaveLength(checksBeforeBoot + 1);
+    expect(plugin.getKeyedReadiness(HANDLER)).toBe(null);
+    expect((await journal.next(owner)).key).toBe(head.key);
+    expect(wire.requests).toHaveLength(sentBeforeBoot);
+    sessionCheck.succeed(sessionInfo(readiness.hash));
+
+    const readyCheck = await scopeWire.at(checksBeforeBoot + 1);
+    expect(readyCheck.url).toBe(READY);
+    await locks.request("offline-keyed-send", () => {});
+    expect(scopeWire.received.has(readyCheck.body.id)).toBe(false);
+    expect(plugin.getKeyedReadiness(HANDLER)).toBe(null);
+    expect(wire.requests).toHaveLength(sentBeforeBoot);
+    bootChecks.held = false;
+    readyCheck.succeed(readyReply());
+    await boot;
+    expect(browser.localStorage.getItem(busy)).toBe("1");
     const pausedAgain = await wire.take(GUARD);
+    expect(pausedAgain.body.id).toBeGreaterThan(readyCheck.body.id);
+    expect(pausedAgain.body.params.offline.op).toBe(head.key);
     expect(pausedAgain.body.params.args[0]).toEqual([12]);
-    pausedAgain.fail("odoo.http.session.CheckIdentityException", "Confirm your identity");
+    await respond(pausedAgain, () => pausedAgain.fail("odoo.http.session.CheckIdentityException", "Confirm your identity"));
+    expect((await plugin.keyedEntries(HANDLER)).map(({ reason }) => reason)).toEqual([
+        "check_identity",
+    ]);
+    await plugin.revalidateKeyed(HANDLER, { resume: true });
     const resumed = await wire.take(GUARD);
     expect(inspect(resumed).op).toBe(head.key);
     expect(inspect(resumed).resend).toBe(true);
@@ -771,18 +1373,17 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     );
     expect(traceAfterBoot.outcome).toBe("interrupted");
     expect(traceAfterBoot.acknowledged).toBe(false);
-    await turn(plugin, () => resumed.succeed([{ id: 12 }]));
-    expect((await plugin.keyedEntries(HANDLER)).map(({ reason }) => reason)).toEqual([
-        "check_identity",
-    ]);
+    await respond(resumed, () => resumed.succeed([{ id: 12 }]));
+    expect(await plugin.keyedEntries(HANDLER)).toEqual([]);
 
     const ending = submit({ target: 13, label: "The owner signs out" });
     const late = await wire.take(GUARD);
     const lastAttempt = inspect(late);
     await endOfflineOwner();
     expect(await ending).toEqual({ queued: true });
+    expect(browser.localStorage.getItem(busy)).toBe(null);
     const other = (await journal.activateOwner({ db: owner.db, uid: owner.uid + 1 })).owner;
-    late.succeed([{ id: 13 }]);
+    await respond(late, () => late.succeed([{ id: 13 }]));
     await confirmRead(wire);
     expect(await plugin.keyedEntries(HANDLER)).toEqual([]);
     expect(await journal.list(other)).toEqual([]);
@@ -799,4 +1400,751 @@ test("The keyed sender keeps CRM writes durable, ordered and bound to their owne
     expect(lateTrace.endedAt).toBe(undefined);
     expect(wire.requests.every(({ url }) => [GUARD, READ].includes(url))).toBe(true);
     expect(wire.aborts).toEqual([]);
+});
+
+for (const [index, frame] of invalidFrames.entries()) {
+    test(`The keyed sender retains an operation after invalid reply frame ${index + 1}`, async () => {
+        const fixture = await makeNativeSender();
+        await checkInvalidKeyedFrame(fixture, frame);
+        await fixture.locks.request("offline-keyed-send", () => {});
+    });
+}
+
+for (const result of [false, null]) {
+    test(`The keyed sender returns a valid ${result} result`, async () => {
+        const fixture = await makeNativeSender();
+        await checkKeyedResult(fixture, result);
+        await fixture.locks.request("offline-keyed-send", () => {});
+    });
+}
+
+for (const scenario of ["original_wins", "replay_wins", "original_fails"]) {
+    test(`The keyed sender settles the right operation when ${scenario}`, async () => {
+        const fixture = await makeNativeSender();
+        await checkLateReplies(fixture, scenario);
+        await fixture.locks.request("offline-keyed-send", () => {});
+    });
+}
+
+for (const code of [404, "not_ready", "changed"]) {
+    test(`The keyed sender rechecks guard readiness after ${code}`, async () => {
+        const fixture = await makeNativeSender();
+        await checkGuardUnavailable(fixture, code);
+        await fixture.locks.request("offline-keyed-send", () => {});
+    });
+}
+
+for (const [title, check] of [
+    ["retains work after XHR setup fails", checkFailedKeyedSetup],
+    ["ignores expiry from superseded attempts", checkSupersededExpiry],
+    ["retains work while the guard is unavailable", checkKeyedDelivery],
+    ["settles operations despite trace write failures", checkTraceFailures],
+    ["does not mark a cancelled launch as attempted", checkCancelledLaunch],
+    ["coordinates replay with peer tabs", checkPeerCoordination],
+    ["reconciles abandoned traces on boot", checkOfflineBootTraces],
+    ["recovers from a journal read failure", checkStorageRecovery],
+    ["keeps refused, blocked and paused outcomes distinct", checkReviewOutcomes],
+]) {
+    test(`The keyed sender ${title}`, async () => {
+        const fixture = await makeNativeSender();
+        await check(fixture);
+        await fixture.locks.request("offline-keyed-send", () => {});
+    });
+}
+
+test("The keyed sender retries a connection loss without returning a receipt as a business result", async () => {
+    const { plugin, submit, wire, journal, owner, respond, locks } = await makeNativeSender();
+    const replyOnly = submit({ target: 12, label: "Receipt is not a business result" });
+    const receipt = await wire.take(GUARD);
+    plugin.setOffline(true);
+    receipt.succeed({
+        offline_applied: { key: inspect(receipt).op, res_ids: { id: 12 }, withheld: false },
+    });
+    expect(await replyOnly).toEqual({ queued: true });
+    expect(plugin.isOffline()).toBe(true);
+    await confirmRead(wire);
+    await plugin._keyedConfigs.get(HANDLER).check;
+    expect(plugin.getKeyedReadiness(HANDLER)).not.toBe(null);
+
+    const connectionLost = submit({ target: 12, label: "Connection drops" });
+    const lost = await wire.take(GUARD);
+    lost.raw("Bad gateway", 502);
+    expect(await connectionLost).toEqual({ queued: true });
+    expect(wire.received.get(lost.body.id).error).toBeInstanceOf(ConnectionLostError);
+    expect(plugin.isOffline()).toBe(true);
+    await confirmRead(wire);
+    const recovered = await wire.take(GUARD);
+    expect(inspect(recovered).op).toBe(inspect(lost).op);
+    const { op, trace: recoveredTrace } = inspect(recovered);
+    await respond(recovered, () => recovered.raw(JSON.stringify({
+        jsonrpc: "2.0", id: lost.body.id, result: [{ id: 12 }],
+    }), 200));
+    expect(wire.received.get(recovered.body.id).error).toBeInstanceOf(ConnectionLostError);
+    expect((await journal.list(owner)).map(({ key, state }) => [key, state])).toEqual([[op, "pending"]]);
+    expect((await journal.listTraces(owner)).find(({ span_id }) => span_id === recoveredTrace.span_id).acknowledged).toBe(false);
+    await confirmRead(wire);
+    const resend = await wire.take(GUARD);
+    expect(inspect(resend)).toMatchObject({ op, resend: true });
+    await respond(resend, () => resend.succeed([{ id: 12 }]));
+    expect(await journal.list(owner)).toEqual([]);
+
+    await locks.request("offline-keyed-send", () => {});
+});
+
+function pageModule(name, overrides) {
+    const { loader } = odoo;
+    return loader.factories.get(name).fn((dependency) =>
+        Object.hasOwn(overrides, dependency) ? overrides[dependency] : loader.require(dependency)
+    );
+}
+
+async function makeSenderPage(wrapKey, { onReady, warmOffline = false, offlineBoot = false, project } = {}) {
+    const { timeOrigin } = browser.performance;
+    const requestStart = browser.performance.now();
+    const performance = {
+        timeOrigin,
+        getEntriesByType: () => [{ requestStart, responseStart: requestStart }],
+    };
+    const pageRegistry = new Registry();
+    pageRegistry.category("offline_handlers").add(HANDLER, { ...handler, project });
+    const pageBus = new EventBus();
+    const forward = ({ type, detail }) => pageBus.trigger(type, detail);
+    for (const type of ["RPC:REQUEST", "RPC:RESPONSE", "CLEAR-CACHES"]) {
+        rpcBus.addEventListener(type, forward);
+        after(() => rpcBus.removeEventListener(type, forward));
+    }
+    const imports = {
+        "@web/core/network/rpc": { rpc, rpcBus: pageBus, ConnectionLostError },
+        "@web/core/registry": { registry: pageRegistry },
+    };
+    const scope = pageModule("@web/core/offline/offline_scope", {
+        ...imports,
+        "@web/core/browser/browser": {
+            location: mockLocation,
+            browser: new Proxy(browser, {
+                get(target, key) {
+                    if (key === "performance") {
+                        return performance;
+                    }
+                    if (key === "addEventListener") {
+                        return target.addEventListener.bind(target);
+                    }
+                    return key === "location" ? mockLocation : Reflect.get(target, key, target);
+                },
+            }),
+        },
+    });
+    const services = new Resource();
+    const { OfflinePlugin: PagePlugin } = pageModule("@web/core/offline/offline_plugin", {
+        ...imports,
+        "@web/core/offline/offline_scope": scope,
+        "@web/core/services": { services },
+    });
+    const app = new App({ plugins: services, config: { env: { bus: new EventBus() } } });
+    await app.pluginManager.ready;
+    const plugin = app.pluginManager.getPlugin(PagePlugin);
+    const journal = await scope.getOfflineJournal();
+    after(() => {
+        destroyApp(app);
+        journal.close();
+    });
+    const owner = await (offlineBoot ? scope.getActiveOwner() : scope.registerOnlineOwner());
+    const prepareQueueKey = () => scope.prepareQueueKey(wrapKey);
+    plugin.configureKeyed(HANDLER, {
+        async revalidate({ registryHash }) {
+            await scope.prepareQueueKey(wrapKey, { create: warmOffline });
+            await onReady?.(journal, owner);
+            return { ready: true, registryHash };
+        },
+        prepareQueueKey,
+    });
+    return { app, journal, owner, plugin, scope };
+}
+
+async function readJournalStore(name, query) {
+    const read = (request) => new Promise((resolve, reject) => {
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+    });
+    const db = await read(indexedDB.open("offline_queue"));
+    try {
+        return await read(query(db.transaction(name).objectStore(name)));
+    } finally {
+        db.close();
+    }
+}
+
+function storedKeyRecords() {
+    const range = IDBKeyRange.bound(["key"], ["key", []], false, true);
+    return readJournalStore("scope", (store) => store.getAll(range));
+}
+
+test("A trusted cold boot accepts prepared work but waits for live replay assurance", async () => {
+    const { namespace } = nativeStorage(["offline_queue"]);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD, READ, SESSION_INFO, READY]);
+    freezeTime();
+    await makeMockServer();
+    const { app, journal, owner, scope } = await makeSenderPage(TEST_WRAP_KEY);
+    after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+    expect(await scope.prepareQueueKey(TEST_WRAP_KEY)).toBeInstanceOf(CryptoKey);
+    const registryHash = session.registry_hash;
+    const companies = sessionInfo(registryHash).user_companies;
+    const companyIds = user.context.allowed_company_ids || [companies.current_company];
+    const generation = browser.crypto.randomUUID();
+    await journal.setBootReady(owner, "/odoo", { generation, registryHash, resources: [] });
+    await journal.setIntakeReadiness(owner, companyIds, registryHash, { ready: true, v: 1 });
+    destroyApp(app);
+    journal.close();
+
+    mockLocation.assign("/odoo/crm");
+    for (const [name, value] of [["epoch", owner.epoch], ["generation", generation]]) {
+        const key = `data-odoo-offline-${name}`;
+        document.documentElement.setAttribute(key, value);
+        after(() => document.documentElement.removeAttribute(key));
+    }
+    const cold = await makeSenderPage(TEST_WRAP_KEY, { offlineBoot: true });
+    const readiness = await cold.journal.getIntakeReadiness(cold.owner, companyIds, registryHash);
+    const intake = { ...readiness, owner: cold.owner, companyIds };
+    cold.plugin.configureKeyed(HANDLER, {
+        getOfflineIntake: () => intake,
+        revalidate: () => rpc(READY),
+    });
+    cold.plugin.setOffline(true);
+    const op = { target: 12, label: "Keep working after an offline restart" };
+    expect(await cold.plugin.submit(HANDLER, op)).toMatchObject({ refused: true });
+    await cold.plugin.bootKeyed(HANDLER, await cold.journal.getActiveOwner());
+    expect(await cold.plugin.submit(HANDLER, op)).toEqual({ queued: true });
+    const [entry] = await cold.journal.list(cold.owner);
+    expect(cold.plugin.getKeyedReadiness(HANDLER)).toBe(undefined);
+    expect(wire.requests).toEqual([]);
+
+    await confirmRead(wire);
+    const sessionCheck = await wire.take(SESSION_INFO);
+    expect(wire.requests.map(({ url }) => url)).toEqual([READ, SESSION_INFO]);
+    sessionCheck.succeed(sessionInfo(registryHash));
+    const guardCheck = await wire.take(READY);
+    expect(wire.requests.map(({ url }) => url)).toEqual([READ, SESSION_INFO, READY]);
+    guardCheck.succeed({ ready: true, registryHash, v: 1 });
+    const send = await wire.take(GUARD);
+    expect(inspect(send)).toMatchObject({ op: entry.key, intake: "offline", ready: registryHash });
+    await turn(cold.plugin, () => send.succeed(true));
+    await locks.request("offline-keyed-send", () => {});
+    expect(await cold.journal.list(cold.owner)).toEqual([]);
+});
+
+test("The keyed sender projects settlement without reopening unrelated payloads", async () => {
+    const { namespace } = nativeStorage(["offline_queue"]);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD, READ]);
+    onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+    freezeTime();
+    await makeMockServer();
+    const { journal, owner, plugin } = await makeSenderPage(TEST_WRAP_KEY, {
+        warmOffline: true,
+        project: ({ request }) => ({ target: request.params.args[0][0] }),
+    });
+    after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+    await plugin.bootKeyed(HANDLER, owner, { eager: true });
+    plugin.setOffline(true);
+    for (const target of [12, 13]) {
+        expect(await plugin.submit(HANDLER, { target, label: `Private input ${target}` })).toEqual({ queued: true });
+    }
+    const readKeys = [];
+    patchWithCleanup(journal, {
+        list(owner, options) {
+            readKeys.push(options?.keys);
+            return super.list(owner, options);
+        },
+    });
+    const { revision, entries } = await plugin.keyedProjection();
+    const [first, second] = entries.sort((left, right) => left.seq - right.seq);
+    expect(entries.map(({ route, value }) => [route.target, value])).toEqual([[12, undefined], [13, undefined]]);
+    expect(await plugin.keyedReviewKeys(HANDLER, first.seq, 1)).toEqual([second.key]);
+    await confirmRead(wire);
+    const send = await wire.take(GUARD);
+    expect(inspect(send).op).toBe(first.key);
+    await turn(plugin, () => send.succeed(true));
+    const next = await wire.take(GUARD);
+    const delta = await plugin.keyedProjection(revision);
+    expect(delta).toMatchObject({ reset: false, entries: [{ key: first.key }] });
+    expect(Object.keys(delta.entries[0])).toEqual(["key"]);
+    expect(readKeys).toEqual([]);
+    const details = await plugin.keyedEntries(HANDLER, { keys: [second.key] });
+    expect(details.map(({ key }) => key)).toEqual([second.key]);
+    expect(readKeys).toEqual([[second.key]]);
+    await turn(plugin, () => next.succeed(true));
+    await locks.request("offline-keyed-send", () => {});
+});
+
+test("A shell retired during reservation prevents the keyed request from leaving", async () => {
+    const { namespace } = nativeStorage(["offline_queue", "webclient_menu"]);
+    await new NativeIndexedDB("webclient_menu", session.registry_hash).write("menu", []);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD]);
+    onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+    freezeTime();
+    await makeMockServer();
+    const { app, journal, owner, plugin, scope } = await makeSenderPage(TEST_WRAP_KEY);
+    let busyCleanup;
+    patchWithCleanup(plugin, {
+        _clearEndedBusyFlag(...args) {
+            return (busyCleanup = super._clearEndedBusyFlag(...args));
+        },
+    });
+    after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+    after(async () => {
+        destroyApp(app);
+        await Promise.all([busyCleanup, scope.readOfflineMenuCache(false)]);
+        const cache = await window.caches.open("odoo-sw-cache");
+        await cache.delete(`/.odoo-offline-worker/v1/${owner.epoch}/retired/`);
+    });
+    await plugin.bootKeyed(HANDLER, owner, { eager: true });
+    const reserved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    patchWithCleanup(journal, {
+        async _appendTrace(expectedOwner, record) {
+            await super._appendTrace(expectedOwner, record);
+            reserved.resolve(record);
+            await release.promise;
+        },
+    });
+    const pending = plugin.submit(HANDLER, { target: 12, label: "Wait until sign-in" });
+    let record;
+    try {
+        record = await reserved.promise;
+        await retireOfflineShell(owner.epoch);
+        expect(await journal.getActiveOwner()).toEqual(owner);
+        expect(scope.getBoundOfflineOwner()).toEqual(owner);
+    } finally {
+        release.resolve();
+    }
+    expect(await pending).toEqual({ queued: true });
+    await locks.request("offline-keyed-send", () => {});
+    expect(wire.requests).toHaveLength(0);
+    const entry = await journal.next(owner);
+    expect(entry).toMatchObject({ key: record.key, state: "pending", attempted: false });
+    expect(await scope.getActiveOwner()).toBe(null);
+});
+
+for (const expiryRoute of ["guarded", "ordinary"]) {
+    test(`Session expiry on ${expiryRoute} RPC hides work until its owner signs in again`, async () => {
+        const { namespace } = nativeStorage(["offline_queue"]);
+        const locks = scopedLocks(namespace);
+        const ordinaryRead = `${BASELINE}/${MODEL}/web_read`;
+        const wire = setupWire([GUARD, READ, ordinaryRead]);
+        onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+        patchWithCleanup(session, { browser_cache_secret: "31".repeat(32) });
+        freezeTime();
+        await makeMockServer();
+        const { app, journal, owner, plugin, scope } = await makeSenderPage(TEST_WRAP_KEY, { warmOffline: true });
+        const busyKey = `crm_offline_busy:${owner.db}:${owner.uid}`;
+        after(() => browser.localStorage.removeItem(busyKey));
+        await plugin.bootKeyed(HANDLER, owner, { eager: true });
+        expect(plugin.getKeyedReadiness(HANDLER).owner).toEqual(owner);
+        plugin.setOffline(true);
+        for (const target of [12, 13]) {
+            expect(await plugin.submit(HANDLER, { target, label: `Change ${target}` })).toEqual({
+                queued: true,
+            });
+        }
+        const queued = await journal.list(owner);
+        expect(queued.map(({ seq, state }) => [seq, state])).toEqual([[1, "pending"], [2, "pending"]]);
+        expect(await scope.getReadKey()).toBeInstanceOf(CryptoKey);
+        expect(await scope.getQueueKey()).toBeInstanceOf(CryptoKey);
+        expect((await storedKeyRecords()).filter((record) => record instanceof CryptoKey)).toHaveLength(2);
+
+        const purged = Promise.withResolvers();
+        after(scope.registerPurge((endedOwner, reason) => purged.resolve({ endedOwner, reason })));
+        const message = "Sign in again to send your changes";
+        const signIn = scope.navigateAfterOfflineSignOut(message);
+        const expiryFrame = JSON.stringify({
+            jsonrpc: "2.0",
+            id: null,
+            error: { code: 100, message: "Session expired", data: { name: SESSION_EXPIRED } },
+        });
+        let expired;
+        if (expiryRoute === "guarded") {
+            await confirmRead(wire);
+            expired = await wire.take(GUARD);
+            expect(inspect(expired).op).toBe(queued[0].key);
+            expect(scope.isKeyedRequest(expired.request.settings.xhr)).toBe(true);
+            expired.raw(expiryFrame, 200);
+        } else {
+            const response = rpc(ordinaryRead, {
+                model: MODEL, method: "web_read", args: [[12], { id: {} }], kwargs: {},
+            });
+            expired = await wire.take(ordinaryRead);
+            expect(Object.hasOwn(expired.body.params, "offline")).toBe(false);
+            expect(scope.isKeyedRequest(expired.request.settings.xhr)).toBe(false);
+            expired.raw(expiryFrame, 200);
+            await expect(response).rejects.toThrow(RPCError);
+        }
+        expect(await purged.promise).toEqual({ endedOwner: owner, reason: "session_expired" });
+        await signIn;
+        const login = new URL(mockLocation.href);
+        expect(login.pathname).toBe("/web/login");
+        expect([...login.searchParams]).toEqual([["message", message]]);
+        const paused = await readJournalStore("queue", (store) => store.getAll());
+        expect(paused.sort((left, right) => left.seq - right.seq)
+            .map(({ key, seq, state, reason }) => [key, seq, state, reason]))
+            .toEqual(queued.map(({ key, seq }) => [key, seq, "paused", "session_expired"]));
+        await locks.request("offline-keyed-send", () => {});
+        const response = wire.received.get(expired.body.id);
+        expect(response.data.id).toBe(expired.body.id);
+        expect(response.error.exceptionName).toBe(SESSION_EXPIRED);
+        expect(await journal.getActiveOwner()).toBe(null);
+        expect(await journal.getOwnerEnd(owner.epoch)).toBe("signed_out");
+        expect(await scope.getActiveOwner()).toBe(null);
+        expect(await scope.getReadKey()).toBe(null);
+        expect(await scope.getQueueKey()).toBe(null);
+        const endedRecords = await storedKeyRecords();
+        expect(endedRecords.filter((record) => record instanceof CryptoKey)).toHaveLength(0);
+        expect(endedRecords.filter((record) => record?.wrappedKey instanceof ArrayBuffer)).toHaveLength(1);
+        expect(await plugin.keyedEntries(HANDLER)).toEqual([]);
+        expect(await journal.list(owner).catch((error) => error.code)).toBe("owner_changed");
+        const beforeSignIn = wire.requests.filter(({ url }) => url === GUARD).map(({ body }) => body.params.offline.op);
+        expect(beforeSignIn).toEqual(expiryRoute === "guarded" ? [queued[0].key] : []);
+        destroyApp(app);
+
+        serverState.userId = owner.uid + 1;
+        const other = await makeSenderPage("24".repeat(32));
+        expect(other.owner.uid).toBe(owner.uid + 1);
+        await other.plugin.bootKeyed(HANDLER, other.owner, { eager: true });
+        expect(other.plugin.getKeyedReadiness(HANDLER).owner).toEqual(other.owner);
+        expect(await other.scope.getQueueKey()).toBe(null);
+        expect(await other.plugin.keyedEntries(HANDLER)).toEqual([]);
+        expect(await other.journal.list(other.owner)).toEqual([]);
+        expect(wire.requests.filter(({ url }) => url === GUARD)).toHaveLength(beforeSignIn.length);
+        destroyApp(other.app);
+
+        serverState.userId = owner.uid;
+        const signedIn = await makeSenderPage(TEST_WRAP_KEY, {
+            async onReady(journal, recoveredOwner) {
+                expect((await journal.list(recoveredOwner)).map(({ key, seq, state, reason }) =>
+                    [key, seq, state, reason]
+                )).toEqual(queued.map(({ key, seq }) => [key, seq, "paused", "session_expired"]));
+            },
+        });
+        expect(signedIn.owner.uid).toBe(owner.uid);
+        expect(signedIn.owner.epoch).not.toBe(owner.epoch);
+        expect(await signedIn.scope.getQueueKey()).toBe(null);
+        await signedIn.plugin.bootKeyed(HANDLER, signedIn.owner);
+        expect(await signedIn.scope.getQueueKey()).toBeInstanceOf(CryptoKey);
+        const replayed = [];
+        for (const entry of queued) {
+            const replay = await wire.take(GUARD);
+            const envelope = inspect(replay);
+            replayed.push(envelope.op);
+            expect(envelope).toMatchObject({
+                journal: entry.journal, owner: `${owner.db}:${owner.uid}`, seq: entry.seq,
+                resend: expiryRoute === "guarded" && entry.seq === 1,
+            });
+            await turn(signedIn.plugin, () => replay.succeed(true));
+        }
+        await locks.request("offline-keyed-send", () => {});
+        expect(replayed).toEqual(queued.map(({ key }) => key));
+        expect(await signedIn.plugin.keyedEntries(HANDLER)).toEqual([]);
+        expect(await signedIn.journal.list(signedIn.owner)).toEqual([]);
+    });
+}
+
+test("Only a matching create receipt releases its dependent move", async () => {
+    const { namespace } = nativeStorage(["offline_queue"]);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD, READ]);
+    onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+    freezeTime();
+    await makeMockServer();
+    const { journal, owner, plugin, scope } = await makeSenderPage(TEST_WRAP_KEY, { warmOffline: true });
+    after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+    await plugin.bootKeyed(HANDLER, owner, { eager: true });
+    const submit = (operation) => plugin.submit(HANDLER, operation);
+    for (const matches of [true, false]) {
+        await locks.request("offline-keyed-send", () => {});
+        expect(await scope.prepareQueueKey(TEST_WRAP_KEY)).toBeInstanceOf(CryptoKey);
+        plugin.setOffline(true);
+        expect(await submit({ creates: true, label: "Create an opportunity" })).toEqual({ queued: true });
+        const [create] = await journal.list(owner);
+        const move = { target: create.key, dependency: create.key, label: "Move the pending opportunity" };
+        expect(await submit(move)).toEqual({ queued: true });
+        const [, dependent] = await journal.list(owner);
+        expect(dependent).toMatchObject({ dependency: create.key, state: "pending" });
+        await confirmRead(wire);
+        const attempt = await wire.take(GUARD);
+        const envelope = inspect(attempt);
+        expect(envelope.op).toBe(create.key);
+        const sent = wire.requests.filter(({ url }) => url === GUARD).length;
+        const receipt = {
+            offline_applied: { key: matches ? create.key : dependent.key, res_ids: { id: 85 }, withheld: false },
+        };
+
+        await turn(plugin, () => attempt.succeed(receipt));
+        if (matches) {
+            const moved = await wire.take(GUARD);
+            expect(inspect(moved).op).toBe(dependent.key);
+            expect(moved.body.params.args[0]).toEqual([85]);
+            await turn(plugin, () => moved.succeed(true));
+            expect(await journal.list(owner)).toEqual([]);
+        } else {
+            await locks.request("offline-keyed-send", () => {});
+            const entries = await plugin.keyedEntries(HANDLER);
+            expect(entries.map(({ key, state, reason }) => [key, state, reason])).toEqual([
+                [create.key, "pending", undefined],
+                [dependent.key, "pending", undefined],
+            ]);
+            expect(await journal.next(owner)).toMatchObject({
+                key: create.key, journal: create.journal, seq: create.seq,
+            });
+            expect(entries[1].dependency).toBe(create.key);
+            expect(entries[1].value.request.params.args[0]).toEqual([create.key]);
+            const slot = [owner.db, owner.uid, owner.epoch, create.key];
+            expect(await readJournalStore("placeholders", (store) => store.getKey(slot))).toBe(undefined);
+            expect(await submit({ ...move, intake: "offline" })).toEqual({ queued: true });
+            await locks.request("offline-keyed-send", () => {});
+            const lateDependent = (await journal.list(owner)).at(-1);
+            expect(lateDependent).toMatchObject({ dependency: create.key, state: "pending" });
+            expect(lateDependent.value.request.params.args[0]).toEqual([create.key]);
+            expect(wire.requests.filter(({ url }) => url === GUARD)).toHaveLength(sent);
+
+            await confirmRead(wire);
+            const replay = await wire.take(GUARD);
+            const resent = inspect(replay);
+            expect(resent).toEqual({ ...envelope, resend: true, trace: resent.trace });
+            replay.succeed({ offline_applied: { ...receipt.offline_applied, key: create.key } });
+            for (const entry of [dependent, lateDependent]) {
+                const moved = await wire.take(GUARD);
+                expect(inspect(moved).op).toBe(entry.key);
+                expect(moved.body.params.args[0]).toEqual([85]);
+                await turn(plugin, () => moved.succeed(true));
+            }
+            await locks.request("offline-keyed-send", () => {});
+            expect(await journal.list(owner)).toEqual([]);
+        }
+    }
+});
+
+test("A peer accepts a dependent move when the sender clears the empty queue key", async () => {
+    const { namespace } = nativeStorage(["offline_queue"]);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD]);
+    onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+    freezeTime();
+    await makeMockServer();
+    const sender = await makeSenderPage(TEST_WRAP_KEY);
+    const peer = await makeSenderPage(TEST_WRAP_KEY);
+    const { owner, journal } = sender;
+    const busy = `crm_offline_busy:${owner.db}:${owner.uid}`;
+    after(() => browser.localStorage.removeItem(busy));
+    await sender.plugin.bootKeyed(HANDLER, owner, { eager: true });
+    await peer.plugin.bootKeyed(HANDLER, peer.owner, { eager: true });
+
+    const submitted = sender.plugin.submit(HANDLER, { creates: true, label: "New opportunity" });
+    const create = await wire.take(GUARD);
+    const { op, seq, journal: journalId } = inspect(create);
+    const preflight = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(() => release.resolve());
+    let attempts = 0;
+    patchWithCleanup(peer.journal, {
+        async intake(...args) {
+            if (++attempts === 1) {
+                preflight.resolve();
+                await release.promise;
+            }
+            try {
+                return await super.intake(...args);
+            } catch (error) {
+                expect.step(error.code);
+                throw error;
+            }
+        },
+    });
+    const moving = peer.plugin.submit(HANDLER, {
+        target: op, dependency: op, label: "Move the still-rendered card", intake: "offline",
+    });
+    await preflight.promise;
+    expect(await peer.scope.getQueueKey()).toBeInstanceOf(CryptoKey);
+    create.succeed([{ id: 85 }]);
+    expect(await submitted).toEqual({ applied: true, result: [{ id: 85 }] });
+    await locks.request("offline-keyed-send", () => {});
+    expect(await peer.scope.getQueueKey()).toBe(null);
+    expect(await journal.journalState(owner)).toEqual({ journal: journalId, seq, settled: seq });
+
+    release.resolve();
+    expect(await moving).toEqual({ queued: true });
+    expect.verifySteps(["intake_key_unavailable"]);
+    expect(attempts).toBe(2);
+    const moved = await wire.take(GUARD);
+    expect(browser.localStorage.getItem(busy)).toBe("1");
+    expect(await journal.journalState(owner)).toEqual({ journal: journalId, seq: seq + 1, settled: seq });
+    expect(inspect(moved)).toMatchObject({ journal: journalId, seq: seq + 1 });
+    expect(moved.body.params.args[0]).toEqual([85]);
+    await turn(sender.plugin, () => moved.succeed(true));
+    await locks.request("offline-keyed-send", () => {});
+    expect(await journal.list(owner)).toEqual([]);
+    expect(await peer.scope.getQueueKey()).toBe(null);
+    expect(browser.localStorage.getItem(busy)).toBe(null);
+});
+
+for (const [outcome, abortMarker, cancelLaunch] of [
+    ["aborted before launch", true, false],
+    ["cancelled after commit", false, true],
+    ["committed before the reply was lost", false, false],
+]) {
+    test(`Restart classifies an attempt marker ${outcome}`, async () => {
+        const { name, namespace } = nativeStorage(["offline_queue"]);
+        const locks = scopedLocks(namespace);
+        const wire = setupWire([GUARD]);
+        onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+        freezeTime();
+        await makeMockServer();
+        const first = await makeSenderPage(TEST_WRAP_KEY);
+        const { journal, owner, plugin } = first;
+        after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+        await plugin.bootKeyed(HANDLER, owner, { eager: true });
+        let observe = true;
+        const aborted = Promise.withResolvers();
+        patchWithCleanup(IDBObjectStore.prototype, {
+            put(row, ...args) {
+                const request = super.put(row, ...args);
+                const tx = this.transaction;
+                if (observe && this.name === "queue" && tx.db.name === name("offline_queue") && row.attemptMarker) {
+                    observe = false;
+                    expect(tx.durability).toBe("strict");
+                    tx.addEventListener("complete", () => {
+                        expect.step("marker committed");
+                        if (cancelLaunch) {
+                            plugin.setOffline(true);
+                        }
+                    });
+                    if (abortMarker) {
+                        request.addEventListener("success", () => tx.abort());
+                        tx.addEventListener("abort", () => {
+                            expect.step("marker aborted");
+                            aborted.resolve();
+                        });
+                    }
+                }
+                return request;
+            },
+        });
+        const onRequest = ({ detail }) => {
+            if (detail.url === GUARD) {
+                expect.step("guard request started");
+            }
+        };
+        rpcBus.addEventListener("RPC:REQUEST", onRequest);
+        after(() => rpcBus.removeEventListener("RPC:REQUEST", onRequest));
+        const pending = plugin.submit(HANDLER, { target: 12, label: "Survive a restart" });
+        let unanswered;
+        if (abortMarker || cancelLaunch) {
+            if (abortMarker) {
+                await aborted.promise;
+            }
+            expect(await pending).toEqual({ queued: true });
+            expect(wire.requests).toEqual([]);
+            expect.verifySteps([abortMarker ? "marker aborted" : "marker committed"]);
+        } else {
+            unanswered = await wire.take(GUARD);
+            expect.verifySteps(["marker committed", "guard request started"]);
+            expect(unanswered.body.params.kwargs).toMatchObject({ specification: { id: {} }, next_id: 90 });
+        }
+        const head = await journal.next(owner);
+        const resend = Boolean(unanswered);
+        expect(head.attempted).toBe(resend);
+        const traces = await journal.listTraces(owner);
+        expect(traces).toHaveLength(abortMarker ? 0 : 1);
+        if (cancelLaunch) {
+            expect(traces[0].outcome).toBe("cancelled");
+        }
+        destroyApp(first.app);
+        expect(await pending).toEqual({ queued: true });
+
+        const restarted = await makeSenderPage(TEST_WRAP_KEY);
+        expect(restarted.owner).toEqual(owner);
+        await restarted.plugin.bootKeyed(HANDLER, restarted.owner);
+        const replay = await wire.take(GUARD);
+        expect.verifySteps(["guard request started"]);
+        expect(inspect(replay)).toMatchObject({ op: head.key, seq: head.seq, resend });
+        const { context, specification, next_id: nextId } = replay.body.params.kwargs;
+        expect(context).toEqual({ ...user.context, default_team_id: 2 });
+        expect([specification, nextId]).toEqual(resend ? [{}, undefined] : [{ id: {} }, 90]);
+        await turn(restarted.plugin, () => replay.succeed(true));
+        await locks.request("offline-keyed-send", () => {});
+        expect(await restarted.journal.list(owner)).toEqual([]);
+        if (unanswered) {
+            unanswered.succeed(true);
+            const envelope = unanswered.body.params.offline;
+            await waitUntil(async () => (await findTrace(journal, owner, envelope)).endedAt !== undefined);
+        }
+        journal.close();
+        restarted.journal.close();
+    });
+}
+
+test("Retry appends a refused change after the same owner signs in again", async () => {
+    const { namespace } = nativeStorage(["offline_queue", "webclient_menu"]);
+    await new NativeIndexedDB("webclient_menu", session.registry_hash).write("menu", []);
+    const locks = scopedLocks(namespace);
+    const wire = setupWire([GUARD, READ]);
+    onRpc(SESSION_INFO, () => sessionInfo(session.registry_hash));
+    freezeTime();
+    await makeMockServer();
+    const prior = await makeSenderPage(TEST_WRAP_KEY, { warmOffline: true });
+    const { owner, journal, plugin, scope } = prior;
+    after(() => browser.localStorage.removeItem(`crm_offline_busy:${owner.db}:${owner.uid}`));
+    await plugin.bootKeyed(HANDLER, owner, { eager: true });
+    plugin.setOffline(true);
+    expect(await plugin.submit(HANDLER, { target: 12, label: "Retain the refused intent" })).toEqual({ queued: true });
+    const [original] = await journal.list(owner);
+    await confirmRead(wire);
+    const refusal = await wire.take(GUARD);
+    expect(inspect(refusal).op).toBe(original.key);
+    await turn(plugin, () => refusal.fail("odoo.exceptions.UserError", "Not accepted"));
+    await locks.request("offline-keyed-send", () => {});
+
+    plugin.setOffline(true);
+    expect(await plugin.submit(HANDLER, { target: 13, label: "A later accepted change" })).toEqual({ queued: true });
+    const [rejected, later] = await journal.list(owner);
+    expect(rejected).toMatchObject({ state: "rejected", key: original.key, epoch: owner.epoch });
+    const { wrappedKey } = await journal.getKeys(owner);
+    expect(wrappedKey.wrappedKey).toBeInstanceOf(ArrayBuffer);
+    mockLocation.assign("/odoo");
+    await scope.logoutWithOfflineOwner(async () => {
+        expect(await journal.getOwnerEnd(owner.epoch)).toBe("logout_pending");
+        return { status: 200, url: `${mockLocation.origin}/web/login` };
+    });
+    expect(await journal.getOwnerEnd(owner.epoch)).toBe("signed_out");
+    expect(await scope.getQueueKey()).toBe(null);
+    destroyApp(prior.app);
+    journal.close();
+
+    const signedIn = await makeSenderPage(TEST_WRAP_KEY);
+    expect(signedIn.owner).toMatchObject({ db: owner.db, uid: owner.uid });
+    expect(signedIn.owner.epoch).not.toBe(owner.epoch);
+    expect(await signedIn.journal.getKeys(signedIn.owner)).toMatchObject({ wrappedKey, queueKey: undefined });
+    await signedIn.plugin.bootKeyed(HANDLER, signedIn.owner);
+    expect(await signedIn.scope.getQueueKey()).toBeInstanceOf(CryptoKey);
+    const first = await wire.take(GUARD);
+    expect(inspect(first)).toMatchObject({ op: later.key, seq: later.seq });
+    expect(await signedIn.plugin.retryKeyed(HANDLER, original.key)).toEqual({ queued: true });
+    const [progress, replacement] = await signedIn.journal.list(signedIn.owner);
+    expect(progress.key).toBe(later.key);
+    expect(replacement).toMatchObject({
+        journal: original.journal, seq: later.seq + 1, epoch: signedIn.owner.epoch, state: "pending",
+    });
+    expect(replacement.key).not.toBe(original.key);
+    expect(replacement.value.request).toEqual(original.value.request);
+
+    await turn(signedIn.plugin, () => first.succeed(true));
+    const retry = await wire.take(GUARD);
+    expect(inspect(retry)).toMatchObject({ op: replacement.key, seq: later.seq + 1, resend: false });
+    expect(retry.body.params.args).toEqual(refusal.body.params.args);
+    await turn(signedIn.plugin, () => retry.succeed(true));
+    await locks.request("offline-keyed-send", () => {});
+    expect(await signedIn.journal.list(signedIn.owner)).toEqual([]);
+    expect(wire.requests.filter(({ url }) => url === GUARD).map(({ body }) => body.params.offline.op)).toEqual([
+        original.key, later.key, replacement.key,
+    ]);
 });

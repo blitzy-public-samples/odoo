@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from inspect import Parameter, signature
 from pathlib import Path
 from subprocess import CalledProcessError, TimeoutExpired
 from tarfile import TarError
@@ -29,7 +30,15 @@ from fixtures import PIN, FixtureDatabase, FixtureEvidenceError, GateFixtures
 from pg_observer import PgObserver
 from PIL import Image, ImageChops
 from psycopg2 import OperationalError
-from websocket import WebSocketException
+
+try:
+    from websocket import WebSocketException
+except ModuleNotFoundError as error:
+    if error.name != 'websocket':
+        raise
+    _WEBSOCKET_FAILURES = ()
+else:
+    _WEBSOCKET_FAILURES = (WebSocketException,)
 
 CONFIGURATIONS = ('crm', 'dependents')
 SAMPLES = 30
@@ -50,6 +59,7 @@ _WORKER_SCRIPT = '/web/service-worker.js'
 _MENU_ROUTE = '/web/webclient/load_menus'
 _MARKERS = ('viewButtonMarker', 'stageMarker', 'quickAddMarker', 'noteMarker', 'activityDoneMarker',
             'isDegradedCrmAction')
+_JOURNAL_KEY_SLOTS = ('readKey', 'queueKey', 'wrappedKey', 'recoveryKey', 'revision', 'mappingKey')
 _PROBE = r'''(() => {
     if (globalThis.__crmGateProbe) return;
     globalThis.__crmGateProbe = true;
@@ -74,6 +84,28 @@ _PROBE = r'''(() => {
         if (this.name === 'offline_queue' && tx.mode === 'readwrite') txStarts.set(tx, clock());
         return tx;
     });
+    const journalKeySlots = JOURNAL_KEY_SLOTS;
+    const logoutOwners = new WeakMap();
+    const epochPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    function isPrefixRange(key, ...prefix) {
+        if (Object.prototype.toString.call(key) !== '[object IDBKeyRange]') return false;
+        const {lower, upper, lowerOpen, upperOpen} = key;
+        return lowerOpen === false && upperOpen === true &&
+            Array.isArray(lower) && lower.length === prefix.length &&
+            Array.isArray(upper) && upper.length === prefix.length + 1 &&
+            Array.isArray(upper.at(-1)) && upper.at(-1).length === 0 &&
+            prefix.every((part, index) => lower[index] === part && upper[index] === part);
+    }
+    function logoutCleanupKind(store, key, owner) {
+        if (!owner) return null;
+        if (store === 'scope') {
+            if (isPrefixRange(key, 'boot', owner.epoch)) return 'boot-prefix';
+            if (Array.isArray(key) && key.length === 2 && key[0] === 'sender-hold' && key[1] === owner.epoch) {
+                return 'sender-hold';
+            }
+        }
+        return store === 'placeholders' && isPrefixRange(key, owner.db, owner.uid) ? 'owner-prefix' : null;
+    }
     for (const op of ['add', 'put', 'delete', 'clear']) {
         wrap(IDBObjectStore.prototype, op, function (native, args) {
             const request = native.apply(this, args);
@@ -82,16 +114,32 @@ _PROBE = r'''(() => {
             const key = op === 'delete' ? args[0] : (args[1] ?? args[0]?.key);
             let kind = null;
             if (Array.isArray(key)) {
-                kind = db === 'crm_offline' ? key[4] : store === 'scope' ? key[0] : key[2];
+                if (db === 'offline_queue' && store === 'scope') {
+                    const [namespace, , , slot] = key;
+                    kind = namespace === 'key' ? (journalKeySlots.includes(slot) ? slot : null) :
+                        (['active', 'boot'].includes(namespace) ? namespace : null);
+                } else {
+                    kind = db === 'crm_offline' ? key[4] : store === 'scope' ? key[0] : key[2];
+                }
             }
-            if (!['active', 'readKey', 'queueKey', 'wrappedKey', 'recoveryKey', 'revision', 'boot',
-                  'pipeline', 'latestPipeline', 'lead', 'history', 'snapshot', 'readiness'].includes(kind)) kind = null;
+            if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline',
+                  'lead', 'history', 'snapshot', 'readiness'].includes(kind)) kind = null;
             const state = kind === 'active' && ['active', 'ended'].includes(args[0]?.state) ? args[0].state : null;
+            if (db === 'offline_queue' && store === 'scope' && op === 'put' && state === 'ended' &&
+                key.length === 1 && args[0].handoff === 'logout_pending') {
+                const {db: ownerDb, uid, epoch} = args[0];
+                if (typeof ownerDb === 'string' && ownerDb && Number.isSafeInteger(uid) && uid > 0 &&
+                    typeof epoch === 'string' && epochPattern.test(epoch)) {
+                    logoutOwners.set(this.transaction, {db: ownerDb, uid, epoch});
+                }
+            }
+            const cleanupKind = db === 'offline_queue' && op === 'delete'
+                ? logoutCleanupKind(store, key, logoutOwners.get(this.transaction)) : null;
             const shellKey = kind === 'boot' && db === 'offline_queue' && store === 'scope'
                 ? {epoch: key[1], scope: key[2]}
                 : kind === 'readiness' && db === 'crm_offline' && store === 'records'
                     ? {epoch: key[2], scope: key[5]} : {};
-            emit('idb', {db, store, op, kind, state, ...shellKey, boot: performance.timeOrigin});
+            emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, boot: performance.timeOrigin});
             if (db === 'offline_queue' && store === 'queue' && op === 'add') {
                 const tx = this.transaction;
                 tx.addEventListener('complete', () => emit('intake', {
@@ -254,7 +302,7 @@ _PROBE = r'''(() => {
         }
         return native.apply(this, args);
     });
-})()'''.replace('MARKERS', json.dumps(_MARKERS))
+})()'''.replace('MARKERS', json.dumps(_MARKERS)).replace('JOURNAL_KEY_SLOTS', json.dumps(_JOURNAL_KEY_SLOTS))
 
 
 class EvidenceError(RuntimeError):
@@ -267,7 +315,7 @@ class ParitySetupFailure(RuntimeError):
 
 _UNAVAILABLE = (CalledProcessError, TimeoutExpired, DevToolsError, EvidenceError, TimeoutError)
 _RUN_FAILURES = (ParitySetupFailure, FixtureEvidenceError, ChromeStartupError, OSError, TarError,
-                 OperationalError, WebSocketException)
+                 OperationalError, *_WEBSOCKET_FAILURES)
 
 
 @dataclass(frozen=True)
@@ -485,6 +533,7 @@ class ParityTarget:
     machine: str
     label: str
     command_records: dict = field(default_factory=dict)
+    cost_probe: Callable[[], dict] | None = None
 
 
 @dataclass
@@ -920,11 +969,12 @@ class _Desktop:
             self.click('[data-menu=logout]')
         self.visible('input[name=login]')
 
-    def _settled(self, start):
+    def _settled(self, start, *, background_paths=()):
         last_change = time.monotonic()
         previous = None
         while time.monotonic() - start < SETTLE_SECONDS:
-            rows = self.chrome.network_records(target_type=None if self.capture else 'page')
+            rows = [row for row in self.chrome.network_records(target_type=None if self.capture else 'page')
+                    if _path(row) not in background_paths]
             current = (len(self.chrome.parity_events), [(r['request_id'], r['state']) for r in rows])
             if previous != current:
                 last_change = time.monotonic()
@@ -1125,6 +1175,8 @@ def _observe(target, configuration, arm, *, capture, dark, language):
                           events=events, activity=driver.activity + tail, tracking=driver.tracking,
                           compiles=driver.compiles, targets=target.chrome.targets(),
                           step_pages={name: step.page for name, step in driver.steps.items()})
+        if target.cost_probe is not None:
+            background['independent_cost_probe'] = _collect_supplemental(target.cost_probe)
     return _Run(driver.steps, driver.timings, facts, background, problem, driver.current if problem else '')
 
 
@@ -1293,10 +1345,21 @@ def _readiness_writes(run, windows):
     return ready
 
 
+def _before_logout_post(page, document, at):
+    requests = [row for row in page if row['method'] == 'POST' and _path(row) == '/web/session/logout']
+    if len(requests) != 1:
+        return False
+    request = requests[0]
+    return (_page_document(request) == document and request['state'] in ('finished', 'redirect')
+            and _successful(request) and at <= request['wall_time_ms'])
+
+
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
         fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'cache', 'kinds', 'urls')
         source = 'fixture document' if _page_document(row) else row.get('target_url')
+        if row.get('db') == 'offline_queue' and row.get('store') == 'scope' and row.get('kind') in _JOURNAL_KEY_SLOTS:
+            row = row | {'store': 'keys'}
         return _json([source, *(row.get(key) for key in fields)])
 
     types = ('idb', 'cache', 'cache-delete')
@@ -1335,11 +1398,15 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             elif db == 'offline_queue' and store == 'scope' and kind == 'active' and op == 'put':
                 state = row.get('state')
                 limit, scope = int((state == 'active' and boot_write) or (state == 'ended' and logout)), document
-            elif db == 'offline_queue' and store == 'keys' and kind in ('readKey', 'revision') and op == 'put':
+            elif db == 'offline_queue' and store in ('keys', 'scope') and kind in ('readKey', 'revision') and op == 'put':
                 limit, scope = int(boot_write), document
+            elif db == 'offline_queue' and logout and op == 'delete' and (store, kind) in (
+                ('scope', 'boot-prefix'), ('scope', 'sender-hold'), ('placeholders', 'owner-prefix'),
+            ):
+                limit = int(_before_logout_post(page, document, row['at']))
             elif db == 'offline_queue' and logout and op == 'delete' and (
                 (store == 'scope' and kind == 'boot')
-                or (store == 'keys' and kind in ('readKey', 'queueKey', 'wrappedKey', 'recoveryKey'))
+                or (store in ('keys', 'scope') and kind in _JOURNAL_KEY_SLOTS and kind != 'revision')
             ):
                 limit = 1
             elif db == 'webclient_menu' and store in ('menu', '__DBVersion__') and op == 'put':
@@ -1586,14 +1653,21 @@ def _sample_record(run, capture):
     evidence = {'facts': run.facts, 'timings': run.timings, 'problem': run.problem, 'step': run.step,
                 'available_captures': files, 'forbidden_page_requests': run.background.get('unexpected_page_requests')}
     if capture:
-        evidence['cost_capture'] = {key: run.background[key] for key in ('activity', 'compiles', 'events', 'tracking')
+        evidence['cost_capture'] = {key: run.background[key] for key in ('activity', 'compiles', 'events', 'tracking', 'independent_cost_probe')
                                     if key in run.background}
     return evidence
+
+
+def _factory_accepts_attempt(open_target):
+    return any(param.kind == Parameter.VAR_KEYWORD or (param.name == 'attempt'
+               and param.kind in (Parameter.KEYWORD_ONLY, Parameter.POSITIONAL_OR_KEYWORD))
+               for param in signature(open_target).parameters.values())
 
 
 def _execute_round(directory, open_target, configuration, schedule, *, round_number, dark=False,
                    language='en', capture=False):
     samples, expected, forbidden = [], None, 0
+    supports_attempt = _factory_accepts_attempt(open_target)
     for index, order in enumerate(schedule):
         triple = {}
         path = directory / f'round-{round_number}-{index:02}.json'
@@ -1605,8 +1679,9 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                        'phase': 'setup', 'status': 'started'}
             observed = _Run({}, {}, {}, {}, step='setup')
             try:
+                factory_options = {'attempt': attempt} if supports_attempt else {}
                 with open_target(configuration, arm, round_number, index, dark=dark, language=language,
-                                 attempt=attempt) as target:
+                                 **factory_options) as target:
                     observed = _observe(target, configuration, arm, capture=capture, dark=dark, language=language)
                 if not observed.problem:
                     key = _environment_key(observed.facts)
@@ -1836,6 +1911,63 @@ def _phone_attempt(driver, action, *, intake=True):
             'committed_duplicates': sum(row['duplicate_count'] for row in ledger)}
 
 
+class _ThemeDesktop(_Desktop):
+    def _settled(self, start):
+        super()._settled(start, background_paths=('/bus/websocket_worker_bundle',))
+
+    def step(self, name, action, *, request=None):
+        super().step(name, action, request=request)
+        dom = self._dom()
+        if dom['client']:
+            native = self.chrome.evaluate('''({
+                stylesheets: [...document.styleSheets].map(sheet => sheet.href ?? ''),
+                scheme: getComputedStyle(document.querySelector('.o_web_client'))
+                    .getPropertyValue('--o-webclient-color-scheme').trim(),
+                foreground: getComputedStyle(document.body).color,
+                background: getComputedStyle(document.body).backgroundColor,
+            })''')
+            self.palette[name] = native
+            expected = 'web.assets_web_dark' if self.chrome.viewport.dark else 'web.assets_web'
+            rtl = r'\.rtl' if self.language == 'ar_001' else ''
+            if not any(re.search(rf'/web/assets/.*/{expected}{rtl}(?:\.autoprefixed)?\.min\.css(?:$|\?)', url)
+                       for url in native['stylesheets']):
+                raise EvidenceError(f'The client did not load {expected}.')
+            direction = 'rtl' if self.language == 'ar_001' else 'ltr'
+            if (dom['clientLang'] or '').replace('-', '_') != self.language or dom['clientDirection'] != direction or dom['offline']:
+                message = 'The healthy client did not use the requested locale or showed offline status.'
+                raise EvidenceError(message)
+        self.steps[name] = self.chrome.screenshot(f'{name}.png')
+
+
+def capture_theme_rendering(target, dark, language):
+    driver = _ThemeDesktop(target, capture=False, dark=dark, language=language)
+    driver.palette = {}
+    target.chrome._page_call('Network.setCookie', {'url': target.chrome.origin, 'name': 'color_scheme',
+                                                   'value': 'dark' if dark else 'light', 'path': '/'})
+    problem = None
+    try:
+        driver.run()
+    except (EvidenceError, DevToolsError, LookupError, TimeoutError) as error:
+        problem = f'{driver.current}: {error}'
+    if dark and any(sample['scheme'] != 'dark' for sample in driver.palette.values()):
+        problem = ' '.join(filter(None, (problem, 'The dark stylesheet did not render a dark palette.')))
+    _write(target.chrome.run_dir / 'palette.json', driver.palette)
+    return driver.steps, problem
+
+
+def compare_theme_rendering(directory, captures):
+    failures = {arm: problem for arm, (_, problem) in captures.items() if problem}
+    pin, control, branch = (captures[name][0] for name in ('pin', 'aa', 'branch'))
+    steps = {}
+    for name in sorted(pin.keys() & control.keys() & branch.keys()):
+        mask = _pixel_mask(pin[name], control[name])
+        mask.save(directory / f'{name}-aa.png')
+        steps[name] = _pixel_delta(pin[name], branch[name], mask)
+    complete = bool(steps) and pin.keys() == control.keys() == branch.keys() and not failures
+    verdict = _verdict([*map(_pixel_verdict, steps.values()), 'passed' if complete else 'failed'])
+    return {'verdict': verdict, 'pixels': steps, 'problems': failures}
+
+
 def _menu_measurement(comparison, arm):
     background = comparison.get('background')
     menu = background.get('changed_menu_fence_ms') if isinstance(background, dict) else None
@@ -1843,13 +1975,35 @@ def _menu_measurement(comparison, arm):
     return value if type(value) in (float, int) and 0 <= value < math.inf else None
 
 
-def _supplemental(probe, configuration, comparison):
-    menu = _menu_measurement(comparison, 'branch')
+_SUPPLEMENTAL_FIELDS = {'first_upgrade_menu_ms', 'phone_strict_intake_ms', 'phone_readiness_requests',
+                        'phone_priming_requests', 'phone_guard_statements'}
+
+
+def _collect_supplemental(probe, *args):
+    if probe is None:
+        return {'problem': 'No supplemental measurement ran.'}
     try:
-        phone = probe(configuration) if probe is not None else {'problem': 'No phone measurement ran.'}
+        return probe(*args)
     except (*_UNAVAILABLE, *_RUN_FAILURES) as error:
-        phone = {'problem': type(error).__name__}
-    return {'first_upgrade_menu_ms': menu, 'phone': phone}
+        return {'problem': type(error).__name__}
+
+
+def _supplemental(sample, comparison):
+    menu = _menu_measurement(comparison, 'branch')
+    observed = {name: value for name, value in sample.items() if name in _SUPPLEMENTAL_FIELDS
+                and type(value) in (float, int) and 0 <= value < math.inf}
+    if menu is not None:
+        observed.setdefault('first_upgrade_menu_ms', menu)
+    actions = sample.get('actions', {})
+    committed = [actions.get(name, {}) for name in ('contact', 'confirmation')]
+    if all(row.get('committed_name') and row.get('phone_strict_intake_ms') is not None for row in committed):
+        observed.setdefault('phone_strict_intake_ms', statistics.mean(row['phone_strict_intake_ms'] for row in committed))
+        if 'duplicate_receipt' in actions:
+            observed.setdefault('phone_guard_statements', sum(sum(row['phone_guard_statements'].values())
+                                                              for row in actions.values()))
+    return {'first_upgrade_menu_ms': observed.get('first_upgrade_menu_ms'), 'paired_first_upgrade_menu_ms': menu,
+            'phone': sample, 'measurements': observed, 'unmeasured': sorted(_SUPPLEMENTAL_FIELDS - observed.keys()),
+            'evidence_files': sample.get('evidence_files', {})}
 
 
 def _render_step(step):
@@ -1879,7 +2033,7 @@ def _render_check(samples, capture, comparison):
 def run_p1(run_dir, open_target, *, seed=SEED, supplemental=None, render_variants=()):
     """Run desktop parity with fresh pin, control and branch targets from the same dump.
 
-    :param open_target: Context manager factory taking preset, arm, round, sample, dark and language.
+    :param open_target: Context manager factory accepting preset, arm, round, sample, dark, language and optional attempt evidence.
     :param render_variants: Pairs of dark-mode setting and language for separate rendering checks.
     :param supplemental: Collector for cold upgrade menus and protected phone costs.
     :return: Independent desktop and rendering verdicts with evidence under run_dir.
@@ -1907,8 +2061,12 @@ def run_p1(run_dir, open_target, *, seed=SEED, supplemental=None, render_variant
     for name in CONFIGURATIONS:
         profile = directory / name
         profile.mkdir(mode=0o700)
-        configurations[name] = _configuration(profile, open_target, name, plan[name], seed)
-        configurations[name]['supplemental'] = _supplemental(supplemental, name, configurations[name]['comparison'])
+        legacy_factory = not _factory_accepts_attempt(open_target)
+        measurements = _collect_supplemental(supplemental, name) if legacy_factory else None
+        configurations[name] = outcome = _configuration(profile, open_target, name, plan[name], seed)
+        if measurements is None:
+            measurements = _collect_supplemental(supplemental, name)
+        outcome['supplemental'] = _supplemental(measurements, outcome['comparison'])
         for dark, language in render_variants:
             label = f'{name}-{language}-{"dark" if dark else "light"}'
             variant = directory / label

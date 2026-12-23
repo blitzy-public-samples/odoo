@@ -7,7 +7,7 @@ import {
     useListener,
     usePlugin,
 } from "@odoo/owl";
-import { browser } from "@web/core/browser/browser";
+import { browser, location } from "@web/core/browser/browser";
 import { Crypto, CRYPTO_ALGO } from "@web/core/crypto";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import { WarningDialog } from "@web/core/errors/error_dialogs";
@@ -15,6 +15,8 @@ import { NonSecureContextError } from "@web/core/errors/non_secure_context_error
 import { _t } from "@web/core/l10n/translation";
 import { normalize } from "@web/core/l10n/utils";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
+import { observeRPCCacheCallbackCopy } from "@web/core/network/rpc_cache";
+import { NotificationPlugin } from "@web/core/notifications/notification_plugin";
 import {
     bindOfflineChoiceOwner,
     checkBoundOfflineOwner,
@@ -23,17 +25,25 @@ import {
     endOfflineOwner,
     getActiveOwner,
     getBoundOfflineOwner,
+    getOfflineBootEpoch,
     getOfflineJournal,
     getQueueKey,
     getReadKey,
     getSessionChoiceIdentity,
+    hasKeyedReply,
     hasOfflineChoiceOwner,
+    hasTrustedOfflineBinding,
     isBoundOfflineChoiceOwner,
+    isKeyedRequest,
     isOwnerActive,
+    offlineBusyKey,
+    offlineHandlers,
+    postKeyedSignal,
+    registerKeyedListener,
     registerOnlineOwner,
     registerPurge,
+    scheduleStandaloneOwnerBinding,
     withBoundOfflineOwner,
-    withOfflineOwner,
 } from "@web/core/offline/offline_scope";
 import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
@@ -41,6 +51,7 @@ import { services } from "@web/core/services";
 import { Mutex } from "@web/core/utils/concurrency";
 import { useService } from "@web/core/utils/hooks";
 import { IndexedDB } from "@web/core/utils/indexed_db";
+import { shallowEqual } from "@web/core/utils/objects";
 import { user, userBus } from "@web/core/user";
 import { escapeRegExp, hashCode } from "@web/core/utils/strings";
 import { session } from "@web/session";
@@ -51,16 +62,16 @@ const SENDER_LOCK = "offline-keyed-send";
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
 const CHECK_IDENTITY = "odoo.http.session.CheckIdentityException";
 
+function monotonicTime() {
+    return browser.performance.timeOrigin + browser.performance.now();
+}
+
 function ownerNamespace({ db, uid, epoch }) {
     return JSON.stringify([db, uid, epoch]);
 }
 
 function choiceLabel(displayName) {
     return typeof displayName === "string" ? displayName.split("\n")[0] : displayName;
-}
-
-function busyKey({ db, uid }) {
-    return `crm_offline_busy:${db}:${uid}`;
 }
 
 function addSearchVisit(visits, search) {
@@ -72,6 +83,33 @@ function addSearchVisit(visits, search) {
         search: previous?.search || search,
     };
     return updated;
+}
+
+function excludesLegacyModel(row, models) {
+    if (!models.size || typeof row !== "string") {
+        return false;
+    }
+    // Legacy keys are opaque; only the top-level model may be decoded here.
+    const modelValue = /\s*:\s*("[^"\\]*(?:\\.[^"\\]*)*")/sy;
+    let depth = 0;
+    let atKey = false;
+    for (const { 0: token, index } of row.matchAll(/"[^"\\]*(?:\\.[^"\\]*)*"|[[\]{},]/gs)) {
+        if (token === "{" || token === "[") {
+            atKey = depth++ === 0 && token === "{";
+        } else if (token === "}" || token === "]") {
+            depth--;
+        } else if (depth === 1) {
+            if (atKey && (token === '"model"' || (token.includes("\\") && JSON.parse(token) === "model"))) {
+                modelValue.lastIndex = index + token.length;
+                const match = modelValue.exec(row);
+                if (match && models.has(JSON.parse(match[1]))) {
+                    return true;
+                }
+            }
+            atKey = token === ",";
+        }
+    }
+    return false;
 }
 
 export class OfflineUnavailableError extends Error {}
@@ -110,10 +148,13 @@ export class OfflinePlugin extends Plugin {
     static ORM_SYNC_TABLE_NAME = "orm-to-sync";
     static MANY2X_TABLE_PREFIX = "many2x_";
 
-    static SELECTORS_TO_DISABLE = ["button:not([data-available-offline]):not([disabled])"];
+    static SELECTORS_TO_DISABLE = [
+        "button:not([data-available-offline], [disabled], .o_offline_journal_reload .o_notification_buttons button)",
+    ];
 
     debugMode = usePlugin(DebugModePlugin);
     env = useEnv();
+    notification = usePlugin(NotificationPlugin);
     orm = usePlugin(ORM);
 
     _idb = window.isSecureContext
@@ -130,6 +171,9 @@ export class OfflinePlugin extends Plugin {
     }
     _ownerBackedReads = hasOfflineChoiceOwner();
     _readGeneration = 0;
+    _choiceRequests = new WeakMap();
+    _choiceResults = new WeakMap();
+    _nameSearchReply;
     _visitedTable = signal(null);
     _keyedHandlers = new Map();
     _keyedConfigs = new Map();
@@ -140,11 +184,18 @@ export class OfflinePlugin extends Plugin {
     _senderRunning = false;
     _senderRequested = false;
     _keyedFlight = null;
+    _lastRPCId = -1;
+    _ordinaryRPCStarts = new WeakMap();
+    _lastOrdinarySuccess = null;
+    _peerKeyedRead = null;
+    _peerKeyedWatches = new Map();
+    _keyedStorageRecovery = null;
     _destroyed = false;
     keyedRevision = signal(0);
     keyedSending = signal(null);
+    keyedStorageUnavailable = signal(false);
 
-    _timeout = null; // used to repeatedly ping the server when offline
+    _timeout = null;
     _observer = null; // used to detect DOM mutations and disable the UI when offline
 
     /** whether the connection to the server is currently lost */
@@ -156,38 +207,50 @@ export class OfflinePlugin extends Plugin {
     /** orm calls that need to be synced once we go back online */
     _ormToSync = signal.Object({});
 
-    /** Visited items for the current read scope. */
     _visited = signal.Object({ [IS_READY]: null });
     _visitedSearches = new Map();
     _visitedMarkerWrites = new Mutex();
     _visitedWrites = new Mutex();
 
     setup() {
-        const handlers = registry.category("offline_handlers");
-        this._keyedHandlers = new Map(handlers.getEntries());
+        this._keyedHandlers = new Map(offlineHandlers.getEntries());
         for (const handler of this._keyedHandlers.values()) {
             for (const model of handler.legacyExcludedModels || []) {
                 this._legacyExcludedModels.set(model, handler.legacyConnectionLostMessage);
             }
         }
-        const unregisterPurge = registerPurge((owner, reason) => {
-            if (reason !== "versionchange") {
-                void this._idb.invalidate(this._scopedReadTables(owner));
-            }
-            if (owner.db === session.db && owner.uid === user.userId) {
-                this._resetVisited();
-                this._stopKeyed();
+        const unregisterPurge = registerPurge(
+            (owner, reason) => {
                 if (reason === "versionchange") {
-                    browser.location.reload();
+                    this._resetVisited();
+                    this._stopKeyed();
+                    this.notification.add(
+                        _t("Offline storage changed. Reload this page to resume sending changes."),
+                        {
+                            sticky: true,
+                            className: "o_offline_journal_reload",
+                            buttons: [
+                                { name: _t("Reload"), primary: true, onClick: () => location.reload() },
+                            ],
+                        }
+                    );
+                    return;
                 }
-            }
-        });
+                void this._idb.invalidate(this._scopedReadTables(owner));
+                if (owner.db === session.db && owner.uid === user.userId) {
+                    this._resetVisited();
+                    this._stopKeyed();
+                }
+                return this._clearEndedBusyFlag(owner, reason);
+            },
+            { onUnboundVersionChange: true }
+        );
         useListener(userBus, "ACTIVE_COMPANIES_CHANGED", () => {
             this._resetVisited();
             if (this.isOffline()) {
                 this._visited()[IS_READY] = this._populateVisited();
             } else {
-                this._revalidateConfigured({ startedOnly: true });
+                queueMicrotask(() => this._revalidateConfigured({ startedOnly: true }));
             }
         });
         // Use "offline" and "online" events for instant detection of connection lost/restored.
@@ -205,25 +268,46 @@ export class OfflinePlugin extends Plugin {
         // Use RPC:RESPONSE to validate the current offline status, which is more accurate than
         // the "offline"/"online" events (e.g. server is down).
         if (this._keyedHandlers.size) {
+            const unregister = registerKeyedListener((owner, kind, token, startedAt) => {
+                this._onKeyedSignal(owner, kind, token, startedAt);
+            });
+            onWillDestroy(unregister);
             useListener(rpcBus, "RPC:REQUEST", ({ detail }) => {
-                const attempt = this._keyedRequests.get(detail.settings?.xhr);
+                this._lastRPCId = detail.data.id;
+                const xhr = detail.settings?.xhr;
+                const attempt = this._keyedRequests.get(xhr);
                 if (attempt) {
                     attempt.rpcId = detail.data.id;
+                    attempt.token = browser.crypto.randomUUID();
+                    attempt.startedAt = monotonicTime();
+                    postKeyedSignal(attempt.owner, "watch_flight", attempt.token, attempt.startedAt);
+                } else if (!isKeyedRequest(xhr)) {
+                    const owner = getBoundOfflineOwner();
+                    if (owner) {
+                        this._ordinaryRPCStarts.set(detail.data, { owner, startedAt: monotonicTime() });
+                    }
                 }
             });
         }
+        useListener(rpcBus, "RPC:REQUEST", ({ detail }) => this._captureChoiceRequest(detail));
         useListener(rpcBus, "RPC:RESPONSE", ({ detail }) => {
             const xhr = detail.settings?.xhr;
-            const attempt = xhr && this._keyedRequests.get(xhr);
-            if (attempt) {
-                if (attempt.rpcId === detail.data.id) {
-                    this._receiveKeyed(attempt, detail);
+            if (isKeyedRequest(xhr)) {
+                const attempt = this._keyedRequests.get(xhr);
+                if (attempt && attempt.rpcId === detail.data?.id) {
+                    void this._receiveKeyed(attempt, detail);
                 }
                 return;
             }
-            this.setOffline(detail.error instanceof ConnectionLostError);
+            this._associateChoiceResult(detail);
+            const missingReadinessRoute = xhr?.status === 404 && [...this._keyedConfigs.values()].some(
+                ({ readinessRoute }) => readinessRoute && readinessRoute === detail.error?.url
+            );
+            if (!missingReadinessRoute) {
+                this.setOffline(detail.error instanceof ConnectionLostError);
+            }
             if (!detail.error) {
-                this._wakeOnSuccessfulRPC(detail.data?.id);
+                this._wakeOnSuccessfulRPC(detail.data);
             }
         });
 
@@ -255,12 +339,6 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
-    /**
-     * Sets the offline status. While offline, controls use visits recorded in this tab
-     * and react as saved visits load.
-     *
-     * @param {boolean} offline
-     */
     setOffline(offline) {
         if (offline === this.isOffline()) {
             return;
@@ -282,17 +360,7 @@ export class OfflinePlugin extends Plugin {
                 attributeFilter: ["data-available-offline"], // listen for specific attribute change
             });
 
-            // Repeatedly check if connection is back.
-            let delay = 2000;
-            const _checkConnection = async () => {
-                if (this.isOffline()) {
-                    await this.checkConnection();
-                    // exponential backoff, with some jitter
-                    delay = delay * 1.5 + 500 * Math.random();
-                    this._timeout = browser.setTimeout(_checkConnection, delay);
-                }
-            };
-            this._timeout = browser.setTimeout(_checkConnection, delay);
+            this._startConnectionChecks();
 
             // Retrieve the information about visited items from indexeddb.
             this._visited()[IS_READY] = this._populateVisited();
@@ -300,9 +368,38 @@ export class OfflinePlugin extends Plugin {
             this._visited()[IS_READY] = null;
             this._syncORM();
             this._cleanup();
-            this._supersedeKeyedFlight();
+            if (!this._keyedFlight?.received) {
+                this._supersedeKeyedFlight();
+            }
             this._revalidateConfigured();
+            this._startConnectionChecks();
         }
+    }
+
+    _needsConnectionChecks() {
+        return this.isOffline() || [...this._keyedConfigs.values()].some(({ recovery }) =>
+            recovery?.kind === "guard"
+        );
+    }
+
+    _startConnectionChecks() {
+        if (this._timeout !== null || !this._needsConnectionChecks() || this._destroyed) {
+            return;
+        }
+        let delay = 2000;
+        const tick = async () => {
+            const timer = this._timeout;
+            if (!this._needsConnectionChecks()) {
+                this._timeout = null;
+                return;
+            }
+            await this.checkConnection();
+            if (timer === this._timeout) {
+                delay = delay * 1.5 + 500 * Math.random();
+                this._timeout = this._needsConnectionChecks() ? browser.setTimeout(tick, delay) : null;
+            }
+        };
+        this._timeout = browser.setTimeout(tick, delay);
     }
 
     /**
@@ -356,13 +453,40 @@ export class OfflinePlugin extends Plugin {
             }
         }
         const searches = await searchReads.get(searchKey);
-        if (!this.isOffline() || !this._matchesReadScope(scope) || searchReads !== this._visitedSearches) {
+        const isCurrent = scope.sessionOnly
+            ? this._matchesReadScope(scope)
+            : await this._isReadScopeCurrent(scope);
+        if (!isCurrent || !this.isOffline() || searchReads !== this._visitedSearches) {
             return [];
         }
         return Object.values(searches || {})
             .reverse()
             .sort(({ count: c1 }, { count: c2 }) => c2 - c1)
             .map(({ search }) => search);
+    }
+
+    async withBootVisit({ owner, companies, actionId, viewType, resId, isCurrent }, load) {
+        const scope = { owner, generation: this._readGeneration, table: this._readTable(owner) };
+        const visit = { scope, companies, actionId, viewType, resId, isCurrent };
+        this._bootVisit = visit;
+        try {
+            return await load();
+        } finally {
+            if (this._bootVisit === visit) {
+                this._bootVisit = undefined;
+            }
+        }
+    }
+
+    _getBootVisit(actionId) {
+        const visit = this._bootVisit;
+        if (!visit || visit.actionId !== actionId || !visit.isCurrent() || !this._matchesReadScope(visit.scope)) {
+            return;
+        }
+        const companies = user.context.allowed_company_ids ?? [];
+        if (visit.companies.length === companies.length && visit.companies.every((id, index) => id === companies[index])) {
+            return visit;
+        }
     }
 
     /**
@@ -377,6 +501,13 @@ export class OfflinePlugin extends Plugin {
     isAvailableOffline(actionId, viewType, resId) {
         if (!this.isOffline()) {
             return false;
+        }
+        const bootVisit = this._getBootVisit(actionId);
+        if (bootVisit?.viewType === "form" && viewType === "form" && resId === bootVisit.resId) {
+            return true;
+        }
+        if (bootVisit && !bootVisit.resId && (viewType === "list" || viewType === "kanban")) {
+            return viewType === bootVisit.viewType;
         }
         const scope = this._visitedTable();
         if (!scope || !this._matchesReadScope(scope)) {
@@ -445,21 +576,22 @@ export class OfflinePlugin extends Plugin {
                 return;
             }
             const key = this._generateKey(actionId, viewType, resId, scope.owner);
-            const saved = await this._readScoped(scope, async () => {
-                if (isMarker) {
-                    await this._idb.write(scope.table, key, true);
-                    return;
-                }
-                const visits = await this._idb.read(scope.table, key);
-                if (!this._matchesReadScope(scope)) {
-                    return;
-                }
-                const value = addSearchVisit(visits, search);
-                available.resolve(value);
-                await this._idb.write(scope.table, key, value);
-                return value;
-            });
+            if (isMarker) {
+                return this._readScoped(scope, () => this._idb.write(scope.table, key, true));
+            }
             const searchKey = JSON.stringify([scope.table, key]);
+            const saved = await this._withVisitLock(searchKey, () =>
+                this._readScoped(scope, async () => {
+                    const visits = await this._idb.read(scope.table, key);
+                    if (!this._matchesReadScope(scope)) {
+                        return;
+                    }
+                    const value = addSearchVisit(visits, search);
+                    available.resolve(value);
+                    await this._idb.write(scope.table, key, value);
+                    return value;
+                })
+            );
             if (saved && searchReads.get(searchKey) === latest && searchReads === this._visitedSearches) {
                 searchReads.set(searchKey, Promise.resolve(saved));
             }
@@ -473,6 +605,18 @@ export class OfflinePlugin extends Plugin {
         } finally {
             available?.resolve();
         }
+    }
+
+    _withVisitLock(key, write) {
+        return new Promise((resolve, reject) => {
+            browser.navigator.locks
+                .request(`offline-visit:${key}`, () => {
+                    const completion = write();
+                    resolve(completion);
+                    return completion;
+                })
+                .catch(reject);
+        });
     }
 
     // -------------------------------------------------------------------------
@@ -512,12 +656,149 @@ export class OfflinePlugin extends Plugin {
     // -------------------------------------------------------------------------
 
     _many2XWrites = new Map();
+    _many2XCommits = new Mutex();
     _many2XSessionChoices = null;
 
-    async cacheMany2XSearch(resModel, result) {
+    _captureChoiceRequest({ data, url }) {
+        const { model, method, kwargs, args } = data.params || {};
+        if (!kwargs || url !== `/web/dataset/call_kw/${model}/${method}`) {
+            return;
+        }
+        let specification;
+        switch (method) {
+            case "name_search":
+                this._nameSearchReply = undefined;
+                if (kwargs.context?.allowed_company_ids === undefined) {
+                    return;
+                }
+                break;
+            case "web_name_search":
+                break;
+            case "web_read":
+            case "web_search_read":
+                specification = kwargs.specification;
+                break;
+            case "web_read_group":
+                specification = kwargs.unfold_read_specification;
+                break;
+            case "onchange":
+                specification = args?.[3];
+                break;
+            default:
+                return;
+        }
+        if (!specification && method !== "web_name_search" && method !== "name_search") {
+            return;
+        }
+        const scope = this._captureMany2XScope(kwargs.context);
+        if (scope) {
+            this._choiceRequests.set(data, { scope, model, method, specification });
+        }
+    }
+
+    _associateChoiceResult({ data, result }) {
+        const request = this._choiceRequests.get(data);
+        this._choiceRequests.delete(data);
+        if (!request || !result || typeof result !== "object") {
+            return;
+        }
+        if (request.method === "name_search") {
+            const { scope, model } = request;
+            if (scope.generation === this._readGeneration && Array.isArray(result) && result.length) {
+                this._nameSearchReply = { scope, model, rows: new WeakRef(result) };
+            }
+        } else if (request.method === "web_name_search") {
+            this._choiceResults.set(result, request);
+        } else {
+            observeRPCCacheCallbackCopy(result, (copy) => this._associateRootChoices(copy, request));
+        }
+    }
+
+    _takeNameSearchReply(model, choices) {
+        const reply = this._nameSearchReply;
+        const rows = reply?.rows.deref();
+        if (reply?.model !== model || rows?.length !== choices.length) {
+            return;
+        }
+        const matches = rows.every((row, index) => {
+            const choice = choices[index];
+            return Array.isArray(row) && row.length === 2 && Number.isInteger(row[0]) &&
+                typeof row[1] === "string" && choice &&
+                Object.getPrototypeOf(choice) === Object.prototype &&
+                Reflect.ownKeys(choice).length === 2 &&
+                Object.hasOwn(choice, "id") && Object.hasOwn(choice, "display_name") &&
+                choice.id === row[0] && choice.display_name === row[1];
+        });
+        if (matches) {
+            this._nameSearchReply = undefined;
+            return {
+                scope: reply.scope,
+                result: rows.map(([id, display_name]) => ({ id, display_name })),
+            };
+        }
+    }
+
+    _associateRootChoices(result, { scope, method, specification }) {
+        const records =
+            method === "web_read" ? result :
+            method === "web_search_read" ? result.records :
+            method === "web_read_group" ? result.groups?.flatMap((group) => group.__records || []) :
+            [result.value];
+        if (!Array.isArray(records)) {
+            return;
+        }
+        const fields = Object.keys(specification).filter((field) => {
+            const spec = specification[field];
+            const context = { allowed_company_ids: scope.companies, uid: scope.uid, ...spec?.context };
+            return spec?.fields?.display_name && context.uid === scope.uid &&
+                shallowEqual(context.allowed_company_ids ?? [], scope.companies);
+        });
+        for (const record of records) {
+            for (const field of fields) {
+                const value = record?.[field];
+                for (const choice of Array.isArray(value) ? value : [value]) {
+                    if (choice?.id && choice.display_name) {
+                        this._choiceResults.set(choice, scope);
+                    }
+                }
+            }
+        }
+    }
+
+    _captureMany2XScope(context) {
         if (!this._ownerBackedReads) {
+            return;
+        }
+        const uid = user.userId;
+        const { db } = session;
+        const { uid: requestUid, allowed_company_ids: companies } = { ...user.context, ...context };
+        if (!browser.isSecureContext || requestUid !== uid ||
+            !Array.isArray(companies) || !companies.length ||
+            !shallowEqual(companies, user.context.allowed_company_ids)) {
+            return;
+        }
+        const owner = getBoundOfflineOwner();
+        if (!owner) {
+            scheduleStandaloneOwnerBinding();
+        }
+        return markRaw({
+            owner,
+            binding: owner ? null : getActiveOwner(),
+            db,
+            uid,
+            companies: [...companies],
+            generation: this._readGeneration,
+        });
+    }
+
+    async cacheMany2XSearch(resModel, result, { storageKey = resModel, isCurrent } = {}) {
+        const separateKey = storageKey !== resModel;
+        if (!this._ownerBackedReads) {
+            if (separateKey) {
+                return;
+            }
             const models = this._many2XChoicesForSession();
-            if (models && !this.isOffline()) {
+            if (models && !this.isOffline() && result?.length) {
                 const records = models.get(resModel) || new Map();
                 for (const { id, display_name } of result) {
                     records.set(id, choiceLabel(display_name));
@@ -526,9 +807,36 @@ export class OfflinePlugin extends Plugin {
             }
             return;
         }
-        const key = this._many2XWriteKey(resModel);
+        if (!result?.length) {
+            return;
+        }
+        let capture;
+        const search = this._choiceResults.get(result);
+        if (search?.model === resModel) {
+            capture = search.scope;
+        } else if (separateKey) {
+            return;
+        } else if ((capture = this._choiceResults.get(result[0]))) {
+            result = result.filter((choice) => this._choiceResults.get(choice) === capture);
+        } else {
+            const reply = this._takeNameSearchReply(resModel, result);
+            if (!reply) {
+                return;
+            }
+            ({ scope: capture, result } = reply);
+        }
+        const { db, uid, companies, generation } = capture;
+        const owner = capture.owner || (await capture.binding);
+        if (!owner || owner.db !== db || owner.uid !== uid) {
+            return;
+        }
+        const scope = { owner, model: storageKey, generation, table: this._readTable(owner, storageKey, companies) };
+        if (!this._matchesReadScope(scope)) {
+            return;
+        }
+        const key = this._many2XWriteKey(scope);
         const writes = this._many2XWrites.get(key) || new Set();
-        const saving = this._writeMany2X(resModel, result);
+        const saving = this._writeMany2X(scope, result, isCurrent);
         writes.add(saving);
         this._many2XWrites.set(key, writes);
         try {
@@ -554,16 +862,22 @@ export class OfflinePlugin extends Plugin {
         return this._many2XSessionChoices.models;
     }
 
-    async _writeMany2X(resModel, result) {
-        const scope = await this._getMany2XScope(resModel);
-        const crypto = scope && this._matchesReadScope(scope) && (this._crypto || (await this._getReadCrypto()));
+    async _writeMany2X(scope, result, isCurrent) {
+        const crypto = await this._getReadCrypto();
         if (!crypto) {
             return;
         }
         const values = await this._encryptAndFormat(result, crypto);
-        if (await this._isReadScopeCurrent(scope)) {
-            await this._idb.write(scope.table, values);
-        }
+        await this._many2XCommits.exec(async () => {
+            if (!this._matchesReadScope(scope)) {
+                return;
+            }
+            await this._readScoped(scope, () => {
+                if (!isCurrent || isCurrent()) {
+                    return this._idb.write(scope.table, values);
+                }
+            });
+        });
     }
 
     async searchMany2XRecords(resModel, name) {
@@ -579,12 +893,20 @@ export class OfflinePlugin extends Plugin {
         const records = await this._readMany2X(resModel, async (table, crypto) => {
             if (!search) {
                 const results = await this._idb.search(table, () => true, MANY2X_SEARCH_LIMIT);
-                return results && this._decryptAndFormat(results, crypto);
+                if (!results) {
+                    return results;
+                }
+                const choices = (await this._decryptAndFormat(results, crypto)).filter(
+                    ({ display_name }) => display_name !== undefined
+                );
+                if (results.length < MANY2X_SEARCH_LIMIT || choices.length === results.length) {
+                    return choices;
+                }
             }
             const displayNames = [];
             const results = await this._idb.search(table, async (value) => {
-                const displayName = await crypto.decrypt(value);
-                if (normalize(displayName).includes(search)) {
+                const displayName = await this._decryptMany2XValue(value, crypto);
+                if (displayName !== undefined && (!search || normalize(displayName).includes(search))) {
                     displayNames.push(displayName);
                     return true;
                 }
@@ -608,13 +930,13 @@ export class OfflinePlugin extends Plugin {
     }
 
     async _readMany2X(resModel, read) {
-        const writes = this._many2XWrites.get(this._many2XWriteKey(resModel));
-        const settling = writes && Promise.allSettled(writes);
         const scope = await this._getMany2XScope(resModel);
         if (!scope || !this._matchesReadScope(scope)) {
             return;
         }
-        const crypto = this._crypto || (await this._getReadCrypto());
+        const writes = this._many2XWrites.get(this._many2XWriteKey(scope));
+        const settling = writes && Promise.allSettled(writes);
+        const crypto = await this._getReadCrypto();
         if (settling) {
             await settling;
         }
@@ -636,8 +958,8 @@ export class OfflinePlugin extends Plugin {
             : undefined;
     }
 
-    _many2XWriteKey(model) {
-        return JSON.stringify([this._readGeneration, model]);
+    _many2XWriteKey({ generation, table }) {
+        return JSON.stringify([generation, table]);
     }
 
     async _getMany2XScope(model) {
@@ -662,13 +984,40 @@ export class OfflinePlugin extends Plugin {
         this._onlineUI();
         this._observer?.disconnect();
         browser.clearTimeout(this._timeout);
+        this._timeout = null;
+    }
+
+    async _clearEndedBusyFlag(owner, reason) {
+        try {
+            const journal = await getOfflineJournal();
+            const active = await journal?.getActiveOwner();
+            if (active?.db === owner.db && active.uid === owner.uid &&
+                (active.epoch !== owner.epoch || reason === "owner_changed")) {
+                return;
+            }
+            browser.localStorage.removeItem(offlineBusyKey(owner));
+        } catch (error) {
+            this._reportKeyedFailure(error, "clear_busy");
+        }
+    }
+
+    async _decryptMany2XValue(value, crypto) {
+        if (value) {
+            try {
+                return await crypto.decrypt(value);
+            } catch (error) {
+                if (error.name !== "OperationError") {
+                    throw error;
+                }
+            }
+        }
     }
 
     async _decryptAndFormat(offlineRes, crypto) {
         return Promise.all(
             offlineRes.map(async ({ key, value }) => ({
                 id: Number(key),
-                display_name: value ? await crypto.decrypt(value) : undefined,
+                display_name: await this._decryptMany2XValue(value, crypto),
             }))
         );
     }
@@ -711,17 +1060,17 @@ export class OfflinePlugin extends Plugin {
 
     _resetVisited() {
         this._readGeneration++;
+        this._nameSearchReply = undefined;
         this._visitedTable.set(null);
         this._visited.set({ [IS_READY]: null });
         this._visitedSearches = new Map();
     }
 
-    _readTable(owner, model) {
+    _readTable(owner, model, companies = user.context.allowed_company_ids || []) {
         const scope = `:${ownerNamespace(owner)}:`;
         if (model === undefined) {
             return this._visitedUITable() + scope;
         }
-        const companies = user.context.allowed_company_ids || [];
         return OfflinePlugin.MANY2X_TABLE_PREFIX + scope + JSON.stringify([model, companies]);
     }
 
@@ -729,6 +1078,7 @@ export class OfflinePlugin extends Plugin {
         if (!browser.isSecureContext) {
             return null;
         }
+        scheduleStandaloneOwnerBinding();
         const generation = this._readGeneration;
         const owner = getBoundOfflineOwner() || (await bindOfflineChoiceOwner());
         return owner && generation === this._readGeneration
@@ -781,9 +1131,28 @@ export class OfflinePlugin extends Plugin {
         if (!this.isOffline() || !keys || searchReads !== this._visitedSearches || !this._matchesReadScope(scope)) {
             return;
         }
-        const visits = keys
-            .map((key) => JSON.parse(key))
-            .filter(({ db, uid }) => db === scope.owner.db && uid === scope.owner.uid);
+        const { db, uid } = scope.owner;
+        const visits = [];
+        for (const key of keys) {
+            if (typeof key !== "string") {
+                continue;
+            }
+            let visit;
+            try {
+                visit = JSON.parse(key);
+            } catch (error) {
+                if (error instanceof SyntaxError) {
+                    continue;
+                }
+                throw error;
+            }
+            if (
+                visit?.db === db && visit.uid === uid && Number.isSafeInteger(visit.action) &&
+                typeof visit.viewType === "string" && !Object.hasOwn(Object.prototype, visit.viewType)
+            ) {
+                visits.push(visit);
+            }
+        }
         this._recordVisited(scope, this._visited(), visits);
     }
 
@@ -884,9 +1253,17 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
+    isKeyedRpc({ settings }) {
+        return isKeyedRequest(settings?.xhr);
+    }
+
+    isKeyedRequest(xhr) {
+        return this._keyedRequests.has(xhr);
+    }
+
     /** The callback returns readiness only after it revalidates CRM data for the authenticated scope. */
-    configureKeyed(name, { revalidate, prepareQueueKey, onRetired }) {
-        this._keyedConfigs.set(name, { revalidate, prepareQueueKey, onRetired });
+    configureKeyed(name, config) {
+        this._keyedConfigs.set(name, { ...config });
     }
 
     isKeyedFirstAttempt(key) {
@@ -898,62 +1275,176 @@ export class OfflinePlugin extends Plugin {
         return this._keyedConfigs.get(name)?.assurance;
     }
 
-    async revalidateKeyed(name, { replace = false, previousHash, resume = false } = {}) {
+    invalidateKeyedReadiness(name) {
+        const config = this._keyedConfigs.get(name);
+        if (config) {
+            config.assurance = null;
+            config.ticket = null;
+            config.check = null;
+            config.finish?.();
+            config.finish = null;
+            this._notifyKeyed();
+        }
+    }
+
+    async hasKeyedWork(owner) {
+        if (!owner) {
+            return false;
+        }
+        try {
+            const journal = await getOfflineJournal();
+            return Boolean(await journal?.hasBacklog(owner)) && (await isOwnerActive(owner));
+        } catch (error) {
+            if (await isOwnerActive(owner)) {
+                this._reportKeyedFailure(error, "backlog");
+            }
+            return false;
+        }
+    }
+
+    getKeyedIntakeReadiness(name, offline) {
+        const config = this._keyedConfigs.get(name);
+        if (!offline || !config?.getOfflineIntake) {
+            return config?.assurance;
+        }
+        const readiness = config.getOfflineIntake();
+        const owner = getBoundOfflineOwner();
+        const proven = owner && (config.coldEpoch === owner.epoch || config.startedEpoch === owner.epoch);
+        return proven && readiness?.owner?.epoch === owner.epoch && !config.recovery?.holdToken &&
+            !this.getKeyedPauseReason(name) ? readiness : null;
+    }
+
+    getKeyedPauseReason(name) {
+        const kind = this._keyedConfigs.get(name)?.recovery?.kind;
+        return kind === "identity" ? "check_identity" : kind === "owner" ? "owner_mismatch" : null;
+    }
+
+    async bootKeyed(name, owner, { eager = false, onlineBoot = false } = {}) {
+        const config = this._keyedConfigs.get(name);
+        const journal = await getOfflineJournal();
+        if (!config || !journal || this._destroyed) {
+            return;
+        }
+        if (getOfflineBootEpoch() !== null && (await hasTrustedOfflineBinding(owner))) {
+            config.coldEpoch = owner.epoch;
+            this._notifyKeyed();
+        }
+        try {
+            await journal.markInterrupted(owner);
+        } catch (error) {
+            this._reportKeyedFailure(error, "mark_interrupted");
+        }
+        if (this._destroyed || !(await isOwnerActive(owner))) {
+            return;
+        }
+        try {
+            const busy = () => browser.localStorage.setItem(offlineBusyKey(owner), "1");
+            const backlog = await journal.hasBacklog(owner, busy);
+            if (backlog) {
+                postKeyedSignal(owner, "join");
+                if (!(await journal.senderHold(owner))) {
+                    this._setKeyedRecovery(config, { reason: "not_ready" });
+                }
+            } else if (!this._keyedIntakes && browser.localStorage.getItem(offlineBusyKey(owner))) {
+                await journal.clearIfEmpty(owner, () => browser.localStorage.removeItem(offlineBusyKey(owner)));
+            }
+            if (backlog || eager) {
+                await this.revalidateKeyed(name, { onlineBoot });
+            }
+            this._startConnectionChecks();
+        } catch (error) {
+            this._reportKeyedFailure(error, "boot");
+        }
+    }
+
+    async revalidateKeyed(name, { replace = false, resume = false, onlineBoot = false } = {}) {
         const config = this._keyedConfigs.get(name);
         if (!config || this.isOffline() || this._destroyed) {
             return null;
         }
-        if (config.check && !replace) {
+        if (config.check && !replace && !resume) {
             return config.check;
         }
         config.assurance = null;
         const ticket = (config.ticket = {});
-        const check = this._checkKeyedScope(config, ticket, { previousHash, resume });
+        const finish = (config.finish = config.onCheckStart?.({ onlineBoot }));
+        const check = this._checkKeyedScope(config, ticket, { resume, onlineBoot });
         config.check = check;
         try {
             return await check;
         } finally {
             if (config.ticket === ticket) {
                 config.check = null;
+                config.finish = null;
+                finish?.();
             }
         }
     }
 
-    async _checkKeyedScope(config, ticket, { previousHash, resume }) {
+    async _checkKeyedScope(config, ticket, { resume, onlineBoot }) {
+        const current = () => !this._destroyed && !this.isOffline() && config.ticket === ticket;
         try {
-            await registerOnlineOwner();
-            const scope = await checkOfflineScope();
-            if (!scope) {
+            if (config.onScopeCheck) {
+                await config.onScopeCheck({ onlineBoot });
+                if (!current()) {
+                    return null;
+                }
+            }
+            const owner = (await registerOnlineOwner()) || (await getActiveOwner());
+            const journal = owner && (await getOfflineJournal());
+            if (!journal || !current()) {
                 return null;
             }
-            const readiness = await config.revalidate(scope);
-            const { owner, registryHash } = scope;
+            const hold = await journal.senderHold(owner);
+            if (!current()) {
+                return null;
+            }
+            if (hold && config.recovery?.holdToken !== hold.token) {
+                this._setKeyedRecovery(config, hold);
+                this._notifyKeyed();
+            }
+            if (hold?.reason === "check_identity" && !resume) {
+                return null;
+            }
+            const scope = await checkOfflineScope();
+            if (!scope || !current()) {
+                return null;
+            }
+            const readiness = await config.revalidate(scope, current);
+            const { registryHash } = scope;
             if (
-                config.ticket !== ticket ||
-                !readiness?.ready ||
-                readiness.registryHash !== registryHash ||
-                registryHash === previousHash
+                !current() || !readiness?.ready || readiness.registryHash !== registryHash ||
+                (hold?.v !== undefined && readiness.v !== hold.v)
             ) {
                 return null;
             }
-            if (resume || config.startedEpoch !== owner.epoch) {
-                const journal = await getOfflineJournal();
-                await journal.markInterrupted(owner);
-                await journal.resume(owner);
-                config.startedEpoch = owner.epoch;
-            }
-            const ownerActive = await isOwnerActive(owner);
-            if (!ownerActive || this._destroyed || this.isOffline() || config.ticket !== ticket) {
+            const resumed = await journal.resume(owner, { holdToken: hold?.token ?? null, current });
+            const backlog = resumed !== null && (await journal.hasBacklog(owner));
+            if (resumed === null || !(await isOwnerActive(owner)) || !current()) {
                 return null;
             }
-            config.assurance = { ...readiness, owner, registryHash };
-            config.awaitingGuard = null;
-            this._notifyKeyed();
-            this._wakeKeyed();
+            config.startedEpoch = owner.epoch;
+            config.assurance = { ...readiness, owner, registryHash, ...(config.getOfflineIntake && { companyIds: scope.companyIds }) };
+            config.recovery = null;
+            if (!this._needsConnectionChecks()) {
+                browser.clearTimeout(this._timeout);
+                this._timeout = null;
+            }
+            this._notifyKeyed(hold || resumed > 0 ? owner : null);
+            if (backlog) {
+                this._wakeKeyed();
+            }
             return config.assurance;
         } catch (error) {
-            if (!this._destroyed && error instanceof ConnectionLostError) {
+            if (this._destroyed) {
+                return null;
+            }
+            if (error instanceof ConnectionLostError) {
                 this.setOffline(true);
+            } else if (error instanceof DOMException || error.name === "OfflineJournalError") {
+                this._reportKeyedFailure(error, "readiness");
+            } else if (!error.exceptionName) {
+                throw error;
             }
             return null;
         }
@@ -970,95 +1461,184 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
-    async _intakeKeyed(name, prepared, { offline, onQueued, policy, allowUnprotected } = {}) {
+    async _intakeKeyed(name, prepared, { offline, onQueued, retryKey, expectedOwner, policy, allowUnprotected } = {}) {
         const config = this._keyedConfigs.get(name);
-        const assurance = config?.assurance;
-        if (!prepared || !browser.navigator.locks || this._destroyed) {
-            return this._refuseKeyed(_t("The server can't receive offline changes yet."));
-        }
+        const intake = offline || this.isOffline() ? "offline" : "online";
+        const assurance = this.getKeyedIntakeReadiness(name, intake === "offline");
         const handler = this._keyedHandlers.get(name);
+        if (!prepared || !browser.navigator.locks || this._destroyed) {
+            return this._refuseKeyedIntake(handler, "not_ready");
+        }
+        const owner = assurance?.owner;
+        if (retryKey && owner && owner.epoch !== expectedOwner?.epoch) {
+            return this._refuseKeyedIntake(handler, "retry_failed");
+        }
         const { creates, dependency, ...value } = prepared;
         const invalid = handler.validateIntake?.(value);
         if (invalid) {
             return this._refuseKeyed(invalid);
         }
-        const intake = offline || this.isOffline() ? "offline" : "online";
-        const eligibility = assurance
-            ? handler.checkEligibility?.(value, assurance, intake, policy)
-            : _t("The server can't receive offline changes yet.");
-        if (eligibility) {
-            return allowUnprotected && intake === "online"
-                ? { ...this._refuseKeyed(eligibility), ineligible: true }
-                : this._refuseKeyed(eligibility);
+        const eligibility = assurance && handler.checkEligibility?.(value, assurance, intake, policy);
+        if (!assurance || eligibility) {
+            const pause = this.getKeyedPauseReason(name);
+            const refusal = eligibility ? this._refuseKeyed(eligibility) : this._refuseKeyedIntake(handler, pause ?? "not_ready");
+            if (allowUnprotected && !dependency && !retryKey && !pause && intake === "online") {
+                const active = assurance
+                    ? await isOwnerActive(owner)
+                    : isBoundOfflineChoiceOwner(getBoundOfflineOwner());
+                if (active && !this._destroyed && !this.isOffline()) {
+                    return { ...refusal, ineligible: true };
+                }
+            }
+            return refusal;
         }
-        const { owner } = assurance;
-        const key = busyKey(owner);
+        const key = offlineBusyKey(owner);
         const onBusy = () => browser.localStorage.setItem(key, "1");
-        const assured = () => !this._destroyed && config.assurance === assurance;
-        let entry;
+        const assured = () => !this._destroyed && this.getKeyedIntakeReadiness(name, intake === "offline") === assurance;
+        const prepareKey = async () => {
+            const live = config.assurance;
+            if (config.prepareQueueKey && !this.isOffline() && assured() &&
+                live?.owner.epoch === owner.epoch && live.registryHash === assurance.registryHash &&
+                shallowEqual(live.companyIds, assurance.companyIds)) {
+                onBusy();
+                await config.prepareQueueKey(live);
+                return true;
+            }
+            return false;
+        };
+        let entry, caller;
         this._keyedIntakes++;
         try {
             onBusy();
             const journal = await getOfflineJournal();
             if (!(await getQueueKey())) {
-                await config.prepareQueueKey?.(assurance);
+                await prepareKey();
             }
-            entry = await journal.intake(
-                owner,
-                { value: { ...value, name, intake }, creates, dependency },
-                { assured, onBusy, rewriteDependency: handler.rewriteDependency }
-            );
+            const payload = { value: { ...value, name, intake }, creates, dependency, v: assurance.v };
+            const options = {
+                assured,
+                onBusy,
+                rewriteDependency: handler.rewriteDependency,
+                pendingStateTargets: handler.pendingStateTargets,
+                retryKey,
+                project: handler.project,
+                intakeScope: intake === "offline" && config.getOfflineIntake ? assurance : undefined,
+                canRetry: handler.canRetry && ((entry) => handler.canRetry(entry)),
+            };
+            const accept = () => journal.intake(owner, payload, options).catch(async (error) => {
+                if (error.code !== "intake_key_unavailable" || !(await isOwnerActive(owner)) || !(await prepareKey())) {
+                    throw error;
+                }
+                return journal.intake(owner, payload, options);
+            });
+            const canWait = () => assured() && !this.isOffline() && intake === "online";
+            ({ entry, caller } = canWait()
+                ? await this._intakeWithSender(accept, canWait)
+                : { entry: await accept() });
         } catch (error) {
             this._wakeKeyed();
-            return this._refuseKeyed(
-                error.code === "not_ready"
-                    ? _t("The server can't receive offline changes yet.")
-                    : _t("This change could not be saved on this device. It was not sent.")
-            );
+            const reason = ["not_ready", "pending_state_action", "retry_failed"].includes(error.code)
+                ? error.code
+                : "storage_failed";
+            return this._refuseKeyedIntake(handler, reason);
         } finally {
             this._keyedIntakes--;
         }
         if (!(await isOwnerActive(owner))) {
             return { queued: true };
         }
-        const wait =
-            !entry.hadBacklog && entry.state === "pending" && assured() && !this.isOffline() && !offline;
-        const caller = wait ? Promise.withResolvers() : null;
-        if (caller) {
-            this._keyedWaiters.set(entry.key, caller.resolve);
+        this._notifyKeyed(owner);
+        if (!caller && config.assurance && !this.isOffline()) {
+            this._wakeKeyed();
         }
-        this._notifyKeyed();
-        this._wakeKeyed();
-        const result = caller ? await caller.promise : { queued: true };
+        const result = caller ? await caller : { queued: true };
         if (result.queued && onQueued && (await isOwnerActive(owner))) {
             onQueued(entry);
         }
         return result;
     }
 
+    async _intakeWithSender(accept, canWait) {
+        const intake = Promise.withResolvers();
+        const released = browser.navigator.locks.request(SENDER_LOCK, { ifAvailable: true }, async (lock) => {
+            const entry = await accept();
+            const waits = lock && !entry.hadBacklog && entry.state === "pending" && canWait();
+            const caller = waits ? Promise.withResolvers() : null;
+            if (caller) {
+                this._keyedWaiters.set(entry.key, caller.resolve);
+            }
+            intake.resolve({ entry, caller });
+            if (caller) {
+                try {
+                    await this._drainKeyed({ firstOnly: true });
+                } finally {
+                    this._answerKeyed(entry.key);
+                }
+            }
+        });
+        void released.catch(intake.reject);
+        const { entry, caller } = await intake.promise;
+        return { entry, caller: caller && released.then(() => caller.promise) };
+    }
+
+    _refuseKeyedIntake(handler, code) {
+        const refusal = this._refuseKeyed(
+            handler?.intakeReason?.(code) ?? handler?.reason?.(code) ?? _t("Offline change not sent.")
+        );
+        refusal.error.code = code;
+        return refusal;
+    }
+
     _refuseKeyed(message) {
         return { refused: true, error: new OfflineUnavailableError(message) };
     }
 
-    async keyedEntries(name) {
-        const owner = await getActiveOwner();
-        if (!owner || !(await getQueueKey())) {
-            return [];
-        }
-        const journal = await getOfflineJournal();
+    async _readKeyed(work, fallback) {
+        const owner = getBoundOfflineOwner();
         try {
-            const entries = await journal.list(owner);
-            return (await isOwnerActive(owner)) ? entries.filter(({ value }) => value.name === name) : [];
-        } catch (error) {
-            if (await isOwnerActive(owner)) {
-                throw error;
+            if (owner && (await isOwnerActive(owner))) {
+                const result = await work(await getOfflineJournal(), owner);
+                if (await isOwnerActive(owner)) {
+                    return result;
+                }
             }
-            return [];
+        } catch (error) {
+            if (error.code !== "key_unavailable" && (await isOwnerActive(owner))) {
+                this._reportKeyedFailure(error, "review");
+            }
         }
+        return fallback;
+    }
+
+    keyedEntries(name, { keys, includeAwaitingResponse = true } = {}) {
+        return this._readKeyed(async (journal, owner) => {
+            const entries = await journal.list(owner, { keys });
+            const filtered = entries.filter(
+                ({ key, value }) =>
+                    value.name === name && (includeAwaitingResponse || !this._keyedWaiters.has(key))
+            );
+            if (entries.unreadableCount) {
+                Object.defineProperty(filtered, "unreadableCount", { value: entries.unreadableCount });
+            }
+            return filtered;
+        }, []);
+    }
+
+    keyedProjection(after) {
+        return this._readKeyed(async (journal, owner) => {
+            if (after == null) {
+                await journal.prepareProjection(owner, (name) => this._keyedHandlers.get(name)?.project);
+            }
+            return journal.projection(owner, after);
+        }, null);
+    }
+
+    keyedReviewKeys(name, after, limit) {
+        return this._readKeyed((journal, owner) => journal.reviewKeys(owner, name, after, limit), []);
     }
 
     async discardKeyed(name, key) {
-        const entry = (await this.keyedEntries(name)).find((candidate) => candidate.key === key);
+        const [entry] = await this.keyedEntries(name, { keys: [key] });
         const owner = getBoundOfflineOwner();
         if (!owner || !entry || !["rejected", "blocked"].includes(entry.state)) {
             return false;
@@ -1066,26 +1646,115 @@ export class OfflinePlugin extends Plugin {
         const journal = await getOfflineJournal();
         const discarded = await journal.discard(owner, key);
         if (discarded && (await isOwnerActive(owner))) {
-            this._notifyKeyed();
+            this._notifyKeyed(owner);
             this._wakeKeyed();
         }
         return discarded;
     }
 
     async retryKeyed(name, key) {
-        const entry = (await this.keyedEntries(name)).find((candidate) => candidate.key === key);
-        if (entry?.state !== "rejected" || !(await isOwnerActive(entry))) {
-            return this._refuseKeyed(_t("This change can't be sent again."));
-        }
         const handler = this._keyedHandlers.get(name);
-        if (entry.reason === "create_withheld" || handler.canRetry?.(entry) === false) {
-            return this._refuseKeyed(handler.reason(entry.reason));
+        const owner = await getActiveOwner();
+        const [entry] = owner ? await this.keyedEntries(name, { keys: [key] }) : [];
+        if (entry?.state !== "rejected" || !(await isOwnerActive(owner))) {
+            return this._refuseKeyedIntake(handler, "retry_failed");
         }
-        return this._intakeKeyed(name, { ...entry.value, creates: entry.creates, dependency: entry.dependency });
+        if (entry.reason === "create_withheld" || handler.canRetry?.(entry) === false) {
+            return this._refuseKeyedIntake(handler, entry.reason);
+        }
+        return this._intakeKeyed(name, entry.value, { retryKey: key, expectedOwner: owner });
     }
 
-    _notifyKeyed() {
+    _notifyKeyed(owner) {
         this.keyedRevision.set(this.keyedRevision() + 1);
+        if (owner) {
+            this._peerKeyedRead = null;
+            postKeyedSignal(owner, "revision");
+        }
+    }
+
+    _onKeyedSignal(owner, kind, token, startedAt) {
+        if (kind === "watch_flight" || kind === "watch_storage") {
+            this._peerKeyedWatches.set(kind, { owner, token, startedAt });
+            this._wakeWatchingPeers();
+        } else if (kind === "watch_end") {
+            for (const [watch, signal] of this._peerKeyedWatches) {
+                if (signal.token === token) {
+                    this._peerKeyedWatches.delete(watch);
+                }
+            }
+        } else {
+            void this._handleKeyedNotice(owner, kind, token, startedAt);
+        }
+    }
+
+    async _handleKeyedNotice(owner, kind, token, startedAt) {
+        if (kind === "revision") {
+            return this._refreshKeyedFromPeer(owner);
+        }
+        if (!(await isOwnerActive(owner)) || this._destroyed) {
+            return;
+        }
+        const flight = this._keyedFlight;
+        const recovery = this._keyedStorageRecovery;
+        if (kind === "success") {
+            if (token === flight?.token && startedAt > flight.startedAt && !flight.received) {
+                this._supersedeKeyedFlight();
+                this._wakeKeyed();
+            } else if (token === recovery?.token && startedAt > recovery.startedAt) {
+                this._clearKeyedStorageRecovery();
+                this._wakeKeyed();
+            }
+        } else if (kind === "join") {
+            if (flight?.token && !flight.received) {
+                postKeyedSignal(owner, "watch_flight", flight.token, flight.startedAt);
+            }
+            if (recovery?.token) {
+                postKeyedSignal(owner, "watch_storage", recovery.token, recovery.startedAt);
+            }
+        }
+    }
+
+    async _refreshKeyedFromPeer(owner) {
+        const read = (this._peerKeyedRead = {});
+        try {
+            const journal = await getOfflineJournal();
+            const hold = await journal.senderHold(owner);
+            if (!(await isOwnerActive(owner)) || this._destroyed || this._peerKeyedRead !== read) {
+                return;
+            }
+            if (hold) {
+                this._holdKeyed(hold);
+            } else {
+                for (const config of this._keyedConfigs.values()) {
+                    if (config.recovery?.holdToken) {
+                        config.recovery = null;
+                    }
+                }
+                this._wakeKeyed();
+            }
+            this._notifyKeyed();
+        } catch (error) {
+            if (this._peerKeyedRead === read) {
+                this._reportKeyedFailure(error, "peer_refresh");
+            }
+        }
+    }
+
+    _wakeWatchingPeers() {
+        const success = this._lastOrdinarySuccess;
+        for (const [kind, watch] of this._peerKeyedWatches) {
+            if (success?.owner === watch.owner && success.startedAt > watch.startedAt) {
+                this._peerKeyedWatches.delete(kind);
+                void this._proveKeyedWake(watch, success.startedAt);
+            }
+        }
+    }
+
+    async _proveKeyedWake({ owner, token }, startedAt) {
+        if ((await isOwnerActive(owner)) && !this._destroyed) {
+            postKeyedSignal(owner, "success", token, startedAt);
+        }
     }
 
     _answerKeyed(key, answer = { queued: true }) {
@@ -1100,6 +1769,9 @@ export class OfflinePlugin extends Plugin {
     _supersedeKeyedFlight() {
         const attempt = this._keyedFlight;
         if (attempt) {
+            if (attempt.token) {
+                postKeyedSignal(attempt.owner, "watch_end", attempt.token);
+            }
             this._answerKeyed(attempt.entry.key);
             attempt.settled.resolve(false);
             this._keyedFlight = null;
@@ -1110,10 +1782,19 @@ export class OfflinePlugin extends Plugin {
     _stopKeyed() {
         for (const config of this._keyedConfigs.values()) {
             config.assurance = null;
-            config.awaitingGuard = null;
+            config.coldEpoch = null;
+            config.startedEpoch = null;
+            config.recovery = null;
             config.ticket = null;
             config.check = null;
+            config.finish?.();
+            config.finish = null;
         }
+        this._clearKeyedStorageRecovery();
+        this._peerKeyedRead = null;
+        this._lastOrdinarySuccess = null;
+        this._peerKeyedWatches.clear();
+        this.keyedStorageUnavailable.set(false);
         this._supersedeKeyedFlight();
         for (const key of this._keyedWaiters.keys()) {
             this._answerKeyed(key);
@@ -1123,21 +1804,66 @@ export class OfflinePlugin extends Plugin {
 
     _revalidateConfigured({ startedOnly = false } = {}) {
         for (const [name, config] of this._keyedConfigs) {
-            if (!startedOnly || config.check || config.startedEpoch) {
+            if (!startedOnly || config.check || config.startedEpoch || config.coldEpoch) {
                 void this.revalidateKeyed(name, { replace: true });
             }
         }
     }
 
-    _wakeOnSuccessfulRPC(id) {
-        if (id > this._keyedFlight?.rpcId && !this._keyedFlight.received) {
+    _wakeOnSuccessfulRPC(data) {
+        const success = this._ordinaryRPCStarts.get(data);
+        const flight = this._keyedFlight;
+        if (flight && success?.owner === flight.owner && success.startedAt > flight.startedAt && !flight.received) {
             this._supersedeKeyedFlight();
             this._wakeKeyed();
         }
         for (const [name, config] of this._keyedConfigs) {
-            if (Number.isInteger(config.awaitingGuard) && id > config.awaitingGuard) {
+            if (data?.id > config.recovery?.after && config.recovery.kind !== "identity" && !config.check) {
                 void this.revalidateKeyed(name);
             }
+        }
+        if (data?.id > this._keyedStorageRecovery?.after) {
+            this._clearKeyedStorageRecovery();
+            this._wakeKeyed();
+        }
+        if (success && success.owner === getBoundOfflineOwner() &&
+            success.startedAt > (this._lastOrdinarySuccess?.startedAt ?? 0)) {
+            this._lastOrdinarySuccess = success;
+            this._wakeWatchingPeers();
+        }
+    }
+
+    _setKeyedRecovery(config, { reason, token }) {
+        const kind = { check_identity: "identity", owner_mismatch: "owner" }[reason] ?? "guard";
+        config.recovery = { kind, after: this._lastRPCId, holdToken: token };
+        this._startConnectionChecks();
+    }
+
+    _reportKeyedFailure(error, operation) {
+        if (this._destroyed || error.code === "owner_changed") {
+            return;
+        }
+        if (!(error instanceof DOMException) && error.name !== "OfflineJournalError") {
+            console.error("offline_queue: sender_failed", { operation });
+        } else if (!this.keyedStorageUnavailable() && error.code !== "entry_unreadable") {
+            console.warn("offline_queue: storage_failed", { operation });
+        }
+        this.keyedStorageUnavailable.set(true);
+        const owner = getBoundOfflineOwner();
+        this._clearKeyedStorageRecovery();
+        const token = owner && browser.crypto.randomUUID();
+        const startedAt = monotonicTime();
+        this._keyedStorageRecovery = { after: this._lastRPCId, owner, token, startedAt };
+        if (token) {
+            postKeyedSignal(owner, "watch_storage", token, startedAt);
+        }
+    }
+
+    _clearKeyedStorageRecovery() {
+        const recovery = this._keyedStorageRecovery;
+        this._keyedStorageRecovery = null;
+        if (recovery?.token) {
+            postKeyedSignal(recovery.owner, "watch_end", recovery.token);
         }
     }
 
@@ -1160,39 +1886,76 @@ export class OfflinePlugin extends Plugin {
                     await this._drainKeyed();
                 }
             });
-        } catch {
+        } catch (error) {
             this._senderRequested = false;
+            this._reportKeyedFailure(error, "sender_lock");
         } finally {
             this._senderRunning = false;
             if (this._senderRequested && !this._destroyed && !this.isOffline()) {
                 this._wakeKeyed();
-            } else {
-                for (const key of this._keyedWaiters.keys()) {
-                    this._answerKeyed(key);
-                }
             }
         }
     }
 
-    async _drainKeyed() {
+    async _drainKeyed({ firstOnly = false } = {}) {
         try {
             const owner = await getActiveOwner();
             const journal = owner && (await getOfflineJournal());
+            let sent = false;
             while (journal && !this.isOffline() && !this._destroyed && (await isOwnerActive(owner))) {
-                const entry = await journal.next(owner);
-                if (!entry) {
-                    const key = busyKey(owner);
-                    if (!this._keyedIntakes && browser.localStorage.getItem(key)) {
-                        await journal.clearIfEmpty(owner, () => browser.localStorage.removeItem(key));
+                const hold = await journal.senderHold(owner);
+                if (hold) {
+                    this._holdKeyed(hold);
+                    return;
+                }
+                const configs = [...this._keyedConfigs.values()];
+                if (configs.every(({ assurance }) => assurance?.owner.epoch !== owner.epoch) &&
+                    (await journal.hasBacklog(owner))) {
+                    for (const [name, config] of this._keyedConfigs) {
+                        this._revalidateBacklog(name, config);
                     }
+                    return;
+                }
+                const entry = await journal.next(owner);
+                this.keyedStorageUnavailable.set(false);
+                this._clearKeyedStorageRecovery();
+                if (!entry) {
+                    const key = offlineBusyKey(owner);
+                    if (!this._keyedIntakes && browser.localStorage.getItem(key) &&
+                        (await journal.clearIfEmpty(owner, () => browser.localStorage.removeItem(key)))) {
+                        for (const { assurance, renewQueueKey } of this._keyedConfigs.values()) {
+                            if (assurance?.owner.epoch === owner.epoch) {
+                                void renewQueueKey?.(assurance);
+                            }
+                        }
+                    }
+                    return;
+                }
+                if (sent && firstOnly) {
+                    this._wakeKeyed();
+                    return;
+                }
+                const name = entry.value.name;
+                const config = this._keyedConfigs.get(name);
+                if (config && !config.assurance) {
+                    this._revalidateBacklog(name, config);
                     return;
                 }
                 if (!(await this._sendKeyed(journal, owner, entry))) {
                     return;
                 }
+                sent = true;
             }
-        } catch {
-            // A failed journal read leaves the work to the next sender wakeup.
+        } catch (error) {
+            this._senderRequested = false;
+            this._reportKeyedFailure(error, "drain");
+        }
+    }
+
+    _revalidateBacklog(name, config) {
+        if (!config.check && !config.recovery) {
+            this._setKeyedRecovery(config, { reason: "not_ready" });
+            void this.revalidateKeyed(name);
         }
     }
 
@@ -1202,23 +1965,20 @@ export class OfflinePlugin extends Plugin {
         if (!assurance || assurance.owner.epoch !== owner.epoch) {
             return false;
         }
-        const trace = await journal.startTrace(owner, entry.key);
-        if (!trace) {
-            return true;
-        }
-        const attempt = { journal, owner, entry, trace, assurance, settled: Promise.withResolvers() };
-        const started = await withOfflineOwner(owner, () => {
-            if (this.isOffline() || this._destroyed || config.assurance !== assurance) {
+        const settled = Promise.withResolvers();
+        const started = await journal.startTrace(owner, entry.key, (trace) => {
+            if (
+                this.isOffline() ||
+                this._destroyed ||
+                config.assurance !== assurance ||
+                getBoundOfflineOwner()?.epoch !== owner.epoch
+            ) {
                 return false;
             }
-            this._dispatchKeyed(attempt);
+            this._dispatchKeyed({ journal, owner, entry, trace, assurance, settled });
             return true;
         });
-        if (!started && !attempt.xhr) {
-            await journal.finishTrace(owner, trace.attempt, { outcome: "interrupted" });
-            return false;
-        }
-        return attempt.settled.promise;
+        return started ? settled.promise : started === null;
     }
 
     _dispatchKeyed(attempt) {
@@ -1234,7 +1994,7 @@ export class OfflinePlugin extends Plugin {
             delete params.kwargs.next_id;
         }
         params.offline = {
-            v: 1,
+            v: entry.v,
             op: entry.key,
             owner: `${owner.db}:${owner.uid}`,
             journal: entry.journal,
@@ -1251,19 +2011,7 @@ export class OfflinePlugin extends Plugin {
         this._keyedRequests.set(xhr, attempt);
         this._keyedFlight = attempt;
         this.keyedSending.set({ name, key: entry.key, resend: trace.resend });
-        // Identity confirmation must not replay a guarded request outside the journal.
-        (rpc._originalRpc || rpc)(request.url, params, { silent: true, xhr }).then(
-            (result) => {
-                if (attempt.rpcId === undefined) {
-                    this._receiveKeyed(attempt, { result });
-                }
-            },
-            (error) => {
-                if (attempt.rpcId === undefined) {
-                    this._receiveKeyed(attempt, { error });
-                }
-            }
-        );
+        void this._runKeyedRPC(attempt, request.url, params, xhr);
         void settled.promise.then(() => {
             if (this._keyedFlight === attempt) {
                 this._keyedFlight = null;
@@ -1272,12 +2020,24 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
-    _classifyKeyed({ entry, xhr, trace }, { error, result }, handler) {
+    async _runKeyedRPC(attempt, url, params, xhr) {
+        try {
+            // Identity confirmation must not replay a guarded request outside the journal.
+            await (rpc._originalRpc || rpc)(url, params, { silent: true, xhr });
+        } catch {
+            // Setup can fail before the RPC emits a response event.
+        }
+        if (!attempt.received) {
+            await this._receiveKeyed(attempt, {}, false);
+        }
+    }
+
+    _classifyKeyed({ entry, xhr, trace }, { error, result }, handler, delivered) {
         const status = xhr.status;
         if (status === 404) {
             return { state: "unavailable", reason: "not_ready" };
         }
-        if (error instanceof ConnectionLostError) {
+        if (!delivered || error instanceof ConnectionLostError) {
             return { state: "pending", reason: "connection_lost" };
         }
         if (error?.exceptionName === SESSION_EXPIRED || error?.exceptionName === CHECK_IDENTITY) {
@@ -1292,72 +2052,116 @@ export class OfflinePlugin extends Plugin {
         return handler.classify({ entry, error, result, status, resend: trace.resend });
     }
 
-    async _receiveKeyed(attempt, response) {
+    async _receiveKeyed(attempt, response, delivered = hasKeyedReply(attempt.xhr)) {
         if (attempt.received) {
             return;
         }
         attempt.received = true;
-        const { journal, owner, entry, trace, settled } = attempt;
+        const { journal, owner, entry, trace, settled, token } = attempt;
+        if (token) {
+            postKeyedSignal(owner, "watch_end", token);
+        }
         const handler = this._keyedHandlers.get(entry.value.name);
         let progress = false;
         try {
-            const outcome = this._classifyKeyed(attempt, response, handler);
-            await journal.finishTrace(owner, trace.attempt, {
-                outcome: outcome.reason || outcome.state,
-                acknowledged: ["retired", "rejected"].includes(outcome.state),
-            });
+            const outcome = this._classifyKeyed(attempt, response, handler, delivered);
+            if (trace.persisted) {
+                void journal.noteTraceOutcome(owner, trace.attempt, {
+                    outcome: outcome.reason || outcome.state,
+                    acknowledged: delivered,
+                });
+            }
             if (!this._destroyed && (await isOwnerActive(owner))) {
-                if (["pending", "unavailable"].includes(outcome.state)) {
-                    this._retainKeyed(attempt, outcome);
+                if (this._keyedFlight === attempt && (outcome.state === "pending"
+                    ? response.error instanceof ConnectionLostError
+                    : delivered && outcome.state !== "unavailable")) {
+                    this._keyedConfigs.get(entry.value.name)?.onResponse?.(response);
+                }
+                if (outcome.reason === "session_expired") {
+                    if (this._keyedFlight === attempt) {
+                        await endOfflineOwner("session_expired");
+                    }
+                } else if (["pending", "unavailable"].includes(outcome.state)) {
+                    await this._retainKeyed(attempt, outcome);
                 } else {
-                    progress = await this._settleKeyed(attempt, outcome, response, handler);
+                    const changed = await this._settleKeyed(attempt, outcome, response, handler);
+                    progress = changed && outcome.state !== "paused";
                 }
             }
-        } catch {
+        } catch (error) {
+            this._reportKeyedFailure(error, "settle");
             this._answerKeyed(entry.key);
         } finally {
-            if (response.error?.exceptionName === SESSION_EXPIRED && (await isOwnerActive(owner))) {
-                await endOfflineOwner("session_expired");
-            }
             settled.resolve(progress);
         }
     }
 
-    _retainKeyed(attempt, { state, reason }) {
+    async _retainKeyed(attempt, { state, reason }) {
         if (this._keyedFlight !== attempt) {
             return;
         }
-        const { entry, assurance, rpcId } = attempt;
-        const name = entry.value.name;
-        const config = this._keyedConfigs.get(name);
-        this._answerKeyed(entry.key);
+        const { entry, owner, journal, trace } = attempt;
         if (state === "pending") {
             this.setOffline(true);
-        } else if (config?.assurance === assurance) {
-            config.assurance = null;
-            config.awaitingGuard = rpcId;
-            if (reason === "changed") {
-                void this.revalidateKeyed(name, { previousHash: assurance.registryHash });
+        } else {
+            const hold = {
+                reason,
+                token: trace.attempt,
+                ...(reason === "changed" && { v: entry.v }),
+            };
+            this._holdKeyed(hold);
+            await journal.senderHold(owner, hold);
+            const config = this._keyedConfigs.get(entry.value.name);
+            if (await isOwnerActive(owner)) {
+                await config?.invalidateIntake?.(attempt.assurance);
             }
         }
-        this._notifyKeyed();
+        this._answerKeyed(entry.key);
+        this._notifyKeyed(state === "unavailable" ? owner : null);
+    }
+
+    _holdKeyed(hold) {
+        this._senderRequested = false;
+        for (const config of this._keyedConfigs.values()) {
+            if (config.recovery?.holdToken !== hold.token) {
+                config.assurance = null;
+                config.ticket = null;
+                config.check = null;
+                config.finish?.();
+                config.finish = null;
+                this._setKeyedRecovery(config, hold);
+            }
+        }
     }
 
     async _settleKeyed(attempt, outcome, { result }, handler) {
         const { owner, entry, journal, trace } = attempt;
-        if (outcome.state === "paused" && attempt !== this._keyedFlight) {
+        const paused = outcome.state === "paused";
+        const current = () => this._keyedFlight === attempt && !this._destroyed;
+        if (paused && !current()) {
             return false;
         }
         const awaitingFirst =
             !trace.resend && attempt === this._keyedFlight && this._keyedWaiters.has(entry.key);
         const immediateRefusal = awaitingFirst && outcome.state === "rejected";
         const settlement = immediateRefusal ? { state: "retired" } : outcome;
+        const senderHold = paused ? { reason: outcome.reason, token: trace.attempt } : undefined;
         const settled = await journal.settle(owner, entry.key, settlement, {
             rewriteDependency: handler.rewriteDependency,
+            project: handler.project,
+            senderHold,
+            current: paused ? current : undefined,
         });
-        if (!settled || !(await isOwnerActive(owner))) {
+        if (!(await isOwnerActive(owner))) {
             this._answerKeyed(entry.key);
             return false;
+        }
+        if (!settled) {
+            this._answerKeyed(entry.key);
+            return !paused;
+        }
+        if (senderHold && attempt === this._keyedFlight) {
+            this._holdKeyed(senderHold);
         }
         let answer;
         if (immediateRefusal) {
@@ -1368,8 +2172,8 @@ export class OfflinePlugin extends Plugin {
         } else if (awaitingFirst && outcome.state === "retired" && !outcome.reason && !result?.offline_applied) {
             answer = { applied: true, result };
         }
+        const config = this._keyedConfigs.get(entry.value.name);
         if (settlement.state === "retired") {
-            const config = this._keyedConfigs.get(entry.value.name);
             const details =
                 !immediateRefusal && !answer?.applied && !outcome.reason && !outcome.withheld
                     ? handler.retirementDetails?.(entry, result)
@@ -1377,15 +2181,19 @@ export class OfflinePlugin extends Plugin {
             config?.onRetired?.({ owner, key: entry.key, details });
         }
         this._answerKeyed(entry.key, answer);
+        config?.onSettlement?.(entry, outcome, answer);
         const flight = this._keyedFlight;
         if (flight && flight !== attempt && flight.entry.key === entry.key) {
+            if (flight.token) {
+                postKeyedSignal(owner, "watch_end", flight.token);
+            }
             flight.settled.resolve(true);
         }
         if (outcome.state === "retired" && outcome.resId) {
             this.env.bus.trigger("OFFLINE:KEYED_RETIRED", { key: entry.key, resId: outcome.resId });
         }
-        this._notifyKeyed();
-        return outcome.reason !== "session_expired";
+        this._notifyKeyed(owner);
+        return true;
     }
 
     async _updateScheduledORMList() {
@@ -1393,9 +2201,8 @@ export class OfflinePlugin extends Plugin {
         this._ormToSync.set(
             Object.fromEntries(
                 table
-                    .map(({ key, value }) => ({ key, value: JSON.parse(value) }))
-                    .filter(({ value }) => !this._legacyExcludedModels.has(value.model))
-                    .map((entry) => [entry.key, entry])
+                    .filter(({ value }) => !excludesLegacyModel(value, this._legacyExcludedModels))
+                    .map(({ key, value }) => [key, { key, value: JSON.parse(value) }])
             )
         );
     }

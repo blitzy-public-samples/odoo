@@ -1,10 +1,14 @@
 import { Component, t, useProps, xml } from "@odoo/owl";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
 import { _t } from "@web/core/l10n/translation";
+import { CRM_OFFLINE_SCOPE, CRM_SCOPED_APP_ID } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 
-const INSTALL_URL = "/scoped_app?app_id=crm&path=scoped_app%2Fcrm";
+const INSTALL_URL = `/scoped_app?${new URLSearchParams({
+    app_id: CRM_SCOPED_APP_ID,
+    path: CRM_OFFLINE_SCOPE.slice(1),
+})}`;
 
 class CrmInstallItem extends Component {
     static template = xml`

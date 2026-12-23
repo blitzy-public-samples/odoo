@@ -43,6 +43,10 @@
     <t t-name="crm.ControlPanel" t-inherit="web.ControlPanel" t-inherit-mode="primary">
         <xpath expr="//div[hasclass('o_control_panel_main')]" position="after">
             <CrmOfflineStatus/>
+            <t t-set="facets" t-value="this.env.searchModel?.getSavedPipeline?.()?.search.facets"/>
+            <div t-if="facets?.length" class="o_crm_saved_facets d-flex flex-wrap gap-1 mw-100" role="list">
+                <t t-call="web.OfflineSearchBar.Facets"/>
+            </div>
         </xpath>
         <xpath expr="//nav[hasclass('o_cp_switch_buttons')]/t[@t-foreach]" position="attributes">
             <attribute name="t-key">view.type + (this.isUnsavedPipelineView(view.type) ? ':unavailable' : '')</attribute>

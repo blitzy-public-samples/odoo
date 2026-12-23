@@ -1,6 +1,7 @@
 import { computed, onWillDestroy, signal, t, usePlugin } from "@odoo/owl";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
+    cancelOnlineOwnerBinding,
     captureOfflineMenuScope,
     getBoundOfflineOwner,
     getOfflineBootEpoch,
@@ -76,6 +77,7 @@ export const menuService = {
         let publishedPayload;
         let releaseScope;
         let idleCallback;
+        let bindingStarted = false;
 
         function withholdMenus() {
             if (ended) {
@@ -104,6 +106,9 @@ export const menuService = {
             readyListener.abort();
             if (idleCallback !== undefined) {
                 window.cancelIdleCallback(idleCallback);
+            }
+            if (!bindingStarted) {
+                cancelOnlineOwnerBinding();
             }
             releaseScope?.();
             unregister();
@@ -184,6 +189,7 @@ export const menuService = {
                 if (ended) {
                     return;
                 }
+                bindingStarted = true;
                 releaseScope ??= retainOfflineMenuScope();
                 const bound = await registerOnlineOwner();
                 if (!ended && bound && (!active || active.epoch === bound.epoch)) {

@@ -2,6 +2,8 @@ import { onWillStart } from "@odoo/owl";
 import { user } from "@web/core/user";
 import { RottingColumnProgress } from "@mail/js/rotting_mixin/rotting_column_progress";
 import { _t } from "@web/core/l10n/translation";
+import { ConnectionLostError } from "@web/core/network/rpc";
+import { readCachedRPC } from "@web/core/network/rpc_cache";
 import { CRM_OFFLINE_ACTIONS } from "../../offline/crm_offline_capabilities";
 import { crmOfflineReasons } from "../../offline/crm_offline_reasons";
 
@@ -13,9 +15,32 @@ export class CrmColumnProgress extends RottingColumnProgress {
 
         onWillStart(async () => {
             if (this.props.progressBarState.progressAttributes.recurring_revenue_sum_field) {
-                this.showRecurringRevenue = await user.hasGroup("crm.group_use_recurring_revenues");
+                this.showRecurringRevenue = await this.canShowRecurringRevenue();
             }
         });
+    }
+
+    async canShowRecurringRevenue() {
+        const group = "crm.group_use_recurring_revenues";
+        const offline = this.env.crmOffline;
+        if (!offline?.isDegraded()) {
+            try {
+                return await user.hasGroup(group);
+            } catch (error) {
+                if (!offline || !(error instanceof ConnectionLostError)) {
+                    throw error;
+                }
+            }
+        }
+        if (offline.canUseSavedData()) {
+            const { generation } = offline;
+            const saved = await readCachedRPC("/web/dataset/call_kw/res.users/has_group", {
+                model: "res.users", method: "has_group", args: [user.userId, group],
+                kwargs: { context: user.context },
+            });
+            return saved === true && offline.isCurrent(generation) && offline.canUseSavedData();
+        }
+        return false;
     }
 
     onBarClick() {

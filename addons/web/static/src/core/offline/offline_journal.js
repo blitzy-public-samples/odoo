@@ -4,16 +4,22 @@
     "use strict";
 
     const DATABASE = "offline_queue";
-    const VERSION = 1;
-    const ENTRY_FORMAT = 1;
+    const VERSION = 3;
+    const ENTRY_FORMAT = 2;
+    const PREMERGE_ENTRY_FORMAT = 3;
+    const LEGACY_PROTOCOL = 1;
     const MAX_SEQUENCE = 2147483647;
     const TRACE_LIMIT = 1000;
+    const PROJECTION_WINDOW = 256;
+    const PROJECTION_BATCH = 64;
     const TRACE_LOCK = "offline-keyed-trace:";
     const CREATE_WITHHELD = "create_withheld";
-    const STORES = ["queue", "counters", "placeholders", "scope", "keys", "trace"];
+    const STORES = ["queue", "counters", "placeholders", "scope", "trace"];
     const ACTIVE = ["active"];
     const KEY_SLOTS = ["readKey", "queueKey", "wrappedKey", "recoveryKey"];
-    const EPOCH_SLOTS = new Set(["readKey", "queueKey"]);
+    const EPOCH_SLOTS = new Set(["readKey", "queueKey", "mappingKey"]);
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const ENTRY_STATES = new Set(["pending", "paused", "rejected", "blocked"]);
 
     function randomUUID() {
         const bytes = realm.crypto.getRandomValues(new Uint8Array(16));
@@ -31,18 +37,65 @@
         }
     }
 
-    function migrate(db, oldVersion) {
-        if (oldVersion < 1) {
+    function migrateKeySlots(db, transaction) {
+        const scope = transaction.objectStore("scope");
+        const request = transaction.objectStore("keys").openCursor();
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (cursor) {
+                scope.add(cursor.value, ["key", ...cursor.primaryKey]);
+                cursor.continue();
+            } else {
+                db.deleteObjectStore("keys");
+            }
+        };
+    }
+
+    function migratePremergeV2(transaction) {
+        const scope = transaction.objectStore("scope");
+        const active = scope.get(ACTIVE);
+        active.onsuccess = () => {
+            const record = active.result;
+            if (record && record.transitionAt === undefined) {
+                scope.put({
+                    ...record,
+                    bootAt: record.boundAt ?? 0,
+                    transitionAt: record.fencedThrough ?? 0,
+                    ...(record.resumeNotice && { handoff: "signed_out" }),
+                }, ACTIVE);
+            }
+        };
+        const request = transaction.objectStore("queue").openCursor();
+        request.onsuccess = () => {
+            const cursor = request.result;
+            if (!cursor) {
+                return;
+            }
+            const entry = cursor.value;
+            if (entry.format === 1 && entry.v === undefined) {
+                cursor.update({ ...entry, format: PREMERGE_ENTRY_FORMAT, v: LEGACY_PROTOCOL });
+            }
+            cursor.continue();
+        };
+    }
+
+    function migrate(db, transaction, oldVersion) {
+        if (oldVersion === 0) {
             const queue = db.createObjectStore("queue", { keyPath: ["db", "uid", "key"] });
             queue.createIndex("order", ["db", "uid", "seq"], { unique: true });
             queue.createIndex("state", ["db", "uid", "state", "seq"]);
             queue.createIndex("dependency", ["db", "uid", "dependency"]);
-            for (const name of ["counters", "placeholders", "scope", "keys"]) {
+            for (const name of ["counters", "placeholders", "scope"]) {
                 db.createObjectStore(name);
             }
             const trace = db.createObjectStore("trace", { keyPath: "id", autoIncrement: true });
             trace.createIndex("owner", ["db", "uid"]);
             trace.createIndex("attempt", ["db", "uid", "attempt"], { unique: true });
+        } else if (db.objectStoreNames.contains("keys")) {
+            if (oldVersion === 2) {
+                migratePremergeV2(transaction);
+            }
+            migrateKeySlots(db, transaction);
         }
     }
 
@@ -64,16 +117,22 @@
                 if (existingOnly || blocked) {
                     request.transaction.abort();
                 } else {
-                    migrate(request.result, oldVersion);
+                    try {
+                        migrate(request.result, request.transaction, oldVersion);
+                    } catch {
+                        request.transaction.abort();
+                    }
                 }
             };
             request.onerror = () => reject(request.error);
             request.onsuccess = () => {
                 const db = request.result;
+                const legacy = existingOnly && (db.version === 1 || db.version === 2);
+                const stores = db.version === 1 ? [...STORES, "keys"] : STORES;
                 if (
                     blocked ||
-                    db.version !== VERSION ||
-                    !STORES.every((name) => db.objectStoreNames.contains(name))
+                    (!legacy && db.version !== VERSION) ||
+                    !stores.every((name) => db.objectStoreNames.contains(name))
                 ) {
                     db.close();
                     reject(new OfflineJournalError("format"));
@@ -102,6 +161,16 @@
                 return;
             }
             const steps = work(tables);
+            function abort(error) {
+                try {
+                    tx.abort();
+                    failure = error;
+                } catch (abortError) {
+                    if (abortError.name !== "InvalidStateError") {
+                        throw abortError;
+                    }
+                }
+            }
             function advance(value) {
                 try {
                     const step = steps.next(value);
@@ -113,8 +182,7 @@
                         awaitInTransaction(step.value);
                     }
                 } catch (error) {
-                    failure = error;
-                    tx.abort();
+                    abort(error);
                 }
             }
             function awaitInTransaction(promise) {
@@ -133,8 +201,7 @@
                         if (!outcome) {
                             keepAlive();
                         } else if ("error" in outcome) {
-                            failure = outcome.error;
-                            tx.abort();
+                            abort(outcome.error);
                         } else {
                             advance(outcome.value);
                         }
@@ -154,25 +221,22 @@
         return [db, uid, ...parts];
     }
 
-    function keySlot(owner, slot) {
-        return EPOCH_SLOTS.has(slot) ? ownerKey(owner, slot, owner.epoch) : ownerKey(owner, slot);
+    function keySlot(owner, slot, legacy = false) {
+        const key = ownerKey(owner, slot, ...(EPOCH_SLOTS.has(slot) ? [owner.epoch] : []));
+        return legacy ? key : ["key", ...key];
+    }
+
+    function isUUID(value) {
+        return typeof value === "string" && UUID.test(value);
     }
 
     function activeOwner(record) {
-        if (
-            record?.state !== "active" ||
-            typeof record.db !== "string" ||
-            !record.db ||
-            !Number.isSafeInteger(record.uid) ||
-            record.uid <= 0 ||
-            typeof record.epoch !== "string" ||
-            !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
-                record.epoch,
-            )
-        ) {
+        const { state, db, uid, epoch } = record ?? {};
+        if (state !== "active" || typeof db !== "string" || !db ||
+            !Number.isSafeInteger(uid) || uid <= 0 || !isUUID(epoch)) {
             return null;
         }
-        return { db: record.db, uid: record.uid, epoch: record.epoch, state: record.state };
+        return { db, uid, epoch, state };
     }
 
     function readActiveOwner(db) {
@@ -199,28 +263,59 @@
         return record.registryHash === registryHash && navigationAt > (record.joinAfter ?? 0);
     }
 
-    function* endScope({ scope, keys }, owner, handoff) {
-        yield scope.put({ ...owner, state: "ended", transitionAt: ownerClock(), handoff }, ACTIVE);
+    function* endScope({ scope, keys, placeholders }, owner, handoff, resumeNotice = false) {
+        yield scope.put({ ...owner, state: "ended", transitionAt: ownerClock(), handoff, resumeNotice }, ACTIVE);
         yield scope.delete(prefix("boot", owner.epoch));
+        yield scope.delete(prefix("intake", owner.epoch));
+        yield scope.delete(["sender-hold", owner.epoch]);
         for (const slot of EPOCH_SLOTS) {
-            yield keys.delete(keySlot(owner, slot));
+            yield (keys ?? scope).delete(keySlot(owner, slot, Boolean(keys)));
+        }
+        if (!keys) {
+            yield placeholders.delete(prefix(...ownerKey(owner)));
         }
     }
 
     function endMatchingOwner(db, matches, handoff) {
-        return transact(db, ["scope", "keys"], "readwrite", function* (tables) {
+        const expired = handoff === "signed_out";
+        const stores = ["scope", "placeholders", ...(db.objectStoreNames.contains("keys") ? ["keys"] : [])];
+        if (expired) {
+            stores.push("queue", "counters");
+        }
+        return transact(db, stores, "readwrite", function* (tables) {
             const record = yield tables.scope.get(ACTIVE);
             const owner = activeOwner(record);
             if (!owner || !matches(owner, record)) {
                 return null;
             }
-            yield* endScope(tables, owner, handoff);
+            const resumeNotice = expired && (yield* pauseExpiredOwner(tables, owner));
+            yield* endScope(tables, owner, handoff, resumeNotice);
             return owner;
         });
     }
 
+    function* pauseExpiredOwner(tables, owner) {
+        const state = tables.queue.index("state");
+        const range = prefix(...ownerKey(owner, "pending"));
+        const changed = [];
+        let pending;
+        while ((pending = yield state.getAll(range, PROJECTION_BATCH)).length) {
+            for (const entry of pending) {
+                yield* updateEntry(tables, owner, { ...entry, state: "paused", reason: "session_expired" }, changed);
+            }
+            yield* recordProjectionChange(tables.counters, owner, changed.splice(0));
+        }
+        return Boolean(yield state.getKey(prefix(...ownerKey(owner, "paused"))));
+    }
+
     async function endOwner(db, expectedEpoch, handoff) {
         return Boolean(await endMatchingOwner(db, (owner) => owner.epoch === expectedEpoch, handoff));
+    }
+
+    function matchesEndingShell(owner, record, { db, uid }, bootEpoch, navigationAt) {
+        return owner?.db === db && owner.uid === uid && (bootEpoch !== null
+            ? owner.epoch === bootEpoch
+            : navigationAt > (record.epochAfter ?? record.joinAfter ?? 0));
     }
 
     function confirmSignOut(db, epoch, allowPending = true) {
@@ -235,12 +330,42 @@
         });
     }
 
+    function hasReplayableFormat({ format, v }) {
+        return format === ENTRY_FORMAT || (format === PREMERGE_ENTRY_FORMAT && v === LEGACY_PROTOCOL);
+    }
+
     function* updateWatermark({ counters, queue }, owner) {
         const counter = yield counters.get(ownerKey(owner));
         const first = yield queue.index("order").openCursor(prefix(...ownerKey(owner)));
+        if (first && !hasReplayableFormat(first.value)) {
+            return counter.settled;
+        }
         const settled = first ? first.value.seq - 1 : counter.seq;
         if (settled > counter.settled) {
             yield counters.put({ ...counter, settled }, ownerKey(owner));
+            return settled;
+        }
+        return counter.settled;
+    }
+
+    function* pendingHead(queue, owner, counter) {
+        const range = prefix(...ownerKey(owner));
+        const order = queue.index("order");
+        const size = yield queue.count(range);
+        if (!size) {
+            return null;
+        }
+        const first = yield order.openCursor(range);
+        if (!first || !hasReplayableFormat(first.value) ||
+            first.key[2] !== counter?.settled + 1 || (yield order.count(range)) !== size) {
+            throw new OfflineJournalError("entry_unreadable");
+        }
+        return yield queue.index("state").get(prefix(...ownerKey(owner, "pending")));
+    }
+
+    function reportTracePruneFailure(error) {
+        if (error.code !== "owner_changed") {
+            console.warn("offline_queue: trace_prune_failed", { error: error.name });
         }
     }
 
@@ -256,6 +381,45 @@
         }
     }
 
+    function* readRetry(queue, owner, codec, counter, { key, name, canRetry }) {
+        const original = yield queue.get(ownerKey(owner, key));
+        if (original?.state !== "rejected" || original.reason === CREATE_WITHHELD) {
+            throw new OfflineJournalError("retry_failed");
+        }
+        const value = yield decodeEntry(codec, original, counter);
+        if (value.name !== name || canRetry?.(viewEntry(original, value, counter.settled)) === false) {
+            throw new OfflineJournalError("retry_failed");
+        }
+        return { original, value };
+    }
+
+    async function relinkRetry(codec, original, replacement, dependents, rewriteDependency) {
+        return Promise.all(dependents.map(async (dependent) => {
+            const value = await decodeEntry(codec, dependent);
+            return rewriteEntry(codec, dependent, rewriteDependency(value, original.key, replacement.key), {
+                dependency: replacement.key,
+                state: "blocked",
+            });
+        }));
+    }
+
+    function* assertNoPendingConflict(queue, owner, codec, value, pendingStateTargets) {
+        const targets = new Set(pendingStateTargets?.(value));
+        if (!targets.size) {
+            return;
+        }
+        const index = queue.index("state");
+        for (const state of ["pending", "paused"]) {
+            const entries = yield index.getAll(prefix(...ownerKey(owner, state)));
+            for (const entry of entries) {
+                const pending = yield decodeEntry(codec, entry);
+                if (pending.name === value.name && pendingStateTargets(pending).some((id) => targets.has(id))) {
+                    throw new OfflineJournalError("pending_state_action");
+                }
+            }
+        }
+    }
+
     function safeCode(code) {
         if (
             code !== undefined &&
@@ -265,8 +429,159 @@
         }
     }
 
-    function viewEntry({ ciphertext, ...entry }, value, settled) {
+    function isRecord(value) {
+        return value !== null && typeof value === "object" && !Array.isArray(value);
+    }
+
+    function isSequence(value) {
+        return Number.isInteger(value) && value > 0 && value <= MAX_SEQUENCE;
+    }
+
+    function placeholderSlot(owner, key) {
+        return ownerKey(owner, owner.epoch, key);
+    }
+
+    async function readMapping(codec, ciphertext, slot) {
+        let data;
+        try {
+            data = await codec.decrypt(ciphertext);
+        } catch {
+            throw new OfflineJournalError("entry_unreadable");
+        }
+        const id = data?.id;
+        if (JSON.stringify(data?.slot) !== JSON.stringify(slot) ||
+            (id !== null && (!Number.isSafeInteger(id) || id <= 0))) {
+            throw new OfflineJournalError("entry_unreadable");
+        }
+        return id;
+    }
+
+    function entryIdentity({ db, uid, epoch, format, v, key, journal, seq, time, dependency, creates }) {
+        return [db, uid, epoch, format, v, key, journal, seq, time, dependency ?? null, creates];
+    }
+
+    function validEntry({ epoch, key, journal, format, v, seq, time, dependency, creates, attempted, state }) {
+        return hasReplayableFormat({ format, v }) && isSequence(v) &&
+            isUUID(epoch) && isUUID(key) && isUUID(journal) && isSequence(seq) &&
+            Number.isSafeInteger(time) && time >= 0 && time <= 253402300799999 &&
+            (dependency === undefined || (isUUID(dependency) && !creates && dependency !== key)) &&
+            typeof creates === "boolean" && typeof attempted === "boolean" && ENTRY_STATES.has(state);
+    }
+
+    function validValue(value) {
+        if (!isRecord(value)) {
+            return false;
+        }
+        const { intake, name, request } = value;
+        return intake === undefined || (["online", "offline"].includes(intake) &&
+            typeof name === "string" && Boolean(name) && typeof request?.url === "string" &&
+            request.url.startsWith("/") && !request.url.startsWith("//") && isRecord(request.params));
+    }
+
+    function sealEntry(codec, entry, value) {
+        return codec.encrypt({ identity: entryIdentity(entry), value });
+    }
+
+    async function rewriteEntry(codec, entry, value, changes) {
+        const updated = { ...entry, ...changes, format: ENTRY_FORMAT };
+        updated.ciphertext = await sealEntry(codec, updated, value);
+        return updated;
+    }
+
+    async function decodeEntry(codec, entry, counter) {
+        try {
+            if (validEntry(entry) && (!counter || (counter.journal === entry.journal &&
+                entry.seq > counter.settled && entry.seq <= counter.seq))) {
+                const decoded = await codec.decrypt(entry.ciphertext);
+                if (entry.format === PREMERGE_ENTRY_FORMAT) {
+                    if (decoded?.intake !== undefined && validValue(decoded)) {
+                        return decoded;
+                    }
+                } else if (validValue(decoded?.value) &&
+                    JSON.stringify(decoded.identity) === JSON.stringify(entryIdentity(entry))) {
+                    return decoded.value;
+                }
+            }
+        } catch {
+            // Unreadable rows must not expose codec errors or unverified metadata.
+        }
+        throw new OfflineJournalError("entry_unreadable");
+    }
+
+    function viewEntry({ ciphertext, attemptMarker, ...entry }, value, settled) {
         return { ...entry, value, settled };
+    }
+
+    function intakeSlot(owner, companyIds, registryHash) {
+        return ["intake", owner.epoch, registryHash, ...companyIds];
+    }
+
+    function projectionKey(owner, ...parts) {
+        return ownerKey(owner, "projection", ENTRY_FORMAT, ...parts);
+    }
+
+    function* projectRow(counters, owner, entry, routing, name) {
+        const key = projectionKey(owner, "rows", entry.key);
+        const previous = yield counters.get(key);
+        if (!previous && (!name || entry.state === "retired")) {
+            return false;
+        }
+        if (entry.state === "retired") {
+            yield counters.delete(key);
+            yield counters.delete(projectionKey(owner, "order", previous.name, previous.seq));
+        } else {
+            const { key: id, seq, time, state, reason, dependency, creates } = entry;
+            name ??= previous.name;
+            yield counters.put({
+                key: id, seq, time, state, reason, dependency, creates, name,
+                routing: routing ?? previous.routing,
+            }, key);
+            if (!previous) {
+                yield counters.put(id, projectionKey(owner, "order", name, seq));
+            }
+        }
+        return true;
+    }
+
+    function* recordProjectionChange(counters, owner, keys) {
+        if (!keys.length) {
+            return;
+        }
+        const revisionKey = projectionKey(owner, "revision");
+        const revision = ((yield counters.get(revisionKey)) ?? 0) + 1;
+        yield counters.put(revision, revisionKey);
+        yield counters.put(keys, projectionKey(owner, "changes", revision));
+        if (revision > PROJECTION_WINDOW) {
+            yield counters.delete(projectionKey(owner, "changes", revision - PROJECTION_WINDOW));
+        }
+    }
+
+    function* projectIntake(counters, owner, entry, value, codec, project) {
+        if (project) {
+            const routing = yield codec.encrypt(project(value, entry.creates));
+            return yield* projectRow(counters, owner, entry, routing, value.name);
+        }
+        return false;
+    }
+
+    function* updateEntry(tables, owner, entry, changed) {
+        if (entry.state === "retired") {
+            yield tables.queue.delete(ownerKey(owner, entry.key));
+        } else {
+            yield tables.queue.put(entry);
+        }
+        if (yield* projectRow(tables.counters, owner, entry)) {
+            changed.push(entry.key);
+        }
+    }
+
+    function* putProjectedEntry(tables, owner, entry, codec, project, changed) {
+        yield tables.queue.put(entry);
+        const value = project && (yield decodeEntry(codec, entry));
+        if (value ? (yield* projectIntake(tables.counters, owner, entry, value, codec, project)) :
+            (yield* projectRow(tables.counters, owner, entry))) {
+            changed.push(entry.key);
+        }
     }
 
     class OfflineJournal {
@@ -288,36 +603,59 @@
             });
         }
 
-        *_queueCodec(keys, owner, recoverable = false) {
-            const key = yield keys.get(keySlot(owner, "queueKey"));
+        *_queueCodec(scope, owner, recoverable = false) {
+            const key = yield scope.get(keySlot(owner, "queueKey"));
             if (
                 !key ||
                 !this._makeCodec ||
                 (recoverable &&
-                    !(yield keys.getKey(keySlot(owner, "wrappedKey"))) &&
-                    !(yield keys.getKey(keySlot(owner, "recoveryKey"))))
+                    !(yield scope.getKey(keySlot(owner, "wrappedKey"))) &&
+                    !(yield scope.getKey(keySlot(owner, "recoveryKey"))))
             ) {
-                throw new OfflineJournalError("key_unavailable");
+                throw new OfflineJournalError(recoverable ? "intake_key_unavailable" : "key_unavailable");
+            }
+            return this._makeCodec(key);
+        }
+
+        *_mappingCodec(scope, owner, create = false) {
+            const slot = keySlot(owner, "mappingKey");
+            let key = yield scope.get(slot);
+            if (!key && create) {
+                key = yield realm.crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+                    "encrypt", "decrypt",
+                ]);
+                yield scope.put(key, slot);
+            }
+            if (!key) {
+                throw new OfflineJournalError("entry_unreadable");
             }
             return this._makeCodec(key);
         }
 
         async intake(
             owner,
-            { value, dependency, creates = false },
-            { assured, onBusy, rewriteDependency } = {},
+            { value, dependency, creates = false, v = LEGACY_PROTOCOL },
+            { assured, onBusy, rewriteDependency, pendingStateTargets, retryKey, canRetry, project, intakeScope } = {},
         ) {
             const time = Date.now();
             if (!(typeof assured === "function" ? assured() : assured)) {
                 throw new OfflineJournalError("not_ready");
             }
             onBusy?.();
+            const traceCount = this._owned(owner, ["trace"], "readonly", function* ({ trace }) {
+                return yield trace.index("owner").count(ownerKey(owner));
+            }).catch(reportTracePruneFailure);
             const codecFor = this._queueCodec.bind(this);
-            return this._owned(
+            const mappingCodecFor = this._mappingCodec.bind(this);
+            const accepted = await this._owned(
                 owner,
-                ["queue", "counters", "placeholders", "keys", "trace"],
+                ["queue", "counters", "placeholders"],
                 "strict",
-                function* ({ queue, counters, placeholders, keys, trace }) {
+                function* ({ queue, counters, placeholders, scope }) {
+                    if ((yield scope.get(["sender-hold", owner.epoch])) ||
+                        (intakeScope && !(yield scope.get(intakeSlot(owner, intakeScope.companyIds, intakeScope.registryHash)))?.ready)) {
+                        throw new OfflineJournalError("not_ready");
+                    }
                     const index = queue.index("order");
                     const namespace = ownerKey(owner);
                     const counter = (yield counters.get(namespace)) || {
@@ -328,22 +666,38 @@
                     if (counter.seq >= MAX_SEQUENCE) {
                         throw new OfflineJournalError("sequence_exhausted");
                     }
-                    const codec = yield* codecFor(keys, owner, true);
+                    const codec = yield* codecFor(scope, owner, true);
+                    let original;
+                    if (retryKey) {
+                        const retry = yield* readRetry(queue, owner, codec, counter, {
+                            key: retryKey, name: value.name, canRetry,
+                        });
+                        original = retry.original;
+                        value = value.intake === undefined ? retry.value : { ...retry.value, intake: value.intake };
+                        ({ dependency, creates } = original);
+                    }
                     let state = "pending";
                     let reason;
                     if (dependency) {
-                        const mapping = yield placeholders.get(ownerKey(owner, dependency));
-                        if (mapping === null) {
-                            state = "rejected";
-                            reason = CREATE_WITHHELD;
-                            dependency = undefined;
-                        } else if (mapping) {
-                            const id = yield codec.decrypt(mapping);
-                            value = rewriteDependency(value, dependency, id);
+                        const slot = placeholderSlot(owner, dependency);
+                        const mapping = yield placeholders.get(slot);
+                        if (mapping !== undefined) {
+                            const mappingCodec = yield* mappingCodecFor(scope, owner);
+                            const id = yield readMapping(mappingCodec, mapping, slot);
+                            if (id === null) {
+                                state = "rejected";
+                                reason = CREATE_WITHHELD;
+                            } else {
+                                value = rewriteDependency(value, dependency, id);
+                            }
                             dependency = undefined;
                         } else {
                             const parent = yield queue.get(ownerKey(owner, dependency));
-                            if (!parent?.creates || creates) {
+                            if (!parent || creates) {
+                                throw new OfflineJournalError("unknown_dependency");
+                            }
+                            yield decodeEntry(codec, parent, counter);
+                            if (!parent.creates) {
                                 throw new OfflineJournalError("unknown_dependency");
                             }
                             if (parent.state === "rejected") {
@@ -353,13 +707,14 @@
                             }
                         }
                     }
-                    const ciphertext = yield codec.encrypt(value);
+                    yield* assertNoPendingConflict(queue, owner, codec, value, pendingStateTargets);
                     const hadBacklog = Boolean(yield index.getKey(prefix(...namespace)));
                     const entry = {
                         db: owner.db,
                         uid: owner.uid,
                         epoch: owner.epoch,
                         format: ENTRY_FORMAT,
+                        v,
                         key: randomUUID(),
                         journal: counter.journal,
                         seq: counter.seq + 1,
@@ -369,18 +724,46 @@
                         dependency,
                         creates,
                         attempted: false,
-                        ciphertext,
                     };
-                    yield* pruneTraces(trace, owner);
+                    if (!validEntry(entry) || !validValue(value)) {
+                        throw new OfflineJournalError("invalid_entry");
+                    }
+                    entry.ciphertext = yield sealEntry(codec, entry, value);
+                    const originalId = original && ownerKey(owner, original.key);
+                    const dependents = original?.creates ? yield queue.index("dependency").getAll(originalId) : [];
+                    const relinked = dependents.length
+                        ? yield relinkRetry(codec, original, entry, dependents, rewriteDependency)
+                        : [];
                     if (typeof assured === "function" && !assured()) {
                         throw new OfflineJournalError("not_ready");
                     }
                     onBusy?.();
                     yield queue.add(entry);
+                    const changed = [];
+                    if (yield* projectIntake(counters, owner, entry, value, codec, project)) {
+                        changed.push(entry.key);
+                    }
                     yield counters.put({ ...counter, seq: entry.seq }, namespace);
-                    return { ...viewEntry(entry, value, counter.settled), hadBacklog };
+                    let settled = counter.settled;
+                    if (original) {
+                        for (const dependent of relinked) {
+                            yield* putProjectedEntry({ queue, counters }, owner, dependent, codec, project, changed);
+                        }
+                        yield* updateEntry({ queue, counters }, owner, { ...original, state: "retired" }, changed);
+                        settled = yield* updateWatermark({ queue, counters }, owner);
+                    }
+                    yield* recordProjectionChange(counters, owner, changed);
+                    return { ...viewEntry(entry, value, settled), hadBacklog };
                 },
             );
+            void traceCount.then((count) => {
+                if (!this._closed && count > TRACE_LIMIT) {
+                    return this._owned(owner, ["trace"], "strict", function* ({ trace }) {
+                        yield* pruneTraces(trace, owner);
+                    });
+                }
+            }).catch(reportTracePruneFailure);
+            return accepted;
         }
 
         journalState(owner) {
@@ -389,28 +772,35 @@
             });
         }
 
-        async _readEntries(owner, onlyNext) {
+        async _readEntries(owner, onlyNext, selectedKeys) {
             const data = await this._owned(
                 owner,
-                ["queue", "counters", "keys"],
+                ["queue", "counters"],
                 "readonly",
-                function* ({ queue, counters, keys }) {
+                function* ({ queue, counters, scope }) {
+                    const counter = yield counters.get(ownerKey(owner));
                     let entries;
                     if (onlyNext) {
-                        const entry = yield queue
-                            .index("state")
-                            .get(prefix(...ownerKey(owner, "pending")));
-                        entries = entry && !entry.dependency ? [entry] : [];
+                        const entry = yield* pendingHead(queue, owner, counter);
+                        entries = entry ? [entry] : [];
+                    } else if (selectedKeys) {
+                        entries = [];
+                        for (const key of new Set(selectedKeys)) {
+                            const entry = yield queue.get(ownerKey(owner, key));
+                            if (entry) {
+                                entries.push(entry);
+                            }
+                        }
                     } else {
-                        entries = yield queue.index("order").getAll(prefix(...ownerKey(owner)));
+                        entries = yield queue.getAll(prefix(...ownerKey(owner)));
                     }
                     if (!entries.length) {
                         return null;
                     }
                     return {
                         entries,
-                        counter: yield counters.get(ownerKey(owner)),
-                        key: yield keys.get(keySlot(owner, "queueKey")),
+                        counter,
+                        key: yield scope.get(keySlot(owner, "queueKey")),
                     };
                 },
             );
@@ -422,71 +812,187 @@
                 throw new OfflineJournalError("key_unavailable");
             }
             const codec = this._makeCodec(data.key);
-            const entries = await Promise.all(
-                data.entries.map(async (entry) => {
-                    if (entry.format !== ENTRY_FORMAT) {
-                        throw new OfflineJournalError("format");
-                    }
-                    return viewEntry(
-                        entry,
-                        await codec.decrypt(entry.ciphertext),
-                        data.counter.settled,
-                    );
-                }),
-            );
+            const entries = [];
+            let unreadableCount = 0;
+            const decoded = await Promise.allSettled(data.entries.map(async (entry) => {
+                const value = await decodeEntry(codec, entry, data.counter ?? {});
+                return viewEntry(entry, value, data.counter.settled);
+            }));
             await this.assertOwner(owner);
-            return entries;
-        }
-
-        list(owner) {
-            return this._readEntries(owner, false);
-        }
-
-        async next(owner) {
-            const [entry] = await this._readEntries(owner, true);
-            return entry ?? null;
-        }
-
-        *_resolveCreate(
-            { queue, placeholders, keys },
-            owner,
-            entry,
-            dependents,
-            id,
-            rewriteDependency,
-        ) {
-            const mappingKey = ownerKey(owner, entry.key);
-            if (!id) {
-                yield placeholders.put(null, mappingKey);
-                for (const dependent of dependents) {
-                    yield queue.put({
-                        ...dependent,
-                        dependency: undefined,
-                        state: "rejected",
-                        reason: CREATE_WITHHELD,
-                    });
+            for (const result of decoded) {
+                if (result.status === "fulfilled") {
+                    entries.push(result.value);
+                } else if (onlyNext || result.reason?.code !== "entry_unreadable") {
+                    throw result.reason;
+                } else {
+                    unreadableCount++;
                 }
+            }
+            if (unreadableCount) {
+                Object.defineProperty(entries, "unreadableCount", { value: unreadableCount });
+                console.warn("offline_queue: entry_unreadable", { count: unreadableCount });
+            }
+            return entries.sort((left, right) => left.seq - right.seq);
+        }
+
+        list(owner, { keys } = {}) {
+            return this._readEntries(owner, false, keys);
+        }
+
+        async prepareProjection(owner, projectFor) {
+            const checkpoint = projectionKey(owner, "backfill");
+            const current = await this._owned(owner, ["counters", "queue"], "readonly", function* ({ counters, queue }) {
+                return (yield counters.get(checkpoint)) === true ||
+                    !(yield queue.index("order").getKey(prefix(...ownerKey(owner))));
+            });
+            if (current) {
                 return;
             }
-            const codec = yield* this._queueCodec(keys, owner);
-            const [mapping, ...rewritten] = yield Promise.all([
-                codec.encrypt(id),
-                ...dependents.map(async (dependent) => {
-                    const value = await codec.decrypt(dependent.ciphertext);
-                    return codec.encrypt(rewriteDependency(value, entry.key, id));
-                }),
-            ]);
-            yield placeholders.put(mapping, mappingKey);
-            for (const [index, dependent] of dependents.entries()) {
-                yield queue.put({
-                    ...dependent,
-                    dependency: undefined,
-                    ciphertext: rewritten[index],
+            const codecFor = this._queueCodec.bind(this);
+            let complete = false;
+            while (!complete) {
+                complete = await this._owned(owner, ["queue", "counters"], "strict", function* ({ queue, counters, scope }) {
+                    const after = yield counters.get(checkpoint);
+                    if (after === true) {
+                        return true;
+                    }
+                    const order = queue.index("order");
+                    const records = yield order.getAll(realm.IDBKeyRange.bound(
+                        ownerKey(owner, after ?? 0), ownerKey(owner, []), true, true,
+                    ), PROJECTION_BATCH);
+                    const counter = yield counters.get(ownerKey(owner));
+                    let codec;
+                    const changed = [];
+                    for (const entry of records) {
+                        if (!hasReplayableFormat(entry) || (yield counters.getKey(projectionKey(owner, "rows", entry.key)))) {
+                            continue;
+                        }
+                        codec ??= yield* codecFor(scope, owner);
+                        const value = yield decodeEntry(codec, entry, counter ?? {}).catch((error) => {
+                            if (error.code !== "entry_unreadable") {
+                                throw error;
+                            }
+                            return null;
+                        });
+                        if (!value) {
+                            continue;
+                        }
+                        const project = projectFor(value.name);
+                        if (yield* projectIntake(counters, owner, entry, value, codec, project)) {
+                            changed.push(entry.key);
+                        }
+                    }
+                    yield* recordProjectionChange(counters, owner, changed);
+                    const done = records.length < PROJECTION_BATCH;
+                    if (records.length) {
+                        yield counters.put(done || records.at(-1).seq, checkpoint);
+                    } else if (after) {
+                        yield counters.put(true, checkpoint);
+                    }
+                    return done;
                 });
             }
         }
 
-        settle(owner, key, { state, reason, resId, withheld, retryable }, { rewriteDependency } = {}) {
+        async projection(owner, after) {
+            const data = await this._owned(owner, ["counters"], "readonly", function* ({ counters, scope }) {
+                const revision = (yield counters.get(projectionKey(owner, "revision"))) ?? 0;
+                const reset = after == null || after > revision || revision - after > PROJECTION_WINDOW;
+                let rows;
+                if (reset) {
+                    rows = yield counters.getAll(prefix(...projectionKey(owner, "rows")));
+                } else if (after === revision) {
+                    rows = [];
+                } else {
+                    const changes = yield counters.getAll(realm.IDBKeyRange.bound(
+                        projectionKey(owner, "changes", after + 1),
+                        projectionKey(owner, "changes", revision),
+                    ));
+                    rows = [];
+                    for (const key of new Set(changes.flat())) {
+                        rows.push((yield counters.get(projectionKey(owner, "rows", key))) ?? { key });
+                    }
+                }
+                return { revision, reset, rows, key: yield scope.get(keySlot(owner, "queueKey")) };
+            });
+            const { revision, reset, rows, key } = data;
+            if (!key && rows.some(({ routing }) => routing)) {
+                throw new OfflineJournalError("key_unavailable");
+            }
+            const codec = key && this._makeCodec(key);
+            const entries = await Promise.all(rows.map(async ({ routing, ...header }) =>
+                routing ? { ...header, route: await codec.decrypt(routing) } : header
+            ));
+            await this.assertOwner(owner);
+            return { revision, reset, entries };
+        }
+
+        reviewKeys(owner, name, after = 0, limit = PROJECTION_BATCH) {
+            return this._owned(owner, ["counters"], "readonly", function* ({ counters }) {
+                return yield counters.getAll(realm.IDBKeyRange.bound(
+                    projectionKey(owner, "order", name, after),
+                    projectionKey(owner, "order", name, []),
+                    true, true,
+                ), Math.min(limit, PROJECTION_BATCH));
+            });
+        }
+
+        async next(owner) {
+            try {
+                const [entry] = await this._readEntries(owner, true);
+                return entry && !entry.dependency ? entry : null;
+            } catch (error) {
+                if (error.code === "entry_unreadable") {
+                    console.warn("offline_queue: entry_unreadable", { operation: "next" });
+                }
+                throw error;
+            }
+        }
+
+        hasBacklog(owner, onBacklog) {
+            return this._owned(owner, ["queue"], "readonly", function* ({ queue }) {
+                const found = Boolean(yield queue.getKey(prefix(...ownerKey(owner))));
+                if (found) {
+                    onBacklog?.();
+                }
+                return found;
+            });
+        }
+
+        senderHold(owner, hold) {
+            return this._owned(owner, [], hold ? "strict" : "readonly", function* ({ scope }) {
+                const slot = ["sender-hold", owner.epoch];
+                return yield hold ? scope.put(hold, slot) : scope.get(slot);
+            });
+        }
+
+        *_resolveCreate(
+            tables, owner, entry, dependents, id, rewriteDependency, codec, project, changed,
+        ) {
+            const { placeholders, scope } = tables;
+            const slot = placeholderSlot(owner, entry.key);
+            const mappingCodec = yield* this._mappingCodec(scope, owner, true);
+            const mapping = yield mappingCodec.encrypt({ slot, id: id || null });
+            const rewritten = yield Promise.all(dependents.map(async (dependent) => {
+                const value = await decodeEntry(codec, dependent);
+                const changes = id
+                    ? { state: dependent.state === "blocked" ? "pending" : dependent.state }
+                    : { state: "rejected", reason: CREATE_WITHHELD };
+                return rewriteEntry(codec, dependent, id ? rewriteDependency(value, entry.key, id) : value, {
+                    ...changes,
+                    dependency: undefined,
+                });
+            }));
+            yield placeholders.put(mapping, slot);
+            for (const dependent of rewritten) {
+                yield* putProjectedEntry(tables, owner, dependent, codec, project, changed);
+            }
+        }
+
+        settle(
+            owner, key, { state, reason, resId, withheld, retryable },
+            { rewriteDependency, senderHold, current, project } = {},
+        ) {
             safeCode(reason);
             if (
                 !["retired", "rejected", "paused"].includes(state) ||
@@ -495,9 +1001,10 @@
                 throw new OfflineJournalError("invalid_settlement");
             }
             const resolveCreate = this._resolveCreate.bind(this);
+            const codecFor = this._queueCodec.bind(this);
             return this._owned(
                 owner,
-                ["queue", "counters", "placeholders", "keys"],
+                ["queue", "counters", "placeholders"],
                 "strict",
                 function* (tables) {
                     const { queue } = tables;
@@ -510,9 +1017,15 @@
                     ) {
                         return false;
                     }
+                    const codec = yield* codecFor(tables.scope, owner);
+                    yield decodeEntry(codec, entry);
                     const dependents = entry.creates
                         ? yield queue.index("dependency").getAll(id)
                         : [];
+                    if (current && !current()) {
+                        return false;
+                    }
+                    const changed = [];
                     if (state === "retired") {
                         if (entry.creates) {
                             yield* resolveCreate(
@@ -522,25 +1035,35 @@
                                 dependents,
                                 !withheld && resId,
                                 rewriteDependency,
+                                codec,
+                                project,
+                                changed,
                             );
                         }
-                        yield queue.delete(id);
-                        yield* updateWatermark(tables, owner);
                     } else {
-                        yield queue.put({ ...entry, state, reason, ...(retryable === true && { retryable }) });
+                        if (senderHold) {
+                            yield tables.scope.put(senderHold, ["sender-hold", owner.epoch]);
+                        }
                         for (const dependent of dependents) {
-                            yield queue.put({
+                            yield decodeEntry(codec, dependent);
+                            yield* updateEntry(tables, owner, {
                                 ...dependent,
-                                state: state === "rejected" ? "blocked" : "paused",
-                            });
+                                state: state === "rejected" || dependent.state === "blocked" ? "blocked" : "paused",
+                            }, changed);
                         }
                     }
+                    yield* updateEntry(tables, owner, { ...entry, state, reason, ...(retryable === true && { retryable }) }, changed);
+                    if (state === "retired") {
+                        yield* updateWatermark(tables, owner);
+                    }
+                    yield* recordProjectionChange(tables.counters, owner, changed);
                     return true;
                 },
             );
         }
 
         discard(owner, key) {
+            const codecFor = this._queueCodec.bind(this);
             return this._owned(owner, ["queue", "counters"], "strict", function* (tables) {
                 const { queue } = tables;
                 const id = ownerKey(owner, key);
@@ -548,25 +1071,43 @@
                 if (!entry || !["rejected", "blocked"].includes(entry.state)) {
                     return false;
                 }
+                const codec = yield* codecFor(tables.scope, owner);
+                yield decodeEntry(codec, entry);
+                const changed = [];
                 if (entry.creates) {
-                    for (const dependent of yield queue.index("dependency").getAllKeys(id)) {
-                        yield queue.delete(dependent);
+                    for (const dependent of yield queue.index("dependency").getAll(id)) {
+                        yield decodeEntry(codec, dependent);
+                        yield* updateEntry(tables, owner, { ...dependent, state: "retired" }, changed);
                     }
                 }
-                yield queue.delete(id);
+                yield* updateEntry(tables, owner, { ...entry, state: "retired" }, changed);
                 yield* updateWatermark(tables, owner);
+                yield* recordProjectionChange(tables.counters, owner, changed);
                 return true;
             });
         }
 
-        resume(owner) {
-            return this._owned(owner, ["queue"], "strict", function* ({ queue }) {
-                const paused = yield queue
-                    .index("state")
-                    .getAll(prefix(...ownerKey(owner, "paused")));
-                for (const entry of paused) {
-                    yield queue.put({ ...entry, state: "pending", reason: undefined });
+        resume(owner, { holdToken, current } = {}) {
+            return this._owned(owner, ["queue", "counters"], "strict", function* (tables) {
+                const { queue, scope } = tables;
+                const changed = [];
+                const slot = ["sender-hold", owner.epoch];
+                const hold = yield scope.get(slot);
+                if (holdToken !== undefined && holdToken !== (hold?.token ?? null)) {
+                    return null;
                 }
+                const paused = (yield queue.index("state").getAll(prefix(...ownerKey(owner, "paused"))))
+                    .filter(hasReplayableFormat);
+                if (current && !current()) {
+                    return null;
+                }
+                if (hold) {
+                    scope.delete(slot);
+                }
+                for (const entry of paused) {
+                    yield* updateEntry(tables, owner, { ...entry, state: "pending", reason: undefined }, changed);
+                }
+                yield* recordProjectionChange(tables.counters, owner, changed);
                 return paused.length;
             });
         }
@@ -574,20 +1115,19 @@
         clearIfEmpty(owner, onEmpty) {
             return this._owned(
                 owner,
-                ["queue", "keys", "placeholders"],
+                ["queue"],
                 "strict",
-                function* ({ queue, keys, placeholders }) {
+                function* ({ queue, scope }) {
                     const namespace = prefix(...ownerKey(owner));
-                    if (yield queue.index("order").getKey(namespace)) {
+                    if (yield queue.getKey(namespace)) {
                         return false;
                     }
-                    const revisionKey = ownerKey(owner, "revision");
-                    const revision = (yield keys.get(revisionKey)) || 0;
+                    const revisionKey = keySlot(owner, "revision");
+                    const revision = (yield scope.get(revisionKey)) || 0;
                     for (const slot of ["queueKey", "wrappedKey", "recoveryKey"]) {
-                        yield keys.delete(keySlot(owner, slot));
+                        yield scope.delete(keySlot(owner, slot));
                     }
-                    yield keys.put(revision + 1, revisionKey);
-                    yield placeholders.delete(namespace);
+                    yield scope.put(revision + 1, revisionKey);
                     onEmpty?.();
                     return true;
                 },
@@ -607,47 +1147,60 @@
             });
         }
 
-        activateOwner({ db, uid, registryHash }, navigationAt) {
+        getEndingShellOwner(identity, bootEpoch, navigationAt) {
+            return transact(this._db, ["scope"], "readonly", function* ({ scope }) {
+                const record = yield scope.get(ACTIVE);
+                const owner = activeOwner(record);
+                return matchesEndingShell(owner, record, identity, bootEpoch, navigationAt) ? owner : null;
+            });
+        }
+
+        activateOwner({ db, uid, registryHash }, navigationAt, retirement) {
             if (typeof db !== "string" || !db || !Number.isSafeInteger(uid) || uid <= 0) {
                 throw new OfflineJournalError("invalid_owner");
             }
-            return transact(this._db, ["scope", "keys"], "readwrite", function* (tables) {
+            return transact(this._db, ["scope", "placeholders"], "readwrite", function* (tables) {
                 const record = yield tables.scope.get(ACTIVE);
                 const previous = activeOwner(record);
                 const sameIdentity = previous?.db === db && previous.uid === uid;
                 const sameShell = sameIdentity && record.registryHash === registryHash;
                 const now = ownerClock();
+                if (retirement && (!sameIdentity || previous.epoch !== retirement.epoch || navigationAt === undefined)) {
+                    return { owner: null, previous: null };
+                }
                 if (record && record.transitionAt === undefined && !sameShell && navigationAt !== undefined) {
                     yield tables.scope.put({ ...record, transitionAt: now }, ACTIVE);
                     return { owner: null, previous: null };
                 }
                 const lastChange = Math.max(record?.transitionAt ?? 0, record?.bootAt ?? 0);
-                const after = sameShell ? record.joinAfter ?? 0 : lastChange;
+                const after = Math.max(sameShell ? record.joinAfter ?? 0 : lastChange, retirement?.at ?? 0);
                 if (navigationAt !== undefined && !(navigationAt > after && navigationAt <= now)) {
                     return { owner: null, previous: null };
                 }
                 const bootAt = navigationAt ?? now;
-                if (sameShell) {
+                if (sameShell && !retirement) {
                     if (record.transitionAt === undefined || bootAt > (record.bootAt ?? 0)) {
                         yield tables.scope.put({ ...record, transitionAt: record.transitionAt ?? now, bootAt }, ACTIVE);
                     }
                     return { owner: previous, previous: null };
                 }
-                if (sameIdentity) {
+                const reuseEpoch = sameIdentity && !retirement;
+                if (reuseEpoch) {
                     yield tables.scope.delete(prefix("boot", previous.epoch));
                 } else if (previous) {
                     yield* endScope(tables, previous);
                 }
-                const owner = sameIdentity ? previous : { db, uid, epoch: randomUUID(), state: "active" };
+                const boundary = retirement ? after : lastChange;
+                const owner = reuseEpoch ? previous : { db, uid, epoch: randomUUID(), state: "active" };
                 yield tables.scope.put({
                     ...owner,
                     registryHash,
                     transitionAt: now,
-                    joinAfter: lastChange,
-                    epochAfter: sameIdentity ? record.epochAfter ?? record.joinAfter ?? 0 : lastChange,
+                    joinAfter: boundary,
+                    epochAfter: reuseEpoch ? record.epochAfter ?? record.joinAfter ?? 0 : boundary,
                     bootAt,
                 }, ACTIVE);
-                return { owner, previous: sameIdentity ? null : previous };
+                return { owner, previous: reuseEpoch ? null : previous };
             });
         }
 
@@ -672,16 +1225,9 @@
             return endOwner(this._db, expectedEpoch, handoff);
         }
 
-        endShellOwner({ db, uid }, bootEpoch, navigationAt, handoff) {
-            return endMatchingOwner(this._db, (owner, record) => {
-                if (owner.db !== db || owner.uid !== uid) {
-                    return false;
-                }
-                if (bootEpoch !== null) {
-                    return owner.epoch === bootEpoch;
-                }
-                return navigationAt > (record.epochAfter ?? record.joinAfter ?? 0);
-            }, handoff);
+        endShellOwner(identity, bootEpoch, navigationAt, handoff) {
+            return endMatchingOwner(this._db, (owner, record) =>
+                matchesEndingShell(owner, record, identity, bootEpoch, navigationAt), handoff);
         }
 
         getOwnerEnd(epoch) {
@@ -698,9 +1244,16 @@
             return confirmSignOut(this._db, epoch);
         }
 
-        setBootReady(owner, scope, ready = true, expectedGeneration) {
+        getOwnerEndNotice(epoch) {
+            return transact(this._db, ["scope"], "readonly", function* ({ scope }) {
+                const record = yield scope.get(ACTIVE);
+                return record?.epoch === epoch && record.state === "ended" && record.resumeNotice === true;
+            });
+        }
+
+        setBootReady(owner, scope, ready = true, expectedGeneration, current) {
             return this._owned(owner, [], "readwrite", function* (tables) {
-                return yield* writeBootReadiness(tables, scope, owner.epoch, ready, expectedGeneration);
+                return yield* writeBootReadiness(tables, scope, owner.epoch, ready, expectedGeneration, current);
             });
         }
 
@@ -712,12 +1265,34 @@
             return getBootReadiness(this._db, scope, expectedEpoch);
         }
 
+        getIntakeReadiness(owner, companyIds, registryHash) {
+            return this._owned(owner, [], "readonly", function* ({ scope }) {
+                return yield scope.get(intakeSlot(owner, companyIds, registryHash));
+            });
+        }
+
+        setIntakeReadiness(owner, companyIds, registryHash, readiness) {
+            return this._owned(owner, [], "readwrite", function* ({ scope }) {
+                if (!readiness) {
+                    yield scope.delete(prefix("intake", owner.epoch));
+                } else {
+                    const safe = { registryHash };
+                    for (const key of ["ready", "registry_hash", "v", "unsafe_paths", "onchange_fields", "lost_action_id"]) {
+                        if (Object.hasOwn(readiness, key)) {
+                            safe[key] = readiness[key];
+                        }
+                    }
+                    yield scope.put(safe, intakeSlot(owner, companyIds, registryHash));
+                }
+            });
+        }
+
         async getKeys(owner) {
-            const values = await this._owned(owner, ["keys"], "readonly", function* ({ keys }) {
-                const revision = (yield keys.get(ownerKey(owner, "revision"))) || 0;
+            const values = await this._owned(owner, [], "readonly", function* ({ scope }) {
+                const revision = (yield scope.get(keySlot(owner, "revision"))) || 0;
                 const result = { revision };
                 for (const slot of KEY_SLOTS) {
-                    result[slot] = yield keys.get(keySlot(owner, slot));
+                    result[slot] = yield scope.get(keySlot(owner, slot));
                 }
                 return result;
             });
@@ -726,9 +1301,9 @@
         }
 
         updateKeys(owner, changes, expectedRevision) {
-            return this._owned(owner, ["keys"], "readwrite", function* ({ keys }) {
-                const revisionKey = ownerKey(owner, "revision");
-                const revision = (yield keys.get(revisionKey)) || 0;
+            return this._owned(owner, [], "readwrite", function* ({ scope }) {
+                const revisionKey = keySlot(owner, "revision");
+                const revision = (yield scope.get(revisionKey)) || 0;
                 if (revision !== expectedRevision) {
                     return false;
                 }
@@ -736,11 +1311,11 @@
                     if (Object.hasOwn(changes, slot)) {
                         const key = keySlot(owner, slot);
                         yield changes[slot] == null
-                            ? keys.delete(key)
-                            : keys.put(changes[slot], key);
+                            ? scope.delete(key)
+                            : scope.put(changes[slot], key);
                     }
                 }
-                yield keys.put(revision + 1, revisionKey);
+                yield scope.put(revision + 1, revisionKey);
                 return true;
             });
         }
@@ -772,36 +1347,99 @@
             return this._writer.id;
         }
 
-        async startTrace(owner, key) {
+        async _appendTrace(owner, record) {
             const writer = await this._traceWriter();
-            return this._owned(owner, ["queue", "trace"], "strict", function* ({ queue, trace }) {
-                const head = yield queue.index("state").get(prefix(...ownerKey(owner, "pending")));
+            await this._owned(owner, ["trace"], "strict", function* ({ trace }) {
+                yield trace.add({ ...record, writer });
+                yield* pruneTraces(trace, owner);
+            });
+        }
+
+        _reserveAttempt(owner, key, marker) {
+            const codecFor = this._queueCodec.bind(this);
+            return this._owned(owner, ["queue", "counters"], "strict", function* ({ queue, counters, scope }) {
+                const counter = yield counters.get(ownerKey(owner));
+                const head = yield* pendingHead(queue, owner, counter);
                 if (!head || head.key !== key || head.dependency) {
                     return null;
                 }
-                const record = {
-                    db: owner.db,
-                    uid: owner.uid,
-                    epoch: owner.epoch,
-                    writer,
-                    key,
-                    attempt: randomUUID(),
-                    trace_id: randomUUID().replaceAll("-", ""),
-                    span_id: randomUUID().replaceAll("-", "").slice(0, 16),
-                    startedAt: Date.now(),
-                };
-                yield trace.add(record);
-                yield* pruneTraces(trace, owner);
-                if (!head.attempted) {
-                    yield queue.put({ ...head, attempted: true });
-                }
-                return {
-                    attempt: record.attempt,
-                    trace_id: record.trace_id,
-                    span_id: record.span_id,
-                    resend: head.attempted,
-                };
+                const codec = yield* codecFor(scope, owner);
+                yield decodeEntry(codec, head, counter);
+                yield queue.put({ ...head, attempted: true, attemptMarker: marker });
+                return head.attempted;
             });
+        }
+
+        _cancelAttempt(owner, key, { attempt, resend }) {
+            return this._owned(owner, ["queue"], "strict", function* ({ queue }) {
+                const entry = yield queue.get(ownerKey(owner, key));
+                if (entry?.attemptMarker === attempt) {
+                    delete entry.attemptMarker;
+                    yield queue.put({ ...entry, attempted: resend });
+                }
+            });
+        }
+
+        async startTrace(owner, key, launch = () => true) {
+            const span = {
+                attempt: randomUUID(),
+                trace_id: randomUUID().replaceAll("-", ""),
+                span_id: randomUUID().replaceAll("-", "").slice(0, 16),
+            };
+            const resend = await this._reserveAttempt(owner, key, span.attempt);
+            if (resend === null) {
+                return null;
+            }
+            const { db, uid, epoch } = owner;
+            let persisted = false;
+            try {
+                await this._appendTrace(owner, { db, uid, epoch, key, ...span, startedAt: Date.now() });
+                persisted = true;
+            } catch (error) {
+                if (error.code !== "owner_changed") {
+                    console.warn("offline_queue: trace_start_failed", { error: error.name });
+                }
+            }
+            const reservation = { ...span, persisted, resend };
+            let launched = false;
+            try {
+                return await this._owned(owner, ["queue"], "readonly", function* ({ queue, scope }) {
+                    const entry = yield queue.get(ownerKey(owner, key));
+                    if (entry?.attemptMarker !== span.attempt || entry.state !== "pending") {
+                        return null;
+                    }
+                    if ((yield scope.get(["sender-hold", epoch])) || (yield isOfflineShellRetired(epoch))) {
+                        return false;
+                    }
+                    launched = true;
+                    launched = launch(reservation);
+                    return launched ? reservation : false;
+                });
+            } finally {
+                if (!launched) {
+                    try {
+                        await this._cancelAttempt(owner, key, reservation);
+                    } catch (error) {
+                        if (error.code !== "owner_changed") {
+                            throw error;
+                        }
+                    } finally {
+                        if (persisted) {
+                            void this.noteTraceOutcome(owner, span.attempt, { outcome: "cancelled" });
+                        }
+                    }
+                }
+            }
+        }
+
+        async noteTraceOutcome(owner, attempt, outcome) {
+            try {
+                await this.finishTrace(owner, attempt, outcome);
+            } catch (error) {
+                if (error.code !== "owner_changed") {
+                    console.warn("offline_queue: trace_finish_failed", { error: error.name });
+                }
+            }
         }
 
         finishTrace(owner, attempt, { outcome, acknowledged = false }) {
@@ -875,7 +1513,7 @@
         });
     }
 
-    function* writeBootReadiness({ scope }, name, epoch, ready, expectedGeneration) {
+    function* writeBootReadiness({ scope }, name, epoch, ready, expectedGeneration, current) {
         if (ready && ready !== true && ready.registryHash !== (yield scope.get(ACTIVE)).registryHash) {
             return false;
         }
@@ -885,6 +1523,9 @@
             if ((current?.generation ?? null) !== expectedGeneration) {
                 return false;
             }
+        }
+        if (current && !current()) {
+            return false;
         }
         yield ready ? scope.put(ready, key) : scope.delete(key);
         return true;
@@ -913,25 +1554,86 @@
         }
     }
 
+    const offlineCacheName = (scope) => (scope === "/odoo" ? "odoo-sw-cache" : `odoo-sw-cache:${scope}`);
+    const offlineCachePrefix = (epoch) => `${realm.location.origin}/.odoo-offline-worker/v1/${epoch}/`;
+
+    const workerScopes = ["/odoo", "/scoped_app/crm"];
+    const retirementKey = (epoch) => `${offlineCachePrefix(epoch)}retired/`;
+    const retirementCache = offlineCacheName("/odoo");
+    const localRetirements = new Map();
+
+    async function getOfflineShellRetirement(epoch) {
+        const local = localRetirements.get(epoch);
+        if (local !== undefined) {
+            return local;
+        }
+        const response = await realm.caches?.match(retirementKey(epoch), { cacheName: retirementCache });
+        if (!response) {
+            return null;
+        }
+        const at = Number(await response.text());
+        return at > 0 && Number.isFinite(at) ? at : Infinity;
+    }
+
+    async function isOfflineShellRetired(epoch) {
+        return (await getOfflineShellRetirement(epoch)) !== null;
+    }
+
+    async function retireOfflineShell(epoch) {
+        const at = localRetirements.get(epoch) ?? ownerClock();
+        localRetirements.set(epoch, at);
+        const cache = await realm.caches.open(retirementCache);
+        const key = retirementKey(epoch);
+        if (!(await cache.match(key))) {
+            await cache.put(key, new realm.Response(String(at)));
+        }
+        localRetirements.delete(epoch);
+    }
+
+    async function clearOfflineShell(epoch) {
+        const prefix = offlineCachePrefix(epoch);
+        const retired = retirementKey(epoch);
+        const storage = realm.caches;
+        await Promise.allSettled(workerScopes.map(async (scope) => {
+            const name = offlineCacheName(scope);
+            if (await storage?.has(name)) {
+                const cache = await storage.open(name);
+                const keys = await cache.keys();
+                await Promise.allSettled(keys.filter(({ url }) => url.startsWith(prefix) && url !== retired)
+                    .map((key) => cache.delete(key)));
+            }
+        }));
+    }
+
     if (typeof realm.odoo?.define === "function") {
         realm.odoo.define("@web/core/offline/offline_journal", [], () => ({
+            clearOfflineShell,
+            getOfflineShellRetirement,
+            isOfflineShellRetired,
             openOfflineJournal,
+            retireOfflineShell,
             OfflineJournalError,
         }));
     } else if (typeof realm.importScripts === "function") {
         realm.odooOfflineJournal = Object.freeze({
+            clearOfflineShell,
+            offlineCacheName,
+            offlineCachePrefix,
+            getOfflineShellRetirement,
+            isOfflineShellRetired,
+            retireOfflineShell,
             getActiveOwner: () => workerOperation(readActiveOwner, null),
-            isBootReady: (scope, epoch) =>
-                workerOperation(async (db) => Boolean(await getBootReadiness(db, scope, epoch)), false),
-            getBootReadiness: (scope, epoch) =>
-                workerOperation((db) => getBootReadiness(db, scope, epoch), null),
+            getBootReadiness: (scope, epoch) => workerOperation(async (db) => {
+                const ready = await getBootReadiness(db, scope, epoch);
+                return ready && !(await isOfflineShellRetired(epoch)) ? ready : null;
+            }, null),
             invalidateBootReadiness: (name, epoch, generation) =>
                 workerOperation((db) => transact(db, ["scope"], "readwrite", function* ({ scope }) {
                     if (activeOwner(yield scope.get(ACTIVE))?.epoch === epoch) {
                         return yield* writeBootReadiness({ scope }, name, epoch, false, generation);
                     }
                 }), false),
-            endOwner: (epoch, handoff) => workerOperation((db) => endOwner(db, epoch, handoff), false),
+            endOwner: (epoch, handoff) => workerOperation((db) => endOwner(db, epoch, handoff), null),
             confirmSignOut: (epoch, allowPending) =>
                 workerOperation((db) => confirmSignOut(db, epoch, allowPending), false),
             isInactiveEpoch: (epoch) =>

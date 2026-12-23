@@ -2,17 +2,18 @@
 
 /* eslint-disable no-restricted-globals */
 /* global importScripts */
-importScripts("/web/static/src/core/offline/offline_journal.js");
+importScripts("/web/static/src/core/offline/offline_journal.js?worker=3");
 
 const journal = self.odooOfflineJournal;
 const homepageURL = new URL(self.registration.scope).pathname.replace(/\/$/, "");
-const cacheForScope = (scope) => (scope === "/odoo" ? "odoo-sw-cache" : `odoo-sw-cache:${scope}`);
-const cacheName = cacheForScope(homepageURL);
+const cacheName = journal.offlineCacheName(homepageURL);
 const offLineURL = "/odoo/offline";
 const cachePrefix = `${self.location.origin}/.odoo-offline-worker/v1/`;
-const scopes = ["/odoo", "/scoped_app/crm"];
+const crmScope = "/scoped_app/crm";
+const scopes = ["/odoo", crmScope];
 const candidates = new Map();
 const sessions = new Map();
+const endingEpochs = new Map();
 const offlineClients = new Set();
 const onlineClients = new Set();
 const reapableClients = new Set();
@@ -34,7 +35,7 @@ self.addEventListener("install", (event) => {
         const cache = await caches.open(cacheName);
         await cache.put(new URL(offLineURL, self.location.origin), response);
     })();
-    const warm = homepageURL === "/scoped_app/crm" && fetch(homepageURL, {
+    const warm = homepageURL === crmScope && fetch(homepageURL, {
         cache: "no-store",
         redirect: "error",
     }).then((response) => response.body?.cancel()).catch(() => null);
@@ -82,10 +83,13 @@ const isInsideScope = ({ origin, pathname }) =>
     (pathname === homepageURL || pathname.startsWith(`${homepageURL}/`));
 const isDebugAssets = (url) => url.searchParams.get("debug")?.includes("assets");
 const matchesDatabase = (url, db) => url.searchParams.getAll("db").every((value) => value === db);
-const isStaticAsset = ({ origin, pathname }) =>
-    origin === self.location.origin &&
-    !/%|\\/.test(pathname) &&
-    /^\/(?:[\w]+\/static\/|web\/assets\/)[^/]/.test(pathname);
+const assetTypes = {
+    script: /^(?:application|text)\/(?:javascript|ecmascript|x-javascript)$/,
+    style: /^text\/css$/,
+    font: /^(?:font\/|application\/(?:font-|x-font-|vnd\.ms-fontobject))/,
+    image: /^image\//,
+};
+const destinations = (kind) => (kind === "css" ? ["style", "font", "image"] : [kind]);
 
 async function readShell(response, owner) {
     const url = new URL(response.url);
@@ -108,7 +112,7 @@ async function readShell(response, owner) {
     }
     delete session.browser_cache_secret;
     const { db, uid, registry_hash: registryHash } = session;
-    return {
+    const shell = {
         db,
         uid,
         registryHash,
@@ -118,6 +122,8 @@ async function readShell(response, owner) {
         headers: [...decodedHeaders(response)],
         url: url.href,
     };
+    const declarations = Array.from(declaredShellAssets(shell), ({ url, kind }) => ({ url, kind }));
+    return { ...shell, declarations };
 }
 
 function writeSession(html, session) {
@@ -141,7 +147,13 @@ async function readManifest(epoch, generation) {
     if (value?.epoch !== epoch || value.generation !== generation || value.scope !== homepageURL ||
         typeof value.html !== "string" || !value.html.includes(`data-odoo-offline-epoch="${epoch}"`) ||
         !value.html.includes(`data-odoo-offline-generation="${generation}"`) ||
-        !Array.isArray(value.headers) || !validResources(value.resources)) {
+        !Array.isArray(value.headers) || typeof value.url !== "string" || !Array.isArray(value.assets)) {
+        return null;
+    }
+    const assets = bootAssets(value.url, value.assets, declaredShellAssets(value));
+    if (!sameResources(assets?.map(({ url }) => url), value.resources) ||
+        assets.length !== value.assets.length ||
+        !assets.every(({ url, kind }, i) => url === value.assets[i].url && kind === value.assets[i].kind)) {
         return null;
     }
     try {
@@ -149,11 +161,6 @@ async function readManifest(epoch, generation) {
     } catch {
         return null;
     }
-}
-
-function validResources(resources) {
-    return Array.isArray(resources) && resources.length > 0 && resources.length <= 512 &&
-        resources.every((url, i) => assetURL(url, self.location.origin) === url && (!i || resources[i - 1] < url));
 }
 
 const deniedBinding = { offline: true, denied: true };
@@ -174,6 +181,9 @@ async function offlineNavigation(event, url, cache, owner, previous) {
         return null;
     }
     const { epoch } = owner;
+    if (endingEpochs.has(epoch)) {
+        return null;
+    }
     const ready = await journal.getBootReadiness(homepageURL, epoch);
     const generation = ready?.generation;
     if (!isId(generation)) {
@@ -183,29 +193,40 @@ async function offlineNavigation(event, url, cache, owner, previous) {
     const resources = manifest?.resources;
     if (!manifest || manifest.db !== owner.db || manifest.uid !== owner.uid ||
         manifest.registryHash !== ready.registryHash || !sameResources(resources, ready.resources) ||
-        !(await allResourcesPresent(cache, epoch, generation, resources))) {
+        !(await allResourcesPresent(epoch, generation, manifest.assets))) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
         return null;
     }
-    let html = manifest.html;
+    let html;
     if (clientId) {
+        html = rewriteBootAssets(manifest);
         await recordOfflineClient(cache, clientId, { epoch, generation, resources });
     } else {
         html = await grantDocument(cache, url, manifest, precedingIds(event));
     }
-    if ((await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation) {
+    if ((await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation || !(await isCurrentEpoch(epoch))) {
         return null;
     }
     return new Response(html, { headers: manifest.headers });
 }
 
 function sameResources(a, b) {
-    return Array.isArray(b) && a.length === b.length && a.every((url, i) => url === b[i]);
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((url, i) => url === b[i]);
 }
 
-async function allResourcesPresent(cache, epoch, generation, resources) {
-    const entries = await Promise.all(resources.map((url) => cache.match(generationKey(epoch, generation, url))));
-    return entries.every(Boolean);
+async function allResourcesPresent(epoch, generation, assets, current = assets) {
+    for (let i = 0; i < assets.length; i += 16) {
+        const entries = await Promise.all(assets.slice(i, i + 16).map(async ({ url, kind }, j) => {
+            const response = await getCached(generationKey(epoch, generation, url));
+            const currentKind = current[i + j].kind;
+            return response && matchesAssetType(response, kind) &&
+                (currentKind === kind || matchesAssetType(response, currentKind));
+        }));
+        if (!entries.every(Boolean)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 function neutralImage() {
@@ -214,13 +235,14 @@ function neutralImage() {
     });
 }
 
-async function readOfflineAsset(clientId, url, isImage) {
+async function readOfflineAsset(clientId, url, destination) {
+    const isImage = destination === "image";
     const binding = await readClientBinding(clientId, homepageURL);
     if (!binding?.generation && !binding?.offline) {
         return null;
     }
     const { epoch, generation, resources } = binding;
-    if ((await journal.getActiveOwner())?.epoch !== epoch || !isId(generation)) {
+    if (!isId(generation) || !(await isCurrentEpoch(epoch))) {
         return Response.error();
     }
     if (!resources?.includes(url)) {
@@ -229,11 +251,11 @@ async function readOfflineAsset(clientId, url, isImage) {
     const response = await getCached(generationKey(epoch, generation, url));
     if (!response) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
-    }
-    if ((await journal.getActiveOwner())?.epoch !== epoch) {
         return Response.error();
     }
-    return response ?? (isImage ? neutralImage() : null);
+    return (await isCurrentEpoch(epoch)) && matchesAssetType(response, destination)
+        ? response
+        : Response.error();
 }
 
 function markOnline(clientId) {
@@ -280,7 +302,7 @@ async function displayOfflinePage(event, url, requestError) {
 
 async function readClientBinding(id, scope) {
     if (id) {
-        const stored = await caches.match(clientKey(id), { cacheName: cacheForScope(scope) });
+        const stored = await caches.match(clientKey(id), { cacheName: journal.offlineCacheName(scope) });
         return stored?.json();
     }
 }
@@ -422,9 +444,9 @@ async function reapClients(cache, keepId) {
     const pending = [...candidates];
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const live = new Set([...windows.map(({ id }) => id), keepId]);
-    for (const id of sessions.keys()) {
-        if (!live.has(id)) {
-            sessions.delete(id);
+    for (const [key, { clientId }] of sessions) {
+        if (!live.has(clientId)) {
+            sessions.delete(key);
         }
     }
     for (const [id, candidate] of pending) {
@@ -483,6 +505,7 @@ function captureNavigation(event, url, network) {
     if (!isInsideScope(url) || url.pathname === offLineURL) {
         return;
     }
+    const requestedAt = performance.timeOrigin + performance.now();
     const resultingClientId = replacementId(event);
     const owner = journal.getActiveOwner();
     const candidate = network.then(async (response) => {
@@ -501,8 +524,15 @@ function captureNavigation(event, url, network) {
         }
         const shell = await readShell(response.clone(), await owner);
         const cache = await caches.open(cacheName);
-        if (shell?.priorEpoch && (await journal.getActiveOwner())?.epoch === shell.priorEpoch) {
-            await cache.put(clientKey(resultingClientId), jsonResponse({ epoch: shell.priorEpoch }));
+        if (shell?.priorEpoch) {
+            if (await isCurrentEpoch(shell.priorEpoch)) {
+                await cache.put(clientKey(resultingClientId), jsonResponse(onlineShellBinding(shell.priorEpoch, shell)));
+            } else {
+                const retiredAt = await journal.getOfflineShellRetirement(shell.priorEpoch);
+                if (retiredAt !== null && requestedAt > retiredAt) {
+                    shell.priorEpoch = null;
+                }
+            }
         }
         await reapClients(cache, resultingClientId).catch(() => null);
         return shell;
@@ -572,29 +602,29 @@ self.addEventListener("fetch", (event) => {
         }
         event.respondWith(network.catch((error) => displayOfflinePage(event, url, error)));
     } else if (event.request.method === "GET" && url.origin === self.location.origin) {
-        const isImage = event.request.destination === "image";
-        const staticAsset = isStaticAsset(url);
-        if (isImage && url.pathname === neutralPath && url.searchParams.has(documentParameter)) {
+        const { destination } = event.request;
+        const typedRequest = Object.hasOwn(assetTypes, destination);
+        if (destination === "image" && url.pathname === neutralPath && url.searchParams.has(documentParameter)) {
             const token = url.searchParams.get(documentParameter);
             event.respondWith(bindNeutralDocument(event.clientId, token).catch(() => Response.error()));
-        } else if (staticAsset && url.searchParams.has(documentParameter)) {
+        } else if (typedRequest && url.searchParams.has(documentParameter)) {
             const key = url.searchParams.get(documentParameter);
             const suffix = `${documentParameter}=${key}`;
             event.respondWith((async () => {
                 if (event.clientId && url.href.endsWith(suffix) && await bindGrantedDocument(event.clientId, key)) {
                     const original = url.href.slice(0, -suffix.length - 1);
-                    return (await readOfflineAsset(event.clientId, original, isImage)) || Response.error();
+                    return (await readOfflineAsset(event.clientId, original, destination)) || Response.error();
                 }
                 return Response.error();
             })().catch(() => Response.error()));
-        } else if (event.clientId && (staticAsset || isImage) && (offlineClients.has(event.clientId) ||
+        } else if (event.clientId && typedRequest && (offlineClients.has(event.clientId) ||
             (!inventoryReady && !onlineClients.has(event.clientId)))) {
             event.respondWith((async () => {
                 if (!inventoryReady && !offlineClients.has(event.clientId)) {
                     await loadClientInventory();
                 }
                 const saved = offlineClients.has(event.clientId) &&
-                    await readOfflineAsset(event.clientId, url.href, isImage).catch(() => Response.error());
+                    await readOfflineAsset(event.clientId, url.href, destination).catch(() => Response.error());
                 return saved || fetch(event.request);
             })());
         }
@@ -676,32 +706,113 @@ const waitingMessage = async (message, clientId = false, { signal } = {}) => {
 };
 
 function assetURL(value, base) {
-    if (typeof value !== "string" || value.length > 4096) {
-        return null;
-    }
     try {
         const url = new URL(value, base);
+        const path = decodeURIComponent(url.pathname);
         url.hash = "";
-        return isStaticAsset(url) && !url.username && !url.password ? url.href : null;
+        return url.origin === self.location.origin && /^https?:$/.test(url.protocol) &&
+            !url.username && !url.password && !url.searchParams.has("access_token") &&
+            !/^\/(?:crm\/offline|mail\/(?:store|message|thread)|web\/(?:action|binary|content|dataset|image|session|webclient\/(?:load_menus|translations)))(?:\/|$)/.test(path) &&
+            !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+            ? url.href
+            : null;
     } catch {
         return null;
     }
 }
 
-const bootAssetReferences = /(<(?:script\b|link\b(?=[^>]*\brel=["']stylesheet["']))[^>]*\b(?:src|href)=)(["'])([^"']+)\2/gi;
-
-function bootResources(shell, urls) {
-    const required = Array.from(
-        shell.html.matchAll(bootAssetReferences),
-        (match) => assetURL(match[3].replaceAll("&amp;", "&"), shell.url)
-    );
-    if (!required.length || required.includes(null)) {
-        return null;
+function shellAssetKind(script, attributes) {
+    if (script) {
+        return "script";
     }
-    const resources = [
-        ...new Set([...required, ...urls.map((url) => assetURL(url, shell.url)).filter(Boolean)]),
-    ];
-    return resources.length <= 512 ? resources.sort() : null;
+    const rel = new Set((attributes.get("rel") ?? "").toLowerCase().split(/\s+/));
+    const as = (attributes.get("as") ?? "").toLowerCase();
+    if (rel.has("stylesheet") && !rel.has("alternate")) {
+        return "style";
+    }
+    if (rel.has("icon") || rel.has("apple-touch-icon")) {
+        return "image";
+    }
+    if (rel.has("preload") && Object.hasOwn(assetTypes, as)) {
+        return as;
+    }
+    if (rel.has("modulepreload") && (!as || as === "script")) {
+        return "script";
+    }
+}
+
+function* declaredShellAssets({ html, url: base }) {
+    const tags = html.matchAll(
+        /<!--[\s\S]*?-->|<(script|style)(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>[\s\S]*?<\/\1\s*>|<link(?=[\s/>])((?:[^"'<>]|"[^"]*"|'[^']*')*)>/gi
+    );
+    for (const match of tags) {
+        const [tagText, tag, scriptAttributes, linkAttributes] = match;
+        const source = linkAttributes ?? (tag?.toLowerCase() === "script" ? scriptAttributes : null);
+        if (!source) {
+            continue;
+        }
+        const attributes = new Map();
+        let valueRange;
+        const attributeName = tag ? "src" : "href";
+        for (const attribute of source.matchAll(
+            /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g
+        )) {
+            const [raw, name, doubleQuoted, singleQuoted, bare] = attribute;
+            const key = name.toLowerCase();
+            if (!attributes.has(key)) {
+                const value = doubleQuoted ?? singleQuoted ?? bare ?? "";
+                attributes.set(key, value);
+                if (key === attributeName && value) {
+                    const end = match.index + tagText.indexOf(source) + attribute.index + raw.length;
+                    valueRange = [end - value.length - (bare === undefined ? 2 : 0), end];
+                }
+            }
+        }
+        const value = attributes.get(attributeName);
+        const kind = shellAssetKind(tag, attributes);
+        const url = kind && valueRange && assetURL(value.replaceAll("&amp;", "&"), base);
+        if (url) {
+            yield { url, kind, valueRange };
+        }
+    }
+}
+
+function rewriteBootAssets(shell, documentToken) {
+    const parts = [];
+    let last = 0;
+    for (const { url, valueRange: [start, end] } of declaredShellAssets(shell)) {
+        const href = documentToken ? `${url}${url.includes("?") ? "&" : "?"}${documentParameter}=${documentToken}` : url;
+        parts.push(shell.html.slice(last, start), `"${href.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"`);
+        last = end;
+    }
+    parts.push(shell.html.slice(last));
+    return parts.join("");
+}
+
+function onlineShellBinding(epoch, { declarations, registryHash }) {
+    return { epoch, scope: homepageURL, registryHash, declarations };
+}
+
+function bootAssets(base, assets, declarations) {
+    const byURL = new Map();
+    for (const asset of assets.concat([...declarations])) {
+        const { url, kind } = asset ?? {};
+        if (typeof url !== "string" || typeof kind !== "string" ||
+            (kind !== "css" && !Object.hasOwn(assetTypes, kind)) || assetURL(url, base) !== url) {
+            return null;
+        }
+        const previous = byURL.get(url);
+        if (previous && kind !== previous && !destinations(previous).includes(kind) && !destinations(kind).includes(previous)) {
+            return null;
+        }
+        byURL.set(url, kind === "css" && previous ? previous : kind);
+    }
+    return byURL.size ? [...byURL.keys()].sort().map((url) => ({ url, kind: byURL.get(url) })) : null;
+}
+
+function matchesAssetType(response, kind) {
+    const mime = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() ?? "";
+    return destinations(kind).some((destination) => assetTypes[destination].test(mime));
 }
 
 async function saveDocumentGrant(cache, prefix, token, grant) {
@@ -710,18 +821,11 @@ async function saveDocumentGrant(cache, prefix, token, grant) {
     await Promise.all(grants.slice(0, -8).map((grant) => cache.delete(grant)));
 }
 
-async function grantDocument(cache, url, { epoch, generation, html }, previousIds) {
+async function grantDocument(cache, url, manifest, previousIds) {
+    const { epoch, generation } = manifest;
     const key = self.crypto.randomUUID();
     await saveDocumentGrant(cache, cacheKey(epoch, "document"), key, { generation, url: url.href, previousIds });
-    return html.replace(bootAssetReferences, (tag, attr, quote, value) => {
-        const original = assetURL(value.replaceAll("&amp;", "&"), url);
-        if (!original) {
-            return tag;
-        }
-        const asset = new URL(original);
-        const query = `${asset.search ? "&" : "?"}${documentParameter}=${key}`;
-        return `${attr}${quote}${(asset.href + query).replaceAll("&", "&amp;")}${quote}`;
-    });
+    return rewriteBootAssets(manifest, key);
 }
 
 async function bindGrantedDocument(clientId, key) {
@@ -732,7 +836,7 @@ async function bindGrantedDocument(clientId, key) {
     const { epoch } = owner;
     const old = await priorBinding({ clientId }, epoch);
     if (old) {
-        return old.epoch === epoch && old.documentToken === key;
+        return old.epoch === epoch && old.documentToken === key && await isCurrentEpoch(epoch);
     }
     const grantKey = cacheKey(epoch, "document", key);
     const grant = await (await getCached(grantKey))?.json();
@@ -743,7 +847,7 @@ async function bindGrantedDocument(clientId, key) {
     const { generation } = grant;
     const manifest = await readManifest(epoch, generation);
     if (!manifest || manifest.db !== owner.db || manifest.uid !== owner.uid ||
-        (await journal.getActiveOwner())?.epoch !== epoch) {
+        !(await isCurrentEpoch(epoch))) {
         return false;
     }
     const cache = await caches.open(cacheName);
@@ -752,36 +856,28 @@ async function bindGrantedDocument(clientId, key) {
     return true;
 }
 
-async function cacheAsset(cache, epoch, generation, url) {
-    const key = generationKey(epoch, generation, url);
-    const response = await fetch(url, { redirect: "error" });
-    const mime = response.headers.get("content-type") || "";
-    if (
-        !response.ok ||
-        response.url !== url ||
-        !/^(?:image\/|font\/|text\/(?:css|javascript)(?:;|$)|application\/(?:javascript(?:;|$)|(?:x-)?font[-/]))/i.test(
-            mime
-        )
-    ) {
+async function cacheAsset(cache, epoch, generation, { url, kind }) {
+    const response = await fetch(url, { credentials: "omit", redirect: "error" });
+    if (!response.ok || response.url !== url || !matchesAssetType(response, kind) ||
+        /\b(?:private|no-store)\b/i.test(response.headers.get("cache-control") ?? "")) {
         return false;
     }
-    await cache.put(key, response);
+    await cache.put(generationKey(epoch, generation, url), response);
     return true;
 }
 
-async function precacheShell(cache, { epoch, generation, resources, clientId, requestId }, shell) {
+async function precacheShell(cache, { epoch, generation, assets, resources, clientId, requestId }, shell) {
     let complete = false;
     try {
-        for (let i = 0; i < resources.length; i += 16) {
-            const batch = await Promise.all(resources.slice(i, i + 16).map((url) =>
-                cacheAsset(cache, epoch, generation, url).catch(() => false)
+        for (let i = 0; i < assets.length; i += 16) {
+            const batch = await Promise.all(assets.slice(i, i + 16).map((asset) =>
+                cacheAsset(cache, epoch, generation, asset).catch(() => false)
             ));
             if (batch.includes(false)) {
                 return false;
             }
         }
-        if (!(await allResourcesPresent(cache, epoch, generation, resources)) ||
-            (await journal.getActiveOwner())?.epoch !== epoch) {
+        if (!(await allResourcesPresent(epoch, generation, assets)) || !(await isCurrentEpoch(epoch))) {
             return false;
         }
         const html = shell.html
@@ -790,9 +886,9 @@ async function precacheShell(cache, { epoch, generation, resources, clientId, re
         await cache.put(generationKey(epoch, generation, "stage"), jsonResponse({ clientId, requestId }));
         await cache.put(generationKey(epoch, generation), jsonResponse({
             epoch, generation, scope: homepageURL, db: shell.db, uid: shell.uid,
-            registryHash: shell.registryHash, html, headers: shell.headers, resources,
+            registryHash: shell.registryHash, html, headers: shell.headers, url: shell.url, resources, assets,
         }));
-        complete = (await journal.getActiveOwner())?.epoch === epoch;
+        complete = await isCurrentEpoch(epoch);
         return complete;
     } finally {
         if (!complete) {
@@ -806,35 +902,44 @@ async function deleteGeneration(cache, epoch, generation, keys = cache.keys()) {
     await Promise.all((await keys).filter(({ url }) => url.startsWith(prefix)).map((key) => cache.delete(key)));
 }
 
-async function clearEpoch(epoch) {
-    const prefix = `${cachePrefix}${epoch}/`;
-    await Promise.all(scopes.map(async (scope) => {
-        const name = cacheForScope(scope);
+async function isCurrentEpoch(epoch) {
+    return (await journal.getActiveOwner())?.epoch === epoch &&
+        !(await journal.isOfflineShellRetired(epoch)) && !endingEpochs.has(epoch);
+}
+
+async function retireClientBindings(epoch) {
+    await Promise.allSettled(scopes.map(async (scope) => {
+        const name = journal.offlineCacheName(scope);
         if (!(await caches.has(name))) {
             return;
         }
         const cache = await caches.open(name);
-        await Promise.all((await cache.keys()).map(async (key) => {
-            if (key.url.startsWith(prefix)) {
-                await cache.delete(key);
-            } else if (key.url.startsWith(clientPrefix)) {
-                const binding = await (await cache.match(key))?.json().catch(() => null);
-                if (binding?.epoch === epoch && binding.generation) {
-                    await cache.put(key, jsonResponse({ epoch, offline: true }));
-                }
+        await Promise.allSettled((await cache.keys()).filter(({ url }) => url.startsWith(clientPrefix)).map(async (key) => {
+            const binding = await (await cache.match(key))?.json().catch(() => null);
+            if (binding?.epoch === epoch && binding.generation) {
+                await cache.put(key, jsonResponse({ epoch, offline: true }));
             }
         }));
     }));
 }
 
-async function relayEnded(epoch) {
-    if (!(await journal.isInactiveEpoch(epoch))) {
-        return;
-    }
+async function notifyWindows(message) {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
-    for (const client of windows) {
-        client.postMessage({ type: "offline_owner_ended", epoch });
+    await Promise.allSettled(windows.map(async (client) => client.postMessage(message)));
+}
+
+async function broadcastEnd(message) {
+    if (self.BroadcastChannel) {
+        const channel = new BroadcastChannel("odoo-offline-scope");
+        try {
+            channel.postMessage(message);
+        } finally {
+            channel.close();
+        }
     }
+}
+
+async function relayEnded(epoch) {
     for (const [id, session] of sessions) {
         if (session.epoch === epoch) {
             sessions.delete(id);
@@ -847,13 +952,35 @@ async function relayEnded(epoch) {
             }
         });
     }
-    await clearEpoch(epoch);
+    const message = { type: "offline_owner_ended", epoch };
+    await Promise.allSettled([
+        journal.clearOfflineShell(epoch),
+        retireClientBindings(epoch),
+        notifyWindows(message),
+        broadcastEnd(message),
+    ]);
 }
 
 async function endEpoch(epoch, handoff, provenExpired = false) {
-    if (epoch && ((await journal.endOwner(epoch, handoff)) ||
-        (handoff === "signed_out" && (await journal.confirmSignOut(epoch, provenExpired))))) {
-        await relayEnded(epoch);
+    if (!epoch) {
+        return;
+    }
+    endingEpochs.set(epoch, (endingEpochs.get(epoch) ?? 0) + 1);
+    try {
+        const ended = await journal.endOwner(epoch, handoff);
+        if (ended === null) {
+            await journal.retireOfflineShell(epoch).catch(() => null);
+        }
+        if (ended !== false || (handoff === "signed_out" && await journal.confirmSignOut(epoch, provenExpired))) {
+            await relayEnded(epoch);
+        }
+    } finally {
+        const remaining = endingEpochs.get(epoch) - 1;
+        if (remaining) {
+            endingEpochs.set(epoch, remaining);
+        } else {
+            endingEpochs.delete(epoch);
+        }
     }
 }
 
@@ -862,8 +989,9 @@ const offlineMessages = {
     offline_owner_ended: () => true,
     offline_session: ({ requestId, sessionInfo }) => isId(requestId) && isSessionCopy(sessionInfo),
     offline_precache_settled: ({ requestId, generation }) => isId(requestId) && isId(generation),
-    offline_precache: ({ requestId, urls }) => isId(requestId) && Array.isArray(urls) &&
-        urls.length <= 512 && urls.every((url) => typeof url === "string" && url.length <= 4096),
+    offline_precache: ({ requestId, assets, urls, generation }) => isId(requestId) &&
+        (generation === undefined || (isId(generation) && Array.isArray(assets))) &&
+        (Array.isArray(assets) || (assets === undefined && Array.isArray(urls))),
 };
 
 function isOfflineMessage({ source, data }) {
@@ -912,12 +1040,12 @@ async function bindShell(source, owner, sessionInfo) {
     if (!candidate || candidate.db !== db || candidate.uid !== uid ||
         (candidate.priorEpoch && candidate.priorEpoch !== epoch) ||
         (sessionInfo && !verifySessionCopy(sessionInfo, candidate.sessionInfo)) ||
-        (await journal.getActiveOwner())?.epoch !== epoch) {
+        !(await isCurrentEpoch(epoch))) {
         return null;
     }
     const cache = await caches.open(cacheName);
     candidate.priorEpoch = epoch;
-    await cache.put(clientKey(source.id), jsonResponse({ epoch }));
+    await cache.put(clientKey(source.id), jsonResponse(onlineShellBinding(epoch, candidate)));
     markOnline(source.id);
     await reapClients(cache, source.id).catch(() => null);
     if (sessionInfo) {
@@ -926,12 +1054,15 @@ async function bindShell(source, owner, sessionInfo) {
     return { cache, candidate };
 }
 
-async function preparePrecache(source, url, { epoch, urls, requestId }) {
-    const sessionInfo = sessions.get(source.id);
-    sessions.delete(source.id);
+const sessionRequestKey = (clientId, epoch, requestId) => `${clientId}:${epoch}:${requestId}`;
+
+async function preparePrecache(source, url, { epoch, assets, urls, requestId }) {
+    const key = sessionRequestKey(source.id, epoch, requestId);
+    const sessionInfo = sessions.get(key);
+    sessions.delete(key);
     const owner = await journal.getActiveOwner();
     if (owner?.epoch !== epoch || !isInsideScope(url) || isDebugAssets(url) ||
-        !matchesDatabase(url, owner.db) || sessionInfo?.epoch !== epoch || sessionInfo.requestId !== requestId) {
+        !matchesDatabase(url, owner.db) || !sessionInfo) {
         return null;
     }
     const pending = candidates.get(source.id);
@@ -943,16 +1074,49 @@ async function preparePrecache(source, url, { epoch, urls, requestId }) {
             candidates.delete(source.id);
         }
     }
-    const resources = binding && bootResources(binding.candidate, urls);
-    if (!resources) {
+    if (!binding) {
         return null;
     }
+    const shell = binding.candidate;
+    const inventory = bootAssets(shell.url, assets ?? [], shell.declarations);
+    if (!inventory || (!assets && !urls.every((url) => inventory.some((asset) => asset.url === url)))) {
+        return null;
+    }
+    const resources = inventory.map(({ url }) => url);
     const previous = await journal.getBootReadiness(homepageURL, epoch);
     const generation = self.crypto.randomUUID();
-    if (await precacheShell(binding.cache, { epoch, generation, resources, clientId: source.id, requestId }, binding.candidate)) {
+    if (await precacheShell(binding.cache, { epoch, generation, assets: inventory, resources, clientId: source.id, requestId }, shell)) {
         return { generation, resources, registryHash: binding.candidate.registryHash, previousGeneration: previous?.generation ?? null };
     }
     return null;
+}
+
+async function verifyPrecache(source, url, { epoch, generation, assets }) {
+    const owner = await journal.getActiveOwner();
+    if (owner?.epoch !== epoch || !isInsideScope(url) || isDebugAssets(url) || !matchesDatabase(url, owner.db)) {
+        return null;
+    }
+    const ready = await journal.getBootReadiness(homepageURL, epoch);
+    if (ready?.generation !== generation) {
+        return null;
+    }
+    const [binding, manifest] = await Promise.all([
+        Promise.resolve(candidates.get(source.id)).then(() => priorBinding({ clientId: source.id }, epoch)),
+        readManifest(epoch, generation),
+    ]);
+    if (!manifest || manifest.db !== owner.db || manifest.uid !== owner.uid ||
+        manifest.registryHash !== ready.registryHash || !sameResources(manifest.resources, ready.resources) ||
+        binding?.epoch !== epoch || binding.scope !== homepageURL || hasOfflineBinding(binding) ||
+        binding.registryHash !== manifest.registryHash || !Array.isArray(binding.declarations)) {
+        return null;
+    }
+    const current = bootAssets(source.url, assets, binding.declarations);
+    if (!sameResources(current?.map(({ url }) => url), manifest.resources) ||
+        !(await allResourcesPresent(epoch, generation, manifest.assets, current)) ||
+        (await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation || !(await isCurrentEpoch(epoch))) {
+        return null;
+    }
+    return { generation, registryHash: manifest.registryHash, resources: manifest.resources, previousGeneration: generation };
 }
 
 async function settlePrecache(clientId, { epoch, generation, requestId }) {
@@ -972,20 +1136,28 @@ async function handleOfflineMessage(event) {
     const { source, data, ports } = event;
     const { type, epoch, state, requestId } = data;
     if (type === "offline_owner_ended" || (type === "offline_owner" && state === "ended")) {
-        await relayEnded(epoch);
+        if (await journal.isInactiveEpoch(epoch) || await journal.isOfflineShellRetired(epoch)) {
+            await relayEnded(epoch);
+        }
         return;
     }
     const url = new URL(source.url);
     if (type === "offline_precache") {
-        const result = await preparePrecache(source, url, data).catch(() => null);
+        const precache = data.generation === undefined ? preparePrecache : verifyPrecache;
+        const result = await precache(source, url, data).catch(() => null);
         (ports[0] || source).postMessage({
             type: "offline_precache_ack", scope: homepageURL, epoch, requestId,
             ready: Boolean(result), resources: [], ...result,
         });
     } else if (isInsideScope(url) && type === "offline_session") {
-        sessions.set(source.id, { epoch, requestId, value: data.sessionInfo });
+        const key = sessionRequestKey(source.id, epoch, requestId);
+        const entry = { clientId: source.id, epoch, value: data.sessionInfo };
+        sessions.set(key, entry);
         if (sessions.size > 8) {
             sessions.delete(sessions.keys().next().value);
+        }
+        if (!(await isCurrentEpoch(epoch)) && sessions.get(key) === entry) {
+            sessions.delete(key);
         }
     } else if (isInsideScope(url) && type === "offline_precache_settled") {
         await settlePrecache(source.id, data);

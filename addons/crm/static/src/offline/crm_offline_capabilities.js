@@ -9,6 +9,8 @@ export const CRM_OFFLINE_STATUS = Object.freeze({
     OMITTED: "omitted",
 });
 
+export const CRM_MENU_XML_ID = "crm.crm_menu_root";
+
 export const CRM_OFFLINE_ACTIONS = Object.freeze({
     PIPELINE: "pipeline",
     LIST: "list",
@@ -84,7 +86,7 @@ const writes = new Map([
     [A.FORM_CREATE, { path: leadSave.path }],
     [A.STATUSBAR_STAGE, { ...leadSave, field: "stage_id" }],
     [A.KANBAN_PRIORITY, { ...leadSave, field: "priority" }],
-    [A.KANBAN_SALESPERSON, { ...leadSave, field: "user_id" }],
+    [A.KANBAN_SALESPERSON, { ...leadSave, field: "user_id", requires: ["salespeopleSaved"] }],
     [A.STAGE_DRAG, stageDrag],
     [A.STAGE_MOVE, stageMove],
     [A.QUICK_CREATE, { path: leadSave.path, requires: ["quickCreateViewSaved", "columnSaved"] }],
@@ -295,7 +297,7 @@ function decideCapability(action, context, refuseWrite) {
     if (!rule) {
         return decision(S.UNAVAILABLE, refusalReasons.get(action) ?? "not_available");
     }
-    if (dependentMove && !context.pendingCreate) {
+    if (dependentMove && (!context.pendingCreate || (context.degraded === false && !context.protectOnline))) {
         return decision(S.UNAVAILABLE, "pending_create");
     }
     const reason = refuseWrite(action, rule, dependentMove ? { ...context, degraded: true } : context);

@@ -42,16 +42,20 @@ from odoo.addons.mail.models.mail_message import _image_dataurl
 from odoo.addons.web.controllers.dataset import DataSet
 from odoo.addons.web.models.models import PENDING_ATTACHMENTS_KEY, UnlinkBlockedError
 
+_CRM_WORKER_SCOPE = '/scoped_app/crm'
 _PROTOCOL_VERSION = 1
 _MAX_ID = 2**31 - 1
 _UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 _TRACE_ID = re.compile(r'(?!0{32})[0-9a-f]{32}')
 _SPAN_ID = re.compile(r'(?!0{16})[0-9a-f]{16}')
 _LEAD_FIELDS = frozenset({'stage_id', 'user_id', 'tag_ids', 'email_from', 'phone', 'priority', 'name', 'expected_revenue'})
+_STAGE_COMPUTES = frozenset({'probability', 'automated_probability'})
 _SNAPSHOT_FIELDS = {'email_from': 'email', 'phone': 'phone'}
 
 _INVALID = 'invalid'
 _UNSUPPORTED = 'unsupported'
+_ONCHANGE = 'onchange'
+_UNSAFE = 'unsafe'
 _STALE = 'stale'
 _MISMATCH = 'mismatch'
 _STATE = 'state'
@@ -152,9 +156,9 @@ def _effective_env(env, kind, kwargs):
 def _policy_refusal(operation):
     if operation.intake == 'offline' and operation.method in ('web_save', 'web_save_multi'):
         values = [operation.args[1]] if operation.method == 'web_save' else operation.args[1]
-        onchange = set(_onchange_fields(operation.env))
+        onchange = _STAGE_COMPUTES.union(_onchange_fields(operation.env))
         if any(onchange.intersection(vals) for vals in values):
-            return 'onchange'
+            return _ONCHANGE
     if _unsafe_intent(operation):
         return 'unsafe'
     return None
@@ -497,8 +501,10 @@ class _Operation:
         ids = {'crm.lead': leads.ids}
         if _state_noop(leads, self.method):
             return (False if self.kind == 'call_button' else None), 'noop', ids
-        if self.method == 'web_save' and len(leads) == 1 and self.expect:
-            args[1] = _drop_augmented(leads, args[1], self.expect)
+        if self.method == 'web_save' and len(leads) == 1:
+            _verify_stage_computes(leads, args[1])
+            if self.expect:
+                args[1] = _drop_augmented(leads, args[1], self.expect)
         if self.method == 'web_save' and not leads:
             result, ids['crm.lead'] = _apply_create(self, args, kwargs)
         else:
@@ -577,6 +583,26 @@ def _lock(records, access):
                                SQL.identifier(records._table), tuple(records.ids)))
     if len(records.env.cr.fetchall()) != len(records):
         raise MissingError(records.env._('This record no longer exists.'))
+
+
+def _stock_stage_computes(lead, stage_id):
+    allowed = _allowed_modules()
+    if any(_untrusted_method(type(lead), method, allowed) for method in ('onchange', '_compute_probabilities')):
+        raise OfflineOperationRefused(_UNSAFE)
+    _lock(lead, 'write')
+    specification = {field: {} for field in _STAGE_COMPUTES}
+    return lead.onchange({'stage_id': stage_id}, ['stage_id'], specification).get('value', {})
+
+
+def _verify_stage_computes(lead, values):
+    generated = {field: values[field] for field in _STAGE_COMPUTES & values.keys()}
+    if not generated:
+        return
+    if lead._onchange_methods.get('stage_id'):
+        raise OfflineOperationRefused(_ONCHANGE)
+    expected = _stock_stage_computes(lead, values['stage_id'])
+    if any(type(value) not in (int, float) or expected.get(field) != value for field, value in generated.items()):
+        raise OfflineOperationRefused(_UNSUPPORTED)
 
 
 def _state_noop(lead, method):
@@ -748,14 +774,19 @@ def _tag_delta(command):
             and (len(command) == 2 or command[2] is False or _integer(command[2], 0, 0)))
 
 
-def _lead_values(values, *, move=False):
-    if not isinstance(values, dict) or (values.keys() != {'stage_id'} if move else not values.keys() <= _LEAD_FIELDS):
+def _lead_values(values, *, move=False, existing=False):
+    if not isinstance(values, dict):
+        return False
+    if move:
+        return values.keys() == {'stage_id'}
+    allowed = _LEAD_FIELDS | _STAGE_COMPUTES if existing and _id(values.get('stage_id')) else _LEAD_FIELDS
+    if not values.keys() <= allowed:
         return False
     return 'tag_ids' not in values or (isinstance(values['tag_ids'], list) and all(map(_tag_delta, values['tag_ids'])))
 
 
 def _save_shape(args, kwargs):
-    return (len(args) == 2 and _ids(args[0]) and _lead_values(args[1], move=len(args[0]) > 1)
+    return (len(args) == 2 and _ids(args[0]) and _lead_values(args[1], move=len(args[0]) > 1, existing=len(args[0]) == 1)
             and kwargs.keys() <= {'context', 'next_id', 'specification'}
             and isinstance(kwargs.get('specification'), dict)
             and (kwargs.get('next_id') is None or kwargs['next_id'] is False
@@ -1445,5 +1476,5 @@ class CrmOfflineController(http.Controller):
         with file_open('web/static/src/service_worker.js', 'rb') as worker:
             return request.make_response(worker.read(), [
                 ('Content-Type', 'text/javascript'),
-                ('Service-Worker-Allowed', '/scoped_app/crm'),
+                ('Service-Worker-Allowed', _CRM_WORKER_SCOPE),
             ])

@@ -463,11 +463,23 @@ def _upgrade_check(arms, errors):
 
 def _command_record(command):
     def secret_option(value):
-        return re.match(r'^--[\w-]*(?:password|token|secret|api[-_]key)', value, re.IGNORECASE)
+        return value == '-w' or re.fullmatch(r'--[\w-]*(?:password|passwd|token|secret|api[-_]key)', value, re.IGNORECASE)
 
-    return ['[redacted]' if (index and secret_option(command[index - 1]) and '=' not in command[index - 1]) else
-            value.split('=', 1)[0] + '=[redacted]' if secret_option(value) and '=' in value else value
-            for index, value in enumerate(command)]
+    redacted = []
+    hide_next = False
+    for value in command:
+        option, equals, _argument = value.partition('=')
+        if hide_next:
+            hide_next = False
+            redacted.append('[redacted]')
+        elif secret_option(option):
+            hide_next = not equals
+            redacted.append(option + '=[redacted]' if equals else option)
+        elif value.startswith('-w') and len(value) > 2:
+            redacted.append('-w[redacted]')
+        else:
+            redacted.append(value)
+    return redacted
 
 
 def _run_upgrade(fixtures, database, source, revision, directory, arm):
@@ -581,7 +593,7 @@ def _compare(fixtures, databases, observers, directory, checks, windows):
     return [sorted(row['name'] for row in modules if row['state'] == 'installed') for modules in module_lists]
 
 
-def _fixture(directory, fixtures, seed, observer, open_smoke, revision):
+def _fixture(directory, fixtures, seed, observer, open_smoke, revision, smoke_prerequisite):
     directory.mkdir(mode=0o700)
     checks = {name: {'verdict': 'not run'} for name in _CHECKS}
     arms, errors = [], []
@@ -603,7 +615,7 @@ def _fixture(directory, fixtures, seed, observer, open_smoke, revision):
                                  [arm['utc_window'] for arm in arms])
             for arm, modules in zip(arms, installed):
                 arm['installed_modules'] = modules
-            checks['smoke'] = _smoke(fixtures, databases[-1], directory, open_smoke)
+            checks['smoke'] = smoke_prerequisite or _smoke(fixtures, databases[-1], directory, open_smoke)
             _write(directory, 'smoke.json', checks['smoke'])
     except (OSError, RuntimeError, ValueError, PostgresError, subprocess.SubprocessError) as error:
         facts['error'] = type(error).__name__
@@ -614,7 +626,7 @@ def _fixture(directory, fixtures, seed, observer, open_smoke, revision):
     return facts
 
 
-def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None):
+def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None, smoke_prerequisite=None):
     """Compare isolated CRM upgrades with two pinned controls and retain private evidence.
 
     :param run_dir: New private directory for upgrade evidence, outside the checkout.
@@ -642,8 +654,8 @@ def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None):
     _write(directory, 'plan.json', {'pin': PIN, 'revision': revision, 'postgres': postgres, 'pg_dump': dump_version,
                                     'upgrade_timeout_seconds': _UPGRADE_TIMEOUT,
                                     'mask_scope': 'Matching row IDs and observed audit and engine clock cells within each upgrade window.'})
-    configurations = {preset: _fixture(directory / preset, fixtures, seeds[preset], observer, open_smoke, revision)
-                      for preset in _PRESETS}
+    configurations = {preset: _fixture(directory / preset, fixtures, seeds[preset], observer, open_smoke, revision,
+                                       smoke_prerequisite) for preset in _PRESETS}
     result = {'verdict': _verdict(configurations.values()), 'configurations': configurations,
               'pin': PIN, 'revision': revision, 'postgres': postgres, 'pg_dump': dump_version}
     _write(directory, 'result.json', result)

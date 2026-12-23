@@ -74,6 +74,20 @@
                          t-att-class="{ 'visually-hidden': !entry.error }" t-out="entry.error"/>
                 </li>
             </ol>
+            <p t-if="review.loading" dir="auto" class="mb-0 text-break" role="status">Loading changes…</p>
+            <p t-elif="!review.entries.length" dir="auto" class="mb-0 text-break">No changes to review.</p>
+            <div t-if="review.previous or review.next" class="d-flex flex-wrap gap-2">
+                <button t-if="review.previous" type="button" class="btn btn-secondary"
+                        t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                        t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                        data-available-offline="" data-crm-offline-action="recovery"
+                        t-on-click="this.previousPage">Previous changes</button>
+                <button t-if="review.next" type="button" class="btn btn-secondary"
+                        t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                        t-att-role="this.props.dialog ? undefined : 'menuitem'"
+                        data-available-offline="" data-crm-offline-action="recovery"
+                        t-on-click="this.nextPage">Next changes</button>
+            </div>
         </div>
     </t>
 

@@ -1,7 +1,9 @@
+
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import fcntl
 import hashlib
@@ -10,27 +12,32 @@ import itertools
 import json
 import os
 import re
-import secrets
 import shutil
+import signal
 import stat
 import subprocess
 import time
+from bisect import bisect_right
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
+from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
+from threading import Event, Thread
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
-import websocket
+__all__ = ['DEPLOY_BUNDLE', 'ChromeSession', 'ChromeStartupError', 'DevToolsError', 'Viewport', 'equality_token']
 
-__all__ = ['ChromeSession', 'DevToolsError', 'Viewport']
-
-_SECRET_FIELD = re.compile(
-    r'auth|cookie|csrf|password|passwd|passphrase|credential|secret|token|'
-    r'session_?id|api_?key|wrap_?key|private_?key', re.I,
-)
+_SECRET_FIELDS = frozenset({
+    'authorization', 'proxyauthorization', 'cookie', 'setcookie', 'csrf', 'csrftoken',
+    'password', 'passwd', 'passphrase', 'oldpassword', 'newpassword', 'confirmpassword',
+    'secret', 'clientsecret', 'browsercachesecret', 'credential', 'credentials',
+    'token', 'accesstoken', 'refreshtoken', 'authtoken', 'idtoken', 'sessiontoken',
+    'sessionid', 'apikey', 'wrapkey', 'privatekey',
+})
+_COMPARISON_KEY = os.urandom(32)
 _SECRET_VALUE = re.compile(
     r'\b(?:Bearer\s+\S+|Basic\s+[A-Za-z0-9+/=]+|https?://[^/\s]+:[^/\s]+@[^/\s]+|'
     r'(?:AKIA|ASIA)[A-Z0-9]{16}|(?:gh[pousr]_|github_pat_|sk_(?:live|test)_|pk_live_|'
@@ -39,10 +46,10 @@ _SECRET_VALUE = re.compile(
 )
 _HTML_CONFIG = re.compile(
     r'(odoo\s*\.\s*[\w$]*(?:csrf|token|secret)[\w$]*\s*[:=]\s*|'
-    r'\b(?:csrf_token|session_id)\s*:\s*)["\'][^"\']*["\']', re.I,
+    r'\b(?:csrf_token|session_id)\s*:\s*)(["\'][^"\']*["\'])', re.I,
 )
 _CSRF_INPUT = re.compile(r'''<input\b(?=[^>]*\bname=["']csrf_token["'])[^>]*>''', re.I)
-_INPUT_VALUE = re.compile(r'''(\bvalue=)["'][^"']*["']''', re.I)
+_INPUT_VALUE = re.compile(r'''(\bvalue=)(["'][^"']*["'])''', re.I)
 _SESSION_INFO = re.compile(r'(odoo\.__session_info__\s*=\s*)')
 _ODOO_PATH = re.compile(r'/(?:odoo|web|mail|crm|scoped_app)(?:/[\w.@%+~/-]*)?\Z')
 _SAFE_HEADERS = ('content-type', 'content-length', 'cache-control', 'service-worker-allowed')
@@ -53,9 +60,26 @@ _TARGET_TYPES = ('page', 'service_worker', 'worker', 'shared_worker')
 _BOOT_SCOPES = ('/odoo', '/scoped_app/crm')
 _WORKER_KEY = '/.odoo-offline-worker/v1/'
 _QUOTA_DB = 'crm_gate_quota_probe'
+JOURNAL_VERSION = 3
+JOURNAL_WRITE_STORES = ('counters', 'placeholders', 'queue', 'scope')
+JOURNAL_STORES = (*JOURNAL_WRITE_STORES, 'trace')
+_MIGRATION_BOUNDARIES = {'journal_creation', 'legacy_deletion'}
+_MIGRATION_BINDING = '__crmGateIndexedDBBoundary'
+_RETIREMENT_EVENT = {'database': 'offline_queue', 'version': JOURNAL_VERSION, 'store': 'queue', 'request': 'delete',
+                     'event': 'success', 'transaction': 'readwrite', 'durability': 'strict', 'mapping_written': True,
+                     'stores': list(JOURNAL_WRITE_STORES)}
+_OFFLINE_SCRIPTS = ('/crm/static/src/offline/', '/web/static/src/core/offline/')
+_ASSET_BOUNDARY = re.compile(
+    r'\n(?:/\* (?P<min>/[^ \n]+|<inline asset>) \*/\n|'
+    r'/\*+\n\*  Filepath: (?P<debug>/[^ \n]+|<inline asset>) +\*\n\*  Lines: \d+ +\*\n\*+/\n|'
+    r'/\*+\n\*  Templates +\*\n\*+/\n|\n?//# sourceMappingURL=)',
+)
+_CONTEXT_TRANSITIONS = {
+    'Cannot find default execution context', 'Cannot find context with specified id',
+    'Execution context was destroyed.', 'Inspected target navigated or closed',
+}
 
 DEPLOY_BUNDLE = re.compile(r'^(/web/assets/)[0-9a-f]+(/web\.assets_web(?:_dark)?(?:\.rtl)?(?:\.autoprefixed)?\.min\.(?:js|css))$')
-_EQUALITY_KEY = secrets.token_bytes(32)
 _HTML_LEAVES = re.compile(
     r'''(?:\bodoo\s*\.\s*[\w$]*(?:csrf|token|secret)[\w$]*\s*=\s*|'''
     r'''\b(?:csrf_token|session_id)\s*:\s*|'''
@@ -87,7 +111,15 @@ class _HtmlBundleReferences(HTMLParser):
 
 def equality_token(value):
     """Return a run-local equality token without retaining the underlying text."""
-    return hmac.digest(_EQUALITY_KEY, value.encode() if isinstance(value, str) else value, 'sha256').hex()
+    return hmac.digest(_COMPARISON_KEY, value.encode() if isinstance(value, str) else value, 'sha256').hex()
+
+
+def _secret_field(key):
+    return key.lower().replace('-', '').replace('_', '') in _SECRET_FIELDS
+
+
+def _parity_key(key):
+    return equality_token(key) if _SECRET_VALUE.search(key) else key
 
 
 def _unique_json_object(pairs):
@@ -100,8 +132,8 @@ def _unique_json_object(pairs):
 
 def _parity_json(value, protected=False):
     if isinstance(value, dict):
-        return {equality_token(key) if protected or _SECRET_VALUE.search(key) else key:
-                _parity_json(item, protected or bool(_SECRET_FIELD.search(key))) for key, item in value.items()}
+        return {equality_token(key) if protected else _parity_key(key):
+                _parity_json(item, protected or _secret_field(key)) for key, item in value.items()}
     if isinstance(value, list):
         return [_parity_json(item, protected) for item in value]
     if isinstance(value, str):
@@ -134,9 +166,10 @@ class ChromeStartupError(RuntimeError):
 
 
 class DevToolsError(RuntimeError):
-    def __init__(self, method, code):
+    def __init__(self, method, code, *, context_transition=False):
         self.method = method
         self.code = code
+        self.context_transition = context_transition
         super().__init__(f'{method} failed ({code}).')
 
 
@@ -155,6 +188,16 @@ def _digest(value):
     return {'sha256': hashlib.sha256(data).hexdigest()}
 
 
+def _secret_digest(value):
+    data = json.dumps(value, sort_keys=True, ensure_ascii=True).encode()
+    return {'secret_fingerprint': hmac.digest(_COMPARISON_KEY, data, 'sha256').hex()}
+
+
+def _safe_field(key, value):
+    safe_key = '[key fingerprint:' + _secret_digest(key)['secret_fingerprint'] + ']' if _SECRET_VALUE.search(key) else key
+    return safe_key, _secret_digest(value) if _secret_field(key) else _safe_json(value)
+
+
 def _safe_url(url, origin, *, parity=False):
     parsed = urlsplit(url)
     path = parsed.path
@@ -164,20 +207,20 @@ def _safe_url(url, origin, *, parity=False):
         return {'other_origin': True, 'scheme': parsed.scheme, **({'token': equality_token(url)} if parity else {})}
     known_path = _ODOO_PATH.fullmatch(path) or (parity and re.fullmatch(r'/(?:bus/|discuss/|\w+/static/)[\w.@%+~/-]+', path))
     return {
-        'path': path if known_path and not _SECRET_VALUE.search(unquote(path)) else _digest(path),
-        'query': [[key, equality_token(value) if parity else '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(value)]
+        'path': (_secret_digest(path) if _SECRET_VALUE.search(unquote(path))
+                 else path if known_path else _digest(path)),
+        'query': [[_parity_key(key), equality_token(value)] if parity else list(_safe_field(key, value))
                   for key, value in parse_qsl(parsed.query, keep_blank_values=True)],
     }
 
 
 def _safe_json(value):
     if isinstance(value, dict):
-        return {key: '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(item)
-                for key, item in value.items()}
+        return dict(_safe_field(key, item) for key, item in value.items())
     if isinstance(value, list):
         return [_safe_json(item) for item in value]
     if isinstance(value, str):
-        return '[redacted]' if _SECRET_VALUE.search(value) else _digest(value)
+        return _secret_digest(value) if _SECRET_VALUE.search(value) else _digest(value)
     return value
 
 
@@ -187,7 +230,7 @@ def _safe_body(text, *, encoded=False, form=False, parity=False):
         return {'kind': 'binary', **({'token': equality_token(data)} if parity else _digest(data))}
     if parity:
         if form:
-            return {'kind': 'form', 'value': [[key, equality_token(value)]
+            return {'kind': 'form', 'value': [[_parity_key(key), equality_token(value)]
                                               for key, value in parse_qsl(text, keep_blank_values=True)]}
         try:
             return {'kind': 'json', 'value': _parity_json(json.loads(text, object_pairs_hook=_unique_json_object))}
@@ -196,27 +239,41 @@ def _safe_body(text, *, encoded=False, form=False, parity=False):
                 return _parity_html(text)
             return {'kind': 'text', 'token': equality_token(text)}
     if form:
-        return {'kind': 'form', 'value': [
-            [key, '[redacted]' if _SECRET_FIELD.search(key) else _safe_json(value)]
-            for key, value in parse_qsl(text, keep_blank_values=True)
-        ]}
+        return {'kind': 'form', 'value': [list(_safe_field(key, value))
+                for key, value in parse_qsl(text, keep_blank_values=True)]}
     try:
         return {'kind': 'json', 'value': _safe_json(json.loads(text))}
     except ValueError:
         if not text.lstrip().startswith('<'):
-            return {'kind': 'text', **_digest(_SECRET_VALUE.sub('[redacted]', text))}
-    sanitized = _HTML_CONFIG.sub(r'\1"[redacted]"', _SECRET_VALUE.sub('[redacted]', text))
-    sanitized = _CSRF_INPUT.sub(lambda match: _INPUT_VALUE.sub(r'\1"[redacted]"', match[0]), sanitized)
-    shell = _SESSION_INFO.search(sanitized)
-    if shell:
+            return {'kind': 'text', **_safe_json(text)}
+    return _safe_html(text)
+
+
+def _safe_html(text):
+    result = {'kind': 'html'}
+    if shell := _SESSION_INFO.search(text):
+        source = text[shell.end():].lstrip()
         try:
-            data, end = json.JSONDecoder().raw_decode(sanitized[shell.end():].lstrip())
+            data, end = json.JSONDecoder().raw_decode(source)
         except ValueError:
             return {'kind': 'html', 'observed': False}
-        start = len(sanitized) - len(sanitized[shell.end():].lstrip())
-        return {'kind': 'html', 'template': _digest(sanitized[:start] + sanitized[start + end:]),
-                'session_shape': _safe_json(data)}
-    return {'kind': 'html', 'template': _digest(sanitized)}
+        start = len(text) - len(source)
+        result['session_shape'] = _safe_json(data)
+        text = text[:start] + source[end:]
+    fingerprints = []
+
+    def field(match):
+        fingerprints.append(_secret_digest(match[2]))
+        return match[1] + '"[redacted]"'
+
+    def secret(match):
+        fingerprints.append(_secret_digest(match[0]))
+        return '[redacted]'
+
+    text = _HTML_CONFIG.sub(field, text)
+    text = _CSRF_INPUT.sub(lambda match: _INPUT_VALUE.sub(field, match[0]), text)
+    text = _SECRET_VALUE.sub(secret, text)
+    return dict(result, template=_digest(text), value=fingerprints)
 
 
 def _fixture_origin(url):
@@ -240,7 +297,7 @@ def _chrome_path(chrome):
     if not candidate:
         message = 'Set ODOO_BROWSER_BIN to the fixture Chrome executable.'
         raise FileNotFoundError(message)
-    return str(Path(candidate).resolve(strict=True))
+    return str(Path(candidate).resolve())
 
 
 class ChromeSession:
@@ -266,21 +323,30 @@ class ChromeSession:
         self._pwa = {}
         self._storage_events = []
         self._errors = []
+        self._dialogs = []
         self._target_viewport = {}
         self.parity_capture = False
         self._parity_probe = ''
         self.parity_events = []
         self._trace_complete = False
         self._compiles = []
-        self._launches = []
         self._versions = {'websocket-client': version('websocket-client')}
+        self._invocations = []
         self.page = None
 
     def __enter__(self):
         return self.start()
 
-    def __exit__(self, *_exc):
-        self.close()
+    def __exit__(self, _exc_type, error, _traceback):
+        self._stop_preserving(error, force=False)
+
+    def _stop_preserving(self, original, *, force):
+        try:
+            self._stop(force=force, release=True)
+        except BaseException as error:
+            if original is None:
+                raise
+            original.add_note(f'Chrome cleanup also failed ({type(error).__name__}).')
 
     def _lock_profile(self):
         self.profile.mkdir(mode=0o700, exist_ok=True)
@@ -306,19 +372,30 @@ class ChromeSession:
             self._lock_profile()
         try:
             self._start()
-        except BaseException:
-            self._stop(force=True, release=True)
+        except BaseException as error:
+            self._stop_preserving(error, force=True)
             raise
         return self
 
+    def _record_invocation(self, args):
+        generation = self._generation + 1
+        record = {'argv': [_SECRET_VALUE.sub('[redacted]', arg) for arg in args],
+                  'generation': generation, 'cwd': _SECRET_VALUE.sub('[redacted]', str(self.profile))}
+        fd = _private_file(self.run_dir / 'chrome-invocations.jsonl', os.O_CREAT | os.O_APPEND | os.O_WRONLY)
+        with os.fdopen(fd, 'a', encoding='utf-8') as stream:
+            stream.write(json.dumps(record, sort_keys=True) + '\n')
+        self._generation = generation
+        self._invocations.append(record)
+
     def _start(self):
+        self._websocket = import_module('websocket')
         port_file = self.profile / 'DevToolsActivePort'
         port_file.unlink(missing_ok=True)
         args = [self.chrome, '--headless', '--no-sandbox', '--disable-dev-shm-usage',
                 '--disable-background-networking', '--disable-extensions', '--disable-sync',
                 '--disable-breakpad', '--no-crash-upload', '--no-default-browser-check',
                 '--no-first-run', '--no-proxy-server', '--password-store=basic',
-                '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
+                '--enable-devtools-pwa-handler', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
                 f'--user-data-dir={self.profile}',
                 f'--window-size={self.viewport.width},{self.viewport.height}', 'about:blank']
         env = {key: os.environ[key] for key in ('LANG', 'LC_ALL', 'PATH', 'TZ') if key in os.environ}
@@ -327,19 +404,21 @@ class ChromeSession:
         _private_dir(temp_dir)
         env.update(HOME=str(self.profile), XDG_CONFIG_HOME=str(self.profile),
                    TMPDIR=temp_dir.name, DBUS_SESSION_BUS_ADDRESS='/dev/null')
-        self._launches.append({'argv': args, 'cwd': str(self.profile)})
+        self._record_invocation(args)
         self.process = subprocess.Popen(
             args, cwd=self.profile, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
         )
         port, endpoint = self._debug_endpoint(port_file)
-        self._socket = websocket.create_connection(
+        self._socket = self._websocket.create_connection(
             f'ws://127.0.0.1:{port}{endpoint}', timeout=self.timeout,
             suppress_origin=True, http_no_proxy=['127.0.0.1'],
         )
-        self._generation += 1
         self._ids = itertools.count(1)
         self._pending, self._targets, self._sessions, self._requests = {}, {}, {}, {}
+        self._migration_boundaries = {}
+        self._loaders, self._loading = {}, {}
+        self._workload_targets, self._script_ids = set(), {}
         self._page_frames, self._page_contexts = {}, defaultdict(dict)
         self._font_keys, self._font_bodies = {}, defaultdict(set)
         self._capture_failures = defaultdict(set)
@@ -373,26 +452,29 @@ class ChromeSession:
         self._socket.send(json.dumps(message))
         self._pending[ident] = (session, callback)
 
-    def _call(self, method, params=None, session=None):
+    def _call(self, method, params=None, session=None, *, deadline=None):
         replies = []
         self._send(method, params or {}, session, replies.append)
-        self._until(lambda: bool(replies), method)
+        self._until(lambda: bool(replies), method, deadline=deadline)
         reply = replies[0]
-        if 'error' in reply:
-            raise DevToolsError(method, reply['error']['code'])
+        if error := reply.get('error'):
+            transition = (method == 'Runtime.evaluate' and session in self._sessions
+                          and error['code'] == -32000 and error['message'] in _CONTEXT_TRANSITIONS)
+            raise DevToolsError(method, error['code'], context_transition=transition)
         return reply.get('result', {})
 
     def _receive(self, timeout):
         self._socket.settimeout(timeout)
         try:
             message = json.loads(self._socket.recv())
-        except websocket.WebSocketTimeoutException:
+        except self._websocket.WebSocketTimeoutException:
             return False
         self._dispatch(message)
         return True
 
-    def _until(self, predicate, label):
-        deadline = time.monotonic() + self.timeout
+    def _until(self, predicate, label, *, deadline=None):
+        command_deadline = time.monotonic() + self.timeout
+        deadline = command_deadline if deadline is None else min(deadline, command_deadline)
         while not predicate():
             remaining = deadline - time.monotonic()
             if remaining <= 0 or not self._receive(remaining):
@@ -418,11 +500,27 @@ class ChromeSession:
             target = self._sessions.pop(detached, None)
             if target and self._targets[target]['session'] == detached:
                 self._targets[target]['attached'] = False
+        elif method == 'Page.frameNavigated' and not params['frame'].get('parentId'):
+            loader = params['frame']['loaderId']
+            self._loaders[session] = loader
+            if session in self._loading and self._loading[session] in (None, loader):
+                del self._loading[session]
+            if session in self._page_frames:
+                self._set_page_frame(session, params['frame'])
+        elif method in ('Debugger.scriptParsed', 'Debugger.scriptFailedToParse') and session in self._script_ids:
+            ids = self._script_ids[session]
+            if params['url'] in ids:
+                ids[params['url']].append((params['scriptId'], params.get('length'), method == 'Debugger.scriptParsed'))
+        elif method == 'Tracing.tracingComplete':
+            self._trace_result = params
+            self._trace_complete = not params.get('dataLossOccurred', False)
         elif method.startswith('Network.') and session in self._sessions:
             self._network_event(session, method, params)
         elif method in ('Storage.indexedDBListUpdated', 'Storage.indexedDBContentUpdated',
                          'Storage.cacheStorageListUpdated', 'Storage.cacheStorageContentUpdated'):
             self._storage_event(session, method, params)
+        elif method == 'Page.javascriptDialogOpening' and session in self._sessions:
+            self._dialogs.append({'target': self._sessions[session], 'type': params['type']})
         elif method == 'Runtime.exceptionThrown' and session in self._sessions:
             self._errors.append({'target': self._sessions[session], 'timestamp': params['timestamp']})
         elif method == 'Runtime.bindingCalled' and params['name'] == '__crmGateEvent' and session in self._sessions:
@@ -449,8 +547,8 @@ class ChromeSession:
                 data = item.get('args', {}).get('data', {})
                 if item['name'] == 'v8.compile' and item.get('ph') == 'X' and data.get('url'):
                     self._compiles.append((_safe_url(data['url'], self.origin, parity=True), item['dur'] / 1000))
-        elif method == 'Tracing.tracingComplete':
-            self._trace_complete = not params.get('dataLossOccurred', False)
+        elif method in ('Runtime.bindingCalled', 'Debugger.paused', 'Debugger.resumed'):
+            self._migration_event(session, method, params)
         elif session in self._page_frames:
             self._page_event(session, method, params)
 
@@ -461,9 +559,7 @@ class ChromeSession:
     def _page_event(self, session, method, params):
         frame = self._page_frames[session]
         contexts = self._page_contexts[session]
-        if method == 'Page.frameNavigated' and 'parentId' not in params['frame']:
-            self._set_page_frame(session, params['frame'])
-        elif method == 'Page.navigatedWithinDocument' and params['frameId'] == frame['id']:
+        if method == 'Page.navigatedWithinDocument' and params['frameId'] == frame['id']:
             frame['url'] = _safe_url(params['url'], self.origin)
         elif method == 'Runtime.executionContextCreated':
             context = params['context']
@@ -523,6 +619,77 @@ class ChromeSession:
             else:
                 tracking[domain] = {'available': True}
         return tracking
+
+    def arm_storage_boundary(self, boundary, *, target=None, blocker=None, retirement_keys=None):
+        """Pause at a native IndexedDB request on an owned tab."""
+        target = target or self.page
+        retirement = boundary == 'create_retirement'
+        if (not (retirement or boundary in _MIGRATION_BOUNDARIES)
+                or retirement != (retirement_keys is not None)
+                or (retirement and not _retirement_keys(retirement_keys))
+                or (boundary == 'legacy_deletion') != (blocker is not None)
+                or target == blocker or self._session(target) in self._migration_boundaries):
+            message = 'Choose one storage boundary per tab, with its retirement keys or deletion blocker if needed.'
+            raise ValueError(message)
+        if blocker is not None and not self._storage_probe('''
+            const db = await openExisting('offline');
+            if (!db) return false;
+            window.__crmGateLegacyBlocker = db;
+            return true;
+        ''', target=blocker):
+            message = 'The same-origin blocker could not open the existing legacy database.'
+            raise LookupError(message)
+        self._page_call('Runtime.addBinding', {'name': _MIGRATION_BINDING}, target)
+        self._page_call('Debugger.enable', target=target)
+        session = self._session(target)
+        self._migration_boundaries[session] = {'expected': boundary}
+        if retirement:
+            self._migration_boundaries[session]['dependents'] = len(retirement_keys['dependents'])
+            source = f'(({_RETIREMENT_SCRIPT})({json.dumps(retirement_keys)}, {json.dumps(_RETIREMENT_EVENT)}))'
+            if self.evaluate(source, target=target) is not True:
+                del self._migration_boundaries[session]
+                message = 'The owned tab could not observe its strict create retirement.'
+                raise LookupError(message)
+        else:
+            self._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': (
+                f'(({_MIGRATION_SCRIPT})({json.dumps(self.origin)}, {json.dumps(boundary)}, {JOURNAL_VERSION}))'
+            )}, target)
+
+    def _migration_event(self, session, method, params):
+        armed = self._migration_boundaries.get(session)
+        if not armed:
+            return
+        boundary = armed['expected']
+        retirement = boundary == 'create_retirement'
+        if method == 'Runtime.bindingCalled' and params['name'] == _MIGRATION_BINDING:
+            payload = json.loads(params['payload'])
+            if retirement:
+                if (isinstance(payload, dict) and _RETIREMENT_EVENT.items() <= payload.items()
+                        and payload.get('dependents_rewritten') == armed['dependents']):
+                    armed['event'] = dict(payload, boundary=boundary)
+                return
+            old, new = payload
+            if boundary == 'journal_creation' and old == 0 and new == JOURNAL_VERSION:
+                armed['event'] = {'database': 'offline_queue', 'event': 'upgradeneeded', 'transaction': 'versionchange'}
+            elif boundary == 'legacy_deletion' and type(old) is int and old > 0 and new is None:
+                armed['event'] = {'database': 'offline', 'event': 'blocked', 'transaction': None}
+            else:
+                return
+            armed['event'].update(boundary=boundary, old_version=old, new_version=new)
+        elif method == 'Debugger.paused' and params['callFrames']:
+            callback = 'crmGatePauseOnRetirement' if retirement else 'crmGatePauseOnMigration'
+            if params['callFrames'][0]['functionName'] == callback and (event := armed.pop('event', None)):
+                armed['paused'] = dict(event, generation=self._generation, target=self._sessions[session],
+                                       observed_at=time.monotonic())
+        elif method == 'Debugger.resumed':
+            armed.pop('paused', None)
+
+    def wait_storage_boundary(self, *, target=None, timeout=None):
+        """Return boundary evidence only while the browser is paused and can be killed."""
+        armed = self._migration_boundaries[self._session(target)]
+        deadline = None if timeout is None else time.monotonic() + timeout
+        self._until(lambda: 'paused' in armed, armed['expected'], deadline=deadline)
+        return dict(armed['paused'])
 
     def storage_events(self, *, since=0):
         if self._socket:
@@ -679,15 +846,24 @@ class ChromeSession:
         self._page_call('Page.enable', target=target)
         self._page_call('Performance.enable', target=target)
         self._page_call('Page.addScriptToEvaluateOnNewDocument', {
+            'runImmediately': True,
             'source': '''(() => {
-                if (typeof PerformanceObserver === 'undefined' ||
+                if (window !== window.top || typeof PerformanceObserver === 'undefined' ||
                     !PerformanceObserver.supportedEntryTypes.includes('longtask')) return;
-                window.__crmGateLongTasks = [];
-                new PerformanceObserver(list => {
-                    for (const {startTime, duration} of list.getEntries()) {
-                        window.__crmGateLongTasks.push({startTime, duration});
-                    }
-                }).observe({type: 'longtask', buffered: true});
+                const tasks = [];
+                const collect = entries => {
+                    for (const {startTime, duration} of entries) tasks.push({startTime, duration});
+                };
+                let complete = true;
+                const observer = new PerformanceObserver((list, _observer, options) => {
+                    complete &&= !options?.droppedEntriesCount;
+                    collect(list.getEntries());
+                });
+                observer.observe({type: 'longtask', buffered: true});
+                window.__crmGateLongTasks = () => {
+                    collect(observer.takeRecords());
+                    return complete ? tasks : null;
+                };
             })()''',
         }, target)
         self.configure_viewport(self.viewport, target=target)
@@ -755,22 +931,35 @@ class ChromeSession:
         return url
 
     def navigate(self, path, *, target=None):
-        result = self._page_call('Page.navigate', {'url': self._fixture_url(path)}, target)
+        session = self._session(target)
+        result = self._call('Page.navigate', {'url': self._fixture_url(path)}, session)
+        self._loading.pop(session, None)
         error = result.get('errorText')
         if error:
             return {'loaded': False, 'error': error if re.fullmatch(r'net::ERR_[A-Z_0-9]+', error) else 'navigation failed'}
-        return {'loaded': None, 'loader_id': result.get('loaderId'), 'frame_id': result['frameId']}
+        if (loader := result.get('loaderId')) and self._loaders.get(session) != loader:
+            self._loading[session] = loader
+        return {'loaded': None, 'loader_id': loader, 'frame_id': result['frameId']}
 
     def reload(self, *, target=None):
-        self._page_call('Page.reload', target=target)
+        session = self._session(target)
+        self._loading[session] = None
+        try:
+            self._call('Page.reload', session=session)
+        except BaseException:
+            self._loading.pop(session, None)
+            raise
 
     def evaluate(self, expression, *, target=None):
         """Evaluate a fixture probe in the owned page. The result is not a redacted artifact."""
-        result = self._page_call('Runtime.evaluate', {
+        return self._evaluate(expression, self._session(target))
+
+    def _evaluate(self, expression, session, *, deadline=None):
+        result = self._call('Runtime.evaluate', {
             'expression': f'(async () => {{ if (location.origin !== {json.dumps(self.origin)}) '
                           f'throw new Error("Wrong origin"); return ({expression}); }})()',
             'awaitPromise': True, 'returnByValue': True,
-        }, target)
+        }, session, deadline=deadline)
         if 'exceptionDetails' in result:
             method, code = 'Runtime.evaluate', 'JavaScript exception or wrong origin'
             raise DevToolsError(method, code)
@@ -778,10 +967,16 @@ class ChromeSession:
 
     def wait_for(self, expression, *, target=None, timeout=None):
         deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        session = self._session(target)
+        self._until(lambda: session not in self._loading, 'committing the fixture document', deadline=deadline)
         while time.monotonic() < deadline:
-            if value := self.evaluate(expression, target=target):
-                return value
-            time.sleep(0.05)
+            try:
+                if value := self._evaluate(expression, session, deadline=deadline):
+                    return value
+            except DevToolsError as error:
+                if not error.context_transition:
+                    raise
+            time.sleep(min(0.05, max(0, deadline - time.monotonic())))
         message = 'The fixture condition did not become true.'
         raise TimeoutError(message)
 
@@ -820,6 +1015,19 @@ class ChromeSession:
             self._page_call('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y}]}, target)
         self._page_call('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}, target)
 
+    def drop_touch(self, point, *, target=None):
+        """Move and release an active touch without waiting between native events."""
+        x, y = point
+        session = self._session(target)
+        method = 'Input.dispatchTouchEvent'
+        replies = []
+        self._send(method, {'type': 'touchMove', 'touchPoints': [{'x': x, 'y': y}]}, session, replies.append)
+        self._send(method, {'type': 'touchEnd', 'touchPoints': []}, session, replies.append)
+        self._until(lambda: len(replies) == 2, method)
+        for reply in replies:
+            if error := reply.get('error'):
+                raise DevToolsError(method, error['code'])
+
     def tap(self, selector, *, target=None):
         self.touch([self.element_center(selector, target=target)], target=target)
 
@@ -857,27 +1065,194 @@ class ChromeSession:
                 file.write(png)
         return png
 
-    def performance(self, *, target=None):
-        page = self.evaluate('''({
-            now: performance.now(), time_origin: performance.timeOrigin,
-            navigation: performance.getEntriesByType('navigation').map(entry => ({
-                duration: entry.duration, domComplete: entry.domComplete, loadEventEnd: entry.loadEventEnd,
-                domContentLoaded: entry.domContentLoadedEventEnd,
-            })),
-            resources: performance.getEntriesByType('resource').map(entry => ({
-                url: entry.name, start: entry.startTime, duration: entry.duration, bytes: entry.transferSize,
-                type: entry.initiatorType,
-            })),
-            long_tasks: window.__crmGateLongTasks ?? null,
-        })''', target=target)
+    @contextmanager
+    def script_trace(self):
+        self._trace_result = None
+        self._call('Tracing.start', {
+            'traceConfig': {'includedCategories': ['v8', 'disabled-by-default-v8.compile']},
+            'transferMode': 'ReturnAsStream',
+        })
+        events = []
+        try:
+            yield events
+        finally:
+            method = 'Tracing.end'
+            self._call(method)
+            self._until(lambda: self._trace_result is not None, 'reading the Chrome script trace')
+            handle = self._trace_result.get('stream')
+            if not handle:
+                raise DevToolsError(method, 'No trace stream')
+            chunks = bytearray()
+            try:
+                if self._trace_result.get('dataLossOccurred'):
+                    raise DevToolsError(method, 'Incomplete script trace')
+                while True:
+                    part = self._call('IO.read', {'handle': handle})
+                    data = part['data']
+                    chunks.extend(base64.b64decode(data) if part.get('base64Encoded') else data.encode())
+                    if part.get('eof'):
+                        break
+            finally:
+                self._call('IO.close', {'handle': handle})
+            events.extend(json.loads(chunks)['traceEvents'])
+
+    def start_workload(self, name, *, target=None, navigation=False):
+        """Mark a workload in the current document or an expected fresh navigation."""
+        target = target or self.page
+        session = self._session(target)
+        if session not in self._workload_targets:
+            self._page_call('Page.addScriptToEvaluateOnNewDocument', {
+                'source': _WORKLOAD_SCRIPT, 'runImmediately': True,
+            }, target)
+            self._workload_targets.add(session)
+        marker = {'origin': time.time_ns() / 1_000_000, 'start': 0, 'observed': True} if navigation else self.evaluate(
+            '''({origin: performance.timeOrigin, start: performance.now(),
+                 observed: Boolean(window.__crmGateLongTasks && window.__crmGateWorkloadScripts)})''', target=target,
+        )
+        return marker | {'name': name, 'generation': self._generation, 'target': target, 'navigation': navigation}
+
+    def _bundle_modules(self, urls, target):
+        if not urls:
+            return {}
+        session = self._session(target)
+        ids = self._script_ids[session] = {url: [] for url in urls}
+        enabled, complete = False, False
+        try:
+            self._call('Debugger.enable', session=session)
+            enabled = True
+            self._call('Runtime.getIsolateId', session=session)
+            modules = {}
+            for url, scripts in ids.items():
+                if len(scripts) != 1 or not scripts[0][2]:
+                    method = 'Debugger.scriptParsed'
+                    raise DevToolsError(method, 'Missing or ambiguous bundle event')
+                script_id, length, _parsed = scripts[0]
+                method = 'Debugger.getScriptSource'
+                reply = self._call(method, {'scriptId': script_id}, session)
+                source = reply.get('scriptSource')
+                if not source or length is None or _utf16_length(source) != length:
+                    raise DevToolsError(method, 'Missing or incomplete bundle source')
+                if not (offsets := _asset_offsets(source)):
+                    raise DevToolsError(method, 'Bundle has no Odoo asset boundaries')
+                modules[url] = offsets
+            complete = True
+            return modules
+        finally:
+            del self._script_ids[session]
+            if enabled and session not in self._migration_boundaries:
+                try:
+                    self._call('Debugger.disable', session=session)
+                except (DevToolsError, OSError):
+                    if complete:
+                        raise
+
+    def _workload_tasks(self, workload, page, script_timings, target):
+        def unavailable(reason, tasks=None):
+            return {'name': workload['name'], 'observed': False, 'long_tasks': tasks, 'reason': reason}
+
+        tasks = page['long_tasks']
+        if (workload['generation'] != self._generation or workload['target'] != target
+                or script_timings is None or tasks is None or not workload['observed']):
+            return unavailable('Long-task or script timing observation was not active for the whole workload.')
+        origin = page['time_origin']
+        if workload['navigation']:
+            if origin < workload['origin'] + workload['start']:
+                return unavailable('The expected fresh document was not observed.')
+            cutoff = 0
+        else:
+            if origin != workload['origin']:
+                return unavailable('Navigation removed the document that started the workload.')
+            cutoff = workload['start']
+        tasks = [task for task in tasks if task['startTime'] < page['now']
+                 and task['startTime'] + task['duration'] > cutoff]
+        scripts = [entry for entry in script_timings if any(_overlaps(task, entry) for task in tasks)]
+        bundles = {row['url'] for row in scripts if _fixture_script_path(row['url'], self.origin).startswith('/web/assets/')}
+        try:
+            modules = self._bundle_modules(bundles, target)
+        except (DevToolsError, OSError) as error:
+            return unavailable(f'CDP bundle attribution failed: {error}' if isinstance(error, DevToolsError)
+                               else f'CDP bundle attribution failed ({type(error).__name__}).', tasks)
+        offline = []
+        for entry in scripts:
+            path = _fixture_script_path(entry['url'], self.origin)
+            if entry['url'] in bundles:
+                position = entry.get('offset')
+                mapped = _offline_asset(modules.get(entry['url'], ()), position) if type(position) is int else None
+                if mapped is None:
+                    return unavailable('A script position was outside the mapped Odoo asset sources.', tasks)
+            else:
+                if not path:
+                    return unavailable('A long task overlapped a script without a fixture source.', tasks)
+                mapped = path.startswith(_OFFLINE_SCRIPTS)
+            if mapped:
+                offline.append(entry)
+        attributed = [dict(task, attribution=('crm_offline_script_observed' if any(_overlaps(task, row) for row in offline)
+                                             else 'unattributed')) for task in tasks]
+        if any(row['attribution'] == 'unattributed' for row in attributed):
+            return unavailable('Script timings did not conclusively attribute every long task.', attributed)
+        return {'name': workload['name'], 'observed': True, 'long_tasks': attributed}
+
+    @contextmanager
+    def measure_memory(self):
+        """Sample summed RSS across owned Chrome processes, including children that exit."""
+        interval = 0.1
+        stop = Event()
+        report = {'observed': False, 'sample_interval_ms': int(interval * 1000), 'samples': 0,
+                  'samples_with_children': 0, 'errors': 0, 'peak_rss_bytes': None, 'processes_at_peak': None}
+
+        def measure():
+            while not stop.is_set():
+                if (process := self.process) is not None:
+                    try:
+                        rows = self._owned_processes(process=process)
+                    except (OSError, RuntimeError):
+                        report['errors'] += 1
+                    else:
+                        if rows:
+                            rss = sum(row[2] for row in rows)
+                            report['samples'] += 1
+                            if len(rows) > 1 and any(pid == process.pid for pid, _, _ in rows):
+                                report['samples_with_children'] += 1
+                            if rss > (report['peak_rss_bytes'] or 0):
+                                report.update(peak_rss_bytes=rss, processes_at_peak=len(rows))
+                stop.wait(interval)
+
+        sampler = Thread(target=measure, name='chrome-rss-sampler')
+        sampler.start()
+        try:
+            yield report
+        finally:
+            stop.set()
+            sampler.join()
+            report['observed'] = report['samples_with_children'] > 0 and not report['errors']
+
+    def performance(self, *, target=None, workload=None):
+        target = target or self.page
+        page = self.evaluate('''(async observeWorkload => {
+            const now = performance.now();
+            if (observeWorkload) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            return {
+                now, time_origin: performance.timeOrigin,
+                navigation: performance.getEntriesByType('navigation').map(entry => ({
+                    duration: entry.duration, domComplete: entry.domComplete, loadEventEnd: entry.loadEventEnd,
+                    domContentLoaded: entry.domContentLoadedEventEnd,
+                })),
+                resources: performance.getEntriesByType('resource').map(entry => ({
+                    url: entry.name, start: entry.startTime, duration: entry.duration, bytes: entry.transferSize,
+                    type: entry.initiatorType,
+                })),
+                long_tasks: window.__crmGateLongTasks?.() ?? null,
+                script_timings: window.__crmGateWorkloadScripts?.() ?? null,
+            };
+        })(''' + json.dumps(workload is not None) + ')', target=target)
+        script_timings = page.pop('script_timings')
+        if workload is not None:
+            page['workload'] = self._workload_tasks(workload, page, script_timings, target)
         for resource in page['resources']:
             resource['url'] = _safe_url(resource['url'], self.origin)
         metrics = self._page_call('Performance.getMetrics', target=target)['metrics']
         page['metrics'] = {entry['name']: entry['value'] for entry in metrics}
         page['dom'] = self._page_call('Memory.getDOMCounters', target=target)
-        status = Path(f'/proc/{self.process.pid}/status').read_text(encoding='ascii')
-        rss = re.search(r'^VmHWM:\s+(\d+) kB', status, re.M)
-        page['browser_peak_rss_bytes'] = int(rss[1]) * 1024 if rss else None
         return page
 
     def pwa(self, action, *, target=None):
@@ -885,7 +1260,6 @@ class ChromeSession:
                    'install': 'PWA.install', 'launch': 'PWA.launch'}
         method = methods[action]
         manifest_id = self.origin + '/scoped_app/crm'
-        self.evaluate('true', target=target)
         try:
             if action == 'manifest':
                 result = self._page_call(method, target=target)
@@ -898,8 +1272,12 @@ class ChromeSession:
             else:
                 params = {'manifestId': manifest_id}
                 if action == 'install':
-                    params['installUrlOrBundleUrl'] = manifest_id
+                    params['installUrlOrBundleUrl'] = self.evaluate('location.href', target=target)
                 result = self._call(method, params)
+                if action == 'install':
+                    self._call('PWA.changeAppUserSettings', {'manifestId': manifest_id, 'displayMode': 'standalone'})
+                elif action == 'launch':
+                    result['pageTargetId'] = self._pwa_page(result['targetId'])
         except DevToolsError as error:
             result = {'observed': False, 'supported': error.code != -32601, 'error_code': error.code}
         else:
@@ -907,20 +1285,35 @@ class ChromeSession:
         self._pwa[action] = result
         return result
 
+    def _pwa_page(self, target):
+        info = self._call('Target.getTargetInfo', {'targetId': target})['targetInfo']
+        if info['type'] == 'page':
+            return self._page_ready(target)
+        window = self._call('Browser.getWindowForTarget', {'targetId': target})['windowId']
+        pages = [row['targetId'] for row in self._call('Target.getTargets')['targetInfos']
+                 if row['type'] == 'page' and row.get('browserContextId') == info.get('browserContextId')
+                 and self._call('Browser.getWindowForTarget', {'targetId': row['targetId']})['windowId'] == window]
+        if len(pages) != 1:
+            message = 'The launched app did not have a single page in its own window.'
+            raise RuntimeError(message)
+        return self._page_ready(pages[0])
+
     def metadata(self):
+        launches = [dict(row, argv=list(row['argv'])) for row in self._invocations]
         return {
-            'versions': dict(self._versions), 'origin': self.origin, 'launches': list(self._launches),
+            'versions': dict(self._versions), 'origin': self.origin,
+            'invocations': launches, 'launches': launches,
             'viewports': dict(getattr(self, '_target_viewport', {})), 'pwa': dict(self._pwa),
             'device_installation': 'unverified', 'connectivity': 'Use the fixture proxy for real cuts.',
             'acknowledgements': 'Browser replies and journal acknowledgements do not prove database commits.',
-            'runtime_exceptions': list(self._errors),
+            'runtime_exceptions': list(self._errors), 'native_dialogs': list(self._dialogs),
         }
 
     def close(self):
         self._stop(force=False, release=True)
 
     def kill(self):
-        """Kill only this session's Chrome process and keep its profile."""
+        """Kill the owned Chrome process tree and keep its profile locked."""
         self._stop(force=True, release=False)
 
     def relaunch(self):
@@ -931,14 +1324,21 @@ class ChromeSession:
     def _storage_probe(self, script, *, target=None, **params):
         return self.evaluate(f'(async (params) => {{ {_IDB_HELPERS} {script} }})({json.dumps(params)})', target=target)
 
-    def storage_snapshot(self, *, target=None):
-        """Observe active-owner metadata without exporting cached payloads or keys."""
-        snapshot = self._storage_probe(_STORAGE_SNAPSHOT, target=target)
+    def storage_snapshot(self, *, target=None, markers=None):
+        """Observe physical inventory and, optionally, a separate tab visibility probe."""
+        snapshot = self._storage_probe(_STORAGE_SNAPSHOT, target=target, journal_version=JOURNAL_VERSION,
+                                       journal_stores=JOURNAL_STORES)
         for entries in snapshot['caches'].get('entries', {}).values():
             for row in entries:
                 if 'url' in row:
                     row['url'] = _safe_url(row['url'], self.origin)
+        if markers is not None:
+            snapshot['visibility'] = self.fixture_visibility(markers, target=target)
         return snapshot
+
+    def fixture_visibility(self, markers, *, target=None):
+        """Report only fixture markers visible through the selected tab's live readers."""
+        return self.evaluate(fixture_visibility_probe(markers), target=target)
 
     def boot_inputs(self, scope, *, target=None):
         if scope not in _BOOT_SCOPES:
@@ -950,8 +1350,8 @@ class ChromeSession:
             if (owner?.state !== 'active') return null;
             const boot = await publishedBoot(owner, scope);
             if (!boot) return null;
-            const {cache, name, prefix, generation, resources} = boot;
-            const present = await Promise.all(resources.map(url => cache.match(prefix + encodeURIComponent(url))));
+            const {cache, name, resourceKey, generation, resources} = boot;
+            const present = await Promise.all(resources.map(url => cache.match(resourceKey(url))));
             if (!present.every(Boolean)) return null;
             return {epoch: owner.epoch, uid: owner.uid, scope, cache: name, generation,
                     resource_count: present.length, assets: resources.map(url => new URL(url).pathname)};
@@ -987,10 +1387,10 @@ class ChromeSession:
                 removed = await withDB('offline_queue', db => erase(db, 'scope', bootKey(owner, scope)));
             } else if (kind === 'readiness') {
                 removed = await withDB('crm_offline', async db => {
-                    const prefix = [owner.db, owner.uid, owner.epoch];
+                    const prefix = [owner.epoch, 'data'];
                     const bounds = IDBKeyRange.bound(prefix, [...prefix, []], false, true);
                     const keys = await read(db, 'records', s => s.getAllKeys(bounds));
-                    const counts = await Promise.all((keys ?? []).filter(key => key[4] === 'readiness' && key[5] === scope)
+                    const counts = await Promise.all((keys ?? []).filter(key => key[3] === 'readiness' && key[4] === scope)
                         .map(key => erase(db, 'records', key)));
                     return counts.reduce((sum, count) => sum + count, 0);
                 });
@@ -999,7 +1399,7 @@ class ChromeSession:
                 if (boot && (generation === null || boot.generation === generation)) {
                     const candidates = boot.resources.filter(url => url.split('?')[0] === asset);
                     const url = boot.resources.includes(asset) ? asset : candidates.length === 1 ? candidates[0] : null;
-                    removed = url && await boot.cache.delete(boot.prefix + encodeURIComponent(url));
+                    removed = url && await boot.cache.delete(boot.resourceKey(url));
                 }
             }
             return {observed: true, removed: Number(removed ?? 0)};
@@ -1024,70 +1424,313 @@ class ChromeSession:
             return {observed: inserted !== null, key: inserted};
         ''', target=target, model=model, record_id=record_id, name=name, uid=uid, companies=companies)
 
-    @contextmanager
-    def exhaust_quota(self, *, target=None):
-        """Report whether Chromium rejects an IndexedDB write under the fixture quota."""
-        self._storage_probe('''
+    def watch_intake_abort(self, *, target=None):
+        """Observe native quota errors and aborts on the deployed journal transaction."""
+        self.evaluate(f'(({_INTAKE_ABORT_SCRIPT})({JOURNAL_VERSION}, {json.dumps(JOURNAL_WRITE_STORES)}))', target=target)
+
+    def take_intake_aborts(self, *, target=None):
+        return self.evaluate('window.crmGateTakeIntakeAborts()', target=target)
+
+    @asynccontextmanager
+    async def exhaust_quota(self, *, target=None):
+        """Require Chrome to refuse a strict IndexedDB write at the fixture origin."""
+        await asyncio.to_thread(self._storage_probe, '''
+            if (location.origin !== params.origin) throw new Error('Quota probe left the fixture origin');
             const opening = indexedDB.open(params.database, 1);
             opening.onupgradeneeded = () => opening.result.createObjectStore('probe');
             (await request(opening)).close();
             return true;
-        ''', target=target, database=_QUOTA_DB)
+        ''', target=target, database=_QUOTA_DB, origin=self.origin)
+        origin = {'origin': self.origin}
+        limit = 1
         applied = False
         try:
             try:
-                self._page_call('Storage.overrideQuotaForOrigin', {'origin': self.origin, 'quotaSize': 1}, target)
+                await asyncio.to_thread(self._page_call, 'Storage.overrideQuotaForOrigin', origin | {'quotaSize': limit}, target)
             except DevToolsError as error:
-                yield {'observed': False, 'error_code': error.code}
+                yield {'observed': False, 'quota_override_bytes': limit, 'attempts': 0, 'error_code': error.code}
                 return
             applied = True
-            yield self._storage_probe('''
-                return withDB(params.database, async db => {
-                    try {
+            actual = await asyncio.to_thread(self._page_call, 'Storage.getUsageAndQuota', origin, target)
+            start = time.monotonic()
+            attempts = 0
+            # Chromium can reuse a bucket's previous space grant for 30 seconds.
+            while True:
+                attempts += 1
+                error_name = await asyncio.to_thread(self._storage_probe, '''
+                    return (await withDB(params.database, async db => {
                         const tx = db.transaction('probe', 'readwrite', {durability: 'strict'});
-                        await transaction(tx, () => tx.objectStore('probe').put(new Uint8Array(1048576), 1));
-                        return {observed: false, error: null, estimate: await navigator.storage.estimate()};
-                    } catch (error) {
-                        return {observed: error?.name === 'QuotaExceededError', error: error?.name ?? 'AbortError'};
-                    }
-                });
-            ''', target=target, database=_QUOTA_DB)
+                        try {
+                            await transaction(tx, () => tx.objectStore('probe').put(new Uint8Array(256), 1));
+                            return '';
+                        } catch (error) {
+                            return error?.name ?? 'AbortError';
+                        }
+                    })) ?? 'MissingProbeDatabase';
+                ''', target=target, database=_QUOTA_DB)
+                elapsed = time.monotonic() - start
+                if error_name or elapsed >= 32:
+                    break
+                await asyncio.sleep(1)
+            yield {'observed': error_name == 'QuotaExceededError', 'attempts': attempts, 'last_error': error_name,
+                   'elapsed_seconds': elapsed, 'quota_override_bytes': limit, 'reported_quota': actual['quota'],
+                   'reported_usage': actual['usage'], 'override_active': actual.get('overrideActive', False)}
         finally:
             if self.process is not None and self.process.poll() is None:
-                if applied:
-                    self._page_call('Storage.overrideQuotaForOrigin', {'origin': self.origin}, target)
-                self._storage_probe('return request(indexedDB.deleteDatabase(params.database));',
-                                    target=target, database=_QUOTA_DB)
+                try:
+                    if applied:
+                        await asyncio.to_thread(self._page_call, 'Storage.overrideQuotaForOrigin', origin, target)
+                finally:
+                    await asyncio.to_thread(self._storage_probe, 'return request(indexedDB.deleteDatabase(params.database));',
+                                            target=target, database=_QUOTA_DB)
+
+    def _owned_processes(self, *, process=None):
+        session = (process or self.process).pid
+        # Crashpad detaches, but its database is under this locked profile.
+        pattern = r'^.*/chrome_crashpad_handler .*--database=' + re.escape(str(self.profile)) + '/'
+        handlers = subprocess.run(
+            ['pgrep', '-u', str(os.getuid()), '-f', '--', pattern],
+            capture_output=True, text=True, check=False,
+        )
+        if handlers.returncode not in (0, 1):
+            message = 'Could not enumerate Chrome crash handlers for the locked profile.'
+            raise RuntimeError(message)
+        selection = ['--sid', str(session)]
+        if handlers.stdout:
+            selection += ['-p', ','.join(handlers.stdout.split())]
+        listing = subprocess.run(
+            ['ps', *selection, '-o', 'pid=,pgid=,stat=,rss='],
+            capture_output=True, text=True, check=False,
+        )
+        if listing.returncode and (listing.returncode != 1 or listing.stderr or listing.stdout):
+            message = 'Could not enumerate the owned Chrome session.'
+            raise RuntimeError(message)
+        return [(int(pid), int(group), int(rss) * 1024)
+                for line in listing.stdout.splitlines()
+                for pid, group, state, rss in [line.split()]
+                if not state.startswith(('Z', 'X'))]
+
+    def _signal_owned(self, sig):
+        for group in {group for _, group, _ in self._owned_processes()}:
+            try:
+                os.killpg(group, sig)
+            except ProcessLookupError:
+                continue
+
+    def _await_exit(self):
+        deadline = time.monotonic() + self.timeout
+        while self._owned_processes() or self.process.poll() is None:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+        return True
 
     def _stop(self, *, force, release):
-        try:
-            if self.process is not None and self.process.poll() is None:
-                if self._socket and not force:
+        if self.process is not None:
+            if not force:
+                if self._socket and self.process.poll() is None:
                     try:
                         self._call('Browser.close')
-                    except (DevToolsError, OSError, ValueError, websocket.WebSocketException):
-                        self.process.terminate()
+                    except (DevToolsError, OSError, ValueError, self._websocket.WebSocketException):
+                        self._signal_owned(signal.SIGTERM)
                 else:
-                    self.process.kill()
-                try:
-                    self.process.wait(timeout=self.timeout)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-                    self.process.wait()
+                    self._signal_owned(signal.SIGTERM)
+                force = not self._await_exit()
+            if force:
+                self._signal_owned(signal.SIGKILL)
+                if not self._await_exit():
+                    message = 'The owned Chrome session is still alive; its profile remains locked.'
+                    raise TimeoutError(message)
+        try:
+            if self._socket:
+                self._socket.shutdown()
         finally:
-            try:
-                if self._socket:
-                    self._socket.shutdown()
-            finally:
-                self.process = self._socket = self.page = None
-                if release and self._profile_lock is not None:
-                    os.close(self._profile_lock)
-                    self._profile_lock = None
+            self.process = self._socket = self.page = None
+            if release and self._profile_lock is not None:
+                os.close(self._profile_lock)
+                self._profile_lock = None
+
+
+def _retirement_keys(keys):
+    return (isinstance(keys, dict) and keys.keys() == {'db', 'uid', 'epoch', 'create', 'dependents'}
+            and all(isinstance(keys[field], str) and keys[field] for field in ('db', 'epoch', 'create'))
+            and type(keys['uid']) is int and isinstance(keys['dependents'], list) and keys['dependents']
+            and all(isinstance(key, str) and key != keys['create'] for key in keys['dependents']))
+
+
+def _fixture_script_path(url, origin):
+    parts = urlsplit(url)
+    return parts.path if f'{parts.scheme}://{parts.netloc}' == origin else ''
+
+
+def _utf16_length(source):
+    return len(source.encode('utf-16-le', errors='surrogatepass')) // 2
+
+
+def _asset_offsets(source):
+    offsets = []
+    cursor = position = 0
+    boundaries = list(_ASSET_BOUNDARY.finditer(source))
+    for index, header in enumerate(boundaries):
+        path = header['min'] or header['debug']
+        if not path:
+            continue
+        end = boundaries[index + 1].start() if index + 1 < len(boundaries) else len(source)
+        position += _utf16_length(source[cursor:header.end()])
+        offsets.append((position, position + _utf16_length(source[header.end():end]), path.startswith(_OFFLINE_SCRIPTS)))
+        cursor = header.end()
+    return offsets
+
+
+def _offline_asset(offsets, position):
+    index = bisect_right(offsets, position, key=lambda span: span[0]) - 1
+    if index >= 0 and position < offsets[index][1]:
+        return offsets[index][2]
+    return None
+
+
+def _overlaps(task, script):
+    return (script['startTime'] < task['startTime'] + task['duration']
+            and task['startTime'] < script['startTime'] + script['duration'])
 
 
 def _private_file(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW, 0o600)
 
+
+_WORKLOAD_SCRIPT = '''(() => {
+    if (window !== window.top || !PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) return;
+    if (window.__crmGateWorkloadScripts) return;
+    const scripts = [];
+    const collect = entries => {
+        for (const entry of entries) {
+            for (const script of entry.scripts) {
+                scripts.push({url: script.sourceURL, offset: script.sourceCharPosition,
+                              startTime: script.startTime, duration: script.duration});
+            }
+        }
+    };
+    let complete = true;
+    const observer = new PerformanceObserver((list, _observer, options) => {
+        complete &&= !options?.droppedEntriesCount;
+        collect(list.getEntries());
+    });
+    observer.observe({type: 'long-animation-frame', buffered: true});
+    window.__crmGateWorkloadScripts = () => {
+        collect(observer.takeRecords());
+        return complete ? scripts : null;
+    };
+})()'''
+
+_MIGRATION_SCRIPT = '''(origin, boundary, journalVersion) => {
+    if (location.origin !== origin || window !== window.top) return;
+    const binding = window.__crmGateIndexedDBBoundary;
+    const createsJournal = boundary === 'journal_creation';
+    const watched = createsJournal ? 'offline_queue' : 'offline';
+    const method = createsJournal ? 'open' : 'deleteDatabase';
+    const eventName = createsJournal ? 'upgradeneeded' : 'blocked';
+    const descriptor = Object.getOwnPropertyDescriptor(IDBFactory.prototype, method);
+    Object.defineProperty(IDBFactory.prototype, method, {...descriptor, value: function (...args) {
+        const opening = Reflect.apply(descriptor.value, this, args);
+        if (args[0] === watched) {
+            opening.addEventListener(eventName, function crmGatePauseOnMigration(event) {
+                if (!event.isTrusted || event.target !== opening) return;
+                if (createsJournal ? event.oldVersion !== 0 || event.newVersion !== journalVersion ||
+                                     opening.transaction?.mode !== 'versionchange'
+                                   : !event.oldVersion || event.newVersion !== null) return;
+                binding(JSON.stringify([event.oldVersion, event.newVersion]));
+                debugger;
+            }, {once: true});
+        }
+        return opening;
+    }});
+}'''
+
+_RETIREMENT_SCRIPT = '''({db, uid, epoch, create, dependents}, expected) => {
+    const binding = window.__crmGateIndexedDBBoundary;
+    if (window !== window.top || typeof binding !== 'function' || window.__crmGateRetirementArmed) return false;
+    window.__crmGateRetirementArmed = true;
+    const createKey = [db, uid, create];
+    const mappingKey = [db, uid, epoch, create];
+    const matchesKey = (key, wanted) => Array.isArray(key) && key.length === wanted.length
+        && key.every((part, i) => part === wanted[i]);
+    const succeeded = new WeakMap();
+    const retiring = tx => tx.db.name === expected.database && tx.db.version === expected.version
+        && tx.mode === expected.transaction && tx.durability === expected.durability
+        && [...tx.objectStoreNames].sort().join(' ') === expected.stores.join(' ');
+    const record = (request, name) => request.addEventListener('success', event => {
+        if (!event.isTrusted || event.target !== request) return;
+        const tx = request.transaction;
+        succeeded.set(tx, (succeeded.get(tx) ?? new Set()).add(name));
+    }, {once: true});
+    const observe = (method, check) => {
+        const descriptor = Object.getOwnPropertyDescriptor(IDBObjectStore.prototype, method);
+        Object.defineProperty(IDBObjectStore.prototype, method, {...descriptor, value: function (...args) {
+            const request = Reflect.apply(descriptor.value, this, args);
+            if (retiring(this.transaction)) check(this.name, request, args);
+            return request;
+        }});
+    };
+    observe('put', (store, request, [value, key]) => {
+        if (store === 'placeholders' && matchesKey(key, mappingKey) && value != null) {
+            record(request, 'mapping');
+        } else if (store === 'queue' && value?.db === db && value.uid === uid && value.epoch === epoch &&
+                   dependents.includes(value.key) && value.state === 'pending' && value.dependency === undefined) {
+            record(request, value.key);
+        }
+    });
+    observe('delete', (store, request, [key]) => {
+        if (store !== 'queue' || !matchesKey(key, createKey)) return;
+        request.addEventListener('success', function crmGatePauseOnRetirement(event) {
+            const tx = request.transaction;
+            const written = succeeded.get(tx);
+            if (!event.isTrusted || event.target !== request || !written?.has('mapping') ||
+                !dependents.every(name => written.has(name))) return;
+            binding(JSON.stringify({database: tx.db.name, version: tx.db.version, store, request: 'delete',
+                event: event.type, transaction: tx.mode, durability: tx.durability, stores: [...tx.objectStoreNames].sort(),
+                mapping_written: true, dependents_rewritten: dependents.length}));
+            debugger;
+        }, {once: true});
+    });
+    return true;
+}'''
+
+_INTAKE_ABORT_SCRIPT = '''(version, stores) => {
+    const transaction = IDBDatabase.prototype.transaction;
+    const add = IDBObjectStore.prototype.add;
+    const queueAdds = new WeakSet();
+    const failures = [];
+    window.crmGateTakeIntakeAborts = () => {
+        IDBDatabase.prototype.transaction = transaction;
+        IDBObjectStore.prototype.add = add;
+        delete window.crmGateTakeIntakeAborts;
+        return failures;
+    };
+    IDBObjectStore.prototype.add = function (...args) {
+        const req = Reflect.apply(add, this, args);
+        if (this.name === 'queue') queueAdds.add(req.transaction);
+        return req;
+    };
+    IDBDatabase.prototype.transaction = function (...args) {
+        const tx = Reflect.apply(transaction, this, args);
+        if (this.name !== 'offline_queue' || this.version !== version || tx.mode !== 'readwrite' ||
+            tx.durability !== 'strict' || [...tx.objectStoreNames].sort().join(' ') !== stores.join(' ')) return tx;
+        let quotaStore = null;
+        tx.addEventListener('error', event => {
+            const req = event.target;
+            if (event.isTrusted && req instanceof IDBRequest && req.error?.name === 'QuotaExceededError') {
+                quotaStore = req.source?.name ?? null;
+            }
+        });
+        tx.addEventListener('abort', event => {
+            if (event.isTrusted && event.target === tx && queueAdds.has(tx)) {
+                failures.push({version, stores, durability: tx.durability, quota_store: quotaStore,
+                    error: quotaStore ? 'QuotaExceededError' : tx.error?.name ?? 'AbortError'});
+            }
+        }, {once: true});
+        return tx;
+    };
+}'''
 
 _IDB_HELPERS = '''
 const request = req => new Promise((resolve, reject) => {
@@ -1118,25 +1761,101 @@ const activeKey = ['active'];
 const matchesOwner = (row, owner) => owner?.state === 'active' && row.db === owner.db && row.uid === owner.uid;
 '''
 
+
+def fixture_visibility_probe(markers, *, env='window.odoo?.__WOWL_DEBUG__?.root?.env'):
+    return f'(async (markers, env) => {{ {_FIXTURE_VISIBILITY} }})({json.dumps(markers)}, {env})'
+
+
+_FIXTURE_VISIBILITY = '''
+const crm = env?.crmOffline;
+const mail = env?.services?.['mail.store'];
+const unavailable = {state: 'unavailable'};
+const observed = (present, source) => ({state: present ? 'present' : 'absent', ...(source && {source})});
+const includes = (value, text) => (JSON.stringify(value) ?? '').includes(JSON.stringify(text).slice(1, -1));
+const readers = {
+    dom: ({text}) => observed(document.body?.innerText.includes(text)),
+    menu: ({text}) => env?.services.menu ? observed(includes(env.services.menu.getAll(), text)) : unavailable,
+    visited: async ({action, view, id}) => {
+        if (!crm?.offline?.isOffline()) return unavailable;
+        await crm.offline.getAvailableSearches(action, 'kanban');
+        return observed(crm.offline.isAvailableOffline(action, view, id));
+    },
+    search: async ({action, view, text}) => crm?.offline?.isOffline()
+        ? observed(includes(await crm.offline.getAvailableSearches(action, view), text)) : unavailable,
+    many2x: async ({model, id, text}) => crm?.offline
+        ? observed(includes(await crm.offline.readMany2XRecords(model, [id]), text)) : unavailable,
+    rpc: async ({id, text, specification}) => {
+        const orm = env?.services.orm;
+        if (!orm || !crm?.isDegraded()) return unavailable;
+        let source;
+        const cache = {type: 'disk', onSource: info => { source ??= info.source; }};
+        try {
+            const value = await orm.silent.cache(cache).call('crm.lead', 'web_read', [[id]], {specification});
+            await Promise.resolve();
+            return ['disk', 'ram'].includes(source) ? observed(includes(value, text), source) : unavailable;
+        } catch (error) {
+            const rpc = window.odoo.loader.modules.get('@web/core/network/rpc');
+            return rpc?.ConnectionLostError && error instanceof rpc.ConnectionLostError
+                ? observed(false, 'cache-miss') : unavailable;
+        }
+    },
+    lead: async ({id, text}) => crm && !crm.state.checking
+        ? observed(includes(await crm.readSaved('getLead', [id]), text)) : unavailable,
+    history: async ({id, text}) => crm && !crm.state.checking
+        ? observed(includes(await crm.readSaved('getHistory', [id]), text)) : unavailable,
+    pipeline: async ({text}) => crm && !crm.state.checking
+        ? observed(includes(await crm.readSaved('listPipelines'), text)) : unavailable,
+    mail_message: ({id, text}) => mail?.['mail.message']
+        ? observed(String(mail['mail.message'].get(id)?.body ?? '').includes(text)) : unavailable,
+    mail_thread: ({id, text}) => mail?.['mail.thread']
+        ? observed(String(mail['mail.thread'].get({model: 'crm.lead', id})?.display_name ?? '').includes(text)) : unavailable,
+    queue: ({key}) => crm ? observed(crm.getEntries().some(entry => entry.key === key)) : unavailable,
+};
+const visibility = Object.create(null);
+for (const [label, marker] of Object.entries(markers)) {
+    if (!Object.hasOwn(readers, marker.kind)) throw new TypeError('Unknown fixture marker surface.');
+    if (!['visited', 'queue'].includes(marker.kind) && (typeof marker.text !== 'string' || !marker.text)) {
+        throw new TypeError('Supply a nonempty fixture text marker.');
+    }
+    visibility[label] = await readers[marker.kind](marker);
+}
+return {
+    document: window.odoo?.__WOWL_DEBUG__?.root?.env?.services.menu ? 'webclient'
+        : location.pathname === '/web/login' ? 'login' : 'other',
+    owner_active: crm ? crm.ownerActive : null,
+    markers: visibility,
+};
+'''
+
 _BOOT_CACHE_HELPERS = '''
 const bootKey = (owner, scope) => ['boot', owner.epoch, scope];
+const validResources = urls => Array.isArray(urls) && urls.length && new Set(urls).size === urls.length &&
+    urls.every(url => typeof url === 'string' && url.startsWith(`${location.origin}/`));
 const publishedBoot = async (owner, scope) => {
     const ready = await withDB('offline_queue', db => read(db, 'scope', s => s.get(bootKey(owner, scope))));
-    const {generation, registryHash, resources} = ready ?? {};
     const name = scope === '/odoo' ? 'odoo-sw-cache' : `odoo-sw-cache:${scope}`;
-    if (typeof generation !== 'string' || !generation || registryHash !== owner.registryHash ||
-            !Array.isArray(resources) || !resources.length || new Set(resources).size !== resources.length ||
-            !(await caches.has(name))) return null;
+    if (!ready || !(await caches.has(name))) return null;
     const cache = await caches.open(name);
-    const prefix = `${location.origin}${params.prefix}${owner.epoch}/generation/${encodeURIComponent(generation)}/`;
+    const ownerPrefix = `${location.origin}${params.prefix}${owner.epoch}/`;
+    const validShell = manifest => Array.isArray(manifest?.headers) && typeof manifest.html === 'string' &&
+        manifest.html.includes(`data-odoo-offline-epoch="${owner.epoch}"`);
+    if (ready === true) {
+        const manifest = await (await cache.match(`${ownerPrefix}boot/`))?.json().catch(() => null);
+        if (!validShell(manifest) || !validResources(manifest.resources)) return null;
+        const resourceKey = url => `${ownerPrefix}asset/${encodeURIComponent(url)}`;
+        return {cache, name, resourceKey, generation: null, resources: manifest.resources};
+    }
+    const {generation, registryHash, resources} = ready;
+    if (typeof generation !== 'string' || !generation || registryHash !== owner.registryHash ||
+            !validResources(resources)) return null;
+    const prefix = `${ownerPrefix}generation/${encodeURIComponent(generation)}/`;
     const manifest = await (await cache.match(prefix))?.json().catch(() => null);
-    if (!manifest || manifest.epoch !== owner.epoch || manifest.generation !== generation || manifest.scope !== scope ||
-            manifest.db !== owner.db || manifest.uid !== owner.uid || manifest.registryHash !== registryHash ||
-            !Array.isArray(manifest.resources) || manifest.resources.length !== resources.length ||
-            !resources.every((url, i) => url === manifest.resources[i]) || !Array.isArray(manifest.headers) ||
-            typeof manifest.html !== 'string' || !manifest.html.includes(`data-odoo-offline-epoch="${owner.epoch}"`) ||
+    if (!validShell(manifest) || manifest.epoch !== owner.epoch || manifest.generation !== generation ||
+            manifest.scope !== scope || manifest.db !== owner.db || manifest.uid !== owner.uid ||
+            manifest.registryHash !== registryHash || !Array.isArray(manifest.resources) ||
+            manifest.resources.length !== resources.length || !resources.every((url, i) => url === manifest.resources[i]) ||
             !manifest.html.includes(`data-odoo-offline-generation="${generation}"`)) return null;
-    return {cache, name, prefix, generation, resources};
+    return {cache, name, resourceKey: url => prefix + encodeURIComponent(url), generation, resources};
 };
 '''
 
@@ -1152,15 +1871,20 @@ if (result.indexeddb.available) {
     for (const {name} of databases) {
         inventory[name] = await withDB(name, async db => ({version: db.version, stores: [...db.objectStoreNames]}));
     }
-    const journal = databases.some(({name}) => name === 'offline_queue') && await withDB('offline_queue', async db => {
+    const journal = inventory.offline_queue && await withDB('offline_queue', async db => {
+        if (db.version !== params.journal_version || [...db.objectStoreNames].join(' ') !== params.journal_stores.join(' ')) {
+            return null;
+        }
         const owner = await read(db, 'scope', s => s.get(activeKey));
         const active = owner?.state === 'active';
-        const scope = active ? await read(db, 'scope', s => s.getAllKeys()) : [];
-        const prefix = active && IDBKeyRange.bound([owner.db, owner.uid], [owner.db, owner.uid, []], false, true);
-        const queue = active ? await read(db, 'queue', s => s.getAll(prefix)) : [];
-        const trace = active ? await read(db, 'trace', s => s.index('owner').getAll([owner.db, owner.uid])) : [];
-        const counter = active ? await read(db, 'counters', s => s.get([owner.db, owner.uid])) : null;
-        const placeholders = active ? await read(db, 'placeholders', s => s.getAllKeys(prefix)) : [];
+        const scope = owner ? await read(db, 'scope', s => s.getAllKeys()) : [];
+        const ownerKey = active && [owner.db, owner.uid];
+        const prefix = key => IDBKeyRange.bound(key, [...key, []], false, true);
+        const queue = active ? await read(db, 'queue', s => s.getAll(prefix(ownerKey))) : [];
+        const trace = active ? await read(db, 'trace', s => s.index('owner').getAll(ownerKey)) : [];
+        const counter = active ? await read(db, 'counters', s => s.get(ownerKey)) : null;
+        const placeholderKey = active && [...ownerKey, owner.epoch];
+        const placeholders = active ? await read(db, 'placeholders', s => s.getAllKeys(prefix(placeholderKey))) : [];
         return {
             owner: owner ? project(owner, ['db', 'uid', 'epoch', 'state']) : null,
             boot: (scope ?? []).filter(key => Array.isArray(key) && key[0] === 'boot' && key[1] === owner?.epoch)
@@ -1172,20 +1896,18 @@ if (result.indexeddb.available) {
                 ['db', 'uid', 'epoch', 'key', 'attempt', 'trace_id', 'span_id', 'startedAt', 'endedAt',
                  'outcome', 'acknowledged'])),
             counter: counter ? project(counter, ['journal', 'seq', 'settled']) : null,
-            placeholders: (placeholders ?? []).map(key => key[2]),
+            placeholders: (placeholders ?? []).filter(key => key.length === placeholderKey.length + 1)
+                .map(key => key[placeholderKey.length]),
         };
     });
     let crm = [];
     if (journal?.owner?.state === 'active') {
-        const {db, uid, epoch} = journal.owner;
+        const {epoch} = journal.owner;
         crm = await withDB('crm_offline', async dbHandle => {
-            const prefix = IDBKeyRange.bound([db, uid, epoch], [db, uid, epoch, []], false, true);
+            const prefix = IDBKeyRange.bound([epoch], [epoch, []], false, true);
             const records = await read(dbHandle, 'records', s => s.getAll(prefix));
             return (records ?? []).map(row => ({
-                companies: row.key[3], kind: row.key[4] ?? row.key[3],
-                id: ['lead', 'history', 'snapshot'].includes(row.key[4]) ? row.key[5] : undefined,
-                view: row.key[4] === 'pipeline' ? row.key[6] : undefined,
-                team: row.key[4] === 'pipeline' ? row.key[7] : undefined,
+                kind: row.key[1] === 'data' ? row.key[3] : row.key[1],
                 savedAt: row.savedAt ?? row.snapshotOrder?.at(-1),
             }));
         }) ?? [];
@@ -1203,7 +1925,13 @@ if (result.caches.available) {
         entries[name] = (await (await caches.open(name)).keys()).map(req => {
             const {pathname} = new URL(req.url);
             if (!pathname.startsWith('/.odoo-offline-worker/v1/')) return {url: req.url};
-            const [epoch, kind, value] = pathname.split('/').slice(3);
+            const [epoch, kind, value, part] = pathname.split('/').slice(3);
+            if (kind === 'generation') {
+                if (part === '') return {epoch, kind: 'boot', generation: value};
+                const url = decodeURIComponent(part);
+                if (url.startsWith(`${location.origin}/`)) return {epoch, kind: 'asset', generation: value, url};
+                return {epoch, kind, generation: value};
+            }
             return {epoch, kind, url: kind === 'asset' ? decodeURIComponent(value) : undefined};
         });
     }

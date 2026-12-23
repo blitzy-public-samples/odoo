@@ -2,7 +2,36 @@ import { IDBQuotaExceededError, IndexedDB } from "@web/core/utils/indexed_db";
 import { router } from "../browser/router";
 import { deepCopy } from "../utils/objects";
 import { Crypto, CRYPTO_ALGO } from "../crypto";
-import { ConnectionLostError } from "./rpc";
+import { ConnectionLostError, rpc } from "./rpc";
+
+let rpcCache;
+
+// Must match the table and key built by rpc._rpc for cached reads.
+export function getRPCDiskReference(url, params) {
+    return { table: params?.method || url, key: JSON.stringify({ url, params }) };
+}
+
+export function setRPCCache(cache, { diskOnly = false } = {}) {
+    rpcCache = cache;
+    rpc.setCache(
+        diskOnly && cache
+            ? {
+                  read: (table, key, _fallback, settings) => cache.readDiskOnly(table, key, settings),
+                  invalidate: (tables) => cache.invalidate(tables),
+              }
+            : cache
+    );
+}
+
+export async function readCachedRPC(url, params = {}, onSource) {
+    const cache = rpcCache;
+    const { table, key } = getRPCDiskReference(url, params);
+    const entry = await cache?.readDisk(table, key, Date.now(), (data, savedAt) => ({ data, savedAt }));
+    if (entry && cache === rpcCache && !cache.retired) {
+        onSource?.({ source: "disk", savedAt: entry.savedAt });
+        return entry.data;
+    }
+}
 
 /**
  * The rpc cache can be turned off for the current browsing session by putting
@@ -22,23 +51,27 @@ export function isRPCCacheDisabled() {
 /**
  * @typedef {{
  * callback?: function;
- * onSource?: (info: { source: "ram" | "disk" | "network"; savedAt: number }) => void; // Epoch milliseconds.
+ * onSource?: (info: RPCCacheSource) => void;
+ * onDiskRead?: (reference: { table: string; key: string; committed: () => Promise<number> | undefined }) => void;
  * type?: "ram" | "disk";
  * update?: "once" | "always";
  * maxAge?: number; // Max age in milliseconds.
  *                  // Defines the validity of a new entry created by this call.
  *                  // On read, the entry is checked against last stored expiry time; if expired, it is ignored.
  * noCache?: boolean;
- * ignoreOfflineRefreshError?: boolean;
  * }} RPCCacheSettings
  */
 
-function jsonEqual(v1, v2) {
-    return JSON.stringify(v1) === JSON.stringify(v2);
+/** @typedef {{ source: "ram" | "disk" | "network", savedAt: number }} RPCCacheSource (epoch milliseconds). */
+
+const callbackCopyObservers = new WeakMap();
+
+export function observeRPCCacheCallbackCopy(networkResult, observer) {
+    callbackCopyObservers.set(networkResult, observer);
 }
 
-function notifySource(callback, source, savedAt) {
-    queueMicrotask(() => callback({ source, savedAt }));
+function jsonEqual(v1, v2) {
+    return JSON.stringify(v1) === JSON.stringify(v2);
 }
 
 function validateSettings({ type, update }) {
@@ -52,6 +85,14 @@ function validateSettings({ type, update }) {
 
 const ONE_YEAR = luxon.Duration.fromObject({ years: 1 }).toMillis();
 const MAX_STORAGE_SIZE = 2 * 1024 * 1024 * 1024; // 2Gb
+const diskObservers = new Map();
+
+export function observeRPCDiskReads(table, callback) {
+    const observers = diskObservers.get(table) ?? new Set();
+    diskObservers.set(table, observers);
+    observers.add(callback);
+    return () => observers.delete(callback);
+}
 
 class RamCache {
     constructor() {
@@ -95,27 +136,39 @@ class RPCReadCache {
         this.pendingRequests = {};
     }
 
-    readDisk(table, key, now, onEntry) {
-        return this.indexedDB.read(table, key).then(async (entry) => {
-            if (!entry || entry.expires < now) {
-                return;
-            }
-            let decrypted;
-            try {
-                decrypted = await this.crypto.decrypt(entry.data);
-            } catch {
-                return;
-            }
-            return onEntry(decrypted, entry.timestamp);
-        });
-    }
-
     async checkSize() {
         const { usage } = await navigator.storage.estimate();
         if (usage > MAX_STORAGE_SIZE) {
             console.log(`Deleting indexedDB database as maximum storage size is reached`);
             return this.indexedDB.deleteDatabase();
         }
+    }
+
+    async readDisk(table, key, now = Date.now(), onRead = (data) => data) {
+        if (this.retired) {
+            return;
+        }
+        const entry = await this.indexedDB.read(table, key);
+        if (this.retired || !entry || entry.expires < now) {
+            return;
+        }
+        let data;
+        try {
+            data = await this.crypto.decrypt(entry.data);
+        } catch {
+            return;
+        }
+        if (!this.retired) {
+            return onRead(data, entry.savedAt ?? entry.timestamp);
+        }
+    }
+
+    notifySource(callback, source, savedAt) {
+        queueMicrotask(() => {
+            if (!this.retired) {
+                callback({ source, savedAt });
+            }
+        });
     }
 
     /**
@@ -131,11 +184,11 @@ class RPCReadCache {
         {
             callback = () => {},
             onSource,
+            onDiskRead,
             type = "ram",
             update = "once",
             maxAge = ONE_YEAR,
             noCache = false,
-            ignoreOfflineRefreshError = false,
         } = {}
     ) {
         validateSettings({ type, update });
@@ -153,6 +206,14 @@ class RPCReadCache {
         const isExpired = ramEntry?.expires && ramEntry?.expires < Date.now();
         let ramValue = !isExpired ? ramEntry?.data : null;
 
+        const notifyDiskRead = (entry) => {
+            const observers = diskObservers.get(table);
+            if (type === "disk" && (onDiskRead || observers?.size)) {
+                const reference = { table, key, committed: () => entry?.diskCommit };
+                onDiskRead?.(reference);
+                observers?.forEach((observer) => observer(reference));
+            }
+        };
         const requestKey = `${table}/${key}`;
         const pendingRequest = this.pendingRequests[requestKey];
         if (pendingRequest) {
@@ -160,19 +221,19 @@ class RPCReadCache {
                 // never do the same call multiple times in parallel => return the same value for all
                 // those calls, but store their callback to call them when/if the real value is obtained
                 pendingRequest.callbacks.push(callback);
-                pendingRequest.ignoreOfflineRefreshError &&= ignoreOfflineRefreshError;
                 if (onSource && ramValue) {
-                    const { refreshAt } = pendingRequest;
-                    const savedAt = ramEntry.savedAt ?? refreshAt;
+                    const { savedAt: networkSavedAt } = pendingRequest;
+                    const savedAt = ramEntry.savedAt ?? networkSavedAt;
                     if (savedAt !== undefined) {
-                        notifySource(onSource, "ram", savedAt);
+                        this.notifySource(onSource, "ram", savedAt);
                     }
-                    if (refreshAt === undefined) {
+                    if (networkSavedAt === undefined) {
                         (pendingRequest.sourceCallbacks ??= []).push(onSource);
                     } else if (ramEntry.savedAt !== undefined) {
-                        notifySource(onSource, "network", refreshAt);
+                        this.notifySource(onSource, "network", networkSavedAt);
                     }
                 }
+                notifyDiskRead(ramEntry);
                 return ramValue.then(copyResult);
             } else {
                 pendingRequest.invalidated = true;
@@ -180,7 +241,7 @@ class RPCReadCache {
         }
 
         if (!ramValue || update === "always") {
-            const request = { callbacks: [callback], invalidated: false, ignoreOfflineRefreshError };
+            const request = { callbacks: [callback], invalidated: false };
             if (onSource) {
                 request.sourceCallbacks = [onSource];
             }
@@ -195,9 +256,9 @@ class RPCReadCache {
                 const resolveCached = (value, source, savedAt) => {
                     resolve(value);
                     fromCacheValue = value;
-                    if (!this.retired && request.refreshAt === undefined) {
+                    if (!this.retired && request.savedAt === undefined) {
                         entry.savedAt = savedAt;
-                        request.sourceCallbacks?.forEach((cb) => notifySource(cb, source, savedAt));
+                        request.sourceCallbacks?.forEach((cb) => this.notifySource(cb, source, savedAt));
                     }
                 };
                 const onFullfilled = (result) => {
@@ -205,40 +266,41 @@ class RPCReadCache {
                     if (this.retired) {
                         return;
                     }
-                    request.refreshAt = now;
-                    request.sourceCallbacks?.forEach((cb) => notifySource(cb, "network", now));
+                    const savedAt = (request.savedAt = Date.now());
+                    request.sourceCallbacks?.forEach((cb) => this.notifySource(cb, "network", savedAt));
                     // call the pending request callbacks with the result
                     const hasChanged = !!fromCacheValue && !jsonEqual(fromCacheValue, result);
-                    request.callbacks.forEach((cb) => cb(deepCopy(result), hasChanged));
+                    const observeCopy = request.invalidated ? undefined : callbackCopyObservers.get(result);
+                    request.callbacks.forEach((cb) => {
+                        const copy = deepCopy(result);
+                        observeCopy?.(copy);
+                        cb(copy, hasChanged);
+                    });
                     if (request.invalidated) {
                         return result;
                     }
                     delete this.pendingRequests[requestKey];
                     // update the ram and optionally the disk caches with the latest data
-                    this.ramCache.write(table, key, {
-                        data: Promise.resolve(result),
-                        timestamp: now,
-                        expires: now + maxAge,
-                    });
+                    const timestamps = { timestamp: now, expires: now + maxAge, savedAt };
                     if (type === "disk") {
-                        this.crypto.encrypt(result).then((encryptedResult) => {
+                        entry.diskCommit = this.crypto.encrypt(result).then(async (data) => {
                             if (this.retired) {
-                                return;
+                                throw new ConnectionLostError(table);
                             }
-                            const diskEntry = {
-                                data: encryptedResult,
-                                timestamp: now,
-                                expires: now + maxAge,
-                            };
-                            this.indexedDB.write(table, key, diskEntry).catch((e) => {
-                                if (e instanceof IDBQuotaExceededError) {
-                                    this.indexedDB.deleteDatabase();
-                                } else {
-                                    throw e;
-                                }
-                            });
+                            await this.indexedDB.write(table, key, { data, ...timestamps });
+                            return now;
+                        });
+                        entry.diskCommit.catch((error) => {
+                            if (error instanceof IDBQuotaExceededError) {
+                                this.indexedDB.deleteDatabase();
+                            } else if (!(error instanceof ConnectionLostError)) {
+                                throw error;
+                            }
                         });
                     }
+                    this.ramCache.write(table, key, {
+                        data: Promise.resolve(result), ...timestamps, diskCommit: entry.diskCommit,
+                    });
                     return result;
                 };
                 const onRejected = async (error) => {
@@ -255,9 +317,6 @@ class RPCReadCache {
                     }
                     if (fromCacheValue) {
                         // promise has already been fullfilled with the cached value
-                        if (request.ignoreOfflineRefreshError && error instanceof ConnectionLostError) {
-                            return;
-                        }
                         throw error;
                     }
                     reject(error);
@@ -283,9 +342,13 @@ class RPCReadCache {
                 }
             });
             this.ramCache.write(table, key, entry);
+            notifyDiskRead(entry);
             ramValue = entry.data;
-        } else if (onSource) {
-            notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
+        } else {
+            notifyDiskRead(ramEntry);
+            if (onSource) {
+                this.notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
+            }
         }
 
         return ramValue.then(copyResult);
@@ -301,7 +364,7 @@ class RPCReadCache {
             throw new ConnectionLostError(table);
         }
         if (onSource) {
-            notifySource(onSource, "disk", entry.savedAt);
+            this.notifySource(onSource, "disk", entry.savedAt);
         }
         return entry.data;
     }

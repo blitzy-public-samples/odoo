@@ -9,6 +9,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from freezegun import freeze_time
+from lxml import html
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
 from odoo import SUPERUSER_ID, Command
@@ -1080,6 +1081,16 @@ class TestCrmOfflineRoutes(BaseCommon, HttpCase):
         root_worker = self.url_open('/web/service-worker.js', allow_redirects=False)
         self.assertEqual(root_worker.status_code, 200)
         self.assertNotEqual(root_worker.headers.get('Service-Worker-Allowed'), '/scoped_app/crm')
+
+    def test_scoped_installer_manifest_matches_worker_scope(self):
+        self.authenticate(None, None)
+        install = self.url_open('/scoped_app?app_id=crm&path=scoped_app%2Fcrm')
+        manifest_url, = html.fromstring(install.content).xpath('//link[@rel="manifest"]/@href')
+        manifest = self.url_open(manifest_url).json()
+        scope = self.url_open(_WORKER).headers['Service-Worker-Allowed']
+        self.assertEqual(manifest['scope'], scope)
+        self.assertEqual(manifest['start_url'], scope)
+        self.assertNotIn('id', manifest)
 
     def test_guarded_routes_return_404_without_controller(self):
         self._sign_in(self._test_user)

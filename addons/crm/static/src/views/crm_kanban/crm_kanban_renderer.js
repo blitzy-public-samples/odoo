@@ -2,9 +2,11 @@ import { useListener } from "@odoo/owl";
 import { CrmKanbanRecordQuickCreate } from "@crm/offline/crm_kanban_quick_create";
 import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
 import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
+import { formatUnsavedCount } from "@crm/offline/crm_offline_reasons";
 import { CrmColumnProgress } from "./crm_column_progress";
 import { RottingKanbanHeader } from "@mail/js/rotting_mixin/rotting_kanban_header";
 import { RottingKanbanRenderer } from "@mail/js/rotting_mixin/rotting_kanban_renderer";
+import { getGroupServerValue } from "@web/model/relational_model/utils";
 
 const PENDING_LEAD_BUTTON = "button[data-crm-offline-action='pending_lead']";
 
@@ -16,6 +18,7 @@ class CrmKanbanHeader extends RottingKanbanHeader {
 }
 
 export class CrmKanbanRenderer extends RottingKanbanRenderer {
+    static template = "crm.KanbanRenderer";
     static components = {
         ...RottingKanbanRenderer.components,
         KanbanHeader: CrmKanbanHeader,
@@ -37,6 +40,54 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         });
     }
 
+    get pendingCrmCards() {
+        const { list } = this.props;
+        const { model } = list;
+        const crm = this.env.crmOffline;
+        if (
+            list.crmPendingCards?.length &&
+            list === model.root &&
+            model.crmLoad &&
+            crm?.isLoadCurrent(model.crmLoad) &&
+            !crm.state.checking &&
+            !crm.state.awaitingScope &&
+            !crm.revokedSelection
+        ) {
+            return list.crmPendingCards;
+        }
+    }
+
+    get savedCrmColumnNotices() {
+        const { list } = this.props;
+        const { crmLoad } = list.model;
+        const crm = this.env.crmOffline;
+        if (
+            !list.isGrouped ||
+            list !== list.model.root ||
+            !crm?.isDegraded() ||
+            !crm.canUseSavedData() ||
+            !crmLoad ||
+            !crm.isLoadCurrent(crmLoad)
+        ) {
+            return;
+        }
+        const extent = crmLoad.savedExtent ?? this.env.searchModel?.getSavedPipeline?.()?.extent;
+        return new Map(
+            (extent?.columns ?? []).map(({ value, count, loadedCount }) => [
+                JSON.stringify(value),
+                formatUnsavedCount(count - loadedCount),
+            ])
+        );
+    }
+
+    crmColumnNotice(group, notices) {
+        return notices?.get(JSON.stringify(getGroupServerValue(group.groupByField, group.value)));
+    }
+
+    get showNoContentHelper() {
+        return !this.pendingCrmCards?.length && super.showNoContentHelper;
+    }
+
     isCrmPipeline() {
         const { list } = this.props;
         return list.resModel === "crm.lead" && !list.context.forecast_field;
@@ -53,9 +104,9 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         return super.canUseSortable || Boolean(this.env.crmOffline && this.isCrmPipeline());
     }
 
-    get canResequenceRecords() {
+    get canMoveRecords() {
         return (
-            super.canResequenceRecords &&
+            super.canMoveRecords &&
             (!this.usesStageOnlyDrag() ||
                 this.stageDragDecision().status !== CRM_OFFLINE_STATUS.UNAVAILABLE)
         );
@@ -77,26 +128,29 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         if (!canWrite || list.model.useSampleModel) {
             return { status: CRM_OFFLINE_STATUS.UNAVAILABLE, reason: "not_available" };
         }
+        const stages = crm.isDegraded() && list.crmSavedStageIds?.();
         return crm.getCapability(CRM_OFFLINE_ACTIONS.STAGE_DRAG, {
             groupBy,
             canWrite: !crm.isDegraded() || crm.canUseSavedData(),
             recordKnown: list.groups.some(({ isFolded, records }) => !isFolded && records.length),
-            stagesSaved: list.groups.some(({ value }) => value),
+            stagesSaved: Boolean(stages?.size),
         });
     }
 
     sortRecordDrop(dataRecordId, params) {
         if (this.usesStageOnlyDrag()) {
-            const { element, parent } = params;
+            const { element, parent, x, y } = params;
+            const hitGroup = element.ownerDocument.elementFromPoint(x, y)?.closest(".o_kanban_group");
             if (
-                !this.canMoveRecords ||
-                !parent?.classList.contains("o_kanban_hover") ||
+                !this.canMoveRecords || !parent || parent !== hitGroup ||
                 parent === element.parentElement ||
                 !this.props.list.records.some(({ id }) => id === dataRecordId)
             ) {
+                parent?.classList.remove("o_kanban_hover");
                 this.env.crmOffline.announce(this.stageDragDecision().reason ?? "not_available");
                 return;
             }
+            parent.classList.add("o_kanban_hover");
         }
         return super.sortRecordDrop(dataRecordId, params);
     }

@@ -278,6 +278,81 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertFalse(self.lead.tag_ids)
         self.assertEqual(self.lead.stage_id, self.stage)
 
+    def _use_stock_stage_tracking(self):
+        for model in type(self.lead).__mro__:
+            if model.__module__ != 'odoo.addons.sms.models.mail_thread':
+                continue
+            for name in ('message_post', '_notify_thread'):
+                if name in model.__dict__:
+                    self.addCleanup(setattr, model, name, model.__dict__[name])
+                    delattr(model, name)
+
+    def _seed_stage_scoring(self):
+        first = self.env['crm.stage'].search([('team_ids', '=', False)], order='sequence, id', limit=1)
+        self.env['crm.lead.scoring.frequency'].sudo().create([
+            {'variable': 'stage_id', 'value': str(stage.id), 'team_id': self.team.id,
+             'won_count': 10, 'lost_count': lost}
+            for stage, lost in ((first, 10), (self.next_stage, 2))
+        ])
+
+    def _stage_onchange_values(self, lead, *, manual=False):
+        fields_spec = {'probability': {}, 'automated_probability': {}}
+        result = self._result(self._rpc('/web/dataset/call_kw/crm.lead/onchange', {
+            'model': 'crm.lead', 'method': 'onchange',
+            'args': [lead.ids, {'stage_id': self.next_stage.id}, ['stage_id'], fields_spec],
+            'kwargs': {'context': self.context},
+        }))
+        expected = {'automated_probability'} if manual else fields_spec.keys()
+        self.assertEqual(result['value'].keys(), expected)
+        return {'stage_id': self.next_stage.id, **result['value']}
+
+    @_requires_paths('crm.lead.web_save')
+    def test_guard_preserves_stage_onchange_values_and_receipt(self):
+        self._use_stock_stage_tracking()
+        self._seed_stage_scoring()
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                (self.lead | self.twin).sudo().write({
+                    'stage_id': self.stage.id, 'probability': 17, 'automated_probability': 18 if manual else 17,
+                })
+                values = self._stage_onchange_values(self.lead, manual=manual)
+                self.assertEqual(values, self._stage_onchange_values(self.twin, manual=manual))
+                kwargs = {'context': self.context, 'specification': {
+                    'stage_id': {}, 'probability': {}, 'automated_probability': {},
+                }}
+                self._result(self._unkeyed('/web/dataset/call_kw/crm.lead/web_save', {
+                    'model': 'crm.lead', 'method': 'web_save', 'args': [self.twin.ids, values], 'kwargs': kwargs,
+                }))
+                envelope = self._envelope(intake='online')
+                self._result(self._save(envelope, values, **kwargs))
+                fields = kwargs['specification']
+                guarded, ordinary = (record.read(list(fields))[0] for record in (self.lead, self.twin))
+                self.assertEqual({field: guarded[field] for field in fields}, {field: ordinary[field] for field in fields})
+                self.assertEqual(self.lead.probability, values.get('probability', 17))
+                self.assertEqual(self.lead.automated_probability, values['automated_probability'])
+                self._receipt(self._save(dict(envelope, resend=True), values), envelope, {'crm.lead': self.lead.ids})
+
+    @_requires_paths('crm.lead.web_save')
+    @mute_logger('odoo.http')
+    def test_guard_refuses_unproven_stage_computes(self):
+        self._use_stock_stage_tracking()
+        self._seed_stage_scoring()
+        self.lead.sudo().write({'probability': 17, 'automated_probability': 17})
+        values = self._stage_onchange_values(self.lead)
+        for intake, payload, code in (
+            ('online', dict(values, probability=0 if values['probability'] else 100), 'unsupported'),
+            ('online', dict(values, automated_probability=0 if values['automated_probability'] else 100), 'unsupported'),
+            ('online', {'probability': values['probability']}, 'unsupported'),
+            ('offline', values, 'onchange'),
+        ):
+            with self.subTest(intake=intake, payload=payload):
+                envelope = self._envelope(intake=intake)
+                self._error(self._save(envelope, payload), f'{_GUARD}.OfflineOperationRefused', code)
+                self.assertNotEqual(self._operation(envelope).outcome, 'applied')
+                self.assertEqual(self.lead.stage_id, self.stage)
+                self.assertEqual(self.lead.probability, 17)
+                self.assertEqual(self.lead.automated_probability, 17)
+
     @_requires_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
     def test_immutable_refusal_keeps_precedence_after_registry_change(self):
@@ -482,6 +557,13 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self._error(dispatch(self._envelope()), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
         self._error(self._save(self._envelope(intake='online'), {'stage_id': self.next_stage.id}),
                     f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+        self._seed_stage_scoring()
+        self.lead.sudo().write({'probability': 17, 'automated_probability': 17})
+        values = self._stage_onchange_values(self.lead)
+        for intake, code in (('online', 'unsafe'), ('offline', 'onchange')):
+            with self.subTest(intake=intake):
+                self._error(self._save(self._envelope(intake=intake), values),
+                            f'{_GUARD}.OfflineOperationRefused', code)
         self.assertEqual(self.lead.stage_id, self.stage)
         self.assertEqual(self._messages(self.lead), before)
         self.assertTrue(activity.active)

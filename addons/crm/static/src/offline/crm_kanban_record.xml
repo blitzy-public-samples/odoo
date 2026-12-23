@@ -4,21 +4,29 @@
         <xpath expr="article" position="before">
             <t t-set="isPendingCreate" t-value="this.isPendingCreate()"/>
             <t t-set="pendingLead" t-value="isPendingCreate and this.pendingLead()"/>
+            <t t-set="hasPendingPreview" t-value="pendingLead and !this.props.record.crmPendingMove"/>
         </xpath>
         <xpath expr="article" position="attributes">
             <attribute name="t-if">isPendingCreate ? pendingLead : !this.isLeadWithheld()</attribute>
             <attribute name="role"/>
             <attribute name="t-att-role">isPendingCreate ? undefined : 'link'</attribute>
             <attribute name="t-att-tabindex">isPendingCreate or this.props.record.model.useSampleModel ? -1 : 0</attribute>
+            <attribute name="t-att-data-crm-pending-preview">hasPendingPreview ? 'true' : undefined</attribute>
+            <attribute name="t-att-aria-describedby">hasPendingPreview and this.env.crmOffline?.isDegraded() ? this.pendingPreviewReasonId : undefined</attribute>
+            <attribute name="t-att-data-crm-stage-drag">this.usesStageDrag ? 'true' : undefined</attribute>
         </xpath>
         <xpath expr="article/t[contains(@t-call, 'CARD_ATTRIBUTE')]" position="replace">
             <t t-if="!isPendingCreate">$0</t>
             <div t-else="" class="o_record_main px-2">
-                <button type="button" class="btn btn-link w-100 px-0 py-2 text-start text-break fw-bold"
+                <button t-if="hasPendingPreview" type="button"
+                    class="btn btn-link w-100 px-0 py-2 text-start text-break fw-bold"
                     aria-haspopup="dialog" data-available-offline="" data-crm-offline-action="pending_lead"
                     t-on-click.stop="this.openPendingLead">
                     <bdi t-out="pendingLead.name"/>
                 </button>
+                <div t-else="" class="py-2 text-break fw-bold"><bdi t-out="pendingLead.name"/></div>
+                <span t-if="hasPendingPreview and this.env.crmOffline?.isDegraded()" class="visually-hidden"
+                    t-att-id="this.pendingPreviewReasonId" t-out="this.pendingPreviewReason"/>
             </div>
         </xpath>
         <xpath expr="article/span[hasclass('o_record_selection_tooltip')]" position="attributes">
@@ -69,5 +77,38 @@
                     t-on-click="this.props.close" t-out="this.reasons.back"/>
             </t>
         </Dialog>
+    </t>
+    <t t-name="crm.PendingKanbanLane">
+        <section t-if="pendingCards?.length" class="o_crm_pending_lane flex-shrink-0 mw-100 overflow-auto px-2 pb-2"
+            style="width: var(--KanbanGroup-width, 100%); scroll-snap-align: center;">
+            <h2 class="h5 my-2 text-break">Pending opportunities</h2>
+            <KanbanRecord t-foreach="pendingCards" t-as="record" t-key="record.id"
+                archInfo="cardArchInfo" Compiler="Compiler" record="record" readonly="true"/>
+        </section>
+    </t>
+    <t t-name="crm.KanbanRenderer" t-inherit="web.KanbanRenderer" t-inherit-mode="primary">
+        <xpath expr="//t[@t-foreach='this.getGroupsOrRecords()']" position="before">
+            <t t-set="savedColumnNotices" t-value="this.savedCrmColumnNotices"/>
+            <t t-set="canDragCards" t-value="!this.env.crmOffline?.isDegraded() or this.canMoveRecords"/>
+            <t t-call="crm.PendingKanbanLane" pendingCards="this.pendingCrmCards"
+                cardArchInfo="this.props.archInfo.cardArchInfo" Compiler="this.props.Compiler"/>
+        </xpath>
+        <xpath expr="//KanbanRecord[@record='record']" position="attributes">
+            <attribute name="canResequence" add="canDragCards" separator=" and "/>
+        </xpath>
+        <xpath expr="//KanbanRecord[@record='groupOrRecord.record']" position="attributes">
+            <attribute name="canResequence" add="canDragCards" separator=" and "/>
+        </xpath>
+        <xpath expr="(//div[hasclass('o_kanban_load_more')])[1]" position="attributes">
+            <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>
+        </xpath>
+        <xpath expr="(//div[hasclass('o_kanban_load_more')])[2]" position="attributes">
+            <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>
+        </xpath>
+        <xpath expr="//div[hasclass('o_kanban_group')]/t[@t-elif='this.uiService.isSmall']" position="after">
+            <t t-set="columnNotice" t-value="this.crmColumnNotice(group, savedColumnNotices)"/>
+            <p t-if="columnNotice and (!group.isFolded or this.uiService.isSmall)"
+                class="o_crm_kanban_unsaved_count small text-muted mt-3 mb-0 text-break" t-out="columnNotice"/>
+        </xpath>
     </t>
 </templates>

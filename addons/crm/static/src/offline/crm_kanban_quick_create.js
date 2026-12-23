@@ -1,6 +1,7 @@
-import { makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
+import { makeCrmKeyedOrm, refuseCrmUrgentBeacon, warnCrmUrgentSave } from "@crm/offline/crm_keyed_orm";
 import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
 import { crmOfflineReasons, getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
+import { ConnectionLostError } from "@web/core/network/rpc";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
 import {
     KanbanQuickCreateController,
@@ -39,38 +40,33 @@ class CrmQuickCreateRecord extends RelationalModel.Record {
 
     _getChanges(changes = this._changes, options) {
         const values = super._getChanges(changes, options);
-        const degraded = this.model.isDegraded();
-        if (
-            !this.isNew ||
-            (!degraded && (options?.withReadonly || !this.model.crmOffline?.isPhoneOrApp()))
-        ) {
+        if (!this.isNew || !this.config.crmOfflineDraft) {
             return values;
         }
-        const input = Object.fromEntries(
+        return Object.fromEntries(
             Object.entries(values).filter(([name]) => Object.hasOwn(changes, name))
         );
-        // Leave untouched defaults to create; field placeholders are not user input.
-        return degraded || this.model.canSendQuickCreateInput(this, input) ? input : values;
     }
 
     _offlineSave() {
-        const { key } = this.model._crmQueuedSave ?? {};
-        this.model._crmQueuedSave = undefined;
-        if (!key || this.resId || !this.model.crmOffline?.ownerActive) {
+        if (this.resModel !== "crm.lead") {
+            return super._offlineSave();
+        }
+        const entry = this.model.orm.consumeQueuedCrmSave?.(this);
+        if (!entry?.creates) {
             this.model.crmOffline?.announce("change_not_saved");
             return false;
         }
-        this.queuedCreateKey = key;
+        this.queuedCreateKey = entry.key;
         this._commitSave();
         return true;
     }
 
-    urgentSave() {
-        if (this.dirty && this.model.blocksUrgentSave()) {
-            this.model.crmOffline?.announce("change_not_saved");
-            return false;
+    async _save() {
+        if (this.resModel === "crm.lead" && refuseCrmUrgentBeacon(this)) {
+            return warnCrmUrgentSave(this);
         }
-        return super.urgentSave();
+        return super._save(...arguments);
     }
 }
 
@@ -81,7 +77,7 @@ export class CrmQuickCreateModel extends RelationalModel {
         super.setup(...arguments);
         this.crmOffline = this.env.crmOffline;
         if (this.crmOffline) {
-            this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline: this.crmOffline });
+            this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline: this.crmOffline, recordSaves: true });
         }
     }
 
@@ -93,23 +89,9 @@ export class CrmQuickCreateModel extends RelationalModel {
         return quickCreateDecision(this.crmOffline, context, values, fields);
     }
 
-    canSendQuickCreateInput(record, input) {
-        return (
-            Object.keys(input).every((name) => INPUT_FIELDS.has(name)) &&
-            this.quickCreateDecision(record.context, input, record.fields).status === PROTECTED
-        );
-    }
-
-    blocksUrgentSave() {
-        const owner = this.crmOffline?.owner;
-        return (
-            this.isDegraded() ||
-            (owner && localStorage.getItem(`crm_offline_busy:${owner.db}:${owner.uid}`) !== null)
-        );
-    }
-
     async _loadNewRecord(config) {
-        if (!this.isDegraded()) {
+        config.crmOfflineDraft = this.isDegraded();
+        if (!config.crmOfflineDraft) {
             return super._loadNewRecord(...arguments);
         }
         const { activeFields, context } = config;
@@ -152,7 +134,11 @@ class CrmQuickCreateController extends KanbanQuickCreateController {
                 crmOffline &&
                 Object.values(crmOfflineReasons).some((reason) => String(reason) === error.message)
             ) {
-                crmOffline.announceReason(error.message);
+                if (this.model.isDegraded()) {
+                    crmOffline.announceReason(error.message);
+                } else {
+                    this.model.notification.add(error.message, { type: "warning" });
+                }
                 return false;
             }
             throw error;
@@ -177,38 +163,43 @@ export class CrmKanbanRecordQuickCreate extends KanbanRecordQuickCreate {
         const { crmOffline } = this.env;
         const { quickCreateState } = props;
         const groupId = quickCreateState.id;
-        if (this.refuseUnsavedQuickCreate(props)) {
-            return;
+        const unavailable = this.unsavedQuickCreateReason(props);
+        if (unavailable) {
+            return this.closeUnsavedQuickCreate(quickCreateState, unavailable);
         }
         try {
             await super.getQuickCreateProps(props);
         } catch (error) {
-            if (!crmOffline?.isDegraded()) {
+            if (!(error instanceof ConnectionLostError) || !crmOffline?.isDegraded()) {
                 throw error;
             }
             if (quickCreateState.id === groupId) {
-                crmOffline.announce("not_saved");
-                await quickCreateState.closeQuickCreate();
+                return this.closeUnsavedQuickCreate(quickCreateState, "not_saved");
             }
             return;
         }
-        if (quickCreateState.id !== groupId || this.refuseUnsavedQuickCreate(props)) {
+        if (quickCreateState.id !== groupId) {
             return;
+        }
+        const reason = this.unsavedQuickCreateReason(props);
+        if (reason) {
+            return this.closeUnsavedQuickCreate(quickCreateState, reason);
         }
         this.quickCreateProps.Model = CrmQuickCreateModel;
     }
 
-    refuseUnsavedQuickCreate({ context, quickCreateState }) {
+    unsavedQuickCreateReason({ context, quickCreateState }) {
         const { crmOffline } = this.env;
-        if (!crmOffline?.isDegraded()) {
-            return false;
+        if (crmOffline?.isDegraded()) {
+            const decision = quickCreateState.view && quickCreateDecision(crmOffline, context);
+            if (decision?.status !== PROTECTED) {
+                return decision?.reason ?? "not_saved";
+            }
         }
-        const decision = quickCreateState.view && quickCreateDecision(crmOffline, context);
-        if (decision?.status === PROTECTED) {
-            return false;
-        }
-        crmOffline.announce(decision?.reason ?? "not_saved");
-        void quickCreateState.closeQuickCreate();
-        return true;
+    }
+
+    closeUnsavedQuickCreate(quickCreateState, reason) {
+        this.env.crmOffline.announce(reason);
+        return quickCreateState.closeQuickCreate();
     }
 }

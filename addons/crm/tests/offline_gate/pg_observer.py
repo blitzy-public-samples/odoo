@@ -8,10 +8,12 @@ from collections import Counter
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from decimal import Decimal
+from functools import wraps
 from ipaddress import ip_address
 
 import psycopg2
 from psycopg2 import sql
+from psycopg2.extensions import TRANSACTION_STATUS_INTRANS
 from psycopg2.extras import RealDictCursor
 
 _OPERATION = 'crm_offline_operation'
@@ -21,8 +23,42 @@ _TRACKING_VALUE = re.compile(r'\N{RIGHTWARDS ARROW}\s*<b>.*?</b>\s*<i>\(', re.DO
 _UPDATE_QUERY = re.compile(
     r'^\s*(?:ALTER\s+TABLE|CREATE\s+TABLE|(?:INSERT\s+INTO|UPDATE|DELETE\s+FROM)|'
     r'COMMENT\s+ON\s+(?:TABLE|COLUMN)|CREATE\s+(?:UNIQUE\s+)?INDEX\b[^;]*?\sON)\s+'
-    r'(?:ONLY\s+)?(?:(?:"public"|public)\.)?"?(crm_[a-z_0-9]+)\b', re.IGNORECASE,
+    r'(?:ONLY\s+)?(?:(?:"public"|public)\.)?"?(crm_[a-z_0-9]+|ir_model(?:_fields|_constraint|_inherit|_relation|_data)?)\b',
+    re.IGNORECASE,
 )
+
+
+_UPGRADE_MARKER = ':crm:to upgrade'
+
+
+def migrate(cr, _version):
+    """Register a transaction-local witness for CRM schema initialization."""
+    from odoo.orm.registry import Registry  # noqa: PLC0415
+
+    init_models = Registry.init_models
+
+    @wraps(init_models)
+    def observe_init(registry, cursor, model_names, context, install=True):
+        if cursor is not cr or context.get('module') != 'crm' or install:
+            return init_models(registry, cursor, model_names, context, install)
+        connection = cursor.connection
+        application = connection.get_parameter_status('application_name')
+        # Only the loader's connection can see its uncommitted module state.
+        with connection.cursor() as probe:
+            probe.execute('''
+                SELECT set_config('application_name', %s, true) FROM public.ir_module_module
+                 WHERE name = 'crm' AND state = 'to upgrade'
+            ''', (application + _UPGRADE_MARKER,))
+            marked = bool(probe.rowcount)
+        try:
+            return init_models(registry, cursor, model_names, context, install)
+        finally:
+            Registry.init_models = init_models
+            if marked and connection.info.transaction_status == TRANSACTION_STATUS_INTRANS:
+                with connection.cursor() as probe:
+                    probe.execute("SELECT set_config('application_name', %s, true)", (application,))
+
+    Registry.init_models = observe_init
 
 
 @dataclass(frozen=True)
@@ -443,29 +479,29 @@ class PgObserver:
         with self._cursor() as cursor:
             return self._module_state(cursor)
 
-    def wait_for_module_work(self, *, odoo_pid, timeout, interval=0.05, upgrade_started=None):
-        """Capture active CRM work without treating an uncommitted module state as visible.
-
-        :param upgrade_started: Optional predicate for the owned upgrade process's CRM schema-init log.
-        """
-        def sample():
-            with self._cursor() as cursor:
+    def wait_for_module_work(self, *, odoo_pid, timeout, stop, interval=0.005):
+        """Capture active CRM work with a state witness from that backend's transaction."""
+        application = f'odoo-{odoo_pid}{_UPGRADE_MARKER}'
+        with self._cursor() as cursor:
+            def sample():
+                if stop.is_set():
+                    message = 'The upgrade observation was cancelled.'
+                    raise InterruptedError(message)
+                cursor.execute('SELECT pg_stat_clear_snapshot()')
                 cursor.execute('''
-                    SELECT pid, backend_start::text, application_name, query FROM pg_stat_activity
-                     WHERE datid = %s AND application_name = %s AND state = 'active' ORDER BY pid
-                ''', (self._database_oid, f'odoo-{odoo_pid}'))
+                    SELECT pid, backend_start::text, application_name, backend_xid::text AS xid, query
+                      FROM pg_stat_activity
+                     WHERE datid = %s AND application_name = %s AND state = 'active' AND backend_xid IS NOT NULL
+                     ORDER BY pid
+                ''', (self._database_oid, application))
+                matches = []
                 for row in cursor.fetchall():
                     query = row.pop('query')
-                    if not query or not (match := _UPDATE_QUERY.match(query)):
-                        continue
-                    state = self._module_state(cursor)
-                    if state == 'to upgrade':
-                        source = 'committed_state'
-                    elif state == 'installed' and upgrade_started is not None and upgrade_started():
-                        source = 'loader_log'
-                    else:
-                        continue
-                    return dict(row, module_state=state, relation=match.group(1), source=source)
-                return None
+                    if query and (match := _UPDATE_QUERY.match(query)):
+                        matches.append(dict(row, module_state='to upgrade', relation=match.group(1)))
+                if len(matches) > 1:
+                    message = 'More than one upgrade backend is executing CRM work.'
+                    raise RuntimeError(message)
+                return matches[0] if matches else None
 
-        return _wait(sample, timeout, interval, 'No CRM schema or data work was observed during the upgrade.')
+            return _wait(sample, timeout, interval, 'No active CRM work with in-transaction `to upgrade` state was observed.')

@@ -7,6 +7,7 @@ import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
 import { crmOfflineReasons } from "@crm/offline/crm_offline_reasons";
 import { CrmKanbanRenderer } from "@crm/views/crm_kanban/crm_kanban_renderer";
 import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
+import { CrmSearchModel } from "@crm/views/crm_search_model";
 import {
     after,
     animationFrame,
@@ -38,8 +39,13 @@ import {
     onRpc,
     patchWithCleanup,
     serverState,
+    webModels,
 } from "@web/../tests/web_test_helpers";
+import { browser } from "@web/core/browser/browser";
+import { ConnectionLostError } from "@web/core/network/rpc";
 import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { getOfflineJournal } from "@web/core/offline/offline_scope";
+import { user } from "@web/core/user";
 import { KanbanQuickCreateController } from "@web/views/kanban/kanban_record_quick_create";
 
 const LEAD = "crm.lead";
@@ -57,9 +63,21 @@ const CARD = `.o_kanban_record:has(${PREVIEW})`;
 const BADGE = ".o_crm_offline_card_status";
 const STATUS = ".o_crm_offline_status_text";
 
+class Team extends models.Model {
+    _name = "crm.team";
+    name = fields.Char();
+}
+
+class CrmUser extends webModels.ResUsers {
+    crm_team_ids = fields.Many2many({ relation: "crm.team" });
+}
+
 class Stage extends models.Model {
     _name = "crm.stage";
     name = fields.Char();
+    sequence = fields.Integer();
+    is_won = fields.Boolean();
+    team_ids = fields.Many2many({ relation: "crm.team" });
     _records = [
         { id: 1, name: "New" },
         { id: 2, name: "Qualified" },
@@ -88,7 +106,7 @@ class Lead extends models.Model {
     ];
     _views = {
         kanban: `
-            <kanban js_class="crm_kanban" default_group_by="stage_id"
+            <kanban js_class="crm_kanban" default_group_by="stage_id" default_order="priority desc, id desc" limit="2"
                 on_create="quick_create" quick_create_view="form">
                 <field name="email_from"/>
                 <field name="phone"/>
@@ -112,17 +130,23 @@ class Lead extends models.Model {
     };
 }
 
+class LostReason extends models.Model {
+    _name = "crm.lost.reason";
+    name = fields.Char();
+    active = fields.Boolean();
+}
+
 defineCrmModels();
-defineModels([Stage, Lead]);
+defineModels([Team, CrmUser, Stage, Lead, LostReason]);
 defineActions(
-    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((id) => ({
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((id) => ({
         id,
         xml_id: PIPELINE,
         path: "crm",
         name: "Pipeline",
         res_model: LEAD,
         cache: true,
-        context: { ...DEFAULTS, test_pipeline: id },
+        context: { ...DEFAULTS, test_pipeline: id, ...(id === 9 && { default_team_id: 1 }) },
         views: [
             [false, "kanban"],
             [false, "form"],
@@ -231,17 +255,18 @@ before(async () => {
     journalPrototype = await isolateStorage();
 });
 
-async function setup(actionId, { offline = true, warm = true, warmSource = false } = {}) {
+async function setup(actionId, {
+    offline = true, warm = true, saveQuickCreate = warm, warmSource = false, extraSourceLeads = 0, extraTarget = false,
+    phone = false, onchange,
+} = {}) {
     const setOffline = mockOffline();
     const calls = { onchange: [], online: [], ready: [], writes: [], reads: [] };
     const wire = new Map();
-    let journal;
     let holdIntake;
     let intakeStarted;
     let failIntake = false;
     patchWithCleanup(journalPrototype, {
         async intake() {
-            journal = this;
             if (holdIntake) {
                 intakeStarted.resolve();
                 await holdIntake.promise;
@@ -253,7 +278,7 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
             return super.intake(...arguments);
         },
     });
-    mockService("crm_offline", { isPhoneOrApp: () => false });
+    mockService("crm_offline", { isPhoneOrApp: () => phone });
     onRpc("/web/session/get_session_info", () => ({
         db: serverState.db,
         uid: serverState.userId,
@@ -283,7 +308,10 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         ["web_read", calls.reads],
     ]) {
         onRpc(LEAD, method, (params) => {
-            requests.push(params);
+            requests.push({ ...params, args: [...params.args] });
+            if (method === "onchange") {
+                return onchange?.(params);
+            }
         });
     }
     onRpc(SAVE, async (request) => {
@@ -293,7 +321,29 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         if (!wire.has(key)) {
             wire.set(key, { id, specification: params.kwargs.specification, ...Promise.withResolvers() });
         }
-        return wire.get(key).promise;
+        const result = await wire.get(key).promise;
+        if (result === "stale") {
+            return new Response(
+                JSON.stringify({
+                    jsonrpc: "2.0",
+                    id,
+                    error: {
+                        code: 0,
+                        message: "Odoo Server Error",
+                        data: {
+                            name: "odoo.addons.crm.controllers.offline.OfflineOperationRefused",
+                            message: "stale",
+                            arguments: ["stale"],
+                            timestamp: Math.floor(Date.now() / 1000),
+                            debug: "",
+                            context: { offline_refusal: { key, code: "stale", replay: false } },
+                        },
+                    },
+                }),
+                { headers: { "Content-Type": "application/json; charset=utf-8" } }
+            );
+        }
+        return result;
     });
     after(() => {
         holdIntake?.resolve();
@@ -302,13 +352,39 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         }
     });
     const client = await mountWebClient();
+    for (let i = 0; i < extraSourceLeads; i++) {
+        MockServer.env[LEAD].create({ name: `New stage lead ${i + 1}`, stage_id: 1 });
+    }
+    let extraStageId;
+    if (extraTarget) {
+        extraStageId = MockServer.env["crm.stage"].create({ name: "Proposition" });
+        MockServer.env[LEAD].create({ name: "Proposition lead", stage_id: extraStageId });
+    }
     const crm = getService("crm_offline");
     await crm.initialization;
-    if (offline) {
+    const journal = await getOfflineJournal();
+    if (offline && !phone) {
         await crm.offline.revalidateKeyed("crm");
+    }
+    if (offline || phone) {
+        expect(crm.ownerActive).toBe(true);
+        expect(crm.offline.getKeyedReadiness("crm")).toMatchObject({ ready: true, owner: crm.owner });
+    }
+    let priming;
+    if (phone) {
+        patchWithCleanup(crm, {
+            prime() {
+                priming = super.prime(...arguments);
+                return priming;
+            },
+        });
     }
     await getService("action").doAction(actionId);
     await waitFor(".o_kanban_record");
+    if (phone) {
+        await waitUntil(() => Boolean(priming), { message: "Phone pipeline priming did not start" });
+        await priming;
+    }
     const controller = findComponent(
         client,
         (component) => component instanceof crmKanbanView.Controller
@@ -326,13 +402,28 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         if (warmSource) {
             await controller.model.root.groups[0].list.load();
         }
+        if (!saveQuickCreate) {
+            patchWithCleanup(crm.offline, {
+                async setAvailableOffline(id, viewType) {
+                    if (id !== actionId || viewType !== "kanban_quick_create") {
+                        return super.setAvailableOffline(...arguments);
+                    }
+                },
+            });
+        }
         if (warm) {
             await contains(".o-kanban-button-new").click();
             await waitFor(FORM);
             await contains(`${FORM} .o_kanban_cancel`).click();
+            await waitForNone(FORM);
         }
+        await controller.model.mutex.getUnlockedDef();
+        await waitUntil(() => {
+            const saved = controller.env.searchModel._recordedPipeline;
+            return saved?.scope === crm.savedPipelineScope() && saved.pipeline.actionId === actionId;
+        }, { message: "The search model has not recorded the saved pipeline" });
         await setOffline(true);
-        if (warm) {
+        if (saveQuickCreate) {
             await waitUntil(() => crm.offline.isAvailableOffline(actionId, "kanban_quick_create"), {
                 message: "The quick-create view was not saved",
             });
@@ -365,6 +456,7 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         calls,
         wire,
         lead: MockServer.env[LEAD],
+        extraStageId,
         pauseIntake() {
             holdIntake = Promise.withResolvers();
             intakeStarted = Promise.withResolvers();
@@ -373,7 +465,7 @@ async function setup(actionId, { offline = true, warm = true, warmSource = false
         failNextIntake() {
             failIntake = true;
         },
-        entries: () => (journal ? journal.list(crm.owner) : []),
+        entries: () => journal.list(crm.owner),
         reconnect: () => setOffline(false),
     };
 }
@@ -397,6 +489,32 @@ async function stageMove(fixture, key) {
     await root.moveRecords([key], null, root.groups.find(({ value }) => value === 2).id);
     await waitFor(columnHas(2, PREVIEW));
 }
+
+test("A pipeline card can move before its lead details have been opened", async () => {
+    const fixture = await setup(1, { warm: false });
+    const { calls, crm, controller } = fixture;
+    const { root } = controller.model;
+    const card = root.records.find(({ resId }) => resId === 11);
+    const target = root.groups.find(({ value }) => value === 2);
+    expect(crm.state.leadIds.has(card.resId)).toBe(false);
+
+    const intake = fixture.pauseIntake();
+    const move = root.moveRecords([card.id], null, target.id);
+    await Promise.race([intake.started, move]);
+    expect(card.group.value).toBe(1);
+    expect(await fixture.entries()).toEqual([]);
+    intake.release();
+    await move;
+
+    const entries = await fixture.entries();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].value.request.params.args).toEqual([[11], { stage_id: 2 }]);
+    expect(entries[0].dependency).toBe(undefined);
+    const pending = await waitFor(columnHas(2, `.o_kanban_record[data-id="${card.id}"] ${BADGE}`));
+    expect(pending).toHaveText(String(crmOfflineReasons.pending));
+    expect(calls.online).toEqual([]);
+    expect(calls.writes).toEqual([]);
+});
 
 test("Healthy quick create uses the online save and reloads by ID", async () => {
     const fixture = await setup(1, { offline: false });
@@ -426,10 +544,89 @@ test("Healthy quick create uses the online save and reloads by ID", async () => 
     expect(crm.getEntries()).toEqual([]);
 });
 
+test("Protected healthy quick create sends native defaults and onchange values", async () => {
+    const defaults = { name: DEFAULTS.default_name, email_from: "sales@example.invalid", expected_revenue: 250 };
+    const onchange = { phone: "5550112", priority: "1" };
+    const fixture = await setup(1, {
+        offline: false,
+        phone: true,
+        onchange: ({ args }) => ({ value: args[2].length ? onchange : defaults }),
+    });
+    const { calls, crm, lead, wire } = fixture;
+    const form = await openQuickCreate(fixture, 2);
+    expect(crm.isDegraded()).toBe(false);
+    expect(field("email_from")).toHaveValue(defaults.email_from);
+    await contains(field("name")).edit("Protected visit", { confirm: "tab" });
+    await waitUntil(() => document.querySelector(field("phone")).value === onchange.phone);
+    const saving = form.validate("add");
+    const request = await waitUntil(() => calls.writes[0]);
+    expect(request.offline).toMatchObject({ intake: "online", resend: false });
+    expect(request.args).toEqual([[], { ...defaults, ...onchange, name: "Protected visit" }]);
+    const columnContext = Object.fromEntries(Object.entries(request.kwargs.context).filter(([key]) => key.startsWith("default_")));
+    expect(columnContext).toEqual({ ...DEFAULTS, default_stage_id: 2 });
+    expect(calls.online).toEqual([]);
+    expect(await fixture.entries()).toMatchObject([{ key: request.offline.op, state: "pending" }]);
+    expect(await crm.getOverlays()).toEqual([]);
+    expect(PREVIEW).toHaveCount(0);
+    const id = lead.create({ ...request.args[1], stage_id: 2 });
+    wire.get(request.offline.op).resolve([{ id }]);
+    expect(await saving).toBe(true);
+    await waitFor(columnHas(2, ".o_kanban_record:contains('Protected visit')"));
+    await waitUntil(() => !crm.offline._senderRunning);
+    expect(await fixture.entries()).toEqual([]);
+    expect(calls.writes).toHaveLength(1);
+    expect(PREVIEW).toHaveCount(0);
+});
+
+for (const state of ["ended", "busy", "allowed", "degraded"]) {
+    test(`Urgent quick create with ${state} ownership preserves the native unload contract`, async () => {
+        const fixture = await setup(1, { offline: state === "degraded" });
+        const { crm } = fixture;
+        const { model } = await openQuickCreate(fixture);
+        await model.root.update({ name: "Urgent draft" });
+        const beacons = [];
+        patchWithCleanup(navigator, {
+            sendBeacon(url, data) {
+                beacons.push({ url, data });
+                return true;
+            },
+        });
+        const notices = [];
+        patchWithCleanup(model.notification, {
+            add(message, options) {
+                notices.push({ message: String(message), options });
+                return super.add(message, options);
+            },
+        });
+        expect(crm.ownerActive).toBe(true);
+        expect(crm.isDegraded()).toBe(state === "degraded");
+        if (state === "ended") {
+            crm.state.ownerActive = false;
+        } else if (state === "busy") {
+            const { db, uid } = crm.owner;
+            const key = `crm_offline_busy:${db}:${uid}`;
+            browser.localStorage.setItem(key, "1");
+            after(() => browser.localStorage.removeItem(key));
+        }
+        const permitted = state === "allowed";
+        expect(await model.root.urgentSave()).toBe(permitted);
+        expect(await model.root.isDirty()).toBe(!permitted);
+        expect(beacons).toHaveLength(Number(permitted));
+        if (permitted) {
+            expect(beacons[0].url).toBe(`/web/dataset/call_kw/${LEAD}/web_save`);
+            expect(notices).toEqual([]);
+        } else {
+            expect(notices[0].message).toMatch(/recent changes cannot be saved automatically.*button now/);
+            expect(notices[0].options.sticky).toBe(true);
+        }
+    });
+}
+
 test("An unsaved quick-create view leaves no pending card", async () => {
-    const fixture = await setup(2, { warm: false });
+    const fixture = await setup(2, { saveQuickCreate: false });
     const { controller, calls, crm } = fixture;
-    const group = controller.model.root.groups[0];
+    const group = await waitUntil(() => controller.crmCurrentRoot?.groups[0]);
+    expect(Boolean(crm.offline.isAvailableOffline(2, "kanban_quick_create"))).toBe(false);
     await controller.quickCreateState.openQuickCreate(group.id);
     expect(crm.state.reason).toBe(crmOfflineReasons.not_saved);
     expect(FORM).toHaveCount(0);
@@ -438,6 +635,47 @@ test("An unsaved quick-create view leaves no pending card", async () => {
     expect(calls.online).toEqual([]);
     expect(calls.writes).toEqual([]);
 });
+
+for (const failure of ["missing prerequisite", "offline cache miss", "programming error", "online connection error"]) {
+    test(`Quick-create view load handles ${failure}`, async () => {
+        const loadError = failure === "programming error"
+            ? new TypeError("Broken view load")
+            : new ConnectionLostError("/web/dataset/call_kw/crm.lead/get_views");
+        const closed = Promise.withResolvers();
+        const notices = [];
+        let loadCalls = 0;
+        const component = Object.assign(Object.create(CrmKanbanRecordQuickCreate.prototype), {
+            env: { crmOffline: {
+                isDegraded: () => failure !== "online connection error",
+                getCapability: () => ({ status: "protected_write" }),
+                announce: (reason) => notices.push(reason),
+            } },
+            viewService: { async loadViews() {
+                loadCalls++;
+                throw loadError;
+            } },
+        });
+        const quickCreateState = {
+            view: failure === "missing prerequisite" ? undefined : "quick.create.view",
+            id: "group_1",
+            closeQuickCreate: () => closed.promise,
+        };
+        const loading = component.getQuickCreateProps({ resModel: LEAD, quickCreateState, context: {} });
+        if (["programming error", "online connection error"].includes(failure)) {
+            expect(await loading.catch((error) => error)).toBe(loadError);
+            expect(notices).toEqual([]);
+        } else {
+            let finished = false;
+            const result = loading.then(() => (finished = true));
+            await animationFrame();
+            expect(notices).toEqual(["not_saved"]);
+            expect(finished).toBe(false);
+            closed.resolve();
+            expect(await result).toBe(true);
+        }
+        expect(loadCalls).toBe(failure === "missing prerequisite" ? 0 : 1);
+    });
+}
 
 test("Failed intake keeps the draft and sends nothing", async () => {
     const fixture = await setup(7);
@@ -455,6 +693,56 @@ test("Failed intake keeps the draft and sends nothing", async () => {
     expect(
         `${STATUS} span:text(${JSON.stringify(String(crmOfflineReasons.storage_failed))})`
     ).toHaveCount(1);
+});
+
+test("A phone sees the exact quick-create intake refusal while connected", async () => {
+    const fixture = await setup(7, { offline: false, phone: true });
+    const { calls, crm } = fixture;
+    expect(crm.isDegraded()).toBe(false);
+    await openQuickCreate(fixture);
+    fixture.failNextIntake();
+    await contains(field("name")).edit("Keep this phone draft", { confirm: "tab" });
+    await contains(ADD).click();
+    await waitFor(".o_notification_content");
+    expect(".o_notification_content").toHaveText(String(crmOfflineReasons.storage_failed));
+    expect(field("name")).toHaveValue("Keep this phone draft");
+    expect(PREVIEW).toHaveCount(0);
+    expect(await fixture.entries()).toEqual([]);
+    expect(calls.online).toEqual([]);
+    expect(calls.writes).toEqual([]);
+});
+
+test("Quick create keeps its editor open when acceptance does not match the draft", async () => {
+    const fixture = await setup(7);
+    const { crm, calls } = fixture;
+    const form = await openQuickCreate(fixture);
+    patchWithCleanup(crm.offline, {
+        submit(name, op) {
+            return super.submit(name, {
+                ...op,
+                onQueued(entry) {
+                    const other = structuredClone(entry);
+                    other.value.request.params.kwargs.context.default_stage_id = 2;
+                    op.onQueued(other);
+                },
+            });
+        },
+    });
+    await contains(field("name")).edit("Keep this opportunity", { confirm: "tab" });
+    expect(await form.validate("add")).toBe(false);
+    expect(await form.model.root.isDirty()).toBe(true);
+    expect(field("name")).toHaveValue("Keep this opportunity");
+    expect(PREVIEW).toHaveCount(0);
+    expect(await fixture.entries()).toMatchObject([{
+        state: "pending",
+        creates: true,
+        value: { request: { url: SAVE, params: {
+            args: [[], { name: "Keep this opportunity" }],
+            kwargs: { context: { default_stage_id: 1 } },
+        } } },
+    }]);
+    expect(calls.online).toEqual([]);
+    expect(calls.writes).toEqual([]);
 });
 
 test("A pending card appears only after intake and opens without edit controls", async () => {
@@ -499,6 +787,13 @@ test("A pending card appears only after intake and opens without edit controls",
     expect(`${CARD} ${BADGE}`).toHaveText(String(crmOfflineReasons.pending));
     expect(`${CARD} .o_dropdown_kanban, ${CARD} [role='link']`).toHaveCount(0);
     expect(preview.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(card.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))).toBe(false);
+    const reason = document.getElementById(card.getAttribute("aria-describedby"));
+    expect(reason?.textContent).toBe(String(crmOfflineReasons.not_saved));
+    expect(BACK).toHaveCount(0);
+    expect(preview).toHaveText(values.name);
+    expect(preview).toBeEnabled();
+    expect(preview.closest("[aria-disabled=true]")).toBe(null);
     card.focus();
     expect(document.activeElement).toBe(preview);
     expect(
@@ -511,6 +806,12 @@ test("A pending card appears only after intake and opens without edit controls",
         )
     ).toBe(true);
     await press(" ");
+    await press("Enter");
+    await waitFor(BACK);
+    await contains(BACK).click();
+    await waitForNone(BACK);
+    expect(preview).toBeFocused();
+
     const { records } = renderer.props.list;
     const pending = records.find(({ crmPlaceholder }) => crmPlaceholder === key);
     const last = records.at(-1);
@@ -521,6 +822,17 @@ test("A pending card appears only after intake and opens without edit controls",
     await controller.model.mutex.getUnlockedDef();
     expect(last.selected).toBe(true);
     expect(pending.selected).toBe(false);
+
+    preview.blur();
+    expect(document.activeElement).toBe(document.body);
+    preview
+        .querySelector("bdi")
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    await waitFor(BACK);
+    await contains(BACK).click();
+    await waitForNone(BACK);
+    expect(preview).toBeFocused();
+
     mockTouch(true);
     await contains(PREVIEW).click();
     await waitFor(BACK);
@@ -544,12 +856,218 @@ test("A pending card appears only after intake and opens without edit controls",
     await contains(BACK).click();
     await waitForNone(BACK);
     await contains(PREVIEW).click();
+    await waitFor(BACK);
     crm.state.awaitingScope = true;
     await animationFrame();
     expect(".modal").toHaveText(/This lead is no longer available to you\./);
     expect(".modal dd").toHaveCount(0);
     expect(PREVIEW).toHaveCount(0);
     expect(calls.reads).toEqual([]);
+    expect(calls.writes).toEqual([]);
+});
+
+test("Healthy desktop refuses a move of a held create and moves the resolved row online", async () => {
+    onRpc(LEAD, "get_rainbowman_message", () => false);
+    const fixture = await setup(7, { warmSource: true });
+    const { calls, controller, crm, lead, wire } = fixture;
+    await openQuickCreate(fixture);
+    await contains(field("name")).edit("Dock move", { confirm: "tab" });
+    await contains(ADD).click();
+    await waitFor(PREVIEW);
+    const [create] = await fixture.entries();
+    await fixture.reconnect();
+    const reply = await waitUntil(() => wire.get(create.key));
+    const { model } = controller;
+    await waitUntil(() => !crm.isDegraded() && crm.pendingCreate(create.key));
+    expect(crm.getWriteDecision({
+        kind: "call_kw",
+        dependency: create.key,
+        params: {
+            model: LEAD,
+            method: "web_save",
+            args: [[create.key], { stage_id: 2 }],
+            kwargs: { context: create.value.request.params.kwargs.context },
+        },
+    })).toEqual({ status: "unavailable", reason: "pending_create" });
+    const target = () => model.root.groups.find(({ value }) => value === 2);
+    const placeholder = model.root.records.find(({ crmPlaceholder }) => crmPlaceholder === create.key);
+    const facts = model.root.crmStageMoveFacts([placeholder], target(), create.key);
+    expect(crm.getCapability("pending_stage_move", facts)).toEqual({ status: "unavailable", reason: "pending_create" });
+    await model.root.moveRecords([create.key], null, target().id);
+    await waitFor(".o_notification:contains('Available after this opportunity is sent.')");
+    expect((await fixture.entries()).map(({ key }) => key)).toEqual([create.key]);
+    expect(calls.writes.map(({ offline }) => offline.op)).toEqual([create.key]);
+    expect(calls.online).toEqual([]);
+    await waitFor(columnHas(1, PREVIEW));
+    expect(columnHas(1, PREVIEW)).toHaveCount(1);
+
+    const id = lead.create({ name: "Dock move", stage_id: 1 });
+    reply.resolve(lead.web_read([id], reply.specification));
+    await waitUntil(() => !crm.getEntries().some(({ key }) => key === create.key), {
+        timeout: 3000,
+        message: "The held create did not retire",
+    });
+    expect(await fixture.entries()).toEqual([]);
+    await waitForNone(PREVIEW, { timeout: 3000 });
+    const record = await waitUntil(() => model.root.records.find(({ resId }) => resId === id), {
+        timeout: 3000,
+        message: () => `Settled opportunity ${id} missing from ${model.root.records.map(({ resId }) => resId)}; ` +
+            `capture allowed: ${crm.canCapture()}; replay keys: ${model.crmReplay?.keys.size ?? 0}`,
+    });
+    await model.root.moveRecords([record.id], null, target().id);
+    await waitFor(columnHas(2, ".o_kanban_record:contains('Dock move')"));
+    expect(calls.online.map(({ args }) => args)).toEqual([[[id], { stage_id: 2 }]]);
+    expect(calls.online[0].offline).toBe(undefined);
+    expect(calls.writes.map(({ offline }) => offline.op)).toEqual([create.key]);
+    expect(await fixture.entries()).toEqual([]);
+});
+
+test("A degraded column reports the saved extent without counting pending cards", async () => {
+    const fixture = await setup(3, { extraSourceLeads: 12 });
+    const notice = ".o_crm_kanban_unsaved_count";
+    await waitFor(columnHas(1, notice));
+    expect(columnHas(1, notice)).toHaveText("12 more not saved on this device.");
+    expect(columnHas(2, notice)).toHaveCount(0);
+    expect(columnHas(1, ".o_kanban_load_more")).toHaveCount(0);
+    expect(columnHas(1, ".o_kanban_record")).toHaveCount(2);
+
+    await openQuickCreate(fixture);
+    await contains(field("name")).edit("Not a saved row", { confirm: "tab" });
+    await contains(ADD).click();
+    await waitFor(columnHas(1, PREVIEW));
+    expect(columnHas(1, ".o_kanban_record")).toHaveCount(3);
+    expect(columnHas(1, notice)).toHaveText("12 more not saved on this device.");
+});
+
+test("A new offline board opens persisted opportunity cards before any journal revision", async () => {
+    const { client, controller, crm, calls, entries } = await setup(3, { warm: false });
+    for (const values of [
+        { name: "Saved stage visit", stage_id: 2 },
+        { name: "Unstaged visit", email_from: "rep@example.invalid" },
+    ]) {
+        const answer = await crm.offline.submit("crm", {
+            kind: "call_kw",
+            intake: "offline",
+            params: {
+                model: LEAD,
+                method: "web_save",
+                args: [[], values],
+                kwargs: { context: { ...user.context, default_type: "opportunity" }, specification: {} },
+            },
+        });
+        expect(answer.queued).toBe(true);
+    }
+    const [, unstaged] = await entries();
+    crm.offline.keyedRevision.set(0);
+    await crm.refreshEntries(0);
+    await getService("action").doAction(3, { clearBreadcrumbs: true });
+    const reopened = findComponent(client, (c) => c instanceof crmKanbanView.Controller);
+    expect(reopened.model).not.toBe(controller.model);
+    expect(crm.offline.keyedRevision()).toBe(0);
+    const lane = ".o_crm_pending_lane";
+    const open = await waitFor(`${lane} ${PREVIEW}`);
+    expect(`${lane} h2`).toHaveText("Pending opportunities");
+    expect(`${lane} ${CARD}`).toHaveAttribute("data-id", unstaged.key);
+    expect(`${lane} .o_draggable`).toHaveCount(0);
+    expect(columnHas(2, PREVIEW)).toHaveText("Saved stage visit");
+    expect(open).toHaveText("Unstaged visit");
+    expect(open).toBeEnabled();
+    expect(open.closest("[aria-disabled=true]")).toBe(null);
+    open.focus();
+    expect(open).toBeFocused();
+    await contains(`${lane} ${PREVIEW}`).click();
+    await waitFor(BACK);
+    expect(".modal").toHaveText(/Unstaged visit.*Waiting to send.*rep@example\.invalid/s);
+    expect(".modal dt:text('Stage'), .modal input, .modal textarea").toHaveCount(0);
+    expect(calls.writes).toEqual([]);
+});
+
+test("A cold pipeline without a saved page opens pending previews alongside recovery", async () => {
+    const { client, controller, crm, calls, entries } = await setup(9, { warm: false });
+    const context = { ...user.context, default_type: "opportunity", default_team_id: 1 };
+    const submit = (args, options = {}, requestContext = context) => crm.offline.submit("crm", {
+        kind: "call_kw",
+        intake: "offline",
+        params: { model: LEAD, method: "web_save", args, kwargs: { context: requestContext, specification: {} } },
+        ...options,
+    });
+    expect((await submit([[], { name: "Staged visit", stage_id: 1 }])).queued).toBe(true);
+    expect((await submit([[], { name: "Unstaged visit", email_from: "rep@example.invalid" }])).queued).toBe(true);
+    const [staged, unstaged] = await entries();
+    expect((await submit([[staged.key], { stage_id: 2 }], { dependency: staged.key })).queued).toBe(true);
+    expect((await submit([[], { name: "Other team" }], {}, { ...context, default_team_id: 2 })).queued).toBe(true);
+    expect((await submit([[], { name: "Other companies" }], {}, { ...context, allowed_company_ids: [400] })).queued).toBe(true);
+
+    const saved = controller.env.searchModel.getSavedPipeline();
+    const uncachedDomain = [["id", ">", 0]];
+    const response = Promise.withResolvers();
+    after(() => response.resolve(new Response("", { status: 502 })));
+    let heldRequests = 0;
+    onRpc("/web/dataset/call_kw/crm.lead/web_read_group", async (request) => {
+        const { params } = await request.json();
+        if (JSON.stringify(params.kwargs.domain) === JSON.stringify(uncachedDomain)) {
+            heldRequests++;
+            return response.promise;
+        }
+    });
+    let missing = true;
+    patchWithCleanup(CrmSearchModel.prototype, {
+        getSavedPipeline() {
+            return {
+                ...saved,
+                teamId: 1,
+                domain: missing ? uncachedDomain : saved.domain,
+            };
+        },
+    });
+    crm.offline.keyedRevision.set(0);
+    const mounting = getService("action").doAction(9, { clearBreadcrumbs: true });
+    const helper = ".o_crm_offline_helper";
+    const lane = ".o_crm_pending_lane";
+    await waitFor(`${helper} [role=status]:text('This needs the connection.')`);
+    await mounting;
+    const { model } = findComponent(client, (component) => component instanceof crmKanbanView.Controller);
+    expect(model).not.toBe(controller.model);
+    expect(crm.offline.keyedRevision()).toBe(0);
+    expect(heldRequests).toBe(1);
+    expect(`${helper} button[data-available-offline]`).toHaveText("Back");
+    expect(`${helper} nav a[data-available-offline]`).toHaveCount(1);
+    expect(".o_kanban_group").toHaveCount(0);
+    await waitFor(`${lane} ${CARD}[data-id="${unstaged.key}"]`);
+    expect(".o_crm_offline_status_actions button:text('Review')").toHaveCount(1);
+    expect(`${lane} h2`).toHaveText("Pending opportunities");
+    expect(`${lane} ${CARD}`).toHaveCount(2);
+    expect(`${lane} .o_draggable`).toHaveCount(0);
+    expect(model.crmRecoveryCards.map(({ resId }) => resId)).toEqual([false, false]);
+
+    for (const [entry, title, detail] of [
+        [staged, "Staged visit", ""],
+        [unstaged, "Unstaged visit", "rep@example.invalid"],
+    ]) {
+        await contains(`${lane} [data-id="${entry.key}"] ${PREVIEW}`).click();
+        await waitFor(BACK);
+        expect(".modal .fw-bold").toHaveText(title);
+        expect(".modal p[role=status]").toHaveText("Waiting to send");
+        expect(".modal").toHaveText(/Available after this opportunity is sent\./);
+        if (detail) {
+            expect(".modal dd").toHaveText(detail);
+        }
+        expect(".modal dt:text('Stage'), .modal input, .modal textarea").toHaveCount(0);
+        await contains(BACK).click();
+        await waitForNone(BACK);
+    }
+
+    response.resolve(new Response("", { status: 502 }));
+    await waitUntil(() => !model.crmLoad.pending);
+    expect(`${helper} [role=status]`).toHaveText("This needs the connection.");
+    expect(`${lane} ${CARD}`).toHaveCount(2);
+    missing = false;
+    await model.load();
+    await waitFor(columnHas(2, `[data-id="${staged.key}"] ${PREVIEW}`));
+    expect(helper).toHaveCount(0);
+    expect(`${CARD}[data-id="${staged.key}"]`).toHaveCount(1);
+    expect(`${lane} ${CARD}[data-id="${unstaged.key}"]`).toHaveCount(1);
+    expect(PREVIEW).toHaveCount(2);
     expect(calls.writes).toEqual([]);
 });
 
@@ -570,13 +1088,28 @@ async function focusPendingStage(preview) {
 }
 
 test("Move a pending card to another saved stage by keyboard", async () => {
-    const fixture = await setup(8);
-    const { calls, controller, crm } = fixture;
+    const fixture = await setup(8, { extraTarget: true });
+    const { calls, controller, crm, extraStageId } = fixture;
+    const { searchModel } = controller.env;
+    patchWithCleanup(searchModel, {
+        getSavedPipeline() {
+            const saved = super.getSavedPipeline(...arguments);
+            return saved && {
+                ...saved,
+                extent: { ...saved.extent, columns: saved.extent.columns.filter(({ value }) => value !== extraStageId) },
+            };
+        },
+    });
     await openQuickCreate(fixture);
     await contains(field("name")).edit("Keyboard move", { confirm: "tab" });
     await contains(ADD).click();
     const preview = await waitFor(columnHas(1, PREVIEW));
     const [create] = await fixture.entries();
+    const { root } = controller.model;
+    const unsaved = root.groups.find(({ value }) => value === extraStageId);
+    await root.moveRecords([create.key], null, unsaved.id);
+    expect(await fixture.entries()).toHaveLength(1);
+    expect(columnHas(extraStageId, PREVIEW)).toHaveCount(0);
     const target = await focusPendingStage(preview);
     expect(STAGE_BUTTON).toHaveCount(1);
     expect(target).toHaveText("Qualified");
@@ -644,7 +1177,7 @@ test("A refused keyboard stage move keeps the pending card and button focus", as
 });
 
 test("Reconcile a settled dependent move on re-entering the Pipeline", async () => {
-    const fixture = await setup(9);
+    const fixture = await setup(12);
     const { client, controller, crm, lead, wire } = fixture;
     await openQuickCreate(fixture);
     const name = "Replayed opportunity";
@@ -676,6 +1209,7 @@ test("Reconcile a settled dependent move on re-entering the Pipeline", async () 
     const createReply = await waitUntil(() => wire.get(create.key), {
         message: "The sender did not dispatch the pending create",
     });
+    lead.unlink([12]);
     const id = lead.create({ name, stage_id: 1 });
     createReply.resolve(lead.web_read([id], createReply.specification));
     const moveReply = await waitUntil(() => wire.get(move.key), {
@@ -709,7 +1243,8 @@ test("Reconcile a settled dependent move on re-entering the Pipeline", async () 
     });
     const returning = action.switchView("kanban");
     await waitUntil(() => snapshot, { message: "Pipeline did not start its grouped read" });
-    expect(snapshot.groups[0].__records.some((record) => record.id === id)).toBe(true);
+    const sourceGroup = snapshot.groups.find(({ stage_id }) => stage_id?.[0] === 1);
+    expect(sourceGroup?.__records.some((record) => record.id === id)).toBe(true);
     expect((await fixture.entries()).map(({ key }) => key)).toEqual([move.key]);
     lead.write([id], { stage_id: 2 });
     moveReply.resolve(lead.web_read([id], moveReply.specification));
@@ -777,13 +1312,14 @@ test("A refused create closes its preview and remains in Review", async () => {
 });
 
 const settlements = [
-    ["save", "Send the move after a successful create"],
-    ["receipt", "Send the move using the ID in a duplicate receipt"],
-    ["withheld", "Refuse the move when a receipt withholds the ID"],
+    [4, "save", "Send the move after a successful create"],
+    [5, "receipt", "Send the move using the ID in a duplicate receipt"],
+    [6, "withheld", "Refuse the move when a receipt withholds the ID"],
+    [8, "stale", "Keep one real card when the committed move returns stale"],
 ];
-for (const [index, [outcome, title]] of settlements.entries()) {
+for (const [actionId, outcome, title] of settlements) {
     test(title, async () => {
-        const fixture = await setup(4 + index, { warmSource: true });
+        const fixture = await setup(actionId, { warmSource: true });
         const { calls, controller, crm, lead, wire } = fixture;
         await openQuickCreate(fixture);
         await contains(field("name")).edit("Dock upgrade", { confirm: "tab" });
@@ -839,19 +1375,17 @@ for (const [index, [outcome, title]] of settlements.entries()) {
         after(() => observer.disconnect());
         expect([...wire.keys()]).toEqual([create.key]);
         expect(calls.writes[0].args).toEqual([[], { name: "Dock upgrade" }]);
+        const createdCard = ".o_kanban_record:contains('Dock upgrade')";
         const id =
             outcome === "withheld" ? null : lead.create({ name: "Dock upgrade", stage_id: 1 });
-        createReply.resolve(
-            outcome === "save"
-                ? lead.web_read([id], createReply.specification)
-                : {
-                      offline_applied: {
-                          key: create.key,
-                          res_ids: { [LEAD]: id ? [id] : [] },
-                          withheld: !id,
-                      },
-                  }
-        );
+        const savedRecord = () => lead.web_read([id], createReply.specification);
+        const createResult = {
+            save: savedRecord,
+            stale: savedRecord,
+            receipt: () => ({ offline_applied: { key: create.key, res_ids: { [LEAD]: [id] }, withheld: false } }),
+            withheld: () => ({ offline_applied: { key: create.key, res_ids: { [LEAD]: [] }, withheld: true } }),
+        };
+        createReply.resolve(createResult[outcome]());
         await waitForNone(BACK);
         expect(previewUpdates.join(" ")).not.toMatch(/This lead is no longer available to you/);
         expect(getService("action").currentController.view.type).toBe("kanban");
@@ -860,6 +1394,7 @@ for (const [index, [outcome, title]] of settlements.entries()) {
             const [refused] = await fixture.entries();
             expect(refused.key).toBe(dependent.key);
             expect(refused.reason).toBe("create_withheld");
+            expect(refused.value.request.params.args[0]).toEqual([create.key]);
             await contains(".o_crm_offline_status_actions button:text('Review')").click();
             await waitFor(".o_crm_offline_review_entry");
             expect(
@@ -870,20 +1405,29 @@ for (const [index, [outcome, title]] of settlements.entries()) {
                 ".o_crm_offline_review button:text('Close'), .modal:has(.o_crm_offline_review) button:text('Close')"
             ).click();
         } else {
-            const moveReply = await waitUntil(() => wire.get(dependent.key));
+            const moveReply = await waitUntil(() => wire.get(dependent.key), {
+                message: "The create reply did not release the dependent move",
+            });
             const [rewritten] = await fixture.entries();
             expect(rewritten.key).toBe(dependent.key);
             expect(rewritten.dependency).toBe(undefined);
             expect(rewritten.value.request.params.args).toEqual([[id], { stage_id: 2 }]);
+            await waitFor(columnHas(2, `${createdCard}:has(${BADGE})`));
+            expect(columnHas(1, createdCard)).toHaveCount(0);
             lead.write([id], { stage_id: 2 });
-            moveReply.resolve(lead.web_read([id], moveReply.specification));
-            await waitUntil(() => crm.state.entries.length === 0);
+            moveReply.resolve(outcome === "stale" ? "stale" : lead.web_read([id], moveReply.specification));
+            await waitUntil(() => crm.state.entries.length === 0, {
+                message: `The ${outcome} move reply did not retire the journal entry`,
+            });
             expect(await fixture.entries()).toEqual([]);
         }
-        const createdCard = ".o_kanban_record:contains('Dock upgrade')";
-        await model.load();
         if (id) {
-            await waitFor(columnHas(2, createdCard));
+            await waitFor(columnHas(2, `${createdCard}:not(:has(${BADGE}))`));
+            expect(
+                model.root.records.filter(({ resId }) => resId === id).map(({ group }) => group.value)
+            ).toEqual([2]);
+        } else {
+            await waitForNone(createdCard);
         }
         await animationFrame();
         expect(PREVIEW).toHaveCount(0);

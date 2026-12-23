@@ -57,7 +57,7 @@ export class CrmControlPanel extends ControlPanel {
     }
 
     switchView(viewType, newWindow) {
-        const { crmOffline } = this.env;
+        const { config, crmOffline } = this.env;
         if (this.crmPipelineSwitcher) {
             if (newWindow || !this.crmPipelineView(viewType)) {
                 crmOffline.announce("not_available");
@@ -70,9 +70,14 @@ export class CrmControlPanel extends ControlPanel {
         } else if (
             this.isCrmPipeline && crmOffline?.secureContext === false && !newWindow &&
             ["kanban", "list"].includes(viewType) &&
-            this.env.config.viewSwitcherEntries.some(({ type }) => type === viewType)
+            config.viewSwitcherEntries.some(({ type }) => type === viewType)
         ) {
             return this.switchInsecurePipelineView(viewType);
+        }
+        if (!newWindow && crmOffline && config.actionXmlId === "crm.crm_lead_action_pipeline" &&
+            ["kanban", "list"].includes(config.viewType) && ["kanban", "list"].includes(viewType)) {
+            const finish = crmOffline.trackPipelineSwitch(config.actionId, viewType);
+            return this.actionService.switchView(viewType, {}, { newWindow }).finally(finish);
         }
         return super.switchView(viewType, newWindow);
     }

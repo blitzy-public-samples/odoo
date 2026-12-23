@@ -52,11 +52,11 @@ export class CrmOfflineStatus extends Component {
 
     status = computed(() => {
         const offline = this.env.crmOffline;
-        const projected = offline?.getStatus();
+        const projected = offline?.getStatus({ onCrmView: true, model: this.env.model });
         if (!projected?.visible) {
             return { visible: false };
         }
-        const { ownerActive, paused, pending, rejected, sending, reason, age, guardUnavailable } =
+        const { ownerActive, paused, pending, rejected, sending, waiting, reason, age, guardUnavailable } =
             projected;
         if (!ownerActive || paused) {
             return { visible: true, messages: formatQueueStatus({ ownerActive, paused }) };
@@ -67,7 +67,7 @@ export class CrmOfflineStatus extends Component {
             messages: formatQueueStatus({ ownerActive, pending, rejected, sending }),
             reason:
                 reason ||
-                (degraded && !sending && !guardUnavailable ? this.labels.connection_lost : ""),
+                ((waiting || degraded) && !guardUnavailable ? this.labels.connection_lost : ""),
             guardUnavailable,
             age,
             pendingFields: pending && this.props.leadId ? this.pendingFields() : "",
@@ -81,14 +81,14 @@ export class CrmOfflineStatus extends Component {
     pendingFields() {
         const { leadId, fields } = this.props;
         const labels = new Set();
-        for (const entry of this.env.crmOffline.getEntries()) {
+        for (const entry of this.env.crmOffline.getEntries(leadId)) {
             if (entry.state !== "pending") {
                 continue;
             }
-            const pending = entry.leadId === leadId
-                ? Object.keys(entry.input?.values?.[0] ?? {})
-                : entry.targets?.find(({ id }) => id === leadId)?.fields;
-            for (const field of pending ?? []) {
+            const names = entry.fields?.flat() ?? (entry.leadId === leadId
+                ? entry.input?.values?.flatMap(Object.keys)
+                : entry.targets?.find(({ id }) => id === leadId)?.fields);
+            for (const field of names ?? []) {
                 const label = fields?.[field]?.string;
                 if (label) {
                     labels.add(label);

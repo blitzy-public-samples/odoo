@@ -3,7 +3,7 @@ import { hasTouch } from "@web/core/browser/feature_detection";
 import { localization } from "@web/core/l10n/localization";
 import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
-import { isRPCCacheDisabled, RPCCache } from "@web/core/network/rpc_cache";
+import { isRPCCacheDisabled, RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
 import {
     captureOnlineOwner,
     fallbackTranslation,
@@ -77,13 +77,16 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
         ownerEnd.resolve(false);
         cache?.retire();
         if (currentMount === mount) {
-            rpc.setCache(null);
+            setRPCCache(null);
             odoo.isReady = false;
         }
-        destroyClient();
         const isCurrent = () => currentMount === mount;
-        if (isCurrent() && ["owner_changed", "logout_pending", "session_expired"].includes(reason)) {
-            void navigateAfterOfflineSignOut(isCurrent);
+        const needsRecovery = isCurrent() && ["owner_changed", "logout_pending", "session_expired"].includes(reason);
+        const signInMessage = needsRecovery &&
+            fallbackTranslation(null, _t("Sign in again to send your changes"));
+        destroyClient();
+        if (needsRecovery && isCurrent()) {
+            void navigateAfterOfflineSignOut(signInMessage, isCurrent);
             if (document.body) {
                 renderOwnerEndRecovery(reason);
             } else {
@@ -94,7 +97,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
     if (epoch === null) {
         if (!ended && window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
             cache = new RPCCache("rpc", session.registry_hash, session.browser_cache_secret);
-            rpc.setCache(cache);
+            setRPCCache(cache);
         }
         try {
             await whenReady();
@@ -120,31 +123,25 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
 
     let bootInputs;
     const useTranslations = (inputs) => (bootInputs = inputs);
-    async function prepareDiskCache() {
-        if (!cache) {
-            const readKey = await getReadKey();
-            if (ended || currentMount !== mount || !readKey) {
-                return false;
-            }
-            cache = RPCCache.forOfflineBoot("rpc", session.registry_hash, readKey);
-            rpc.setCache({
-                read: (table, key, _fallback, settings) => cache.readDiskOnly(table, key, settings),
-                invalidate: (tables) => cache.invalidate(tables),
-            });
-        }
-        return true;
-    }
     async function readRouteRpc(url, params, settings) {
-        if (!(await prepareDiskCache()) || ended || currentMount !== mount) {
+        if (!settings?.cache || !cache || ended || currentMount !== mount) {
             throw new ConnectionLostError(url);
         }
         return rpc(url, params, settings);
     }
     async function mountMarkedClient() {
         if (!ended && window.isSecureContext && !isRPCCacheDisabled()) {
+            const readKey = await getReadKey();
+            if (ended || currentMount !== mount) {
+                return null;
+            }
+            if (readKey) {
+                cache = RPCCache.forOfflineBoot("rpc", session.registry_hash, readKey);
+                setRPCCache(cache, { diskOnly: true });
+            }
             if (
-                (await runOfflineBootChecks({ useTranslations, readRouteRpc })) &&
-                bootInputs && (await prepareDiskCache()) && !ended && currentMount === mount
+                (await runOfflineBootChecks({ useTranslations, readRouteRpc: cache ? readRouteRpc : undefined })) &&
+                bootInputs && cache && !ended && currentMount === mount
             ) {
                 const { translations } = bootInputs;
                 class OfflineLocalization extends LocalizationPlugin {
@@ -188,7 +185,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                     (await Promise.race([route.promise, ownerEnd.promise])) &&
                     (await isOwnerActive(epoch)) && !ended && currentMount === mount
                 ) {
-                    rpc.setCache(cache);
+                    setRPCCache(cache);
                     booting = false;
                     return mounted;
                 }
@@ -206,7 +203,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
     cache?.retire();
     destroyClient();
     if (!ended && currentMount === mount) {
-        rpc.setCache(null);
+        setRPCCache(null);
         await renderOfflineBootFallback();
     }
     return null;

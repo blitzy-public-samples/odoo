@@ -3,10 +3,24 @@
     overflow-wrap: anywhere;
 }
 
+.o_action .o_crm_offline_refused_native[aria-disabled="true"] {
+    cursor: not-allowed;
+    opacity: $o-opacity-disabled;
+}
+
+.o_crm_offline_note_status {
+    color: var(--body-color);
+}
+
 .o_crm_offline_review_input {
     white-space: pre-wrap;
 }
 
 .o_crm_offline_review_menu {
     max-inline-size: unquote("min(100%, #{$o-modal-sm})");
+}
+
+.o_kanban_record[data-crm-stage-drag].o_dragged,
+.o_kanban_record[data-crm-stage-drag].o_dragged * {
+    pointer-events: none !important;
 }

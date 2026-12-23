@@ -7,12 +7,6 @@ import { getFormattedRecord, KanbanRecord } from "@web/views/kanban/kanban_recor
 
 const PREVIEW_FIELDS = ["stage_id", "email_from", "phone", "expected_revenue", "priority"];
 
-function findPendingCreate(crm, placeholder) {
-    return crm.state.entries.find(
-        ({ key, state, creates }) => key === placeholder && state === "pending" && creates
-    );
-}
-
 class PendingKanbanLeadDialog extends Component {
     static template = "crm.PendingKanbanLeadDialog";
     static components = { Dialog };
@@ -79,6 +73,21 @@ export class CrmKanbanRecord extends KanbanRecord {
         return Boolean(this.props.record.crmPlaceholder);
     }
 
+    get pendingPreviewReasonId() {
+        return `crm_pending_preview_reason_${this.props.record.id}`;
+    }
+
+    get pendingPreviewReason() {
+        return crmOfflineReasons.not_saved;
+    }
+
+    get usesStageDrag() {
+        const { crmOffline, crmKanbanController } = this.env;
+        return this.props.canResequence && this.props.groupByField?.name === "stage_id" &&
+            (crmOffline?.isDegraded() ||
+                (crmKanbanController?.uiService.isSmall && !this.props.record.context.forecast_field));
+    }
+
     isLeadWithheld() {
         const crm = this.env.crmOffline;
         return Boolean(
@@ -96,8 +105,8 @@ export class CrmKanbanRecord extends KanbanRecord {
         );
     }
 
-    pendingEntry() {
-        const { crmPlaceholder, model } = this.props.record;
+    pendingEntry(record = this.props.record) {
+        const { crmPlaceholder, model } = record;
         const crm = this.env.crmOffline;
         if (
             !crmPlaceholder ||
@@ -109,15 +118,17 @@ export class CrmKanbanRecord extends KanbanRecord {
         }
         const capability = crm.getCapability("pending_lead", { saved: true, pendingCreate: true });
         if (capability.status === "supported_read") {
-            return findPendingCreate(crm, crmPlaceholder);
+            return record.crmPendingMove
+                ? crm.getReviewEntry(record.crmPendingMove.key)?.state === "pending"
+                : crm.pendingCreate(crmPlaceholder);
         }
     }
 
-    pendingLead(record = this.props.record, entry = this.pendingEntry()) {
-        if (!entry) {
+    pendingLead(record = this.props.record, entry = this.pendingEntry(record)) {
+        if (!entry || !record.crmPlaceholderValues) {
             return;
         }
-        const values = entry.value.request.params.args[1];
+        const values = record.crmPlaceholderValues;
         const data = {
             email_from: values.email_from,
             phone: values.phone,
@@ -161,44 +172,56 @@ export class CrmKanbanRecord extends KanbanRecord {
     pendingStageTargets(root, record) {
         const source = record.group;
         if (
+            (!this.env.crmOffline.isPhoneOrApp() && !this.env.crmOffline.isDegraded()) ||
             !this.props.canResequence || this.props.readonly ||
-            root.groupByField?.name !== "stage_id" || root.isDomainSelected ||
+            root?.groupByField?.name !== "stage_id" || root.isDomainSelected ||
             root.context.forecast_field || !root.groups.includes(source)
         ) {
             return [];
         }
-        const targets = root.groups.filter(({ value }) => value && value !== source.value);
         const crm = this.env.crmOffline;
-        if (targets.length) {
-            const facts = root.crmStageMoveFacts([record], targets[0], record.crmPlaceholder);
-            const decision = crm.getCapability(CRM_OFFLINE_ACTIONS.PENDING_STAGE_MOVE, facts);
-            if (decision.status === CRM_OFFLINE_STATUS.PROTECTED_WRITE) {
-                return targets;
+        return root.groups.filter(({ value }) => {
+            if (!value || value === source.value) {
+                return false;
             }
-        }
-        return [];
+            const facts = root.crmStageMoveFacts([record], [value], record.crmPlaceholder);
+            return crm.getCapability(CRM_OFFLINE_ACTIONS.PENDING_STAGE_MOVE, facts).status ===
+                CRM_OFFLINE_STATUS.PROTECTED_WRITE;
+        });
     }
 
-    openPendingLead() {
-        if (!this.pendingEntry()) {
+    openPendingLead(ev) {
+        const { crmPlaceholder, crmPendingMove, model } = this.props.record;
+        if (crmPendingMove || !this.pendingEntry()) {
             return;
         }
-        const { crmPlaceholder, model } = this.props.record;
+        const button = ev?.currentTarget;
+        if (
+            button?.matches("button[data-crm-offline-action='pending_lead']") &&
+            this.rootRef()?.contains(button)
+        ) {
+            button.focus({ preventScroll: true });
+        }
         const { root, crmLoad } = model;
         const crm = this.env.crmOffline;
         const readCurrent = () => {
-            const entry = this.pendingEntry();
-            if (entry?.key === crmPlaceholder && model.root === root && model.crmLoad === crmLoad) {
-                const record = root.records.find((record) => record.crmPlaceholder === crmPlaceholder);
-                if (record) {
-                    return { entry, record };
-                }
+            if (model.root !== root || model.crmLoad !== crmLoad || !crm.isLoadCurrent(crmLoad)) {
+                return;
+            }
+            const matches = (record) => record.crmPlaceholder === crmPlaceholder && !record.crmPendingMove;
+            const record = model._getCrmOverlayRoot(crmLoad)
+                ? root.records.find(matches) ?? root.crmPendingCards?.find(matches)
+                : model.crmRecoveryCards.find(matches);
+            const entry = record && this.pendingEntry(record);
+            if (entry) {
+                return { entry, record };
             }
         };
         this.dialog.add(
             PendingKanbanLeadDialog,
             {
-                isPending: () => crm.ownerActive && Boolean(findPendingCreate(crm, crmPlaceholder)),
+                isPending: () => model.root === root && model.crmLoad === crmLoad &&
+                    crm.isLoadCurrent(crmLoad) && crm.getReviewEntry(crmPlaceholder)?.state === "pending",
                 readLead: () => {
                     const current = readCurrent();
                     if (current) {
@@ -227,7 +250,10 @@ export class CrmKanbanRecord extends KanbanRecord {
             return this.offlineStatus() ? `${classes} flex-column` : classes;
         }
         const classes = `o_card_record d-flex flex-column o_kanban_record ${this.props.archInfo.cardClassName}`;
-        const canMove = this.props.canResequence && this.props.groupByField?.name === "stage_id";
+        const canMove =
+            !this.props.record.crmPendingMove &&
+            this.props.canResequence &&
+            this.props.groupByField?.name === "stage_id";
         return canMove ? `${classes} o_draggable` : classes;
     }
 
@@ -247,7 +273,11 @@ export class CrmKanbanRecord extends KanbanRecord {
     }
 
     onGlobalClick(ev, newWindow) {
-        if (!this.isPendingCreate() && !this.isLeadWithheld()) {
+        if (this.isPendingCreate()) {
+            ev.preventDefault();
+            return;
+        }
+        if (!this.isLeadWithheld()) {
             return super.onGlobalClick(ev, newWindow);
         }
     }

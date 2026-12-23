@@ -6,6 +6,7 @@ import { useService } from "@web/core/utils/hooks";
 import { formView } from "@web/views/form/form_view";
 import { getCrmRefusalMessage, submitCrmOperation } from "./crm_keyed_orm";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
+import { useCrmChoiceResponses } from "./crm_offline_service";
 
 function isLeadFormOrigin(controller, context) {
     return (
@@ -50,6 +51,20 @@ class CrmLeadLostWizardOrm extends ORM {
     };
 }
 
+class CrmLeadLostRecord extends formView.Model.Record {
+    _offlineSave() {
+        if (this.resModel !== "crm.lead.lost") {
+            return super._offlineSave();
+        }
+        this.model.notification.add(getCrmOfflineReason("unprotected_write"), { type: "warning" });
+        return false;
+    }
+}
+
+class CrmLeadLostFormModel extends formView.Model {
+    static Record = CrmLeadLostRecord;
+}
+
 class CrmLeadLostFormController extends formView.Controller {
     setup() {
         const liveOpening = this.env.inDialog && this.env.crmOffline?.isPhoneOrApp() &&
@@ -60,6 +75,11 @@ class CrmLeadLostFormController extends formView.Controller {
         super.setup();
         if (liveOpening) {
             this.model.orm = usePlugin(ORM);
+        }
+        const { crmOffline } = this.env;
+        if (crmOffline && !crmOffline.isPhoneOrApp()) {
+            useCrmChoiceResponses(crmOffline, "crm.lost.reason", "name_search",
+                (reasons, isCurrent) => crmOffline.saveLostReasons(reasons, isCurrent));
         }
     }
 
@@ -106,5 +126,6 @@ class CrmLeadLostFormController extends formView.Controller {
 
 registry.category("views").add("crm_lead_lost_form", {
     ...formView,
+    Model: CrmLeadLostFormModel,
     Controller: CrmLeadLostFormController,
 });

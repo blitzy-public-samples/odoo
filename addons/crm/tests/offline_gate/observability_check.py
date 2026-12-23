@@ -1025,12 +1025,31 @@ def _sample_live(directory, origin, fixtures, database, observer, keys, prom, gr
     return at
 
 
+def _browser_preflight(binary, env, prerequisite):
+    if prerequisite is not None and prerequisite['verdict'] != 'passed':
+        return None, prerequisite
+    chrome = shutil.which(binary or env.get('ODOO_BROWSER_BIN') or 'google-chrome', path=env.get('PATH', os.defpath))
+    if chrome is None:
+        return None, {'verdict': 'skipped', 'reason': 'Chrome is not installed. The browser trace check was not delivered.'}
+    try:
+        websocket = import_module('websocket')
+    except ModuleNotFoundError as error:
+        if error.name != 'websocket':
+            raise
+        return None, {'verdict': 'skipped', 'reason': 'websocket-client is not installed. The browser trace check was not delivered.'}
+    if not callable(getattr(websocket, 'create_connection', None)):
+        return None, {'verdict': 'failed', 'reason': 'The installed websocket-client lacks its Chrome transport API.'}
+    return chrome, None
+
+
 async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_port, pg_options=None,
-                            chrome_binary=None, prometheus_binary=_PROMETHEUS, grafana_home=_GRAFANA):
+                            chrome_binary=None, prometheus_binary=_PROMETHEUS, grafana_home=_GRAFANA,
+                            browser_prerequisite=None):
     """Run the feature's live signals on an isolated CRM database and return per-check verdicts.
 
     :param fixtures: Fixture owner with the pinned source and a reserved Odoo port.
     :param pg_options: Connection options for the independent observer; never written to evidence.
+    :param browser_prerequisite: Non-pass browser prerequisite verdict supplied by the launcher.
     """
     directory = fixtures.run_dir / 'observability'
     directory.mkdir(mode=0o700)
@@ -1050,7 +1069,7 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
         result['database'] = db.name
         result['baseline'] = db.evidence['revision']
         result['initial_modules'] = db.evidence['modules']['installed']
-        result['revision'] = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=fixtures.repository,
+        result['revision'] = subprocess.check_output(['git', '--no-optional-locks', 'rev-parse', 'HEAD'], cwd=fixtures.repository,
                                                      env=env, text=True, timeout=10).strip()
         observer = PgObserver(db.name, database_oid=fixtures._oids[db.name], **(pg_options or {}))
         keys = _issue_keys(fixtures, db)
@@ -1094,10 +1113,11 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
                     result['checks'][active] = 'passed'
                     active = 'browser'
                     _refusals(origin, fixtures, db, directory, canaries)
-                    chrome_binary = chrome_binary or env.get('ODOO_BROWSER_BIN') or shutil.which('google-chrome')
-                    if not chrome_binary or not os.access(chrome_binary, os.X_OK):
-                        result['checks'][active] = result['verdict'] = 'skipped'
-                        result['reason'] = 'Chrome is not installed. The browser trace check was not delivered.'
+                    chrome_binary, unavailable = _browser_preflight(chrome_binary, env, browser_prerequisite)
+                    if unavailable is not None:
+                        result['checks'][active] = result['verdict'] = unavailable['verdict']
+                        result['browser_prerequisite'] = unavailable
+                        result['reason'] = unavailable.get('reason', 'The browser trace check was not delivered.')
                         return result
                     result['counts'] = await _browser_check(fixtures, directory, db, observer, odoo, proxy_port,
                                                             chrome_binary=chrome_binary)
@@ -1106,7 +1126,7 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
         result['checks'][active] = result['verdict'] = 'unverified'
         result['reason'] = f'Observability capture interrupted during {active}.'
         raise
-    except (AssertionError, LookupError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+    except (AssertionError, ImportError, LookupError, OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
         result['checks'][active] = result['verdict'] = 'failed'
         result['reason'] = str(exc) if isinstance(exc, _CheckFailed) else f'{type(exc).__name__} in {active}; see private evidence.'
     finally:

@@ -15,6 +15,12 @@ const CALL_KW_METHODS = new Set([
     "action_unarchive",
 ]);
 const BUTTON_METHODS = new Set(["action_set_won_rainbowman", "action_restore"]);
+const LEAD_STATE_METHODS = new Set([
+    ...BUTTON_METHODS,
+    "web_unlink",
+    "action_archive",
+    "action_unarchive",
+]);
 export const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
 const PARTNER_FIELDS = { email_from: "partner_email", phone: "partner_phone" };
 const NOTE_ONLINE_ONLY = [
@@ -93,7 +99,7 @@ function prepare(op) {
     if (!matches(op)) {
         return;
     }
-    const { kind, params, dependency, augmentation, activityThread, pendingStageId } = op;
+    const { kind, params, dependency, augmentation, activityThread, pendingStageId, stageComputes } = op;
     if (kind === "lost") {
         const { lead_ids, lost_reason_id, lost_feedback, context } = params;
         return {
@@ -143,11 +149,13 @@ function prepare(op) {
         ...(creates && { creates, ...(pendingStageId && { pendingStageId }) }),
         ...(dependency && { dependency }),
         ...(expect && { expect }),
+        ...(stageComputes && { stageComputes }),
         ...(model === ACTIVITY && { activityLeadId: activityThread.id }),
     };
 }
 
-export const getCrmLeadSaveEdits = function* ({ request: { params }, expect }, includesLead) {
+export const getCrmLeadSaveEdits = function* (value, includesLead) {
+    const { params } = value.request;
     if (params.model !== LEAD || !SAVE_METHODS.has(params.method)) {
         return;
     }
@@ -156,7 +164,7 @@ export const getCrmLeadSaveEdits = function* ({ request: { params }, expect }, i
         if (includesLead(id)) {
             const patch = params.method === "web_save" ? values : values[index];
             yield [id, Object.fromEntries(
-                Object.entries(patch).filter(([field]) => !Object.hasOwn(expect ?? {}, field))
+                Object.entries(patch).filter(([field]) => isOperationField(value, field))
             )];
         }
     }
@@ -181,7 +189,8 @@ export async function readCrmSaveChoices(offline, patches, primed) {
     }
     const read = async (model, ids, saved = []) => {
         const records = ids.size ? await offline.readMany2XRecords(model, [...ids]) : [];
-        return new Map([...saved, ...(records ?? [])].map((record) => [record.id, record]));
+        return new Map([...saved, ...(records ?? [])].filter((record) => record.display_name !== undefined)
+            .map((record) => [record.id, record]));
     };
     const [stage_id, user_id, tag_ids] = await Promise.all([
         read("crm.stage", stages, primed?.stages),
@@ -191,7 +200,7 @@ export async function readCrmSaveChoices(offline, patches, primed) {
     return { stage_id, user_id, tag_ids };
 }
 
-function relatedValue(id, saved, spec) {
+function relatedValue(id, saved, spec, optionalField) {
     if (!spec) {
         return saved ?? { id };
     }
@@ -199,8 +208,9 @@ function relatedValue(id, saved, spec) {
         return id;
     }
     const fields = Object.keys(spec.fields).filter((field) => field !== "id");
-    if (fields.every((field) => saved?.[field] !== undefined)) {
-        return { id, ...Object.fromEntries(fields.map((field) => [field, saved[field]])) };
+    if (fields.every((field) => field === optionalField || saved?.[field] !== undefined)) {
+        return { id, ...Object.fromEntries(fields.filter((field) => saved?.[field] !== undefined)
+            .map((field) => [field, saved[field]])) };
     }
 }
 
@@ -221,7 +231,7 @@ function projectTags(previous, commands, choices, spec) {
     if (ids.length !== tags.size) {
         return;
     }
-    const values = ids.map((id) => original.has(id) ? original.get(id) : relatedValue(id, tags.get(id), spec));
+    const values = ids.map((id) => original.has(id) ? original.get(id) : relatedValue(id, tags.get(id), spec, "color"));
     if (!values.includes(undefined)) {
         return values;
     }
@@ -243,7 +253,8 @@ export function projectCrmSaveValues(data, patch, choices, specification) {
             }
         } else if (value && (field === "stage_id" || field === "user_id")) {
             const previous = data[field];
-            projected = relatedValue(value, previous?.id === value ? previous : choices[field].get(value), spec);
+            const saved = previous?.id === value ? previous : choices[field].get(value);
+            projected = relatedValue(value, saved, spec, field === "user_id" ? "write_date" : undefined);
         }
         if (projected !== undefined) {
             values[field] = projected;
@@ -297,17 +308,32 @@ function checkEligibility(value, assurance, intake, policy) {
     }
     if (kind === "call_kw" && SAVE_METHODS.has(params.method)) {
         const [ids, data] = params.args;
-        const values = params.method === "web_save" ? [data] : data;
+        const singleSave = params.method === "web_save";
+        const values = singleSave ? [data] : data;
         const { quickCreate, ...choices } = policy ?? {};
         const context = { ...choices, readiness: assurance, degraded: intake === "offline", checkChoices: Boolean(policy) };
-        const stageOnly = ids.length > 1 || params.method === "web_save_multi";
+        const stageOnly = ids.length > 1 || !singleSave;
+        const stageComputes = intake === "online" && singleSave && ids.length === 1 &&
+            Object.hasOwn(data, "stage_id") && !assurance.onchange_fields?.includes("stage_id")
+            ? value.stageComputes : undefined;
         for (const vals of values) {
-            const reason = getCrmSaveValuesRefusal(vals, context, { quickCreate, stageOnly });
+            // Check the editable fields without changing the request the guard will verify.
+            const edits = stageComputes ? Object.fromEntries(
+                Object.entries(vals).filter(([field]) => !stageComputes.includes(field))
+            ) : vals;
+            const reason = getCrmSaveValuesRefusal(edits, context, { quickCreate, stageOnly });
             if (reason) {
                 return getCrmOfflineReason(reason);
             }
         }
     }
+}
+
+function pendingStateTargets({ kind, request: { params } }) {
+    if (kind === "lost") {
+        return params.lead_ids;
+    }
+    return params.model === LEAD && LEAD_STATE_METHODS.has(params.method) ? params.args[0] : [];
 }
 
 function rewriteDependency(value, createKey, realId) {
@@ -479,49 +505,72 @@ function retirementDetails({ value }, result) {
     }
 }
 
+export function getCrmOperationLeadIds({ kind, request: { params }, activityLeadId }) {
+    return params.lead_ids ?? (kind === "message_post" ? [params.thread_id]
+        : params.model === ACTIVITY ? [activityLeadId] : params.args[0]);
+}
+
+function operationAction(value, creates, values) {
+    if (value.kind === "lost" || value.kind === "message_post") {
+        return value.kind === "lost" ? "lost" : "note";
+    }
+    if (values) {
+        return creates ? "create" : values.every(isStageMove) ? "move" : "edit";
+    }
+    return ACTIONS[value.request.params.method];
+}
+
+function operationValues({ method, args }) {
+    return SAVE_METHODS.has(method) ? (method === "web_save" ? [args[1]] : args[1]) : undefined;
+}
+
+function project(value, creates) {
+    const { params } = value.request;
+    const context = params.kwargs?.context ?? params.context;
+    const ids = getCrmOperationLeadIds(value);
+    const values = operationValues(params);
+    return {
+        action: operationAction(value, creates, values),
+        companies: context?.allowed_company_ids,
+        ids,
+        fields: values && values.map((vals) => Object.keys(vals).filter((field) => isOperationField(value, field))),
+        ...(creates && {
+            stage: values[0].stage_id ?? value.pendingStageId ?? context?.default_stage_id,
+            team: values[0].team_id ?? context?.default_team_id,
+        }),
+    };
+}
+
+function isOperationField({ expect, stageComputes }, field) {
+    return !Object.hasOwn(expect ?? {}, field) && !stageComputes?.includes(field);
+}
+
 function describe({ creates, state, time, reason, value }) {
-    const {
-        kind,
-        request: { params },
-    } = value;
-    const { method, args, kwargs } = params;
-    const ids =
-        params.lead_ids ??
-        (kind === "message_post"
-            ? [params.thread_id]
-            : params.model === ACTIVITY
-            ? [value.activityLeadId]
-            : args[0]);
+    const { kind, request: { params } } = value;
+    const { method, kwargs } = params;
+    const ids = getCrmOperationLeadIds(value);
+    const values = operationValues(params);
     const pending = state === "pending";
     const batch = pending && ids.length > 1;
-    let action = ACTIONS[method];
     let input;
     if (kind === "lost") {
-        action = "lost";
         input = { lost_reason_id: params.lost_reason_id, lost_feedback: params.lost_feedback };
     } else if (kind === "message_post") {
-        action = "note";
-        input = { noteText: value.noteText };
+        input = value.noteText === undefined
+            ? { body: params.post_data.body }
+            : { noteText: value.noteText };
     } else if (method === "action_feedback") {
         input = { feedback: kwargs.feedback };
-    } else if (SAVE_METHODS.has(method)) {
-        const values = method === "web_save" ? [args[1]] : args[1];
-        action = creates ? "create" : values.every(isStageMove) ? "move" : "edit";
-        if (!batch) {
-            input = {
-                values: values.map((vals) =>
-                    Object.fromEntries(
-                        Object.entries(vals).filter(
-                            ([field]) => !Object.hasOwn(value.expect ?? {}, field)
-                        )
-                    )
-                ),
-            };
-        }
+    } else if (values && !batch) {
+        input = {
+            values: values.map((vals) =>
+                Object.fromEntries(Object.entries(vals).filter(([field]) => isOperationField(value, field)))
+            ),
+        };
     }
     const leadId = pending && ids.length === 1 && typeof ids[0] === "number" ? ids[0] : undefined;
     return {
-        action,
+        action: operationAction(value, creates, values),
         time,
         state,
         reason,
@@ -550,9 +599,12 @@ export const crmOfflineOperations = {
     prepare,
     validateIntake,
     checkEligibility,
+    pendingStateTargets,
+    intakeReason: getCrmOfflineReason,
     rewriteDependency,
     classify,
     retirementDetails,
     describe,
+    project,
     reason: (code) => getCrmOfflineReason(code === "not_ready" ? "guard_unavailable" : code),
 };

@@ -10,9 +10,20 @@ function closingNote(feedback) {
         : false;
 }
 
+class CrmLostDialog extends Dialog {
+    static template = "crm.LostDialog";
+    isPending = useProps.static("isPending", t.function());
+
+    dismiss() {
+        if (!this.isPending()) {
+            return super.dismiss();
+        }
+    }
+}
+
 export class CrmLostOfflineDialog extends Component {
     static template = "crm.LostOfflineDialog";
-    static components = { Dialog };
+    static components = { CrmLostDialog };
 
     props = useProps({ leadId: t.number(), context: t.object(), close: t.function() });
     state = proxy({ reasonId: "", feedback: "", pending: false, error: "" });

@@ -7,13 +7,20 @@ import random
 import re
 import socket
 import struct
+from contextlib import contextmanager
 from dataclasses import dataclass
 from time import monotonic
 
 _LOOPBACK = '127.0.0.1'
 _BLOCK = 8192
+_SEGMENT = 1460
 _ARMED_LIMIT = 16 * 1024 * 1024
 _TOKEN = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+_FIELD_VALUE = re.compile(rb'[\t\x20-\x7e\x80-\xff]*')
+_TARGET = re.compile(rb"/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*")
+_CHUNK = re.compile(rb'[0-9a-fA-F]{1,16}\r\n')
+_LEAD_READ = '/web/dataset/call_kw/crm.lead/web_read'
+_GUARDED = re.compile(r'/crm/offline/(?:lost|message_post|call_(?:kw|button)/.+)')
 _ROUTE = re.compile(
     r'/crm/offline/(?:lost|message_post|call_kw/(?:crm\.lead[/.](?:web_save(?:_multi)?|web_unlink|action_(?:un)?archive)'
     r'|mail\.activity[/.]action_feedback)|call_button/crm\.lead[/.]action_(?:set_won_rainbowman|restore))',
@@ -38,26 +45,56 @@ class ProxyEvent:
     copy: int | None = None
     status: int | None = None
     detail: str | None = None
+    method: str | None = None
+    lead_id: int | None = None
+    rpc_id: int | None = None
+    result_class: str | None = None
+    disposition: str | None = None
+    span_id: str | None = None
     trace_id: str | None = None
     parent_span_id: str | None = None
-    rpc_id: int | None = None
     reply: str | None = None
 
 
 @dataclass(frozen=True)
-class _Attempt:
+class _Request:
     route: str
-    op: str
-    trace_id: str
-    parent_span_id: str
-    rpc_id: int
+    method: str
+    op: str | None = None
+    lead_id: int | None = None
+    rpc_id: int | None = None
+    span_id: str | None = None
+    trace_id: str | None = None
+
+    def wire_head(self, raw, request_id, copy):
+        if self.trace_id is None:
+            return raw
+        target = f'{self.route}?{_REQUEST_TAG}={request_id}.{copy}'.encode('ascii')
+        return b'POST ' + target + b' HTTP/1.1\r\n' + raw.split(b'\r\n', 1)[1]
 
 
 @dataclass(frozen=True)
 class _Fault:
     route: str
-    op: str
     kind: str
+    op: str | None = None
+    lead_id: int | None = None
+
+    @property
+    def key(self):
+        return self.op if self.op is not None else (self.route, self.lead_id)
+
+
+@dataclass
+class _Outcome:
+    disposition: str = 'failure'
+    status: int | None = None
+    rpc_id: int | None = None
+    result_class: str | None = None
+    reusable: bool = False
+
+    def fields(self):
+        return dict(status=self.status, rpc_id=self.rpc_id, result_class=self.result_class)
 
 
 class _FramingError(Exception):
@@ -76,7 +113,7 @@ async def _head(reader):
     headers = {}
     for line in lines:
         name, sep, value = line.partition(b':')
-        if not sep or not _TOKEN.fullmatch(name):
+        if not sep or not _TOKEN.fullmatch(name) or not _FIELD_VALUE.fullmatch(value):
             message = 'Invalid HTTP header.'
             raise _FramingError(message)
         headers.setdefault(name.lower(), []).append(value.strip(b' \t'))
@@ -118,12 +155,11 @@ async def _body(reader, size):
         return
     while True:
         line = await reader.readuntil(b'\r\n')
-        digits = line[:-2].split(b';', 1)[0]
-        if not re.fullmatch(rb'[0-9a-fA-F]{1,16}', digits):
-            message = 'Invalid HTTP chunk size.'
+        if not _CHUNK.fullmatch(line):
+            message = 'Invalid HTTP chunk size or unsupported extension.'
             raise _FramingError(message)
         yield line, b''
-        size = int(digits, 16)
+        size = int(line[:-2], 16)
         if not size:
             break
         async for part in _body(reader, size):
@@ -133,50 +169,87 @@ async def _body(reader, size):
             message = 'Missing HTTP chunk end.'
             raise _FramingError(message)
         yield end, b''
-    while True:
-        trailer = await reader.readuntil(b'\r\n')
-        yield trailer, b''
-        if trailer == b'\r\n':
-            return
+    trailer = await reader.readuntil(b'\r\n')
+    if trailer != b'\r\n':
+        message = 'HTTP chunk trailers are not supported on the fixture link.'
+        raise _FramingError(message)
+    yield trailer, b''
 
 
-def _offline_rpc(body):
-    try:
-        data = json.loads(body)
-        envelope = data['params']['offline']
-        if data['jsonrpc'] == '2.0' and data['method'] == 'call' and type(data['id']) is int and isinstance(envelope, dict):
-            return data['id'], envelope
-    except (ValueError, TypeError, KeyError, RecursionError):
-        pass
-    return None, {}
-
-
-def _observed_attempt(route, rpc_id, envelope):
-    trace = envelope.get('trace')
-    if not isinstance(trace, dict) or rpc_id is None or not 0 <= rpc_id <= 2**53 - 1:
-        return None
-    op, trace_id, span = envelope.get('op'), trace.get('trace_id'), trace.get('span_id')
-    if all(isinstance(value, str) and pattern.fullmatch(value)
-           for value, pattern in ((op, _OP), (trace_id, _TRACE_ID), (span, _PARENT_SPAN))):
-        return _Attempt(route, op, trace_id, span, rpc_id)
-    return None
-
-
-def _classified_reply(body, attempt):
+def _json_rpc(body):
     try:
         data = json.loads(body)
     except (ValueError, RecursionError):
-        return 'unmatched'
-    if (not isinstance(data, dict) or data.get('jsonrpc') != '2.0' or type(data.get('id')) is not int
-            or data['id'] != attempt.rpc_id or ('result' in data) == ('error' in data)):
-        return 'unmatched'
+        return None
+    if (isinstance(data, dict) and data.get('jsonrpc') == '2.0'
+            and type(data.get('id')) is int and 0 <= data['id'] < 2**53):
+        return data
+    return None
+
+
+def _is_json(headers):
+    return [value.split(b';', 1)[0].strip().lower() for value in headers.get(b'content-type', ())] == [b'application/json']
+
+
+def _read_id(params):
+    if params.get('model') == 'crm.lead' and params.get('method') == 'web_read':
+        match params.get('args'):
+            case [[lead_id]] if type(lead_id) is int and lead_id > 0:
+                return lead_id
+    return None
+
+
+def _rpc_request(route, method, body, *, observe=False):
+    data = _json_rpc(body)
+    if data is None or data.get('method') != 'call' or not isinstance(data.get('params'), dict):
+        return _Request(route, method)
+    params = data['params']
+    if route == _LEAD_READ:
+        return _Request(route, method, lead_id=_read_id(params), rpc_id=data['id'])
+    offline = params.get('offline')
+    key = offline.get('op') if isinstance(offline, dict) else None
+    op = key if isinstance(key, str) and _OP.fullmatch(key) else None
+    trace = offline.get('trace') if op else None
+    span = trace.get('span_id') if isinstance(trace, dict) else None
+    span_id = span if isinstance(span, str) and _PARENT_SPAN.fullmatch(span) else None
+    trace_id = trace.get('trace_id') if observe and span_id else None
+    return _Request(route, method, op=op, rpc_id=data['id'], span_id=span_id,
+                    trace_id=trace_id if isinstance(trace_id, str) and _TRACE_ID.fullmatch(trace_id) else None)
+
+
+def _result_class(body, request):
+    data = _json_rpc(body)
+    if data is None or data['id'] != request.rpc_id or ('error' in data) == ('result' in data):
+        return None
     if 'error' in data:
-        return 'error' if isinstance(data['error'], dict) else 'unmatched'
+        return 'error' if isinstance(data['error'], dict) else None
     result = data['result']
-    if isinstance(result, dict) and 'offline_applied' in result:
-        receipt = result['offline_applied']
-        return 'receipt' if isinstance(receipt, dict) and receipt.get('key') == attempt.op else 'unmatched'
-    return 'result'
+    if not isinstance(result, dict) or 'offline_applied' not in result:
+        return 'result'
+    receipt = result['offline_applied']
+    if (isinstance(receipt, dict) and receipt.get('key') == request.op
+            and isinstance(receipt.get('res_ids'), dict) and type(receipt.get('withheld')) is bool):
+        return 'receipt'
+    return None
+
+
+def _request_line(start, headers, port):
+    method, _, rest = start.partition(b' ')
+    target, _, version = rest.partition(b' ')
+    if version != b'HTTP/1.1' or not _TOKEN.fullmatch(method) or not _TARGET.fullmatch(target):
+        message = 'Expected an HTTP/1.1 origin request.'
+        raise _FramingError(message)
+    hosts = headers.get(b'host', ())
+    authorities = (b'localhost', _LOOPBACK.encode())
+    if len(hosts) != 1 or hosts[0].lower() not in (*authorities, *(h + f':{port}'.encode() for h in authorities)):
+        message = 'Expected one Host for the fixture link.'
+        raise _FramingError(message)
+    return method, target
+
+
+async def _write(writer, data):
+    writer.write(data)
+    await writer.drain()
 
 
 def _reset(writer):
@@ -190,19 +263,68 @@ def _reset(writer):
     writer.transport.abort()
 
 
+class _Lane:
+    def __init__(self, seed, rtt_ms, loss, bandwidth_kbit):
+        self._random = random.Random(seed)
+        self._delay = rtt_ms / 2000
+        self._rate = bandwidth_kbit * 1000 / 8
+        self._loss = loss
+        self._next_slot = 0.0
+        self.segment_attempts = 0
+        self.lost_segments = 0
+        self.serialized_bytes = 0
+        self.propagated_bytes = 0
+
+    async def arrival(self, size):
+        while True:
+            duration = size / self._rate if self._rate else 0
+            sent = max(monotonic(), self._next_slot) + duration
+            self._next_slot = sent
+            self.segment_attempts += 1
+            self.serialized_bytes += size
+            if self._random.random() >= self._loss:
+                return sent + self._delay
+            self.lost_segments += 1
+            if self._loss == 1:
+                await asyncio.Future()
+            await asyncio.sleep(max(0, sent + 2 * self._delay - monotonic()))
+
+
 class _Shape:
     def __init__(self, seed, rtt_ms, loss, bandwidth_kbit):
-        self.random = random.Random(seed)
-        self.delay = rtt_ms / 2000
-        self.rate = bandwidth_kbit * 1000 / 8
-        self.next_slot = {'up': 0.0, 'down': 0.0}
-        self.loss = loss
+        self._lanes = {direction: _Lane(f'{seed}:{direction}', rtt_ms, loss, bandwidth_kbit)
+                       for direction in ('up', 'down')}
 
-    async def pace(self, direction, size):
-        if self.rate:
-            end = max(monotonic(), self.next_slot[direction]) + size / self.rate
-            self.next_slot[direction] = end
-            await asyncio.sleep(max(0, end - monotonic()))
+    def stats(self):
+        return {direction: dict(segment_attempts=lane.segment_attempts, lost_segments=lane.lost_segments,
+                                serialized_bytes=lane.serialized_bytes, propagated_bytes=lane.propagated_bytes)
+                for direction, lane in self._lanes.items()}
+
+    async def transfer(self, chunks, send, direction):
+        queue = asyncio.Queue(maxsize=16)
+        lane = self._lanes[direction]
+
+        async def serialize():
+            async for data in chunks:
+                for offset in range(0, len(data), _SEGMENT):
+                    part = data[offset:offset + _SEGMENT]
+                    await queue.put((await lane.arrival(len(part)), part))
+            await queue.put(None)
+
+        async def propagate():
+            while (item := await queue.get()) is not None:
+                due, part = item
+                await asyncio.sleep(max(0, due - monotonic()))
+                await send(part)
+                lane.propagated_bytes += len(part)
+
+        tasks = [asyncio.create_task(serialize()), asyncio.create_task(propagate())]
+        try:
+            await asyncio.gather(*tasks)
+        finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 class FixtureProxy:
@@ -216,11 +338,14 @@ class FixtureProxy:
         self._cut = False
         self._writers = set()
         self._clients = set()
+        self._reply_observers = {}
         self._ids = itertools.count(1)
         self._events = []
         self._changed = asyncio.Event()
         self._armed = None
         self._holds = {}
+        self._paused_replays = {}
+        self._intake_fence = None
         self._shape = None
 
     @property
@@ -232,7 +357,7 @@ class FixtureProxy:
 
     @property
     def url(self) -> str:
-        return f'http://{_LOOPBACK}:{self.port}'
+        return f'http://localhost:{self.port}'
 
     @property
     def events(self) -> tuple[ProxyEvent, ...]:
@@ -269,30 +394,62 @@ class FixtureProxy:
         if fault not in _FAULTS or not _ROUTE.fullmatch(route) or not _OP.fullmatch(op):
             message = 'Choose a guarded route, a fixture operation key and a named fault.'
             raise ValueError(message)
-        if self._armed is not None or op in self._holds:
-            message = 'A fault is already armed or held for this operation.'
+        self._arm(_Fault(route, fault, op=op))
+
+    def arm_read(self, route: str, lead_id: int, *, reply=False):
+        """Hold the next single-lead CRM read before forwarding or before delivery."""
+        if route != _LEAD_READ or type(lead_id) is not int or lead_id <= 0:
+            message = 'Choose the CRM lead read route and one fixture lead id.'
+            raise ValueError(message)
+        self._arm(_Fault(route, 'hold_reply' if reply else 'hold_before_forward', lead_id=lead_id))
+
+    def _arm(self, fault):
+        if self._armed is not None or fault.key in self._holds:
+            message = 'A fault is already armed or held for this request.'
             raise RuntimeError(message)
-        self._armed = _Fault(route, op, fault)
-        self._emit('armed', fault=self._armed, detail=fault)
+        self._armed = fault
+        self._emit('armed', request=fault, detail=fault.kind)
 
     def disarm(self):
         """Cancel a fault that has not matched a request."""
         if self._armed is not None:
-            self._emit('disarmed', fault=self._armed, detail=self._armed.kind)
+            self._emit('disarmed', request=self._armed, detail=self._armed.kind)
             self._armed = None
 
-    def release(self, op: str):
-        if op not in self._holds:
-            message = 'No fixture request is held for that operation.'
+    @contextmanager
+    def pause_replays(self, keys):
+        """Fence subsequent copies without releasing or cancelling the original fault."""
+        keys = set(keys)
+        if keys & self._paused_replays.keys():
+            message = 'A replay pause already covers an operation in this set.'
             raise RuntimeError(message)
-        self._holds[op].set()
+        gate = asyncio.Event()
+        self._paused_replays.update(dict.fromkeys(keys, gate))
+        try:
+            yield
+        finally:
+            for key in keys:
+                del self._paused_replays[key]
+            gate.set()
 
-    def cut(self):
-        """Reset open sockets and reject new connections until restore."""
+    def release(self, op: str):
+        self._release(op)
+
+    def release_read(self, route: str, lead_id: int):
+        self._release((route, lead_id))
+
+    def _release(self, key):
+        if key not in self._holds:
+            message = 'No fixture request is held for that selector.'
+            raise RuntimeError(message)
+        self._holds[key].set()
+
+    def cut(self, *, observe_forwarded=False):
+        """Reset browser sockets and reject new connections until restore."""
         if not self._cut:
             self._cut = True
             self._emit('cut')
-            self._abort_links()
+            self._abort_links(observe_forwarded=observe_forwarded)
 
     def restore(self):
         if self._cut:
@@ -300,64 +457,94 @@ class FixtureProxy:
             self._emit('restored')
 
     def shape(self, *, seed: int, rtt_ms: float = 400, loss: float = 0.01, bandwidth_kbit: int = 256):
-        """Pace both directions and seed the fraction of ordinary requests to reset."""
-        if not 0 <= loss <= 1 or not 0 <= rtt_ms < float('inf') or bandwidth_kbit < 0:
+        """Shape new transfers with shared bidirectional rate and seeded virtual segment loss."""
+        if not 0 <= loss <= 1 or not 0 <= rtt_ms < float('inf') or not 0 <= bandwidth_kbit < float('inf'):
             message = 'Choose valid fixture link shaping values.'
             raise ValueError(message)
         self._shape = _Shape(seed, rtt_ms, loss, bandwidth_kbit)
-        self._emit('shape', detail=f'seed={seed}; rtt_ms={rtt_ms}; loss={loss}; bandwidth_kbit={bandwidth_kbit}')
+        self._emit('shape', detail=f'seed={seed}; rtt_ms={rtt_ms}; loss={loss}; bandwidth_kbit={bandwidth_kbit}; '
+                                  f'virtual_segment_bytes={_SEGMENT}')
+
+    def shape_stats(self):
+        """Count scheduled segment attempts, losses and bytes per direction for the active profile."""
+        return self._shape.stats() if self._shape else {}
 
     def clear_shape(self):
+        stats = self.shape_stats()
         self._shape = None
-        self._emit('shape_cleared')
+        self._emit('shape_cleared', detail=json.dumps(stats, sort_keys=True))
 
-    async def flap(self, duration: float, *, seed: int):
-        """Alternate cuts and restores on a seeded 2 to 10 second schedule."""
-        if not 0 < duration < float('inf'):
+    @contextmanager
+    def fence_guarded(self):
+        """Keep guarded writes off the upstream until the intake window ends."""
+        self._intake_fence = itertools.chain((True,), itertools.repeat(False))
+        try:
+            yield
+        except BaseException:
+            self.cut()
+            raise
+        finally:
+            self._intake_fence = None
+
+    async def flap(self, duration: float | None, *, seed: int, started=None):
+        """Alternate cuts and restores; an open-ended schedule ends on cancellation."""
+        if duration is not None and not 0 < duration < float('inf'):
             message = 'Choose a finite, positive flap duration.'
             raise ValueError(message)
         self.restore()
-        schedule = []
-        elapsed = 0.0
+        elapsed, cut = 0.0, True
         rng = random.Random(seed)
-        while (elapsed := elapsed + rng.uniform(2, 10)) < duration:
-            schedule.append(elapsed)
-        offsets = ','.join(format(offset, '.17g') for offset in schedule)
-        self._emit('flap', detail=f'seed={seed}; duration={duration}; offsets={offsets}')
+        self._emit('flap', detail=f'seed={seed}; duration={duration}')
         start = monotonic()
+        if started is not None:
+            started.set()
         try:
-            for index, offset in enumerate(schedule):
-                await asyncio.sleep(max(0, start + offset - monotonic()))
-                (self.restore if index % 2 else self.cut)()
-            await asyncio.sleep(max(0, start + duration - monotonic()))
+            while True:
+                elapsed += rng.uniform(2, 10)
+                if duration is not None and elapsed >= duration:
+                    await asyncio.sleep(max(0, start + duration - monotonic()))
+                    break
+                await asyncio.sleep(max(0, start + elapsed - monotonic()))
+                if cut:
+                    self.cut(observe_forwarded=True)
+                else:
+                    self.restore()
+                cut = not cut
         finally:
             self.restore()
 
-    async def wait_for(self, kind: str, *, op=None, after: int = 0, copy=None, timeout: float = 10) -> ProxyEvent:
+    async def wait_for(self, kind: str, *, op=None, after: int = 0, copy=None, timeout: float = 10,
+                       request_id=None, route=None, lead_id=None) -> ProxyEvent:
         """Return the first matching event after the given event index."""
+        filters = {name: value for name, value in dict(kind=kind, op=op, copy=copy, request_id=request_id,
+                                                      route=route, lead_id=lead_id).items() if value is not None}
         cursor = after
         async with asyncio.timeout(timeout):
             while True:
                 for event in self._events[cursor:]:
-                    if (event.kind == kind and (op is None or op == event.op)
-                            and (copy is None or copy == event.copy)):
+                    if all(getattr(event, name) == value for name, value in filters.items()):
                         return event
                 cursor = len(self._events)
                 await self._changed.wait()
 
-    def _emit(self, kind, request_id=None, fault=None, *, attempt=None, **fields):
-        source = attempt or fault
-        if attempt:
-            fields.update(trace_id=attempt.trace_id, parent_span_id=attempt.parent_span_id, rpc_id=attempt.rpc_id)
-        self._events.append(ProxyEvent(len(self._events) + 1, monotonic(), kind, request_id,
-                                      route=source.route if source else None, op=source.op if source else None, **fields))
+    def _emit(self, kind, request_id=None, request=None, **fields):
+        if request is not None:
+            fields.update(route=request.route, op=request.op, lead_id=request.lead_id)
+            if isinstance(request, _Request):
+                fields.update(method=request.method, span_id=request.span_id)
+                if request.trace_id is not None:
+                    fields.update(trace_id=request.trace_id, parent_span_id=request.span_id, rpc_id=request.rpc_id)
+                    if kind in ('upstream_response_complete', 'browser_delivery'):
+                        fields['reply'] = fields.get('result_class') or 'unmatched'
+        self._events.append(ProxyEvent(len(self._events) + 1, monotonic(), kind, request_id, **fields))
         self._changed.set()
         self._changed = asyncio.Event()
 
-    def _abort_links(self):
-        for writer in self._writers:
+    def _abort_links(self, *, observe_forwarded=False):
+        observers = self._reply_observers if observe_forwarded else {}
+        for writer in self._writers - set(observers.values()):
             _reset(writer)
-        for task in self._clients:
+        for task in self._clients - observers.keys():
             task.cancel()
 
     def _accept(self, reader, writer):
@@ -375,57 +562,50 @@ class FixtureProxy:
         self._writers.discard(writer)
         writer.close()
 
-    async def _hold(self, request_id, fault, *, attempt=None, copy=None):
-        gate = self._holds[fault.op] = asyncio.Event()
-        self._emit('held', request_id, fault, attempt=attempt, copy=copy, detail=fault.kind)
+    async def _hold(self, request_id, request, fault, copy):
+        gate = self._holds[fault.key] = asyncio.Event()
+        self._emit('held', request_id, request, copy=copy, detail=fault.kind)
         try:
             await gate.wait()
-            self._emit('released', request_id, fault, attempt=attempt, copy=copy, detail=fault.kind)
+            self._emit('released', request_id, request, copy=copy, detail=fault.kind)
         finally:
-            del self._holds[fault.op]
+            del self._holds[fault.key]
 
-    async def _write(self, writer, data, direction):
-        shape = self._shape
-        if not shape or not shape.rate:
-            writer.write(data)
-            await writer.drain()
-            return
-        for offset in range(0, len(data), _BLOCK):
-            part = data[offset:offset + _BLOCK]
-            await shape.pace(direction, len(part))
-            writer.write(part)
-            await writer.drain()
-
-    async def _latency(self):
-        if self._shape and self._shape.delay:
-            await asyncio.sleep(self._shape.delay)
+    async def _transfer(self, chunks, send, direction):
+        if self._shape:
+            await self._shape.transfer(chunks, send, direction)
+        else:
+            async for data in chunks:
+                await send(data)
 
     async def _candidate(self, reader, size, method, target, headers):
         armed = self._armed
-        media_type = headers.get(b'content-type', [b''])[0].split(b';', 1)[0].strip().lower()
-        route = target.decode('ascii', errors='replace')
-        observe = self._observe_attempts and _ROUTE.fullmatch(route)
-        match = armed and route == armed.route
-        if not (match or observe) or method != b'POST' or media_type != b'application/json':
-            return None, None, None
+        route = target.partition(b'?')[0].decode('ascii')
+        request = _Request(route, method.decode('ascii'))
+        inspect_rpc = method == b'POST' and _is_json(headers) and (
+            _GUARDED.fullmatch(route) or (armed and armed.lead_id is not None and target == armed.route.encode())
+        )
+        if not inspect_rpc and size != -1:
+            return None, request, None
         raw = bytearray()
         decoded = bytearray() if size == -1 else raw
         async for data, payload in _body(reader, size):
             raw.extend(data)
             if len(raw) > _ARMED_LIMIT:
-                message = 'The fixture RPC request is too large to match.'
+                message = 'The buffered fixture request is too large.'
                 raise _FramingError(message)
-            if size == -1:
+            if inspect_rpc and size == -1:
                 decoded.extend(payload)
-        rpc_id, envelope = _offline_rpc(decoded)
-        fault = None
-        if match and self._armed is armed and envelope.get('op') == armed.op:
+        if inspect_rpc:
+            observe = self._observe_attempts and target == route.encode('ascii') and _ROUTE.fullmatch(route)
+            request = _rpc_request(route, request.method, decoded, observe=observe)
+        if armed and self._armed is armed and target == armed.route.encode() and (request.op, request.lead_id) == (armed.op, armed.lead_id):
             self._armed = None
-            fault = armed
-        return raw, fault, _observed_attempt(route, rpc_id, envelope) if observe else None
+            return raw, request, armed
+        return raw, request, None
 
     async def _client(self, reader, writer):
-        while True:
+        while not writer.is_closing():
             request_id = next(self._ids)
             try:
                 head = await _head(reader)
@@ -441,43 +621,58 @@ class FixtureProxy:
                 self._emit('browser_disconnected', request_id)
                 return
 
-    def _record_framing(self, request_id, fault, copy, exc, *, attempt=None):
+    def _record_framing(self, request_id, request, copy, exc):
         detail = str(exc) if isinstance(exc, _FramingError) else 'Incomplete or oversized HTTP framing.'
-        self._emit('framing_error', request_id, fault, attempt=attempt, copy=copy, detail=detail)
+        self._emit('framing_error', request_id, request, copy=copy, detail=detail)
+
+    def _terminal(self, request_id, request, copy, outcome):
+        self._emit('terminal', request_id, request, copy=copy, disposition=outcome.disposition, **outcome.fields())
 
     async def _request(self, reader, writer, request_id, head):
         raw, start, headers = head
-        method, _, rest = start.partition(b' ')
-        target, _, version = rest.partition(b' ')
-        if version != b'HTTP/1.1' or not _TOKEN.fullmatch(method) or not re.fullmatch(rb'/[^\x00-\x20\x7f]*', target):
-            message = 'Expected an HTTP/1.1 origin request.'
-            raise _FramingError(message)
+        method, target = _request_line(start, headers, self.port)
         if b'expect' in headers:
             message = 'HTTP Expect is not supported on the fixture link.'
             raise _FramingError(message)
         size = _body_size(headers, 0)
         connection = _connection(headers)
-        websocket = b'upgrade' in connection and headers.get(b'upgrade', [b''])[0].lower() == b'websocket'
-        buffered, fault, attempt = await self._candidate(reader, size, method, target, headers)
-        if fault or attempt:
-            self._emit('received', request_id, fault, attempt=attempt)
-        if fault:
-            if fault.kind == 'drop_before_forward':
-                self._emit('dropped', request_id, fault, attempt=attempt, detail=fault.kind)
-                _reset(writer)
-                return False
-            if fault.kind == 'hold_before_forward':
-                await self._hold(request_id, fault, attempt=attempt)
-        elif self._shape and self._shape.random.random() < self._shape.loss:
-            self._emit('dropped', request_id, attempt=attempt, detail='seeded_loss')
+        upgrades = [value.lower() for value in headers.get(b'upgrade', ())]
+        websocket = b'upgrade' in connection and upgrades == [b'websocket'] and size == 0 and method == b'GET'
+        if (upgrades or b'upgrade' in connection) and not websocket:
+            message = 'Unsupported HTTP upgrade.'
+            raise _FramingError(message)
+        buffered, request, fault = await self._candidate(reader, size, method, target, headers)
+        self._emit('received', request_id, request, rpc_id=request.rpc_id)
+        if self._intake_fence is not None and _GUARDED.fullmatch(request.route):
+            reset = next(self._intake_fence)
+            await self._reject_intake(raw, size, buffered, request_id, request, reader, writer, reset=reset)
+            return False
+        mode = fault.kind if fault else None
+        if mode == 'drop_before_forward':
+            self._emit('dropped', request_id, request, copy=1, detail=mode)
+            self._terminal(request_id, request, 1, _Outcome('dropped'))
             _reset(writer)
             return False
-        request = (raw, method, size, buffered, websocket, attempt)
-        primary = self._exchange(request, request_id, fault, 1, reader, writer)
-        if fault and fault.kind == 'duplicate':
+        paused = self._paused_replays.get(request.op)
+        if paused is not None or mode == 'hold_before_forward':
+            try:
+                if paused is not None:
+                    self._emit('replay_paused', request_id, request, copy=1, rpc_id=request.rpc_id)
+                    await paused.wait()
+                if mode == 'hold_before_forward':
+                    await self._hold(request_id, request, fault, 1)
+            except asyncio.CancelledError:
+                self._terminal(request_id, request, 1, _Outcome('cancelled'))
+                raise
+            if paused is not None and (reader.at_eof() or writer.is_closing()):
+                self._terminal(request_id, request, 1, _Outcome('browser_disconnected'))
+                return False
+        wire = (raw, size, buffered, websocket)
+        primary = self._exchange(wire, request_id, request, fault, 1, reader, writer)
+        if mode == 'duplicate':
             async with asyncio.TaskGroup() as copies:
                 first = copies.create_task(primary)
-                copies.create_task(self._exchange(request, request_id, fault, 2, None, None))
+                copies.create_task(self._exchange(wire, request_id, request, fault, 2, None, None))
             reusable = first.result()
         else:
             reusable = await primary
@@ -485,32 +680,60 @@ class FixtureProxy:
             writer.close()
         return reusable and b'close' not in connection
 
-    async def _exchange(self, request, request_id, fault, copy, reader, writer):
-        raw, method, size, buffered, websocket, attempt = request
-        if attempt:
-            target = f'{attempt.route}?{_REQUEST_TAG}={request_id}.{copy}'.encode('ascii')
-            raw = b'POST ' + target + b' HTTP/1.1\r\n' + raw.split(b'\r\n', 1)[1]
-        upstream = None
+    @staticmethod
+    async def _upload(raw, size, buffered, reader):
+        yield raw
+        if buffered is not None:
+            yield buffered
+        else:
+            async for data, _ in _body(reader, size):
+                yield data
+
+    async def _reject_intake(self, raw, size, buffered, request_id, request, reader, writer, *, reset):
         try:
-            await self._latency()
+            await self._transfer(self._upload(raw, size, buffered, reader), lambda _: asyncio.sleep(0), 'up')
+            self._emit('intake_fenced', request_id, request, copy=1, rpc_id=request.rpc_id,
+                       detail='reset' if reset else 'held')
+            if not reset:
+                await reader.read(1)
+        except asyncio.CancelledError:
+            self._terminal(request_id, request, 1, _Outcome('cancelled'))
+            raise
+        self._terminal(request_id, request, 1, _Outcome('dropped'))
+        _reset(writer)
+
+    async def _exchange(self, wire, request_id, request, fault, copy, reader, writer):
+        raw, size, buffered, websocket = wire
+        raw = request.wire_head(raw, request_id, copy)
+        outcome = _Outcome()
+        upstream = None
+        observer = None
+
+        try:
             response, upstream = await asyncio.open_connection(_LOOPBACK, self._upstream_port)
             self._writers.add(upstream)
-            await self._write(upstream, raw, 'up')
-            if buffered is not None:
-                await self._write(upstream, buffered, 'up')
-            else:
-                async for data, _ in _body(reader, size):
-                    await self._write(upstream, data, 'up')
-            if not fault and not attempt:
-                self._emit('received', request_id)
-            self._emit('forwarded', request_id, fault, attempt=attempt, copy=copy)
-            return await self._reply(response, upstream, reader, writer, method, websocket, request_id, fault, copy,
-                                     attempt=attempt)
+            await self._transfer(self._upload(raw, size, buffered, reader), lambda data: _write(upstream, data), 'up')
+            self._emit('forwarded', request_id, request, copy=copy, rpc_id=request.rpc_id)
+            if request.op and fault is None:
+                observer = asyncio.current_task()
+                self._reply_observers[observer] = upstream
+            reusable = await self._reply(response, reader, writer, websocket, request_id, request, fault, copy, outcome)
+            if outcome.status == 101 and reusable:
+                await self._tunnel(response, upstream, reader, writer)
+                return False
+            return reusable
+        except asyncio.CancelledError:
+            if outcome.disposition != 'delivered':
+                outcome.disposition = 'cancelled'
+            raise
         except (_FramingError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
-            self._record_framing(request_id, fault, copy, exc, attempt=attempt)
+            self._record_framing(request_id, request, copy, exc)
         except OSError:
-            self._emit('upstream_disconnected', request_id, fault, attempt=attempt, copy=copy)
+            self._emit('upstream_disconnected', request_id, request, copy=copy)
         finally:
+            if observer is not None:
+                del self._reply_observers[observer]
+            self._terminal(request_id, request, copy, outcome)
             if upstream is not None:
                 self._close_writer(upstream)
         if writer is not None:
@@ -518,11 +741,12 @@ class FixtureProxy:
         return False
 
     async def _tunnel(self, upstream, server, reader, browser):
-        async def pump(source, target, direction):
+        async def chunks(source):
             while data := await source.read(_BLOCK):
-                await self._write(target, data, direction)
+                yield data
 
-        tasks = [asyncio.create_task(pump(upstream, browser, 'down')), asyncio.create_task(pump(reader, server, 'up'))]
+        tasks = [asyncio.create_task(self._transfer(chunks(upstream), lambda data: _write(browser, data), 'down')),
+                 asyncio.create_task(self._transfer(chunks(reader), lambda data: _write(server, data), 'up'))]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -532,39 +756,7 @@ class FixtureProxy:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _reply(self, response, upstream, reader, writer, method, websocket, request_id, fault, copy, *, attempt=None):
-        mode = fault.kind if fault else None
-        held = bytearray() if mode == 'hold_reply' else None
-        deliver = writer is not None and mode != 'drop_after_reply'
-        started = False
-        fields = {'copy': copy, 'attempt': attempt}
-
-        async def send(data):
-            nonlocal deliver, started
-            if not deliver:
-                return
-            if not started:
-                await self._latency()
-                started = True
-            if reader.at_eof() or writer.is_closing():
-                deliver = False
-            else:
-                try:
-                    await self._write(writer, data, 'down')
-                except OSError:
-                    deliver = False
-            if not deliver:
-                self._emit('browser_disconnected', request_id, fault, **fields)
-
-        async def output(data):
-            if held is None:
-                await send(data)
-            else:
-                held.extend(data)
-                if len(held) > _ARMED_LIMIT:
-                    message = 'The fixture RPC reply is too large to hold.'
-                    raise _FramingError(message)
-
+    async def _response(self, response, websocket, request_id, request, copy, outcome):
         while True:
             head = await _head(response)
             if head is None:
@@ -577,41 +769,75 @@ class FixtureProxy:
                 raise _FramingError(message)
             status = int(status_bytes)
             if status == 101:
-                upgrade = headers.get(b'upgrade', [b''])[0].lower()
-                if not websocket or b'upgrade' not in _connection(headers) or upgrade != b'websocket':
+                upgrades = [value.lower() for value in headers.get(b'upgrade', ())]
+                if not websocket or b'upgrade' not in _connection(headers) or upgrades != [b'websocket']:
                     message = 'Unsupported HTTP upgrade.'
                     raise _FramingError(message)
-                self._emit('upstream_response_complete', request_id, fault, copy=copy, status=status)
-                await output(raw)
-                if deliver:
-                    self._emit('browser_delivery', request_id, fault, copy=copy, status=status)
-                    await self._tunnel(response, upstream, reader, writer)
-                return False
+                break
             if status >= 200:
                 break
-            await output(raw)
-        size = 0 if method == b'HEAD' or status in (204, 304) else _body_size(headers, None)
-        await output(raw)
-        body = bytearray() if attempt else None
+            yield raw
+        outcome.status = status
+        size = 0 if request.method == 'HEAD' or status in (101, 204, 304) else _body_size(headers, None)
+        body = bytearray() if status == 200 and request.op and _is_json(headers) else None
+        yield raw
         async for data, payload in _body(response, size):
             if body is not None:
-                if len(body) + len(payload) <= _ARMED_LIMIT:
-                    body.extend(payload)
-                else:
+                if len(body) + len(payload) > _ARMED_LIMIT:
                     body = None
-            await output(data)
-        reply = (_classified_reply(body, attempt) if body is not None else 'unmatched') if attempt else None
-        self._emit('upstream_response_complete', request_id, fault, status=status, reply=reply, **fields)
-        if mode == 'drop_after_reply':
-            self._emit('dropped', request_id, fault, status=status, detail=mode, **fields)
-            _reset(writer)
-            return False
-        if held is not None:
-            await self._hold(request_id, fault, attempt=attempt, copy=copy if attempt else None)
-            await send(held)
-        if deliver:
-            self._emit('browser_delivery', request_id, fault, status=status, reply=reply, **fields)
+                else:
+                    body.extend(payload)
+            yield data
+        if body is not None and (result_class := _result_class(body, request)):
+            outcome.result_class = result_class
+            outcome.rpc_id = request.rpc_id
         connection = _connection(headers)
-        return deliver and size is not None and b'close' not in connection and (
+        outcome.reusable = status == 101 or (size is not None and b'close' not in connection and (
             version == b'HTTP/1.1' or b'keep-alive' in connection
-        )
+        ))
+        self._emit('upstream_response_complete', request_id, request, copy=copy, **outcome.fields())
+
+    async def _reply(self, response, reader, writer, websocket, request_id, request, fault, copy, outcome):
+        mode = fault.kind if fault else None
+        deliver = writer is not None and mode != 'drop_after_reply'
+        chunks = self._response(response, websocket, request_id, request, copy, outcome)
+
+        async def send(data):
+            nonlocal deliver
+            if not deliver:
+                return
+            if reader.at_eof() or writer.is_closing():
+                deliver = False
+            else:
+                try:
+                    await _write(writer, data)
+                except OSError:
+                    deliver = False
+            if not deliver:
+                self._emit('browser_disconnected', request_id, request, copy=copy)
+
+        async def released():
+            held = bytearray()
+            async for data in chunks:
+                held.extend(data)
+                if len(held) > _ARMED_LIMIT:
+                    message = 'The fixture RPC reply is too large to hold.'
+                    raise _FramingError(message)
+            await self._hold(request_id, request, fault, copy)
+            yield held
+
+        if deliver:
+            await self._transfer(released() if mode == 'hold_reply' else chunks, send, 'down')
+        else:
+            async for _ in chunks:
+                pass
+        if mode == 'drop_after_reply':
+            outcome.disposition = 'dropped'
+            self._emit('dropped', request_id, request, copy=copy, status=outcome.status, detail=mode)
+            _reset(writer)
+        elif deliver:
+            outcome.disposition = 'delivered'
+            self._emit('browser_delivery', request_id, request, copy=copy, **outcome.fields())
+        elif writer is None:
+            outcome.disposition = 'withheld'
+        return deliver and outcome.reusable

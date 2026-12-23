@@ -2,6 +2,7 @@ import { Crypto } from "@web/core/crypto";
 import {
     getActiveOwner,
     getBoundOfflineOwner,
+    getOfflineJournal,
     getReadKey,
     invalidateBootReadiness,
     registerPurge,
@@ -10,9 +11,13 @@ import {
 
 const DATABASE = "crm_offline";
 const STORE = "records";
-const VERSION = 1;
+const VERSION = 3;
 const EVICTION_BATCH_SIZE = 10;
+const encoder = new TextEncoder();
+const LOOKUP_ALGORITHM = { name: "HMAC", hash: "SHA-256" };
 const MAX_MESSAGE_ID = Number.MAX_SAFE_INTEGER;
+const MAX_HISTORY_WINDOWS = 64;
+const RETAINED_ID_PAGE_SIZE = 128;
 const STORAGE_ERRORS = new Set([
     "AbortError",
     "InvalidStateError",
@@ -25,7 +30,7 @@ const STORAGE_ERRORS = new Set([
 const PRIMED_LISTS = new Set(["stages", "lostReasons", "salespeople"]);
 let database;
 
-function openDatabase(owner) {
+function openDatabase() {
     database ??= new Promise((resolve, reject) => {
         let blocked = false;
         const request = indexedDB.open(DATABASE, VERSION);
@@ -39,11 +44,15 @@ function openDatabase(owner) {
                 request.transaction.abort();
                 return;
             }
-            const records = request.result.createObjectStore(STORE, {
-                keyPath: "key",
-            });
+            const db = request.result;
+            if (db.objectStoreNames.contains(STORE)) {
+                db.deleteObjectStore(STORE);
+            }
+            const records = db.createObjectStore(STORE, { keyPath: "key" });
             records.createIndex("pipelineByTime", "pipelineOrder");
+            records.createIndex("choiceByTime", "choiceOrder");
             records.createIndex("snapshotByTime", "snapshotOrder");
+            records.createIndex("retainedLead", "retainedLead");
         };
         request.onsuccess = () => {
             const db = request.result;
@@ -58,28 +67,11 @@ function openDatabase(owner) {
             db.onclose = () => (database = undefined);
             resolve(db);
         };
-    })
-        .then((db) => discardInactiveNamespaces(db, owner))
-        .catch((error) => {
-            database = undefined;
-            throw error;
-        });
-    return database;
-}
-
-function discardInactiveNamespaces(db, owner) {
-    return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE, "readwrite");
-        const records = tx.objectStore(STORE);
-        const namespace = ownerPrefix(owner);
-        tx.oncomplete = () => resolve(db);
-        tx.onabort = () => {
-            db.close();
-            reject(tx.error || new DOMException("", "AbortError"));
-        };
-        records.delete(IDBKeyRange.upperBound(namespace, true));
-        records.delete(IDBKeyRange.lowerBound([...namespace, []]));
+    }).catch((error) => {
+        database = undefined;
+        throw error;
     });
+    return database;
 }
 
 function resultOf(request) {
@@ -92,8 +84,8 @@ function resultOf(request) {
     });
 }
 
-async function transact(owner, mode, isCurrent, work) {
-    const db = await openDatabase(owner);
+async function transact(mode, isCurrent, work) {
+    const db = await openDatabase();
     if (!isCurrent()) {
         return;
     }
@@ -161,8 +153,8 @@ async function transact(owner, mode, isCurrent, work) {
     });
 }
 
-function ownerPrefix({ db, uid, epoch }) {
-    return [db, uid, epoch];
+function ownerPrefix({ epoch }) {
+    return [epoch];
 }
 
 function prefixRange(prefix) {
@@ -182,6 +174,17 @@ function serializeCompanies(ids) {
 
 function pipelineKey({ path, viewType, teamId }) {
     return [path, viewType, teamId || 0];
+}
+
+export function summarizePipeline({ path, actionId, viewType, teamId, savedAt, search, searchState }) {
+    const teams = searchState?.teamSwitcherState?.teams ?? [];
+    const name = teams.find(({ id }) => id === teamId)?.name ??
+        search?.facets?.find(({ isTeamFacet }) => isTeamFacet)?.values[0];
+    return {
+        path, actionId, viewType, teamId, savedAt,
+        search: { key: search?.key, facets: [] },
+        searchState: { teamSwitcherState: { teams: name ? [{ id: teamId, name }] : [] } },
+    };
 }
 
 async function decode(codec, row) {
@@ -222,7 +225,7 @@ function sliceWindow(window, lower, upper) {
         ...window,
         lower,
         upper,
-        messages: window.messages.filter(({ id }) => id >= lower && id <= upper),
+        messages: window.messages?.filter(({ id }) => id >= lower && id <= upper),
     };
 }
 
@@ -260,46 +263,26 @@ function captureWindow({ before, after, around, limit, messages, requestOrder },
     }
 }
 
-function mergeWindows(windows, window) {
-    let incoming = [window];
-    const retained = [];
-    for (const previous of windows) {
-        if (hasNewerRequest(previous, window)) {
-            incoming = incoming.flatMap((part) => subtractWindow(part, previous));
-            retained.push(previous);
-        } else {
-            retained.push(...subtractWindow(previous, window));
-        }
-    }
-    return [...retained, ...incoming].sort((a, b) => a.lower - b.lower);
-}
-
-function mergeHistory(previous, { fields, activities, window }, savedAt) {
+function mergeHistoryMetadata(previous, { fields, activities }, savedAt) {
     const metadata = { ...previous?.fields };
     for (const [name, value] of Object.entries(fields || {})) {
         if (!(metadata[name]?.savedAt > savedAt)) {
             metadata[name] = { value, savedAt };
         }
     }
-    const windows = previous?.windows ?? [];
-    const captured = window && captureWindow(window, savedAt);
     return {
         fields: metadata,
         activities:
             activities !== undefined && !(previous?.activities?.savedAt > savedAt)
                 ? { value: activities, savedAt }
                 : previous?.activities,
-        windows: captured ? mergeWindows(windows, captured) : windows,
     };
 }
 
-function historyView(history) {
-    if (!history) {
-        return;
-    }
+function historyGaps(windows) {
     const gaps = [];
     let next = 1;
-    for (const { lower, upper } of history.windows) {
+    for (const { lower, upper } of windows) {
         if (next < lower) {
             gaps.push({ lower: next, upper: lower - 1 });
         }
@@ -308,17 +291,65 @@ function historyView(history) {
     if (next <= MAX_MESSAGE_ID) {
         gaps.push({ lower: next, upper: MAX_MESSAGE_ID });
     }
+    return gaps;
+}
+
+async function readMessagePage(windows, { before, after, around, limit }, load) {
+    const ages = new Set();
+    const emptyAges = new Set();
+    const unavailable = new Set();
+    async function scan(lower, upper, count, ascending) {
+        const rows = [];
+        if (count <= 0 || lower > upper) {
+            return rows;
+        }
+        for (const window of ascending ? windows : [...windows].reverse()) {
+            if (window.lower > upper || window.upper < lower) {
+                continue;
+            }
+            const messages = await load(window);
+            if (!messages) {
+                unavailable.add(window);
+                continue;
+            }
+            const matches = messages.filter(({ id }) => id >= lower && id <= upper);
+            const remaining = count - rows.length;
+            const selected = ascending ? matches.slice(-remaining).reverse() : matches.slice(0, remaining);
+            if (selected.length) {
+                ages.add(window.savedAt);
+                rows.push(...selected);
+            } else {
+                emptyAges.add(window.savedAt);
+            }
+            if (rows.length === count) {
+                break;
+            }
+        }
+        return ascending ? rows.reverse() : rows;
+    }
+    const half = Math.floor(limit / 2);
+    const messages = around != null
+        ? [...await scan(around + 1, MAX_MESSAGE_ID, half, true), ...await scan(1, around, half, false)]
+        : await scan(after ? after + 1 : 1, before ? before - 1 : MAX_MESSAGE_ID, limit, Boolean(after));
+    const savedTimes = ages.size ? ages : emptyAges;
+    const coverage = windows.filter((window) => !unavailable.has(window));
     return {
-        ...history,
-        messages: [...history.windows].reverse().flatMap(({ messages }) => messages),
-        gaps,
+        messages,
+        savedAt: savedTimes.size ? Math.min(...savedTimes) : undefined,
+        gaps: historyGaps(coverage),
+        missing: coverage.length === 0,
     };
 }
 
-registerPurge((previous, reason) => {
-    const active = getBoundOfflineOwner();
-    if (reason === "owner_changed" && active && active.epoch !== previous.epoch) {
-        return withOfflineOwner(active, () => openDatabase(active));
+registerPurge(async (previous, reason) => {
+    if (reason === "versionchange") {
+        return;
+    }
+    const journal = await getOfflineJournal();
+    if (journal && (await journal.getActiveOwner())?.epoch !== previous.epoch) {
+        return transact("readwrite", () => true, (records) =>
+            resultOf(records.delete(prefixRange(ownerPrefix(previous))))
+        );
     }
 });
 
@@ -330,12 +361,52 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         return null;
     }
     const namespace = ownerPrefix(owner);
-    const prefix = [...namespace, companies];
+    const catalog = [...namespace, "scope"];
+    const lookupKey = [...namespace, "lookupKey"];
     const versionKey = [...namespace, "accessVersion"];
-    const keyFor = (...parts) => [...prefix, ...parts];
     const scopeIsCurrent = () => serializeCompanies(getCompanyIds()) === companies;
+    const dataPrefix = (scope) => [...namespace, "data", scope];
 
-    async function run(mode, { isCurrent = () => true, accessVersion } = {}, work, useKey = true) {
+    async function companyScope(records, codec, resume, { createScope, mode }) {
+        const row = await resultOf(records.get(lookupKey));
+        let seed = await decode(codec, row);
+        if (!seed) {
+            if (!createScope || mode !== "readwrite") {
+                return row ? undefined : null;
+            }
+            if (row) {
+                await resultOf(records.delete(prefixRange(namespace)));
+                await resultOf(records.put({ key: versionKey, value: crypto.randomUUID() }));
+            }
+            seed = Array.from(crypto.getRandomValues(new Uint8Array(32)));
+            await put(records, lookupKey, await codec.encrypt(seed));
+        }
+        const key = await resume(crypto.subtle.importKey(
+            "raw", Uint8Array.from(seed), LOOKUP_ALGORITHM, false, ["sign"]
+        ));
+        const lookup = async (kind, ...parts) => {
+            const input = encoder.encode(JSON.stringify([kind, ...parts]));
+            const mac = await resume(crypto.subtle.sign("HMAC", key, input));
+            return Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
+        };
+        const scope = await lookup("companies", companies);
+        const prefix = dataPrefix(scope);
+        if (createScope) {
+            const entry = [...catalog, scope];
+            if (!(await resultOf(records.getKey(entry)))) {
+                await put(records, entry, await codec.encrypt(JSON.parse(companies)));
+            }
+        }
+        return {
+            prefix,
+            keyFor: (...parts) => [...prefix, ...parts],
+            leadKey: (id) => lookup("lead", scope, id),
+            pipelineKey: (state) => lookup("pipeline", scope, ...pipelineKey(state)),
+        };
+    }
+
+    async function run(mode, { isCurrent = () => true, accessVersion } = {}, work,
+        { scoped = true, useKey = true, createScope = false, allowEmptyScope = false } = {}) {
         const current = () => scopeIsCurrent() && isCurrent();
         if (!current()) {
             return;
@@ -346,20 +417,23 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }
         const codec = useKey && new Crypto(readKey);
         const value = await withOfflineOwner(owner, () =>
-            transact(owner, mode, current, async (records, resume) => {
+            transact(mode, current, async (records, resume) => {
                 if (accessVersion !== undefined) {
                     const version = await resultOf(records.get(versionKey));
                     if ((version?.value ?? null) !== accessVersion) {
                         return;
                     }
                 }
-                return work(
-                    records,
-                    codec && {
-                        encrypt: (value) => resume(codec.encrypt(value)),
-                        decrypt: (data) => resume(codec.decrypt(data)),
-                    }
-                );
+                const localCodec = codec && {
+                    encrypt: (value) => resume(codec.encrypt(value)),
+                    decrypt: (data) => resume(codec.decrypt(data)),
+                };
+                const scope = scoped && await companyScope(records, localCodec, resume, {
+                    createScope, mode,
+                });
+                if (!scoped || scope || (scope === null && allowEmptyScope)) {
+                    return work(records, localCodec, scope);
+                }
             })
         );
         return current() ? value ?? undefined : undefined;
@@ -376,14 +450,15 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }
     }
 
-    function read(options, work) {
-        return allowUnavailable(() => run("readonly", options, work));
+    function read(options, work, config) {
+        return allowUnavailable(() => run("readonly", options, work, config));
     }
 
-    async function readValue(key, options) {
-        return read(options, async (records, codec) =>
-            decode(codec, await resultOf(records.get(key)))
-        );
+    function readValue(parts, options, scoped = true) {
+        return read(options, async (records, codec, scope) => {
+            const key = scoped ? scope.keyFor(...parts) : [...namespace, ...parts];
+            return decode(codec, await resultOf(records.get(key)));
+        }, { scoped });
     }
 
     function retireReadiness(scope) {
@@ -392,47 +467,131 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }
     }
 
-    async function indexSnapshot(records, id, savedAt) {
-        const key = keyFor("snapshot", id);
+    async function indexSnapshot(records, codec, { keyFor, prefix }, target, id, savedAt) {
+        const key = keyFor("snapshot", target);
         const previous = await resultOf(records.get(key));
         if (!(previous?.snapshotOrder.at(-1) > savedAt)) {
-            await resultOf(records.put({ key, snapshotOrder: [...prefix, savedAt] }));
+            await put(records, key, await codec.encrypt(id), {
+                snapshotOrder: [...prefix, savedAt], retainedLead: [...prefix, target],
+            });
         }
     }
 
-    async function deleteSnapshots(records, ids, { revoked = false } = {}) {
-        for (const id of ids) {
-            await resultOf(records.delete(keyFor("lead", id)));
-            await resultOf(records.delete(keyFor("history", id)));
-            await resultOf(records.delete(keyFor("snapshot", id)));
-            if (revoked) {
-                await resultOf(records.delete(keyFor("chatterDraft", id)));
+    function readHistoryPart(records, codec, scope, target, kind = "history") {
+        return resultOf(records.get(scope.keyFor(kind, target))).then((row) => decode(codec, row));
+    }
+
+    function readWindow(records, codec, { keyFor }, target, { token }) {
+        return resultOf(records.get(keyFor("historyWindow", target, token))).then((row) => decode(codec, row));
+    }
+
+    async function replaceWindows(records, codec, scope, target, windows, captured) {
+        const { keyFor } = scope;
+        let incoming = [captured];
+        const retained = [];
+        for (const window of windows) {
+            if (window.upper < captured.lower || window.lower > captured.upper) {
+                retained.push(window);
+            } else if (hasNewerRequest(window, captured)) {
+                retained.push(window);
+                incoming = incoming.flatMap((part) => subtractWindow(part, window));
+            } else {
+                if (window.lower < captured.lower || window.upper > captured.upper) {
+                    const messages = await readWindow(records, codec, scope, target, window);
+                    if (messages) {
+                        retained.push(...subtractWindow({ ...window, token: undefined, messages }, captured));
+                    }
+                }
+                await resultOf(records.delete(keyFor("historyWindow", target, window.token)));
             }
         }
+        const byAge = [...retained, ...incoming].sort((a, b) => b.savedAt - a.savedAt);
+        for (const { token } of byAge.splice(MAX_HISTORY_WINDOWS)) {
+            if (token) {
+                await resultOf(records.delete(keyFor("historyWindow", target, token)));
+            }
+        }
+        const coverage = [];
+        for (const { messages, token, ...bounds } of byAge) {
+            const windowToken = token ?? crypto.randomUUID();
+            if (!token) {
+                await put(records, keyFor("historyWindow", target, windowToken), await codec.encrypt(messages), {
+                    savedAt: bounds.savedAt,
+                });
+            }
+            coverage.push({ ...bounds, token: windowToken });
+        }
+        return coverage.sort((a, b) => a.lower - b.lower);
+    }
+
+    async function deleteHistory(records, { keyFor }, target) {
+        if (!(await resultOf(records.getKey(keyFor("history", target))))) {
+            return false;
+        }
+        await resultOf(records.delete(keyFor("history", target)));
+        await resultOf(records.delete(keyFor("historyMeta", target)));
+        await resultOf(records.delete(prefixRange(keyFor("historyWindow", target))));
+        return true;
+    }
+
+    async function deleteSnapshots(records, scope, targets, { revoked = false } = {}) {
+        const { keyFor } = scope;
+        let changed = false;
+        for (const target of targets) {
+            if (revoked) {
+                const draftKey = keyFor("chatterDraft", target);
+                if (await resultOf(records.getKey(draftKey))) {
+                    await resultOf(records.delete(draftKey));
+                    changed = true;
+                }
+            }
+            if (await resultOf(records.getKey(keyFor("snapshot", target)))) {
+                await resultOf(records.delete(keyFor("lead", target)));
+                await deleteHistory(records, scope, target);
+                await resultOf(records.delete(keyFor("snapshot", target)));
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     async function evictOldest(options) {
-        return run("readwrite", options, async (records, codec) => {
+        return run("readwrite", options, async (records, codec, scope) => {
+            const { keyFor, prefix } = scope;
             const oldest = await resultOf(
                 records.index("snapshotByTime").getAllKeys(prefixRange(prefix), EVICTION_BATCH_SIZE)
             );
-            if (!oldest.length) {
-                return false;
+            let remaining = EVICTION_BATCH_SIZE;
+            let removedLead = false;
+            for (const key of oldest) {
+                const target = key.at(-1);
+                const history = await readHistoryPart(records, codec, scope, target);
+                if (history?.windows.length) {
+                    const evicted = [...history.windows].sort((a, b) => a.savedAt - b.savedAt).slice(0, remaining);
+                    const removed = new Set(evicted.map(({ token }) => token));
+                    for (const token of removed) {
+                        await resultOf(records.delete(keyFor("historyWindow", target, token)));
+                    }
+                    history.windows = history.windows.filter(({ token }) => !removed.has(token));
+                    await put(records, keyFor("history", target), await codec.encrypt(history));
+                    remaining -= removed.size;
+                } else {
+                    removedLead = await deleteSnapshots(records, scope, [target]) || removedLead;
+                    remaining--;
+                }
+                if (!remaining) {
+                    break;
+                }
             }
-            await deleteSnapshots(records, new Set(oldest.map((key) => key.at(-1))));
-            await resultOf(records.delete(prefixRange(keyFor("readiness"))));
-            await resultOf(
-                records.put({
-                    key: keyFor("eviction"),
-                    data: await codec.encrypt(true),
-                })
-            );
-            return true;
+            if (removedLead) {
+                await put(records, keyFor("eviction"), await codec.encrypt(true));
+            }
+            return remaining < EVICTION_BATCH_SIZE;
         });
     }
 
-    async function write(options, work) {
-        const attempt = () => run("readwrite", options, work);
+    async function write(options, work, scoped = true) {
+        const attempt = () => run("readwrite", options, work, { scoped, createScope: scoped });
         return Boolean(
             await allowUnavailable(async () => {
                 try {
@@ -444,7 +603,6 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                     if (!(await evictOldest(options))) {
                         return false;
                     }
-                    await retireReadiness();
                     return attempt();
                 }
             }, false)
@@ -455,58 +613,143 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         return resultOf(records.put({ key, data, ...extra }));
     }
 
-    function saveValue(key, value, options) {
-        return write(options, async (records, codec) => {
+    function saveValue(parts, value, options, scoped = true) {
+        return write(options, async (records, codec, scope) => {
+            const key = scoped ? scope.keyFor(...parts) : [...namespace, ...parts];
             await put(records, key, await codec.encrypt(value));
             return true;
-        });
+        }, scoped);
     }
 
-    async function invalidate(options, remove) {
-        const cleared = await allowUnavailable(() =>
-            run(
-                "readwrite",
-                options,
-                async (records) => {
-                    if (await remove(records)) {
-                        await resultOf(
-                            records.put({ key: versionKey, value: crypto.randomUUID() })
-                        );
-                        return true;
-                    }
-                    return false;
-                },
-                false
-            )
+    async function invalidate(options, remove, { scoped = true, useKey = scoped } = {}) {
+        const outcome = await allowUnavailable(() =>
+            run("readwrite", options, async (records, codec, scope) => {
+                const result = scoped && !scope ? { changed: false } : await remove(records, codec, scope);
+                if (result?.changed) {
+                    await resultOf(records.put({ key: versionKey, value: crypto.randomUUID() }));
+                }
+                return result;
+            }, { scoped, useKey, allowEmptyScope: true })
         );
-        if (cleared !== false && scopeIsCurrent()) {
+        if (outcome?.bootChanged && scopeIsCurrent()) {
             await retireReadiness();
         }
-        return Boolean(cleared);
+        return outcome;
+    }
+
+    async function replacePipelineRefs(records, codec, { keyFor, prefix, leadKey }, pipeline, ids) {
+        const refPrefix = keyFor("pipelineRef", pipeline);
+        await resultOf(records.delete(prefixRange(refPrefix)));
+        await Promise.all([...new Set(ids)].map(async (id) => {
+            const target = await leadKey(id);
+            await put(records, [...refPrefix, target], await codec.encrypt(id), {
+                retainedLead: [...prefix, target],
+            });
+        }));
+    }
+
+    async function readIdPage(request, codec, limit) {
+        const ids = [];
+        let cursor = await resultOf(request);
+        let after;
+        while (cursor && ids.length < limit) {
+            const id = await decode(codec, cursor.value);
+            if (id === undefined) {
+                return;
+            }
+            ids.push(id);
+            after = cursor.key.at(-1);
+            cursor.continue();
+            cursor = await resultOf(request);
+        }
+        return { ids, next: cursor ? after : null };
+    }
+
+    function idPageRange(prefix, after) {
+        return IDBKeyRange.bound(after === undefined || after === null ? prefix : [...prefix, after],
+            [...prefix, []], after != null, true);
+    }
+
+    async function invalidateLeads(ids, options) {
+        const outcome = await invalidate(options, async (records, _codec, scope) => {
+            const { keyFor, prefix, leadKey } = scope;
+            const targets = await Promise.all([...new Set(ids)].map(leadKey));
+            const affected = new Set();
+            for (const target of targets) {
+                const refs = await resultOf(records.index("retainedLead").getAllKeys([...prefix, target]));
+                for (const ref of refs) {
+                    if (ref[prefix.length] === "pipelineRef") {
+                        affected.add(ref.at(-2));
+                    }
+                }
+            }
+            const snapshotsRemoved = await deleteSnapshots(records, scope, targets, { revoked: true });
+            for (const target of affected) {
+                await resultOf(records.delete(keyFor("pipeline", target)));
+                await resultOf(records.delete(keyFor("pipelineChoice", target)));
+                await resultOf(records.delete(prefixRange(keyFor("pipelineRef", target))));
+            }
+            if (affected.size) {
+                const latest = await resultOf(records.index("pipelineByTime").openCursor(prefixRange(prefix), "prev"));
+                const bookmark = keyFor("latestPipeline");
+                if (latest) {
+                    await resultOf(records.put({
+                        key: bookmark, savedAt: latest.value.savedAt, target: latest.primaryKey.at(-1),
+                    }));
+                } else {
+                    await resultOf(records.delete(bookmark));
+                }
+                await resultOf(records.delete(prefixRange(keyFor("readiness"))));
+            }
+            return {
+                changed: snapshotsRemoved || affected.size > 0,
+                pipelinesRemoved: affected.size,
+                bootChanged: affected.size > 0,
+            };
+        });
+        if (outcome) {
+            return { changed: outcome.changed, pipelinesRemoved: outcome.pipelinesRemoved ?? 0 };
+        }
+    }
+
+    async function companyCatalog(records, codec) {
+        const rows = await resultOf(records.getAll(prefixRange(catalog)));
+        const scopes = await Promise.all(rows.map(async (row) => ({
+            key: row.key,
+            ids: await decode(codec, row),
+        })));
+        return scopes.every(({ ids }) => ids) ? scopes : undefined;
     }
 
     return {
         getAccessSignature(options) {
-            return readValue([...namespace, "accessSignature"], options);
+            return readValue(["accessSignature"], options, false);
         },
         saveAccessSignature(signature, options) {
-            return saveValue([...namespace, "accessSignature"], signature, options);
+            return saveValue(["accessSignature"], signature, options, false);
         },
         getAccessVersion(options) {
             return read(options, async (records) => ({
                 version: (await resultOf(records.get(versionKey)))?.value ?? null,
-            }));
+            }), { scoped: false });
         },
         savePipeline(state, { savedAt = Date.now(), ...options } = {}) {
-            const target = pipelineKey(state);
-            const key = keyFor("pipeline", ...target);
-            return write(options, async (records, codec) => {
-                const previous = await resultOf(records.get(key));
+            return write(options, async (records, codec, scope) => {
+                const { keyFor, prefix } = scope;
+                const target = await scope.pipelineKey(state);
+                const key = keyFor("pipeline", target);
+                const choiceKey = keyFor("pipelineChoice", target);
+                const previous = await resultOf(records.get(choiceKey));
                 if (previous?.savedAt > savedAt) {
                     return false;
                 }
                 const data = await codec.encrypt({ ...state, savedAt });
                 await put(records, key, data, { savedAt, pipelineOrder: [...prefix, savedAt] });
+                const summary = summarizePipeline({ ...state, savedAt });
+                await put(records, choiceKey, await codec.encrypt(summary), {
+                    savedAt, choiceOrder: [...prefix, savedAt],
+                });
+                await replacePipelineRefs(records, codec, scope, target, state.leadIds ?? []);
                 const bookmark = keyFor("latestPipeline");
                 const latest = await resultOf(records.get(bookmark));
                 if (!(latest?.savedAt > savedAt)) {
@@ -516,18 +759,17 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             });
         },
         getPipeline(state, options) {
-            return state
-                ? readValue(keyFor("pipeline", ...pipelineKey(state)), options)
-                : read(options, async (records, codec) => {
-                      const latest = await resultOf(records.get(keyFor("latestPipeline")));
-                      if (latest) {
-                          const key = keyFor("pipeline", ...latest.target);
-                          return decode(codec, await resultOf(records.get(key)));
-                      }
-                  });
+            return read(options, async (records, codec, { keyFor, pipelineKey }) => {
+                const target = state
+                    ? await pipelineKey(state)
+                    : (await resultOf(records.get(keyFor("latestPipeline"))))?.target;
+                if (target) {
+                    return decode(codec, await resultOf(records.get(keyFor("pipeline", target))));
+                }
+            });
         },
         listPipelines(options) {
-            return read(options, async (records, codec) => {
+            return read(options, async (records, codec, { prefix }) => {
                 const rows = await resultOf(
                     records.index("pipelineByTime").getAll(prefixRange(prefix))
                 );
@@ -535,121 +777,254 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 return states.filter(Boolean);
             });
         },
+        listPipelineChoices(options) {
+            return read(options, async (records, codec, scope) => {
+                if (!scope) {
+                    return [];
+                }
+                const rows = await resultOf(records.index("choiceByTime").getAll(prefixRange(scope.prefix)));
+                return (await Promise.all(rows.reverse().map((row) => decode(codec, row)))).filter(Boolean);
+            }, { allowEmptyScope: true });
+        },
         saveLead(id, data, { savedAt = Date.now(), ...options } = {}) {
-            const key = keyFor("lead", id);
-            return write(options, async (records, codec) => {
+            return write(options, async (records, codec, scope) => {
+                const target = await scope.leadKey(id);
+                const key = scope.keyFor("lead", target);
                 const previous = await resultOf(records.get(key));
                 if (previous?.savedAt > savedAt) {
                     return false;
                 }
                 await put(records, key, await codec.encrypt({ data, savedAt }), { savedAt });
-                await indexSnapshot(records, id, savedAt);
+                await indexSnapshot(records, codec, scope, target, id, savedAt);
                 return true;
             });
         },
         getLead(id, options) {
-            return readValue(keyFor("lead", id), options);
+            return read(options, async (records, codec, { keyFor, leadKey }) =>
+                decode(codec, await resultOf(records.get(keyFor("lead", await leadKey(id)))))
+            );
+        },
+        getSnapshotMembership(ids, options) {
+            return read(options, async (records, _codec, scope) => {
+                if (!scope) {
+                    return [];
+                }
+                const present = await Promise.all([...new Set(ids)].map(async (id) => {
+                    const key = scope.keyFor("snapshot", await scope.leadKey(id));
+                    return (await resultOf(records.getKey(key))) ? id : null;
+                }));
+                return present.filter((id) => id !== null);
+            }, { allowEmptyScope: true });
         },
         getSavedLeadIds(options) {
-            return read(options, async (records) => {
-                const keys = await resultOf(records.getAllKeys(prefixRange(keyFor("snapshot"))));
-                return keys.map((key) => key.at(-1));
-            });
+            return read(options, async (records, codec, scope) => {
+                if (!scope) {
+                    return [];
+                }
+                const prefix = scope.keyFor("snapshot");
+                const ids = [];
+                let next;
+                do {
+                    const page = await readIdPage(records.openCursor(idPageRange(prefix, next)), codec, RETAINED_ID_PAGE_SIZE);
+                    if (!page) {
+                        return;
+                    }
+                    ids.push(...page.ids);
+                    next = page.next;
+                } while (next !== null);
+                return ids;
+            }, { allowEmptyScope: true });
+        },
+        getRetainedLeadIds({ after, limit = RETAINED_ID_PAGE_SIZE, ...options } = {}) {
+            const count = Math.min(RETAINED_ID_PAGE_SIZE, Math.max(1, Math.floor(limit || 1)));
+            return read(options, (records, codec, scope) => scope
+                ? readIdPage(records.index("retainedLead").openCursor(idPageRange(scope.prefix, after), "nextunique"), codec, count)
+                : { ids: [], next: null }, { allowEmptyScope: true });
         },
         saveHistory(id, patch, { savedAt = Date.now(), ...options } = {}) {
-            const key = keyFor("history", id);
-            return write(options, async (records, codec) => {
-                const row = await resultOf(records.get(key));
-                const data = await codec.encrypt(
-                    mergeHistory(await decode(codec, row), patch, savedAt)
-                );
-                await put(records, key, data);
-                await indexSnapshot(records, id, savedAt);
+            return write(options, async (records, codec, scope) => {
+                const target = await scope.leadKey(id);
+                const { fields, activities, window } = patch;
+                const captured = window && captureWindow(window, savedAt);
+                if (!captured && fields === undefined && activities === undefined) {
+                    return false;
+                }
+                const history = await readHistoryPart(records, codec, scope, target) ?? {
+                    windows: [], requestList: [],
+                };
+                if (fields !== undefined || activities !== undefined) {
+                    const previous = await readHistoryPart(records, codec, scope, target, "historyMeta");
+                    const metadata = mergeHistoryMetadata(previous, patch, savedAt);
+                    history.requestList = Object.keys(metadata.fields);
+                    if (metadata.activities) {
+                        history.requestList.push("activities");
+                    }
+                    await put(records, scope.keyFor("historyMeta", target), await codec.encrypt(metadata));
+                }
+                if (captured) {
+                    history.windows = await replaceWindows(records, codec, scope, target, history.windows, captured);
+                }
+                await put(records, scope.keyFor("history", target), await codec.encrypt(history));
+                await indexSnapshot(records, codec, scope, target, id, savedAt);
                 return true;
             });
         },
-        async getHistory(id, options) {
-            return historyView(await readValue(keyFor("history", id), options));
-        },
-        getChatterDraft(id, options) {
-            return readValue(keyFor("chatterDraft", id), options);
-        },
-        saveChatterDraft(id, draft, options) {
-            return saveValue(keyFor("chatterDraft", id), draft, options);
-        },
-        deleteChatterDraft(id, options) {
-            return allowUnavailable(() =>
-                run("readwrite", options, (records) => resultOf(records.delete(keyFor("chatterDraft", id))), false)
+        getHistoryMetadata(id, options) {
+            return read(options, async (records, codec, scope) =>
+                readHistoryPart(records, codec, scope, await scope.leadKey(id), "historyMeta")
             );
         },
+        getHistoryPage(id, page, options) {
+            return read(options, async (records, codec, scope) => {
+                const target = await scope.leadKey(id);
+                const history = await readHistoryPart(records, codec, scope, target);
+                if (history) {
+                    return readMessagePage(history.windows, page, (window) =>
+                        readWindow(records, codec, scope, target, window)
+                    );
+                }
+            });
+        },
+        getHistoryRefresh(id, options) {
+            return read(options, async (records, codec, scope) => {
+                const { requestList, windows } = await readHistoryPart(records, codec, scope, await scope.leadKey(id)) ?? {};
+                if (windows) {
+                    return {
+                        requestList,
+                        windows: windows.map(({ before, after, around, limit, lower, upper }) => ({
+                            before, after, around, limit, lower, upper,
+                        })),
+                    };
+                }
+            });
+        },
+        getHistory(id, options) {
+            return read(options, async (records, codec, scope) => {
+                const target = await scope.leadKey(id);
+                const history = await readHistoryPart(records, codec, scope, target);
+                if (!history) {
+                    return;
+                }
+                const windows = (await Promise.all(history.windows.map(async ({ token, ...bounds }) => {
+                    const messages = await readWindow(records, codec, scope, target, { token });
+                    return messages && { ...bounds, messages };
+                }))).filter(Boolean);
+                const metadata = await readHistoryPart(records, codec, scope, target, "historyMeta");
+                return {
+                    fields: {}, ...metadata, windows,
+                    messages: [...windows].reverse().flatMap(({ messages }) => messages),
+                    gaps: historyGaps(windows),
+                };
+            });
+        },
+        discardHistory(id, options) {
+            return invalidate(options, async (records, _codec, scope) => {
+                const target = await scope.leadKey(id);
+                const changed = await deleteHistory(records, scope, target);
+                if (changed && !(await resultOf(records.getKey(scope.keyFor("lead", target))))) {
+                    await resultOf(records.delete(scope.keyFor("snapshot", target)));
+                }
+                return { changed };
+            });
+        },
+        getChatterDraft(id, options) {
+            return read(options, async (records, codec, { keyFor, leadKey }) =>
+                decode(codec, await resultOf(records.get(keyFor("chatterDraft", await leadKey(id)))))
+            );
+        },
+        saveChatterDraft(id, draft, options) {
+            return write(options, async (records, codec, { keyFor, leadKey }) => {
+                await put(records, keyFor("chatterDraft", await leadKey(id)), await codec.encrypt(draft));
+                return true;
+            });
+        },
+        deleteChatterDraft(id, options) {
+            return allowUnavailable(() => run("readwrite", options, async (records, _codec, { keyFor, leadKey }) =>
+                resultOf(records.delete(keyFor("chatterDraft", await leadKey(id))))
+            ), false);
+        },
         savePrimedList(kind, values, options) {
-            return PRIMED_LISTS.has(kind) && saveValue(keyFor("primed", kind), values, options);
+            return PRIMED_LISTS.has(kind) && saveValue(["primed", kind], values, options);
         },
         getPrimedList(kind, options) {
             if (PRIMED_LISTS.has(kind)) {
-                return readValue(keyFor("primed", kind), options);
+                return readValue(["primed", kind], options);
             }
         },
-        saveReadiness({ epoch, generation = null, registryHash, resources, scope }, options) {
-            if (epoch !== owner.epoch) {
+        saveReadiness({ epoch, generation, registryHash, resources, scope, worker, inputs, actionParams, viewParams }, options) {
+            if (epoch !== owner.epoch || !generation) {
                 return false;
             }
             return saveValue(
-                keyFor("readiness", scope, generation ?? ""),
-                { epoch, generation, registryHash, resources: [...new Set(resources)].sort(), scope },
+                ["readiness", scope, generation],
+                { epoch, generation, registryHash, resources: [...new Set(resources)].sort(), scope, worker, inputs, actionParams, viewParams },
                 options
             );
         },
-        async getReadiness({ generation = null, registryHash, scope, resources }, options) {
-            const ready = await readValue(keyFor("readiness", scope, generation ?? ""), options);
+        async getReadiness({ generation, registryHash, scope, resources }, options) {
+            if (!generation || !resources) {
+                return;
+            }
+            const ready = await readValue(["readiness", scope, generation], options);
             if (ready?.epoch === owner.epoch && ready.generation === generation &&
                 ready.registryHash === registryHash && ready.scope === scope &&
                 resources.length === ready.resources.length && resources.every((url, i) => url === ready.resources[i])) {
                 return ready;
             }
         },
-        discardReadiness(scope, generation) {
-            return allowUnavailable(() => run("readwrite", {}, (records) =>
+        discardReadiness(scope, generation, options) {
+            return allowUnavailable(() => run("readwrite", options, (records, _codec, { keyFor }) =>
                 resultOf(records.delete(keyFor("readiness", scope, generation)))
             ));
         },
         getEvictionNotice(options) {
-            return readValue(keyFor("eviction"), options);
+            return readValue(["eviction"], options);
         },
-        evictLeads(ids, options) {
-            return invalidate(options, async (records) => {
-                if (!ids.length) {
-                    return false;
+        invalidateLeads,
+        async evictLeads(ids, options) {
+            return Boolean(await invalidateLeads(ids, options));
+        },
+        async clearReadData({ allCompanies = false, ...options } = {}) {
+            return Boolean(await invalidate(options, async (records, _codec, scope) => {
+                const range = prefixRange(allCompanies ? namespace : scope.prefix);
+                const first = await resultOf(records.getKey(range));
+                if (first === undefined) {
+                    return { changed: false };
                 }
-                await deleteSnapshots(records, ids, { revoked: true });
-                await resultOf(records.delete(prefixRange(keyFor("readiness"))));
-                return true;
-            });
+                await resultOf(records.delete(range));
+                if (scope) {
+                    await resultOf(records.delete([...catalog, scope.prefix.at(-1)]));
+                }
+                return { changed: true, bootChanged: true };
+            }, { scoped: !allCompanies }));
         },
-        clearReadData({ allCompanies = false, ...options } = {}) {
-            return invalidate(options, async (records) => {
-                await resultOf(records.delete(prefixRange(allCompanies ? namespace : prefix)));
-                return true;
-            });
+        forCompanyScope(companyIds) {
+            const selection = [...companyIds];
+            return openCrmOfflineStore({ owner, getCompanyIds: () => selection });
         },
-        purgeRevokedCompanies(allowedIds, options) {
+        async listCompanyScopes(options) {
+            const scopes = await read(options, companyCatalog, { scoped: false });
+            return scopes?.map(({ ids }) => ids);
+        },
+        async purgeRevokedCompanies(allowedIds, options) {
             const allowed = new Set(allowedIds);
-            return invalidate(options, async (records) => {
-                const keys = await resultOf(records.getAllKeys(prefixRange(namespace)));
-                const revoked = new Set(
-                    keys
-                        .map((key) => key[3])
-                        .filter(
-                            (companySet) =>
-                                companySet !== "accessVersion" && companySet !== "accessSignature" &&
-                                JSON.parse(companySet).some((id) => !allowed.has(id))
-                        )
-                );
-                for (const companySet of revoked) {
-                    await resultOf(records.delete(prefixRange([...namespace, companySet])));
+            const isRevoked = ({ ids }) => ids.some((id) => !allowed.has(id));
+            const scopes = await read(options, companyCatalog, { scoped: false });
+            if (!scopes?.some(isRevoked)) {
+                return Boolean(scopes);
+            }
+            return Boolean(await invalidate(options, async (records, codec) => {
+                const current = await companyCatalog(records, codec);
+                if (!current) {
+                    return;
                 }
-                return Boolean(revoked.size);
-            });
+                const revoked = current.filter(isRevoked);
+                for (const { key } of revoked) {
+                    await resultOf(records.delete(prefixRange(dataPrefix(key.at(-1)))));
+                    await resultOf(records.delete(key));
+                }
+                return { changed: revoked.length > 0, bootChanged: revoked.length > 0 };
+            }, { scoped: false, useKey: true }));
         },
         async getOverlays(readEntries, { isCurrent = () => true } = {}) {
             const current = () => scopeIsCurrent() && isCurrent();

@@ -16,6 +16,7 @@ from odoo.tests.common import (
 )
 
 _TOUR = "crm_offline_mobile_tour"
+_PREVIEW_TOUR = "crm_offline_pending_preview_tour"
 _READ = "/web/dataset/call_kw/crm.lead/web_read"
 _SAVE = "/web/dataset/call_kw/crm.lead/web_save"
 _GUARDED_SAVE = "/crm/offline/call_kw/crm.lead/web_save"
@@ -25,6 +26,11 @@ _PRIME_MODELS_BY_PATH = {
 }
 _DRAG = "Wait for the touch drag to Mobile Review."
 _SWIPE = "Wait for the swipe to Mobile New."
+_PREVIEW_LEAD = "Mobile Pending Preview"
+_CUT_PREVIEW = "Cut the connection before creating the pending opportunity."
+_RESTORE_PREVIEW = "Restore the connection after the pending preview closes."
+_PENDING_PREVIEW_SPACE = "Press Space on the pending opportunity preview."
+_PENDING_PREVIEW_TAP = "Tap the pending opportunity preview."
 _INSTALL_ONLINE = "Touch Install CRM online."
 _INSTALL_DEGRADED = "Touch Install CRM while offline."
 _INSTALL_URL = '/scoped_app?app_id=crm&path=scoped_app%2Fcrm'
@@ -36,6 +42,7 @@ _CUT_READS = (
     "Open the uncached lead before the second read drops.",
 )
 _CUT_SAVE = "Save the edit before the send drops."
+_PENDING_CARD = "CRM offline tour rendered the pending edit."
 _RESTORE = (
     "Wait for the connection after Back.",
     "Wait for the connection after the saved view.",
@@ -83,8 +90,18 @@ _BROWSER_OBSERVERS = """(config) => {
     XMLHttpRequest.prototype.send = function (body) {
         const path = paths.get(this);
         if (path === config.guardedSave) {
-            const { op, resend } = JSON.parse(body).params.offline;
+            const { args: [ids, values], offline: { op, resend } } = JSON.parse(body).params;
             evidence.sends.push({ op, resend, strict: committed.get(op) === true });
+            if (ids.length === 1 && ids[0] === config.dragLead && values.stage_id === config.reviewStage) {
+                this.addEventListener('loadend', () => {
+                    const { result, error } = this.status === 200 ? JSON.parse(this.response) : {};
+                    evidence.dragReply = {
+                        status: this.status,
+                        applied: result?.[0]?.id === config.dragLead,
+                        refusal: error?.data?.arguments?.[0],
+                    };
+                }, { once: true });
+            }
         }
         if (path) {
             evidence.active.add(this);
@@ -172,6 +189,8 @@ class _CrmOfflineBrowser(ChromeBrowser):
         self.mobile = test_case.touch_enabled
         super().__init__(test_case, **kwargs)
         config = {'guardedSave': _GUARDED_SAVE, 'ui': _UI, 'desktop': not self.mobile}
+        if self.mobile:
+            config.update(dragLead=test_case.drag_lead.id, reviewStage=test_case.stage_review.id)
         self._websocket_request('Page.addScriptToEvaluateOnNewDocument', params={
             'source': f'({_BROWSER_OBSERVERS})({json.dumps(config)});',
         })
@@ -200,6 +219,15 @@ class _CrmOfflineBrowser(ChromeBrowser):
         request = params['request']
         url = urlsplit(request['url'])
         if url.netloc == self.origin and request['method'] == 'POST':
+            request_id = params['requestId']
+            if 'responseStatusCode' in params or 'responseErrorReason' in params:
+                if self.link_down:
+                    self._websocket_send('Fetch.failRequest', params={
+                        'requestId': request_id, 'errorReason': 'InternetDisconnected',
+                    })
+                else:
+                    self._websocket_send('Fetch.continueResponse', params={'requestId': request_id})
+                return
             path = url.path
             prime_model = None if self.mobile else _PRIME_MODELS_BY_PATH.get(path)
             payload = json.loads(request.get('postData') or '{}').get('params', {}) if (
@@ -218,13 +246,18 @@ class _CrmOfflineBrowser(ChromeBrowser):
             if matches_edit:
                 self.edits.append((payload['offline'], blocked))
             if blocked:
-                self._websocket_send('Fetch.failRequest', params={
-                    'requestId': params['requestId'], 'errorReason': 'InternetDisconnected',
-                })
                 if first_cut and not self.link_down:
                     self.test_case.cuts.append(self.cut)
                     self.cut = None
                     self._set_link(False)
+                self._websocket_send('Fetch.failRequest', params={
+                    'requestId': request_id, 'errorReason': 'InternetDisconnected',
+                })
+                return
+            if self.mobile:
+                self._websocket_send('Fetch.continueRequest', params={
+                    'requestId': request_id, 'interceptResponse': True,
+                })
                 return
         super()._handle_request_paused(**params)
 
@@ -236,22 +269,51 @@ class _CrmOfflineBrowser(ChromeBrowser):
 
     def _handle_console(self, type, args=None, **kwargs):
         text = args[0].get('value', '') if args else ''
-        if self.mobile and type == 'log' and isinstance(text, str) and f'Tour {_TOUR} ' in text:
-            if any(step in text for step in _RESTORE):
+        if self.mobile and type == 'log' and isinstance(text, str):
+            if text == _PENDING_CARD:
+                self.test_case.pending_cards.append((self.link_down, len(self.edits)))
+            elif text == _PENDING_PREVIEW_SPACE:
+                run(self._activate_preview)
+            elif text == _PENDING_PREVIEW_TAP:
+                run(lambda: self._activate_preview((args[1]['value'], args[2]['value'])))
+            elif text == _CUT_PREVIEW:
+                self.test_case.cuts.append(text)
+                self._set_link(False)
+            elif text == _RESTORE_PREVIEW:
                 self._set_link(True)
-            elif _INSTALL_ONLINE in text or _INSTALL_DEGRADED in text:
-                run(lambda: self._touch_install(degraded=_INSTALL_DEGRADED in text))
-            elif _ROTTING_TOUCH in text or _ROTTING_KEY in text:
-                if _ROTTING_TOUCH in text:
-                    self.rotting_traffic_start = len(self.traffic)
-                run(lambda: self._activate_rotting(keyboard=_ROTTING_KEY in text))
-            elif _ROTTING_DONE in text:
-                self.test_case.rotting_traffic = self.traffic[self.rotting_traffic_start:]
-            elif self.cut is None:
-                self.cut = next((step for step in (*_CUT_READS, _CUT_SAVE) if step in text), None)
-                if _DRAG in text or _SWIPE in text:
-                    run(lambda: self._touch_gesture(drag=_DRAG in text))
+            elif f'Tour {_TOUR} ' in text:
+                if any(step in text for step in _RESTORE):
+                    self._set_link(True)
+                elif _INSTALL_ONLINE in text or _INSTALL_DEGRADED in text:
+                    run(lambda: self._touch_install(degraded=_INSTALL_DEGRADED in text))
+                elif _ROTTING_TOUCH in text or _ROTTING_KEY in text:
+                    if _ROTTING_TOUCH in text:
+                        self.rotting_traffic_start = len(self.traffic)
+                    run(lambda: self._activate_rotting(keyboard=_ROTTING_KEY in text))
+                elif _ROTTING_DONE in text:
+                    self.test_case.rotting_traffic = self.traffic[self.rotting_traffic_start:]
+                elif self.cut is None:
+                    self.cut = next((step for step in (*_CUT_READS, _CUT_SAVE) if step in text), None)
+                    if _DRAG in text or _SWIPE in text:
+                        run(lambda: self._touch_gesture(drag=_DRAG in text))
         super()._handle_console(type, args=args, **kwargs)
+
+    def _activate_preview(self, touch_point=None):
+        try:
+            if touch_point:
+                yield self._touch('touchStart', *touch_point)
+                yield self._touch('touchEnd')
+            else:
+                keys = {'key': ' ', 'code': 'Space', 'windowsVirtualKeyCode': 32}
+                yield self._websocket_send('Input.dispatchKeyEvent', params={
+                    'type': 'keyDown', 'text': ' ', **keys,
+                }, with_future=True)
+                yield self._websocket_send('Input.dispatchKeyEvent', params={
+                    'type': 'keyUp', **keys,
+                }, with_future=True)
+        except ChromeBrowserException as error:
+            if not self._result.done():
+                self._result.set_exception(error)
 
     def _evaluate(self, expression):
         reply = yield self._websocket_send('Runtime.evaluate', params={
@@ -375,16 +437,16 @@ class _CrmOfflineBrowser(ChromeBrowser):
     def _swipe_back(self):
         x, y, distance = yield from self._evaluate("""crmOfflineTest.waitFor(() => {
             const renderer = document.querySelector('.o_opportunity_kanban .o_kanban_renderer');
-            if (crmOfflineTest.active.size || document.querySelector('.o_crm_offline_status')) {
+            if (!renderer?.scrollLeft || crmOfflineTest.active.size || document.querySelector('.o_crm_offline_status')) {
                 return false;
             }
             const rect = renderer.getBoundingClientRect();
-            const x = rect.left + rect.width * 0.12;
+            const x = rect.left + rect.width * 0.20;
             const y = rect.top + (Math.min(rect.bottom, innerHeight) - rect.top) * 0.6;
             if (!renderer.contains(document.elementFromPoint(x, y))) {
                 return false;
             }
-            return [x, y, Math.min(renderer.scrollLeft, rect.width * 0.82)];
+            return [x, y, Math.min(renderer.scrollLeft, rect.width * 0.74)];
         }, 'The kanban was not ready for the swipe.')""")
         yield self._touch('touchStart', x, y)
         for fraction in (0.15, 0.3, 0.5, 0.7, 0.85, 0.95, 1):
@@ -459,18 +521,25 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
     def test_mobile_412x915(self):
         self._check_mobile('412x915')
 
-    def _check_mobile(self, viewport):
+    def test_pending_preview_space_and_touch(self):
+        self._start_mobile_tour('412x915', _PREVIEW_TOUR)
+        self.assertEqual(self.cuts, [_CUT_PREVIEW])
+        self.assertFalse(self.evidence['keys'], 'The pending create did not settle after reconnection.')
+        created = self.env['crm.lead'].search([('team_id', '=', self.team.id), ('name', '=', _PREVIEW_LEAD)])
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created.stage_id, self.stage_new)
+
+    def _start_mobile_tour(self, viewport, tour):
         if 'sms' in self.env.registry._init_modules:
             self.skipTest(
                 'The SMS notification hook blocks guarded stage moves and quick create. '
                 'Run on a CRM database initialized with --skip-auto-install.',
             )
-        self.assertTrue(self.rotting_lead.is_rotting)
-        self.assertFalse(self.edit_lead.is_rotting)
         self.browser_size = viewport
         self.uncached_id = self.uncached_lead.id
         self.edit_id = self.edit_lead.id
-        self.start_tour('/odoo', _TOUR, login=self.salesperson.login, timeout=120, code=f"""
+        self.pending_cards = []
+        self.start_tour('/odoo', tour, login=self.salesperson.login, timeout=120, code=f"""
             (async () => {{
                 const wait = crmOfflineTest.waitFor;
                 const crm = await wait(() => odoo.__WOWL_DEBUG__?.root.env.crmOffline,
@@ -479,10 +548,6 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
                     'The guarded route did not become ready.');
                 const menu = crm.env.services.menu;
                 const select = (xmlid) => menu.selectMenu(menu.getAll().find((item) => item.xmlid === xmlid));
-                await select('mail.menu_root_discuss');
-                if (menu.getCurrentApp()?.xmlid !== 'mail.menu_root_discuss') {{
-                    throw new Error('Install eligibility must be tested outside CRM.');
-                }}
                 crmOfflineTest.openPipeline = async () => {{
                     await select('crm.menu_crm_opportunities');
                     const switcher = await wait(() => document.querySelector('.o_cp_team_switcher.o-dropdown-caret'),
@@ -494,12 +559,28 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
                     await wait(() => crm.state.pipelines.some((entry) => entry.teamId === {self.team.id}),
                         'The client did not save the selected team pipeline.');
                 }};
-                odoo.startTour('{_TOUR}', {{ debug: false }});
+                const tour = '{tour}';
+                if (tour === '{_TOUR}') {{
+                    await select('mail.menu_root_discuss');
+                    if (menu.getCurrentApp()?.xmlid !== 'mail.menu_root_discuss') {{
+                        throw new Error('Install eligibility must be tested outside CRM.');
+                    }}
+                }} else {{
+                    await crmOfflineTest.openPipeline();
+                }}
+                odoo.startTour(tour, {{ debug: false }});
             }})()
         """)
         self.assertEqual(self.evidence['viewport'], [int(size) for size in viewport.split('x')])
         self.assertGreater(self.evidence['touch'], 0, 'Chrome did not enable touch.')
+
+    def _check_mobile(self, viewport):
+        self.assertTrue(self.rotting_lead.is_rotting)
+        self.assertFalse(self.edit_lead.is_rotting)
+        self._start_mobile_tour(viewport, _TOUR)
         self.assertEqual(self.cuts, [*_CUT_READS, _CUT_SAVE])
+        self.assertEqual(self.pending_cards, [(True, 1)],
+                         'The pending card did not render while disconnected, before the resend.')
         self.assertFalse([
             path for path, _blocked in self.rotting_traffic
             if path.startswith(('/web/dataset/call_kw/crm.lead/', '/crm/offline/call_kw/crm.lead/'))

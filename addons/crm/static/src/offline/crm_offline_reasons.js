@@ -21,6 +21,8 @@ export const crmOfflineReasons = Object.freeze({
     guard_unavailable: guardUnavailable,
     changed: guardUnavailable,
     connection_lost: _t("Waiting for the connection."),
+    scope_unverified: _t("Odoo couldn't check your saved CRM data. Use CRM while connected to check again."),
+    scope_refresh_failed: _t("Odoo couldn't refresh all your saved CRM data."),
     unprotected_write: _t(
         "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online."
     ),

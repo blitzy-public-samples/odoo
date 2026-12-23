@@ -42,10 +42,8 @@ _JS_TESTS = frozenset(
 _TOUR = 'addons/crm/static/tests/tours/crm_offline_mobile_tour.js'
 _ADD_TESTS = _JS_TESTS | {_TOUR} | {f'addons/crm/tests/{name}.py' for name in _PYTHON_TESTS}
 _PRESETS = ('desktop', 'mobile')
-_LINT_CASES = {
-    ('RoutesLinter', 'test_routes_definition'), ('TestTestHoles', 'test_check_tests'),
-    ('TestESLint', 'test_eslint'), ('TestPyLint', 'test_pylint'),
-}
+_LINT_TOOLS = {'eslint': 'TestESLint.test_eslint', 'pylint': 'TestPyLint.test_pylint'}
+_LINT_CASES = {'RoutesLinter.test_routes_definition', 'TestTestHoles.test_check_tests', *_LINT_TOOLS.values()}
 
 _HOOT_PROBE = r'''
 const OBSERVER = (() => {
@@ -171,9 +169,14 @@ from odoo.tools.which import which
 
 try:
     import pylint
+except ModuleNotFoundError as error:
+    if error.name != 'pylint':
+        raise
+    sys.exit(77)
+try:
     executable = which('pylint')
-except (ImportError, OSError):
-    sys.exit(1)
+except FileNotFoundError:
+    sys.exit(77)
 if parse_version(getattr(pylint, '__version__', '0.0.1')) < parse_version('1.7.0'):
     sys.exit(1)
 try:
@@ -185,19 +188,21 @@ except OSError:
 
 def _tool_version(directory, root, env, cancel, name, command):
     log = directory / f'{name}-version.log'
+    code, status = None, 'launch failed'
     with log.open('x') as out:
-        code = None
         with suppress(OSError):
-            code, _ = _run_owned(command, cwd=root, env=env, output=out, cancel=cancel, budget=15)
+            code, status = _run_owned(command, cwd=root, env=env, output=out, cancel=cancel, budget=15)
+    evidence = {'command': command, 'log': str(log), 'exit': code, 'status': status}
+    _write(directory, f'{name}-version.json', evidence)
     if code == 0:
         with log.open(encoding='utf-8', errors='replace') as out:
-            return out.readline(201).strip()
-    return None
+            return out.readline(201).strip(), 'passed'
+    return None, 'skipped' if name == 'pylint' and code == 77 else 'failed'
 
 
 def _tool_inventory(directory, fixtures, cancel):
-    env = fixtures.environment
-    chrome = env.get('ODOO_BROWSER_BIN')
+    env = fixtures.environment | {'GIT_OPTIONAL_LOCKS': '0'}
+    chrome = shutil.which(env.get('ODOO_BROWSER_BIN') or 'google-chrome', path=env.get('PATH', os.defpath))
     eslint = shutil.which('eslint', path=env.get('PATH', os.defpath))
     commands = {'chrome': [chrome, '--version'] if chrome else None,
                 'eslint': [eslint, '--version'] if eslint else None,
@@ -206,15 +211,23 @@ def _tool_inventory(directory, fixtures, cancel):
                 'eslint': r'v[0-9]+\.[0-9]+\.[0-9]+', 'pylint': r'pylint [0-9][a-zA-Z0-9.+-]*'}
     tools = {}
     for name, command in commands.items():
-        release = _tool_version(directory, fixtures.repository, env, cancel, name, command) if command else None
-        if release and not re.fullmatch(patterns[name], release):
-            release = None
-        ready = release and (name != 'eslint' or release.startswith('v8.'))
-        tools[name] = {'verdict': 'passed' if ready else 'skipped', 'version': release}
-    release = None
-    with suppress(PackageNotFoundError):
+        release, verdict = (_tool_version(directory, fixtures.repository, env, cancel, name, command)
+                            if command else (None, 'skipped'))
+        if verdict == 'passed' and (not re.fullmatch(patterns[name], release)
+                                    or (name == 'eslint' and not release.startswith('v8.'))):
+            verdict = 'failed'
+        tools[name] = {'verdict': verdict, 'version': release}
+    try:
         release = version('websocket-client')
-    tools['websocket-client'] = {'verdict': 'passed' if release else 'skipped', 'version': release}
+    except PackageNotFoundError:
+        tools['websocket-client'] = {'verdict': 'skipped', 'version': None}
+    else:
+        try:
+            websocket = import_module('websocket')
+            usable = callable(websocket.create_connection) and issubclass(websocket.WebSocketException, Exception)
+        except (ImportError, AttributeError, TypeError):
+            usable = False
+        tools['websocket-client'] = {'verdict': 'passed' if usable else 'failed', 'version': release}
     return tools
 
 
@@ -450,7 +463,6 @@ def _blank_socket(port):
 
 
 def _launch_chrome(directory, chrome, origin, argv):
-    websocket = import_module('websocket')
     option = '--user-data-dir='
     [profile] = [Path(arg.removeprefix(option)) for arg in argv if arg.startswith(option)]
     scratch = profile / 'p3-tmp'
@@ -459,6 +471,7 @@ def _launch_chrome(directory, chrome, origin, argv):
     if origin is None:
         os.chdir(profile)
         os.execve(chrome, [chrome, *argv], env)
+    websocket = import_module('websocket')
     nested = profile / 'p3'
     published = profile / 'DevToolsActivePort'
     args = [option + str(nested) if arg.startswith(option) else arg for arg in argv]
@@ -509,13 +522,14 @@ def _git(repo, *args):
 
 
 def _private_dir(run_dir, repository):
-    directory = Path(run_dir).resolve()
-    if directory.is_relative_to(Path(repository).resolve()):
+    directory = Path(run_dir).absolute()
+    if directory.resolve().is_relative_to(Path(repository).resolve()):
         message = 'Keep evidence outside the checkout.'
         raise ValueError(message)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if directory.stat().st_mode & 0o077:
-        message = 'Set the evidence directory to owner-only permissions.'
+    info = directory.stat()
+    if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+        message = 'Use a caller-owned evidence directory with owner-only permissions.'
         raise ValueError(message)
     return directory
 
@@ -1050,7 +1064,10 @@ def _run_owned(command, *, cwd, env, output, cancel, budget, stdin=None, error=s
             child.wait()
 
 
-def _run_command(directory, fixtures, label, source, database, args, *, statement=None, cancel=None, observe=False):
+def _run_command(directory, fixtures, label, source, database, args, *, statement=None, cancel=None, observe=False,
+                 native_limit=None):
+    budget, native_cancel = native_limit if native_limit is not None else (_NATIVE_BUDGET, None)
+    cancel = cancel if cancel is not None else native_cancel
     config = directory / f'{label}-logging.json'
     formatter = {'()': 'odoo.logging.JSONFormatter'}
     if '--test-enable' in args:
@@ -1063,16 +1080,18 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
     })
     command = fixtures.odoo_command(database, *args, '--log-config', str(config), source=source,
                                     shell=statement is not None)
-    test_env = {'PYTHONDONTWRITEBYTECODE': '1', 'ODOO_TEST_FAILURE_RETRIES': '0', 'PYTHONHASHSEED': '148'}
+    test_env = {'PYTHONDONTWRITEBYTECODE': '1', 'ODOO_TEST_FAILURE_RETRIES': '0', 'PYTHONHASHSEED': '148',
+                'GIT_OPTIONAL_LOCKS': '0'}
     env = fixtures.environment | test_env
     origin = f'http://127.0.0.1:{fixtures.http_port}'
     browser_dir = None
-    if '--test-enable' in args and (chrome := env.get('ODOO_BROWSER_BIN')):
+    if '--test-enable' in args and (chrome := shutil.which(env.get('ODOO_BROWSER_BIN') or 'google-chrome',
+                                                         path=env.get('PATH', os.defpath))):
         browser_dir = directory / f'{label}-browser'
         browser_dir.mkdir(mode=0o700)
         env['ODOO_BROWSER_BIN'] = _observer_launcher(browser_dir, chrome, origin=origin if observe else None)
     log = directory / f'{label}.log'
-    facts = {'command': command, 'log': str(log), 'budget_seconds': _NATIVE_BUDGET, 'test_environment': test_env,
+    facts = {'command': command, 'log': str(log), 'budget_seconds': budget, 'test_environment': test_env,
              'browser_evidence': str(browser_dir) if observe and browser_dir else None}
     _write(directory, f'{label}-command.json', facts)
     with tempfile.TemporaryFile(dir=directory) as raw:
@@ -1083,7 +1102,7 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
             stdin = statement_path.open('rb')
         try:
             code, status = _run_owned(command, cwd=source, env=env, output=raw, cancel=cancel or Event(),
-                                      budget=_NATIVE_BUDGET, stdin=stdin)
+                                      budget=budget, stdin=stdin)
         except OSError as error:
             raw.write(json.dumps({'name': 'harness', 'message': f'Cannot start Odoo: {type(error).__name__} ({error.errno}).'}).encode() + b'\n')
             code, status = None, 'launch failed'
@@ -1094,7 +1113,9 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
                                     source=source)
     if status != 'exited':
         errors.append(f'{label}: Odoo {status}.')
-    return rows, facts | {'exit': code, 'status': status, 'errors': errors}
+    outcome = facts | {'exit': code, 'status': status, 'errors': errors}
+    _write(directory, f'{label}-outcome.json', outcome)
+    return rows, outcome
 
 
 def _native_completion(records, run, database, count, observed_failures):
@@ -1127,7 +1148,7 @@ def _fixture_transfer(directory, fixtures, program, database, archive, cancel):
     label = f'{database}-{program}'
     _write(directory, f'{label}-command.json', {'command': command, 'archive': str(archive), 'budget_seconds': 600})
     with (directory / f'{label}.log').open('xb') as log, archive.open('xb' if dump else 'rb') as data:
-        code, status = _run_owned(command, cwd=directory, env=fixtures.environment, output=data if dump else log,
+        code, status = _run_owned(command, cwd=directory, env=fixtures.environment | {'GIT_OPTIONAL_LOCKS': '0'}, output=data if dump else log,
                                   error=log, stdin=None if dump else data, cancel=cancel, budget=600)
     if code != 0:
         raise RuntimeError(f'{program} {status} ({code}); see {label}.log.')
@@ -1172,7 +1193,7 @@ def _restore_fixture(directory, fixtures, label, fixture, cancel):
     return database
 
 
-def _run_side(directory, fixtures, label, source, selected, cancel, fixture, *, update=False):
+def _run_side(directory, fixtures, label, source, selected, cancel, fixture, *, update=False, browser=None):
     database = _restore_fixture(directory, fixtures, label, fixture, cancel)
     side = {'database': database, 'fixture_sha256': fixture['dump_sha256'], 'inventory': {},
             'python': {'cases': {}, 'collected': [], 'errors': []},
@@ -1197,7 +1218,9 @@ def _run_side(directory, fixtures, label, source, selected, cancel, fixture, *, 
     python_run['errors'] += _native_completion(python_rows, python_run, database, len(python['collected']),
                                                 python['failures'])
     side['python'], side['runs']['python'] = python, python_run
-    if python_run['errors'] or python['errors']:
+    if browser is not None:
+        side['hoot'].update(browser)
+    if python_run['errors'] or python['errors'] or browser is not None:
         return side
     assets = inventory['bundles']['web.assets_unit_tests']
     actual = {_file_addon(path) for path in assets if path.endswith('.test.js')}
@@ -1229,15 +1252,18 @@ def _side_errors(side):
             *(error for run in side['runs'].values() for error in run['errors'])]
 
 
-def _lint_execution(side):
+def _lint_execution(side, tools):
     cases = {key.rsplit(':', 1)[-1]: row for key, row in side['python']['cases'].items()
              if key.startswith('/test_lint/')}
-    evidence = {f'{cls}.{method}': cases.get(f'{cls}.{method}', {'result': 'not run'})
-                for cls, method in sorted(_LINT_CASES)}
-    complete = all(row['result'] in ('passed', 'failed') for row in evidence.values())
-    skipped = any(row['result'] == 'skipped' and row.get('reason') in ('eslint-unavailable', 'pylint-unavailable')
-                  for row in evidence.values())
-    return {'verdict': 'passed' if complete else 'skipped' if skipped else 'unverified', 'cases': evidence}
+    evidence = {name: cases.get(name, {'result': 'not run'}) for name in sorted(_LINT_CASES)}
+    for tool, name in _LINT_TOOLS.items():
+        prerequisite = tools.get(tool, {})
+        if evidence[name]['result'] == 'not run' and prerequisite.get('verdict') == 'skipped':
+            evidence[name] = {'result': 'skipped', 'reason': f'{tool}-unavailable'}
+    skipped = {name for name, row in evidence.items()
+               if row['result'] == 'skipped' and row.get('reason') in ('eslint-unavailable', 'pylint-unavailable')}
+    complete = all(row['result'] in ('passed', 'failed') for name, row in evidence.items() if name not in skipped)
+    return {'verdict': ('skipped' if skipped else 'passed') if complete else 'unverified', 'cases': evidence}
 
 
 def _browser_environment(sides, chrome_version):
@@ -1269,11 +1295,22 @@ def _browser_cases(side):
                                   for key, row in side['hoot']['skips'].items()}
 
 
-def run_p3(run_dir, fixtures, *, cancel=None):
+def _browser_prerequisite(tools, browser):
+    checks = ([browser] if browser is not None else []) + [tools[name] for name in ('chrome', 'websocket-client')]
+    for verdict in ('failed', 'unverified', 'skipped'):
+        for check in checks:
+            if check['verdict'] == verdict:
+                return {'reason': 'Native Chrome or its CDP transport is unavailable.', **check}
+    return None
+
+
+def run_p3(run_dir, fixtures, *, browser=None, lint=None, cancel=None):
     """Compare the native regression suites in fresh databases.
 
     :param run_dir: Private directory for commands, logs and results.
     :param fixtures: Owner of the databases and source trees.
+    :param browser: Non-pass browser prerequisite verdict, if supplied by the launcher.
+    :param lint: Launcher prerequisite verdicts keyed by lint tool name.
     :param cancel: Event that stops the active native process group.
     :return: The comparison and paths to the native evidence.
     """
@@ -1292,10 +1329,18 @@ def run_p3(run_dir, fixtures, *, cancel=None):
     before = _git(fixtures.repository, 'status', '--porcelain=v1', '--untracked-files=normal')
     if before:
         return finish(verdict='unverified', reason='The branch checkout was not clean at a fixed revision.')
+    index = _snapshot(fixtures.repository)
     tools = _tool_inventory(directory, fixtures, cancel)
+    for name, check in (lint or {}).items():
+        if check['verdict'] != 'passed':
+            tools[name] = tools.get(name, {}) | check
     result['tools'] = {label: tools for label in ('pin', 'branch')}
-    if missing := sorted(name for name, tool in tools.items() if tool['verdict'] == 'skipped'):
-        return finish(verdict='skipped', missing_prerequisites=missing)
+    browser = _browser_prerequisite(tools, browser)
+    if cancel.is_set():
+        return finish(verdict='unverified', reason='P3 was cancelled before fixture execution.')
+    missing = sorted(name for name, tool in tools.items() if tool['verdict'] == 'skipped')
+    if missing:
+        result['missing_prerequisites'] = missing
     source = fixtures.export_pin()
     selection = module_inventory(source, FixtureSpec(preset='dependents'))
     selected = sorted(set(selection['selected']) | {'crm', 'web', 'mail', 'test_lint'})
@@ -1303,19 +1348,19 @@ def run_p3(run_dir, fixtures, *, cancel=None):
     try:
         fixture = _common_fixture(directory, fixtures, source, selected, cancel)
         result['fixture'] = fixture
-        pin = _run_side(directory, fixtures, 'p3_pin', source, selected, cancel, fixture)
+        pin = _run_side(directory, fixtures, 'p3_pin', source, selected, cancel, fixture, browser=browser)
         result['pin'] = pin
         if errors := _side_errors(pin):
             return finish(verdict='unverified', evidence_errors={'pin': errors})
         branch = _run_side(directory, fixtures, 'p3_branch', fixtures.repository, selected, cancel, fixture,
-                           update=True)
+                           update=True, browser=browser)
         result['branch'] = branch
         if errors := _side_errors(branch):
             return finish(verdict='unverified', evidence_errors={'branch': errors})
         repeat = None
         outcomes = [*pin['python']['cases'].values(), *pin['hoot']['cases'].values()]
         if any(row['result'] == 'failed' for row in outcomes):
-            repeat = _run_side(directory, fixtures, 'p3_pin_repeat', source, selected, cancel, fixture)
+            repeat = _run_side(directory, fixtures, 'p3_pin_repeat', source, selected, cancel, fixture, browser=browser)
             result['pin_repeat'] = repeat
             if errors := _side_errors(repeat):
                 return finish(verdict='unverified', evidence_errors={'pin_repeat': errors})
@@ -1326,18 +1371,19 @@ def run_p3(run_dir, fixtures, *, cancel=None):
     inventory = _inventory_diff(pin['inventory'], branch['inventory'], selected)
     classes = _classes_diff(pin, branch)
     python = _cases_diff(pin['python']['cases'], branch['python']['cases'], repeat['python']['cases'] if repeat else None)
-    hoot = _cases_diff(_browser_cases(pin), _browser_cases(branch), _browser_cases(repeat) if repeat else None)
+    hoot = browser or _cases_diff(_browser_cases(pin), _browser_cases(branch), _browser_cases(repeat) if repeat else None)
     sides = {'pin': pin, 'branch': branch}
     if repeat:
         sides['pin_repeat'] = repeat
-    lint = {label: _lint_execution(side) for label, side in sides.items()}
-    lint_verdict = next((status for status in ('unverified', 'skipped')
-                         if any(row['verdict'] == status for row in lint.values())), 'passed')
+    lint_arms = {label: _lint_execution(side, tools) for label, side in sides.items()}
+    lint_states = [tools[name] for name in _LINT_TOOLS] + list(lint_arms.values())
+    lint_verdict = next((status for status in ('failed', 'unverified', 'skipped')
+                         if any(row['verdict'] == status for row in lint_states)), 'passed')
     checks = {'effective_bundles': inventory, 'protected_tests': protected, 'python_classes': classes,
-              'python_cases': python, 'hoot_cases': hoot, 'lint_execution': {'verdict': lint_verdict, 'arms': lint},
-              'browser_environment': _browser_environment(sides, tools['chrome']['version'])}
+              'python_cases': python, 'hoot_cases': hoot, 'lint_execution': {'verdict': lint_verdict, 'arms': lint_arms},
+              'browser_environment': browser or _browser_environment(sides, tools['chrome']['version'])}
     after = _git(fixtures.repository, 'status', '--porcelain=v1', '--untracked-files=normal')
-    if after or revision != _git(fixtures.repository, 'rev-parse', 'HEAD').decode().strip():
+    if after or revision != _git(fixtures.repository, 'rev-parse', 'HEAD').decode().strip() or _snapshot(fixtures.repository) != index:
         checks['checkout'] = {'verdict': 'unverified', 'reason': 'The checkout changed during P3.'}
     statuses = {check['verdict'] for check in checks.values()}
     verdict = next((status for status in ('failed', 'unverified', 'skipped') if status in statuses), 'passed')
@@ -1599,7 +1645,7 @@ def _hunk_audit(hunks, review, *, repo=None):
 def _read_blobs(repo, refs):
     if not refs:
         return {}
-    output = subprocess.check_output(('git', 'cat-file', '-Z', '--batch'), cwd=repo,
+    output = subprocess.check_output(_git_argv('cat-file', '-Z', '--batch'), cwd=repo, timeout=120,
                                      input=('\0'.join(refs) + '\0').encode('utf-8', errors='surrogateescape'))
     blobs, offset = {}, 0
     for ref in refs:
@@ -3168,6 +3214,12 @@ def _volume_audit(repo, paths, review, eslint, *, hunks=None):
     return pending, violations, reuse_pending
 
 
+def _require_audit_snapshot(repo, digest, revision):
+    if _snapshot(repo) != digest or _git(repo, 'rev-parse', 'HEAD').decode('ascii').strip() != revision:
+        message = 'The index or HEAD changed during the audit. Run it again on the final snapshot.'
+        raise RuntimeError(message)
+
+
 def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
     """Audit the Git index against the pinned baseline.
 
@@ -3177,15 +3229,13 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
     :param eslint: ESLint executable used to locate its JavaScript parser.
     :return: Hunk, comment and prose findings with a verdict.
     """
-    repo = Path(repository).resolve()
+    repo = Path(repository).absolute()
     directory = _private_dir(run_dir, repo)
     digest = _snapshot(repo)
     revision = _git(repo, 'rev-parse', 'HEAD').decode('ascii').strip()
     if ancestry := _pinned_ancestry(repo, revision):
         ancestry['changed_path_counts']['head_to_index'] = _changed_path_count(repo, '--cached', revision)
-        if _snapshot(repo) != digest:
-            message = 'The index changed during the audit. Run it again on the final snapshot.'
-            raise RuntimeError(message)
+        _require_audit_snapshot(repo, digest, revision)
         result = ancestry | {'index': digest}
         _write(directory, 'staged-audit.json', result)
         return result
@@ -3230,9 +3280,7 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
                   or prose_pending or comment_pending or not all(hunk['traced'] for hunk in hunks)
                   or not isinstance(current_review.get('declined_qa_findings'), list)
                   or not isinstance(current_review.get('preexisting_defects'), list))
-    if _snapshot(repo) != digest:
-        message = 'The index changed during the audit. Run it again on the final snapshot.'
-        raise RuntimeError(message)
+    _require_audit_snapshot(repo, digest, revision)
     verdict = 'failed' if failed else ('unverified' if incomplete else 'passed')
     result = {'verdict': verdict, 'pin': PIN, 'index': digest, 'paths': sorted(paths), 'scope_findings': scope,
               'missing_files': missing, 'missing_patch': missing_patch, 'init_imports_only': init_imports_only,
