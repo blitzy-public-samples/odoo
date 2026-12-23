@@ -324,10 +324,12 @@ export class OfflinePlugin extends Plugin {
         });
 
         this._updateScheduledORMList().then(async () => {
-            if (!this.isOffline()) {
+            if (!this._destroyed && !this.isOffline()) {
                 // wait a bit for the webclient to be started before synchronizing
                 await new Promise((r) => browser.setTimeout(r, 3000));
-                this._syncORM();
+                if (!this._destroyed) {
+                    this._syncORM();
+                }
             }
         });
 
@@ -2198,9 +2200,12 @@ export class OfflinePlugin extends Plugin {
 
     async _updateScheduledORMList() {
         const table = await this._idb.getAllEntries(OfflinePlugin.ORM_SYNC_TABLE_NAME);
+        if (this._destroyed) {
+            return;
+        }
         this._ormToSync.set(
             Object.fromEntries(
-                table
+                (table ?? [])
                     .filter(({ value }) => !excludesLegacyModel(value, this._legacyExcludedModels))
                     .map(({ key, value }) => [key, { key, value: JSON.parse(value) }])
             )

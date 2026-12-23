@@ -3161,6 +3161,7 @@ async function prepareSavedForm() {
         specification: model.crmFormLoad.specification,
         records: [contact],
     });
+    onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }), { pure: true });
     const saving = crm.offline.submit(HANDLER, edit("Harbor North"));
     (await wire.at(0)).respond(Response.error());
     expect(await saving).toEqual({ queued: true });
@@ -3183,6 +3184,39 @@ test("Reopening a saved lead shows its pending edits in intake order without dir
     expect(await model.root.isDirty()).toBe(false);
     expect((await store.getLead(RECORD_ID)).data.records[0].name).toBe(contact.name);
     expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
+});
+
+test("Reopening a saved lead includes an edit queued during its overlay read", async () => {
+    const { crm, model } = await prepareSavedForm();
+    const { offline } = crm;
+    const fetched = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(() => release.resolve());
+    patchWithCleanup(offline, {
+        async keyedEntries(name, options) {
+            const entries = await super.keyedEntries(name, options);
+            if (options?.keys?.length) {
+                fetched.resolve(entries);
+                await release.promise;
+            }
+            return entries;
+        },
+    });
+    const reopening = model.load({ resId: RECORD_ID });
+    expect(await fetched.promise).toHaveLength(1);
+    const revision = offline.keyedRevision();
+    const scope = crm.reviewLeadScope();
+    const token = model.crmFormLoad.token;
+    await offline.checkConnection();
+    expect(offline.isOffline()).toBe(true);
+    expect(await offline.submit(HANDLER, edit("Harbor West"))).toEqual({ queued: true });
+    expect(offline.keyedRevision()).toBeGreaterThan(revision);
+    expect(crm.reviewLeadScope()).toBe(scope);
+    expect(crm.isLoadCurrent(token)).toBe(true);
+    release.resolve();
+    await reopening;
+    expect(model.root.data.name).toBe("Harbor West");
+    expect(await model.root.isDirty()).toBe(false);
 });
 
 for (const scope of ["load", "owner"]) {

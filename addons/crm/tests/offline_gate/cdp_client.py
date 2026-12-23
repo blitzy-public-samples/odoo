@@ -1526,8 +1526,9 @@ class ChromeSession:
         return True
 
     def _stop(self, *, force, release):
-        if self.process is not None:
-            if not force:
+        reaped = self.process is None
+        try:
+            if not reaped and not force:
                 if self._socket and self.process.poll() is None:
                     try:
                         self._call('Browser.close')
@@ -1535,20 +1536,22 @@ class ChromeSession:
                         self._signal_owned(signal.SIGTERM)
                 else:
                     self._signal_owned(signal.SIGTERM)
-                force = not self._await_exit()
-            if force:
-                self._signal_owned(signal.SIGKILL)
-                if not self._await_exit():
-                    message = 'The owned Chrome session is still alive; its profile remains locked.'
-                    raise TimeoutError(message)
-        try:
-            if self._socket:
-                self._socket.shutdown()
+                reaped = self._await_exit()
         finally:
-            self.process = self._socket = self.page = None
-            if release and self._profile_lock is not None:
-                os.close(self._profile_lock)
-                self._profile_lock = None
+            if not reaped:
+                self._signal_owned(signal.SIGKILL)
+                reaped = self._await_exit()
+            if not reaped:
+                message = 'The owned Chrome session is still alive; its profile remains locked.'
+                raise TimeoutError(message)
+            try:
+                if self._socket:
+                    self._socket.shutdown()
+            finally:
+                self.process = self._socket = self.page = None
+                if release and self._profile_lock is not None:
+                    os.close(self._profile_lock)
+                    self._profile_lock = None
 
 
 def _retirement_keys(keys):

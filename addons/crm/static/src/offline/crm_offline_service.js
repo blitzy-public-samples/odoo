@@ -2479,19 +2479,26 @@ class CrmOfflineCoordinator {
     }
 
     async getOverlays(token, { ids = [], stages, team } = {}) {
-        const revision = this.offline.keyedRevision();
         const scope = this.reviewLeadScope();
-        const current = () => scope && this.reviewLeadScope() === scope &&
-            revision === this.offline.keyedRevision() && (!token || this.isLoadCurrent(token));
-        if (!current()) {
-            return [];
+        const current = () => scope && this.reviewLeadScope() === scope && (!token || this.isLoadCurrent(token));
+        while (current()) {
+            const revision = this.offline.keyedRevision();
+            await this.refreshEntries(revision);
+            if (!current()) {
+                break;
+            }
+            if (revision !== this.offline.keyedRevision()) {
+                continue;
+            }
+            const keys = this.getTargetEntries(ids, stages, team)
+                .filter(({ state, route }) => state === "pending" && ["edit", "move", "create"].includes(route.action))
+                .map(({ key }) => key);
+            const entries = keys.length ? await this.offline.keyedEntries(HANDLER, { keys }) : [];
+            if (current() && revision === this.offline.keyedRevision()) {
+                return entries.filter(({ state }) => state === "pending");
+            }
         }
-        await this.refreshEntries(revision);
-        const keys = current() ? this.getTargetEntries(ids, stages, team)
-            .filter(({ state, route }) => state === "pending" && ["edit", "move", "create"].includes(route.action))
-            .map(({ key }) => key) : [];
-        const entries = keys.length ? await this.offline.keyedEntries(HANDLER, { keys }) : [];
-        return current() ? entries.filter(({ state }) => state === "pending") : [];
+        return [];
     }
 
     async getChatterEntries(leadId) {

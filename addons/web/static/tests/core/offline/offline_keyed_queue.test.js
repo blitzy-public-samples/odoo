@@ -460,6 +460,51 @@ test("The legacy queue hides claimed rows and sends other models in timestamp or
     expect(SYSTRAY).toHaveCount(0);
 });
 
+test("A missing legacy queue read clears the scheduled list", async () => {
+    freezeTime();
+    await makeTestApp();
+    const plugin = getService(OfflinePlugin);
+    await plugin._updateScheduledORMList();
+    plugin.scheduleORM("res.partner", "web_save", [[], { name: "Pending" }], {}, { extras: {} });
+    expect(plugin.hasScheduledCalls).toBe(true);
+
+    patchWithCleanup(plugin._idb, { getAllEntries: () => Promise.resolve(undefined) });
+    await plugin._updateScheduledORMList();
+    expect(plugin.hasScheduledCalls).toBe(false);
+});
+
+for (const destroyBeforeRead of [true, false]) {
+    const phase = destroyBeforeRead ? "during the queue read" : "during the startup delay";
+    test(`Destroying the app ${phase} skips legacy queue sync`, async () => {
+        freezeTime();
+        const rows = Promise.withResolvers();
+        patchWithCleanup(OfflinePlugin.prototype, {
+            setup() {
+                patchWithCleanup(this._idb, { getAllEntries: () => rows.promise });
+                return super.setup();
+            },
+            _syncORM() {
+                expect.step("legacy queue sync");
+            },
+        });
+        const app = await makeTestApp();
+        const plugin = getService(OfflinePlugin);
+        if (destroyBeforeRead) {
+            destroyApp(app);
+        }
+
+        rows.resolve([{ key: "pending", value: JSON.stringify(seedRow("res.partner", "Pending", 1)) }]);
+        await animationFrame();
+        expect(plugin.hasScheduledCalls).toBe(!destroyBeforeRead);
+        if (!destroyBeforeRead) {
+            destroyApp(app);
+        }
+
+        await advanceTime(3000);
+        expect.verifySteps([]);
+    });
+}
+
 async function confirmRead(wire) {
     const response = rpc(READ);
     (await wire.take(READ)).succeed(true);

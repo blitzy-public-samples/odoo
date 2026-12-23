@@ -693,3 +693,7 @@ The review covers only the new or reconciled prose. It does not rerun or rescore
 ### Technical text: RPC disk-reference correction
 
 The changed passages in this review, the release report, the decision log and the traceability matrix each score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The passages name where the helper lives, what stays unchanged and which counts describe the destination. No violations or rewrites were recorded.
+
+### Technical text: saved overlay revision
+
+The new decision row scores **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The row separates a journal change from a view scope change and names the risk of waiting for a stable revision. No revisions were needed.
