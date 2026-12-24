@@ -1059,6 +1059,7 @@ for (const saved of [true, false]) {
     test(`Revalidation refreshes a still-current ${saved ? "saved" : "blank"} form opened offline`, async () => {
         const { crm, server } = await startStatus();
         const [lead] = server.env[LEAD].create([{ name: "Harbor West" }]);
+        let keepLeadUnsaved = !saved;
         if (saved) {
             patchWithCleanup(crm, {
                 async readSaved(method, args, token) {
@@ -1072,6 +1073,15 @@ for (const saved of [true, false]) {
                         };
                     }
                     return super.readSaved(...arguments);
+                },
+            });
+        } else {
+            patchWithCleanup(await crm.getStore(), {
+                async saveLead(id) {
+                    if (keepLeadUnsaved && id === lead) {
+                        return false;
+                    }
+                    return super.saveLead(...arguments);
                 },
             });
         }
@@ -1112,6 +1122,7 @@ for (const saved of [true, false]) {
         }
         expect(model.isCrmFormLoadCurrent(model.crmFormLoad)).toBe(true);
 
+        keepLeadUnsaved = false;
         crm.state.crmLost = false;
         crm.finishRevalidation();
         await waitUntil(() => reads === 2);

@@ -268,6 +268,10 @@ async function setupPipeline({ withDisk = false } = {}) {
         reads,
         search: () => search,
         kanban: () => kanban,
+        clickCurrentColumnLoadMore() {
+            const [group] = kanban.root.groups;
+            return contains(`.o_kanban_group[data-id="${group.id}"] .o_kanban_load_more button`).click();
+        },
         disk,
         resetRpcCache,
         async useDiskOnlyCache(observe, { holdGroupedMiss = false } = {}) {
@@ -901,7 +905,7 @@ for (const [mismatch, flat] of [
         await h.capture(() => h.search().toggleSearchItem(filter.id));
         const saved = flat
             ? await h.capture(() => pagerNext(), ({ extent }) => extent.offset === 2)
-            : await h.capture(() => clickKanbanLoadMore(), ({ extent }) => extent.columns[0]?.loadedCount === 4);
+            : await h.capture(h.clickCurrentColumnLoadMore, ({ extent }) => extent.columns[0]?.loadedCount === 4);
         expect(saved.groupBy).toEqual(flat ? [] : ["stage_id"]);
         const card = `.o_kanban_record:contains(${flat ? "Quote C" : "Quote E"})`;
         await waitFor(card);
@@ -1132,7 +1136,7 @@ test("Restore saved kanban filters, order and column openings", async () => {
     await waitFor(loadMore);
     expect(loadMore).toHaveCount(1);
     expect(extentNotice).toHaveCount(0);
-    const saved = await h.capture(() => clickKanbanLoadMore(), ({ extent }) =>
+    const saved = await h.capture(h.clickCurrentColumnLoadMore, ({ extent }) =>
         extent.columns[0]?.loadedCount === 4
     );
     await animationFrame();
@@ -1224,7 +1228,7 @@ for (const invalidated of [false, true]) {
         await h.capture(() => selectTeam("North"), ({ teamId }) => teamId === 1);
         const filter = Object.values(h.search().searchItems).find(({ name }) => name === "quotes");
         await h.capture(() => h.search().toggleSearchItem(filter.id));
-        const saved = await h.capture(() => clickKanbanLoadMore(), ({ extent }) =>
+        const saved = await h.capture(h.clickCurrentColumnLoadMore, ({ extent }) =>
             extent.columns[0]?.loadedCount === 4
         );
         await waitUntil(async () => Boolean(await readRPCDiskEntries(saved.bootData, registryHash, readKey)));

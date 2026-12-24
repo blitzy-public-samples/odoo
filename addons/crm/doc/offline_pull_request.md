@@ -742,6 +742,21 @@ The changed passages in this review, the release report, the decision log and th
 | S1 stage edit and replay · V6 Say what you mean (soft) | “Hold the first send and pause retries until the peer commits.” “The case fails if the saved form cannot move stages, its context changes, or a rep attempt reaches Odoo too soon.” | “Hold the first send and pause retries until the second salesperson commits.” “Fail if the form cannot move stages, reopening changes its save context, or a rep's request reaches Odoo before that commit.” | Names the commit the proxy waits for and the save context that must survive reopening. |
 | G6 Discard and Try again · A1 Plate Glass Clarity (soft) | “Then retry the refused create and verify that the new key retires the old local entry.” | “Verify Try again replaces the local refusal with a new entry and key.” | Makes Try again the action that replaces the local entry, not the new key. |
 
+### Technical text: fixture and runner remediation
+
+**Overall: CLEAN → CLEAN.** Reviewed the final decision rows for webhook evidence, fixture startup, launcher port checks and launcher interruption. This record covers the wording, not an acceptance verdict.
+
+| Principles | Draft | Final |
+| --- | --- | --- |
+| V1–V6, V8–V12 | Pass | Pass: each row names the choice, alternatives, practical reason and remaining risk. |
+| V7 Pity the reader | Soft on the port-check rationale below. | Pass: the text explains what `TIME-WAIT` means at restart. |
+| A1–A6, A8–A10 | Pass | Pass: the text separates credential scope, startup rollback, port availability and interruption. |
+| A7 Functional Dialogue | Not applicable | Not applicable: no dialogue. |
+
+| Principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| V7 Pity the reader | “A closed connection can leave TIME-WAIT after the runner reaps its child.” | “TCP can report a closed connection as `TIME-WAIT` after Odoo exits.” | Names the socket state and the process without assuming the reader knows what the runner reaps. |
+
 ### Technical text: Checkpoint B integration
 
 The revised Gate registry profiles row and the new Mobile Back fixture row each score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The registry row distinguishes the SMS browser refusal from the committed HTTP refusals and explains why the positive selector excludes only one case. The Back row distinguishes rendering the updated board from saving it and names the cut this setup does not test. Neither change relaxes a product guard or asserts a release verdict.
@@ -830,6 +845,14 @@ Rule 3 (Asimov): the [offline Hoot fixture timing decision](offline_decision_log
 | Principle | Exact passage | Suggested rewrite and reason |
 | --- | --- | --- |
 | V6 Say what you mean (soft, retained) | “In saved-form and cold-note cases, wait for Mail startup and counters before the cut and fail version checks during it.” | “Await Mail startup and counters first; return HTTP 502 for version requests during saved-form and cold-note cuts.” Names the simulated reply without suggesting a Hoot assertion fails. |
+
+The Saved Kanban test clicks row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row distinguishes a finished save from a rendered column and says what the test requires from the renderer. No violations or rewrites were recorded.
+
+The Lost refresh for saved Kanban groups row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names who already reported the outage and which errors still surface. No violations or rewrites were recorded.
+
+The Phone priority test tap row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names the button that shifts the layout and keeps the journal check separate from the wait for that button. No rewrites were needed.
+
+The Blank form revalidation test row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names the race and explains why the fixture blocks the write rather than mocking the read. No violations or rewrites were recorded.
 
 ### Technical text: saved overlay revision
 

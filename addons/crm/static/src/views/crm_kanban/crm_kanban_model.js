@@ -182,6 +182,7 @@ export class CrmKanbanModel extends RelationalModel {
         const { onSource } = crm.cacheOptions(token);
         const options = {
             ...cache,
+            ignoreConnectionLostOnHit: Boolean(config.groupBy.length),
             ...(crm.canUseSavedData() && { noCache: false }),
             ...(this.offlinePlugin.isOffline() && { update: "once" }),
             ...((crm.requiresNetworkRead() || reloadAfterRevalidation || reloadAfterReplay || token.checkedScope) && { noCache: true }),

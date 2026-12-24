@@ -3,7 +3,7 @@ import { mockFetch } from "@odoo/hoot-mock";
 import { patchWithCleanup } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { CRYPTO_ALGO } from "@web/core/crypto";
-import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
+import { ConnectionLostError, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
 import { readCachedRPC, RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
 import {
     getOfflineJournal,
@@ -243,6 +243,33 @@ test("A failed refresh keeps the saved value and age", async () => {
     expect.verifySteps(["fallback"]);
 });
 
+for (const connectionLost of [true, false]) {
+    test(`An opted-in disk hit ${connectionLost ? "keeps a failed refresh quiet on connection loss" : "still reports a server error"}`, async () => {
+        const fixture = makeCache();
+        const stored = await seedDisk(fixture);
+        fixture.cache.ramCache.invalidate();
+        const network = holdNetwork();
+        const observer = observe();
+        const settings = { type: "disk", ignoreConnectionLostOnHit: true, ...observer.settings };
+        expect(await fixture.read(network.fallback, settings)).toEqual(SAVED);
+
+        if (connectionLost) {
+            network.reject(new ConnectionLostError("/test/provenance"));
+            await tick();
+        } else {
+            const error = new RPCError("Server refused the refresh");
+            expect.errors(1);
+            network.reject(error);
+            await expect.waitForErrors([error.message]);
+        }
+        expect(observer.sources).toEqual([{ source: "disk", savedAt: stored.savedAt }]);
+        expect(observer.updates).toEqual([]);
+        expect(await fixture.readRecord()).toEqual(stored);
+        expect(fixture.writes).toHaveLength(1);
+        expect.verifySteps(["fallback"]);
+    });
+}
+
 test("A legacy disk copy keeps its timestamp and a cache miss still rejects", async () => {
     const fixture = makeCache();
     const { data, expires, timestamp } = await seedDisk(fixture);
@@ -258,7 +285,9 @@ test("A legacy disk copy keeps its timestamp and a cache miss still rejects", as
     expect(await fixture.readRecord()).toEqual(legacy);
 
     const error = new ConnectionLostError("/test/provenance");
-    const miss = fixture.read(() => Promise.reject(error), { ...settings, noCache: true });
+    const miss = fixture.read(() => Promise.reject(error), {
+        ...settings, noCache: true, ignoreConnectionLostOnHit: true,
+    });
     expect(await miss.catch((cause) => cause)).toBe(error);
     network.resolve(SAVED);
     await tick();

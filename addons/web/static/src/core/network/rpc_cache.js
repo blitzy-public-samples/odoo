@@ -69,6 +69,7 @@ export function isRPCCacheDisabled() {
  *                  // Defines the validity of a new entry created by this call.
  *                  // On read, the entry is checked against last stored expiry time; if expired, it is ignored.
  * noCache?: boolean;
+ * ignoreConnectionLostOnHit?: boolean;
  * }} RPCCacheSettings
  */
 
@@ -199,6 +200,7 @@ class RPCReadCache {
             update = "once",
             maxAge = ONE_YEAR,
             noCache = false,
+            ignoreConnectionLostOnHit = false,
         } = {}
     ) {
         validateSettings({ type, update });
@@ -234,6 +236,7 @@ class RPCReadCache {
                 // never do the same call multiple times in parallel => return the same value for all
                 // those calls, but store their callback to call them when/if the real value is obtained
                 pendingRequest.callbacks.push(callback);
+                pendingRequest.ignoreConnectionLostOnHit &&= ignoreConnectionLostOnHit;
                 if (onSource && ramValue) {
                     const { savedAt: networkSavedAt } = pendingRequest;
                     const savedAt = ramEntry.savedAt ?? networkSavedAt;
@@ -254,7 +257,7 @@ class RPCReadCache {
         }
 
         if (!ramValue || update === "always") {
-            const request = { callbacks: [callback], invalidated: false };
+            const request = { callbacks: [callback], invalidated: false, ignoreConnectionLostOnHit };
             if (onSource) {
                 request.sourceCallbacks = [onSource];
             }
@@ -328,11 +331,11 @@ class RPCReadCache {
                             this.ramCache.delete(table, key); // remove rejected prom from ram cache
                         }
                     }
-                    if (fromCacheValue) {
-                        // promise has already been fullfilled with the cached value
+                    if (!fromCacheValue) {
+                        reject(error);
+                    } else if (!(request.ignoreConnectionLostOnHit && error instanceof ConnectionLostError)) {
                         throw error;
                     }
-                    reject(error);
                 };
                 fallback().then(onFullfilled, onRejected);
 

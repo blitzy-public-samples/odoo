@@ -2092,8 +2092,13 @@ def _git(*args, cwd=_REPOSITORY):
 def _reserved_ports(port):
     with ExitStack() as sockets:
         for number in range(port, port + 10):
-            listener = sockets.enter_context(socket.socket())
-            listener.bind(('127.0.0.1', number))
+            try:
+                listener = sockets.enter_context(socket.socket())
+                listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                listener.bind(('127.0.0.1', number))
+                listener.listen()
+            except OSError as error:
+                raise EvidenceFailure(f'Cannot reserve loopback port {number}: {error}') from error
 
 
 def _plan(runtime):
@@ -2148,11 +2153,14 @@ async def _run_with_interrupt(runtime):
         if not owner.cancelling():
             owner.cancel()
 
-    loop.add_signal_handler(signal.SIGINT, interrupt)
-    try:
+    with ExitStack() as handlers:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            previous = signal.getsignal(signum)
+            loop.add_signal_handler(signum, interrupt)
+            if previous is not None:
+                handlers.callback(signal.signal, signum, previous)
+            handlers.callback(loop.remove_signal_handler, signum)
         return await _run(runtime)
-    finally:
-        loop.remove_signal_handler(signal.SIGINT)
 
 
 def _absolute_path(path):

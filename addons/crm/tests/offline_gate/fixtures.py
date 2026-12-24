@@ -15,11 +15,13 @@ import sys
 import tarfile
 import threading
 import time
+from base64 import b64encode
 from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import asdict, dataclass
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 PIN = 'a240a91eb01223f59190f4853f748d675f68eaf2'
 ENRICHMENT_MODULES = ('crm_iap_enrich', 'crm_livechat')
@@ -31,6 +33,8 @@ ENRICH_CRON = 'crm_iap_enrich.ir_cron_lead_enrichment'
 SENTINEL = 'Offline fixture automation ran'
 FIXTURE_TAG = 'Offline fixture seed'
 PIPELINE = '/odoo/action-crm.crm_lead_action_pipeline'
+_WEBHOOK_HOST = '127.0.0.1'
+_WEBHOOK_LOGIN = 'offline-gate'
 _WEBHOOK_READ_TIMEOUT = 2
 _DATABASE_CLEANUP_TIMEOUT = 15
 _DATABASE_DROP_TIMEOUT = 180
@@ -114,6 +118,11 @@ def module_inventory(root, spec):
 
 class _WebhookHandler(BaseHTTPRequestHandler):
     def do_POST(self):
+        if not self.server._authenticates(self.headers):
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm="offline-fixture"')
+            self.end_headers()
+            return
         size = self.headers.get('Content-Length', '')
         length = int(size) if re.fullmatch(r'[0-9]{1,4}', size) else 0
         if self.path != '/offline-fixture' or not 0 < length <= 4096:
@@ -149,16 +158,67 @@ class _WebhookHandler(BaseHTTPRequestHandler):
         return
 
 
+def _rollback_startup(release):
+    def rollback(_exc_type, error, _traceback):
+        try:
+            release()
+        except BaseException as cleanup_error:
+            if error is None:
+                raise
+            error.add_note(f'Fixture startup cleanup also failed: {cleanup_error}.')
+
+    return rollback
+
+
+def _install_webhook_auth(url, credential_file):
+    from requests.adapters import HTTPAdapter  # noqa: PLC0415
+    from requests.sessions import Session  # noqa: PLC0415
+    from requests.utils import select_proxy  # noqa: PLC0415
+
+    authorization = Path(credential_file).read_text(encoding='ascii')
+    rebuild_auth = Session.rebuild_auth
+    send = HTTPAdapter.send
+
+    def rebuild_redirect_auth(session, request, response):
+        rebuild_auth(session, request, response)
+        request._offline_gate_redirect = True
+
+    def send_webhook(adapter, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+        if (request.method != 'POST' or request.url != url
+                or getattr(request, '_offline_gate_redirect', False) or select_proxy(url, proxies)):
+            return send(adapter, request, stream, timeout, verify, cert, proxies)
+        outgoing = request.copy()
+        outgoing.headers['Authorization'] = authorization
+        try:
+            return send(adapter, outgoing, stream, timeout, verify, cert, proxies)
+        finally:
+            outgoing.headers = request.headers.copy()
+
+    Session.rebuild_auth = rebuild_redirect_auth
+    HTTPAdapter.send = send_webhook
+
+
 class WebhookSink(ThreadingHTTPServer):
     daemon_threads = False
 
     def __init__(self, port):
-        super().__init__(('127.0.0.1', port), _WebhookHandler)
+        password = secrets.token_urlsafe(32)
+        self._credential = b64encode(f'{_WEBHOOK_LOGIN}:{password}'.encode('ascii'))
         self._lock = threading.Lock()
         self._connections = set()
         self._deliveries = []
         self._worker = threading.Thread(target=self.serve_forever, daemon=True)
-        self._worker.start()
+        with ExitStack() as startup:
+            super().__init__((_WEBHOOK_HOST, port), _WebhookHandler)
+            startup.push(_rollback_startup(self._abort_start))
+            self._worker.start()
+            startup.pop_all()
+
+    def _abort_start(self):
+        if self._worker.is_alive():
+            self.close()
+        else:
+            self.server_close()
 
     def process_request(self, request, client_address):
         request.settimeout(_WEBHOOK_READ_TIMEOUT)
@@ -177,9 +237,21 @@ class WebhookSink(ThreadingHTTPServer):
         if not isinstance(sys.exception(), (BrokenPipeError, ConnectionResetError)):
             super().handle_error(request, client_address)
 
+    def _authenticates(self, headers):
+        credentials = headers.get_all('Authorization', ())
+        if len(credentials) != 1:
+            return False
+        parts = credentials[0].split(None, 1)
+        if len(parts) != 2 or parts[0].lower() != 'basic':
+            return False
+        return secrets.compare_digest(parts[1].encode('latin-1'), self._credential)
+
+    def _write_authorization(self, stream):
+        stream.write(f'Basic {self._credential.decode("ascii")}')
+
     @property
     def url(self):
-        return f'http://127.0.0.1:{self.server_port}/offline-fixture'
+        return f'http://{_WEBHOOK_HOST}:{self.server_port}/offline-fixture'
 
     @property
     def count(self):
@@ -244,10 +316,8 @@ class GateFixtures:
         if not re.fullmatch(r'[a-z][a-z0-9_]{0,23}', database_prefix):
             message = 'Use a lowercase fixture database prefix of up to 24 characters.'
             raise ValueError(message)
-        self.run_dir.mkdir(mode=0o700)
         self.namespace = f'{database_prefix}_{secrets.token_hex(6)}'
         self._odoo_command = tuple(odoo_command or ())
-        self._data_dir().mkdir(mode=0o700)
         self._odoo_options = tuple(odoo_options)
         self._pg_command = tuple(pg_command)
         self.http_port = http_port
@@ -271,7 +341,29 @@ class GateFixtures:
         self._profiles = set()
         self._passwords = {role: secrets.token_urlsafe(24) for role in ('admin', 'manager', 'a', 'b', 'c')}
         self._sequence = itertools.count(1)
-        self.webhook = None if webhook_port is None else WebhookSink(webhook_port)
+        self.webhook = None
+        self._webhook_bootstrap = None
+        with ExitStack() as startup:
+            self.run_dir.mkdir(mode=0o700)
+            startup.push(_rollback_startup(self.run_dir.rmdir))
+            data_dir = self._data_dir()
+            data_dir.mkdir(mode=0o700)
+            startup.push(_rollback_startup(data_dir.rmdir))
+            if webhook_port is not None:
+                self.webhook = WebhookSink(webhook_port)
+                startup.push(_rollback_startup(self.webhook.close))
+                bootstrap = data_dir / '.webhook-python'
+                bootstrap.mkdir(mode=0o700)
+                startup.push(_rollback_startup(lambda: self._remove_tree(bootstrap)))
+                with NamedTemporaryFile(mode='w', encoding='ascii', dir=bootstrap, delete=False) as stream:
+                    self.webhook._write_authorization(stream)
+                    credential_file = stream.name
+                with (bootstrap / 'sitecustomize.py').open('x', encoding='ascii') as stream:
+                    provider = str(Path(__file__).resolve())
+                    stream.write(f'from runpy import run_path\n'
+                                 f'run_path({provider!a})["_install_webhook_auth"]({self.webhook.url!a}, {credential_file!a})\n')
+                self._webhook_bootstrap = bootstrap
+            startup.pop_all()
 
     def __enter__(self):
         return self
@@ -458,14 +550,20 @@ class GateFixtures:
 
     @property
     def environment(self):
-        return self._env.copy()
+        env = self._env.copy()
+        if self._webhook_bootstrap is not None:
+            paths = [str(self._webhook_bootstrap)]
+            if env.get('PYTHONPATH'):
+                paths.append(env['PYTHONPATH'])
+            env['PYTHONPATH'] = os.pathsep.join(paths)
+        return env
 
     def _shell(self, name, operation, *, source=None, timeout=None, **values):
         path = str(Path(__file__).resolve())
         root = source or self.export_pin()
         statement = f'import runpy\nrunpy.run_path({path!r})["_orm_entry"](env, {operation!r}, {values!r})\n'
         command = self.odoo_command(name, '--log-level=warn', source=root, shell=True)
-        result = subprocess.run(command, cwd=root, env=self._env, input=statement, text=True, capture_output=True,
+        result = subprocess.run(command, cwd=root, env=self.environment, input=statement, text=True, capture_output=True,
                                 check=False, timeout=timeout)
         if result.returncode:
             exception_names = re.findall(r'^([A-Za-z_][\w.]*(?:Error|Exception|Violation)):', result.stderr, re.MULTILINE)
@@ -732,6 +830,9 @@ class GateFixtures:
         if self.webhook is not None:
             webhook, self.webhook = self.webhook, None
             attempt('webhook', webhook.close)
+        if self._webhook_bootstrap is not None:
+            bootstrap, self._webhook_bootstrap = self._webhook_bootstrap, None
+            attempt('webhook credentials', self._remove_tree, bootstrap)
         for name in reversed(tuple(self._oids | self._pending_databases)):
             if name not in self._drop_attempted:
                 attempt(f'database {name}', self._drop_database, name, database=name)

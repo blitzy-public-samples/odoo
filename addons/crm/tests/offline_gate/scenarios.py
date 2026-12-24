@@ -712,7 +712,11 @@ def _ordinary_action(ui, variant, *, offline):
             if ui.viewport.touch:
                 ui.focus_card_column(name)
             card = ui._find(_CARD, name)
-            ui._choose_node(f'{card}?.querySelector(\'button.o_priority_star[role=radio]\')')
+            star = f'{card}?.querySelector(\'button.o_priority_star[role=radio]\')'
+            if offline and ui.viewport.touch:
+                saved_pipeline = ui._find('.o_control_panel button[data-crm-pipeline-team][aria-current=true]')
+                star = f'{saved_pipeline} && {star}'
+            ui._choose_node(star)
         case 'V4':
             card = ui._find(_CARD, name)
             if ui.viewport.touch:
