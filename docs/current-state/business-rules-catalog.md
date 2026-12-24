@@ -1,29 +1,33 @@
 # Legacy CRM Business Rules Catalog
 
-<style>
-body { overflow-wrap: anywhere; }
-table { max-inline-size: 100%; table-layout: auto; }
-th, td, li { overflow-wrap: anywhere; }
-code { white-space: normal; overflow-wrap: anywhere; }
-</style>
-
 ## 1. Reviewed scope and analyzed revision
 
 This catalog describes what the legacy CRM can do today. Business owners can use it to decide what to review before the Salesforce Lightning migration; architects and QA can follow the evidence and use the proposed scenarios to characterize the legacy outcomes. It does not recommend a migration decision or describe a Salesforce design. Use the [CSV rule register](../legacy-crm-business-rules-catalog.csv) to filter the same rules by capability, evidence status, or decision owner.
 
-**Baseline:** Odoo 20.0, branch `20.0`, commit `ee8c13eaa57177845e36b2aee2d8717d013310dd` (`odoo/release.py::version_info::L15-L17`). A lead and an opportunity are two types of the same CRM record. The review starts with CRM and follows connected sales team, contact, email, calendar and extension behavior. It stops at the quotation contract and its CRM side effects, including the optional project link. It does not cover independent pricing, checkout, accounting, invoicing, fulfillment, payment, project management, address-book administration or general mail delivery. Demo content, translations, media, dashboard layout and celebrations are not evidence of live CRM behavior. `addons/crm/README.md` and `addons/crm/doc/index.rst` are vocabulary and historical context, not enforcement.
+**Baseline:** Odoo 20.0, branch `20.0`, commit `ee8c13eaa57177845e36b2aee2d8717d013310dd` (`odoo/release.py::version_info::L15-L15`). A lead and an opportunity are [two types of the same CRM record](#evidence-crm-br-003). The review starts with CRM and follows connected sales team, contact, email, calendar and extension behavior. It stops at the quotation contract and its CRM side effects, including the optional project link. It does not cover independent pricing, checkout, accounting, invoicing, fulfillment, payment, project management, address-book administration or general mail delivery. Demo content, translations, media, dashboard layout and celebrations are not evidence of live CRM behavior. `addons/crm/README.md` and `addons/crm/doc/index.rst` are vocabulary and historical context, not enforcement.
 
-**How to read the rules.** *Enforced by default* means the rule is available with the owning add-on's shipped setup; the stated conditions still matter. *Optional or inactive branch* requires a gate not enabled or present by default. *Applicability unknown* is reserved for a shipped gate that could not be determined, not a missing customer setting on its own. The configuration tag is separate from the evidence status. *Source-confirmed* identifies a non-test implementation for the stated entry; *Inferred* identifies indirect evidence; *Unverified* identifies an outcome the checkout cannot establish. *Policy intent unresolved* flags code whose business intent is unclear or conflicts with a label, comment or document. No customer installation, setting, activation or use was supplied. Every migration decision is **Pending review**; proposed scenarios were not run.
+**How to read the rules.** *Enforced by default* means the rule is available with the owning add-on's shipped setup; the stated conditions still matter. *Optional or inactive branch* requires a gate not enabled or present by default. *Applicability unknown* is reserved for a shipped gate that could not be determined, not a missing customer setting on its own. The configuration tag is separate from the evidence status. *Source-confirmed* identifies a non-test implementation for the stated entry; *Inferred* identifies indirect evidence; *Unverified* identifies an outcome the checkout cannot establish. *Policy intent unresolved* flags code whose business intent is unclear or conflicts with a label, comment or document. No customer installation, setting, activation or use was supplied. Every migration decision is **Pending review**; proposed scenarios were not run. A **Sales Administrator** is a user with the **Administrator** access level for Sales.
 
-**Enforcement and precedence.** The model (server-side record logic), database and user interface are separate. A form condition only controls that form; a public model method may have callers outside it. Company consistency checks apply to marked relationships on a model that enables them. A string selection domain narrows the picker, whereas a list domain on a one-to-many field can narrow data read on the server. The unified `ir.access` model combines active group grants by operation with OR, then intersects every applicable group-less restriction. These rules apply to ORM checks, not automatically to all methods, direct SQL or superuser mode. Python constraints run for their participating fields on create, write (also after inverses that translate edited computed values) or stored recomputation. SQL constraints also apply to direct database writes, which skip Python write hooks and constraints.
+**Enforcement and precedence.** The user interface, the model layer (ORM, the server code that reads and writes records), and the database are separate. A form condition only controls that form: the stage bar can be [hidden](#evidence-crm-br-024) or [read-only](#evidence-crm-br-025) without blocking a [permitted server write](#evidence-crm-br-026). Other callers can invoke public model methods without opening that form. [Company consistency checks](#evidence-crm-br-044) apply to marked relationships on a model that enables them. A [selection filter (domain) written as text](#evidence-crm-br-045) only narrows what a picker offers. A filter written as a list on a one-to-many field (a field listing several related records) can narrow what the server reads, as with the [contact’s direct Opportunities relation](#evidence-crm-br-448).
 
-**Discovery.** The manifest closure was computed from 657 manifests under `addons/` and `odoo/addons/`, yielding 28 CRM dependents, five test-only. The model and external-ID reference pass found 75 add-ons outside the closure and core, 19 with `crm.` hits. A reference is not an override. Eight non-test creation paths outside core use an explicit CRM create call: mining, chatbot, chat command, event, survey, website reveal, mail plug-in and partner portal. The inbound mail gateway and generic website form bring the non-screen, non-import total to ten. Generic automation, server actions, recycling, contact merge and imports have separate coverage entries. Manifest `auto_install` is an installation gate, not evidence of installation. Production effects are tied to imported modules, loaded records and actual entry points rather than demos or tests.
+For each operation, the [unified `ir.access` model](#evidence-crm-br-099) lets a record qualify under any active group grant, then applies every restriction that has no group. This happens at model-layer access checks, not on every method call or when code sends direct database commands (SQL). Superuser mode bypasses ordinary access checks. [Python constraints](#evidence-crm-br-034) check participating fields when records are created, edited (including after a routine saves edits to a calculated value), or when stored values are recalculated. [Database constraints](#evidence-crm-br-068) still apply to direct database writes, which [skip Python write logic and constraints](#evidence-crm-br-066).
 
-**Extension order.** Add-ons load by phase, dependency depth and order name (`odoo/modules/module_graph.py::ModuleGraph.__iter__::L224-L225`); test add-ons inherit depth and the beginning of the order name from the dependency with the highest `(depth, order_name)` pair: greater depth wins, then the later order name (not manifest list position) (`odoo/modules/module_graph.py::ModuleNode.order_name::L165-L172`, `odoo/modules/module_graph.py::ModuleNode.depth::L173-L179`). Later model definitions are entered first (`odoo/orm/model_classes.py::add_to_registry::L206-L223`). For the sales-order and website-visitor merge hooks, each calls `super()` before adding its own map key, so both links survive when both are installed; neither drops the other simply because it runs later.
+**Discovery.** Following the dependencies listed in 657 add-on installation instructions (manifests) under `addons/` and `odoo/addons/` gives the manifest closure: the add-ons that depend on CRM directly or indirectly. The [coverage table](#3-coverage-table) accounts for all 28, including five test-only add-ons. A separate search for model names and External IDs (stable record references used by imports) found 75 add-ons outside core and the closure, 19 with `crm.` hits. A reference is not an override. Eight non-test creation paths outside core use an explicit CRM create call: [lead mining](#evidence-crm-br-017), [chatbot](#evidence-crm-br-009), [chat command](#evidence-crm-br-010), [event](#evidence-crm-br-013), [survey](#evidence-crm-br-012), [website reveal](#evidence-crm-br-018), [mail plug-in](#evidence-crm-br-016) and [partner portal](#evidence-crm-br-020). The [inbound mail gateway](#evidence-crm-br-006) and [generic website form](#evidence-crm-br-148) bring the non-screen, non-import total to ten.
+
+[Automation rules](#evidence-crm-br-228), [server actions](#evidence-crm-br-619), [record recycling](#evidence-crm-br-109), [contact merge](#evidence-crm-br-094) and [spreadsheet import](#evidence-crm-br-005) have separate coverage entries. Manifest `auto_install` is an [installation gate](#3-coverage-table), not evidence of installation. Production effects are tied to imported modules, loaded records and actual entry points rather than demos or tests.
+
+**Extension order.** [Add-ons load by phase, dependency depth and order name](#evidence-crm-br-077). Test add-ons inherit their depth and the start of their order name from the dependency with the greatest depth, breaking ties by the later order name rather than manifest list position. A later-loaded model extension is called before earlier ones. The [sales-order](#evidence-crm-br-076) and [website-visitor](#evidence-crm-br-077) merge extensions each call the next implementation (`super()`) before adding a separate field to the merge. When both are installed, the merge prepares both sets of links for the surviving record; neither extension overwrites the other’s contribution.
 
 ## 2. Decisions needing business-owner input
 
 The decision owners below are proposed roles, not named approvers. The deployment evidence suppliers are listed separately; no answer or approved decision was supplied.
+
+Terms used in the questions:
+
+- **Commercial partner:** The company or contact at the head of a contact hierarchy. A standalone contact is its own commercial partner.
+- **Alias:** A team’s inbound email address.
+- **Rotting:** A flag for a pending opportunity that has spent longer in its stage than the configured time limit.
+- **Chatter:** The activity and message history attached to a record.
 
 ### Sales Operations Manager
 
@@ -35,7 +39,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - What sender values and salesperson defaults should new CRM inbox records use? [CRM-BR-006](#crm-br-006)
 - Which record type should each sales team’s inbox store? [CRM-BR-007](#crm-br-007)
 - Should email-to-CRM continue to use normal CRM create permissions and store the subject and body as the record name and description? [CRM-BR-016](#crm-br-016)
-- Should CRM creation request an enrichment job run, and in which mode? [CRM-BR-019](#crm-br-019)
+- Should CRM creation request an enrichment job run, and in which mode? [CRM-BR-738](#crm-br-738)
 - Which commercial partner, priority and creation tag should be recorded for partner-originated opportunities? [CRM-BR-020](#crm-br-020)
 - When should a duplicate start without a salesperson? [CRM-BR-021](#crm-br-021)
 - Should CRM tag definitions require unique names? [CRM-BR-131](#crm-br-131)
@@ -51,7 +55,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Who should install lead generation channels from CRM? [CRM-BR-183](#crm-br-183)
 - Who should request installation or access for lead generation channels? [CRM-BR-184](#crm-br-184)
 - Which creation channels should use attribution from the visitor’s browsing history? [CRM-BR-185](#crm-br-185)
-- What initial active should ordinary CRM creation use? [CRM-BR-186](#crm-br-186)
+- Should new leads and opportunities start active unless the user or a configured default says otherwise? [CRM-BR-186](#crm-br-186)
 - What initial priority should ordinary CRM creation use? [CRM-BR-187](#crm-br-187)
 - What initial expected revenue should ordinary CRM creation use? [CRM-BR-188](#crm-br-188)
 - What initial recurring revenue should ordinary CRM creation use? [CRM-BR-189](#crm-br-189)
@@ -88,7 +92,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Which CRM records and date values should New Leads measure? [CRM-BR-220](#crm-br-220)
 - Which CRM records and date values should New Opportunities measure? [CRM-BR-221](#crm-br-221)
 - Which CRM targets and reporting cadence should the Lead Acquisition challenge use? [CRM-BR-222](#crm-br-222)
-- Should the Opportunity picker propose order tags for this sales role? [CRM-BR-223](#crm-br-223)
+- Which sales users should be offered order tags as defaults when creating an opportunity from the Opportunity picker? [CRM-BR-223](#crm-br-223)
 - Should users outside Sales get order tag defaults when they create an opportunity? [CRM-BR-224](#crm-br-224)
 - Which salesperson should the generic Opportunities action propose? [CRM-BR-225](#crm-br-225)
 - Should lead and opportunity titles remain read-only in list multi-edit? [CRM-BR-226](#crm-br-226)
@@ -158,7 +162,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Which order should batch assignment follow, and should one supplied team apply to every record? [CRM-BR-057](#crm-br-057)
 - Should an assigned external partner replace the CRM salesperson only when the partner has one? [CRM-BR-058](#crm-br-058)
 - Should decline remove the external link and remember that partner for later routing exclusions? [CRM-BR-059](#crm-br-059)
-- Should the Website team participate in CRM team selection when activated? [CRM-BR-060](#crm-br-060)
+- Should the Website team participate in CRM team selection when activated? [CRM-BR-739](#crm-br-739)
 - Should removing the salesperson also remove the assignment date? [CRM-BR-256](#crm-br-256)
 - Should CRM fill a missing assignment date when a salesperson already exists? [CRM-BR-257](#crm-br-257)
 - Should salespeople keep memberships in different teams when Multi Teams is enabled? [CRM-BR-258](#crm-br-258)
@@ -193,11 +197,11 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Should the scheduler reject nonpositive intervals regardless of entry point? [CRM-BR-289](#crm-br-289)
 - When should the team form offer a direct manual assignment action? [CRM-BR-290](#crm-br-290)
 - Should the Pause control require an active recurring job to be shown? [CRM-BR-291](#crm-br-291)
-- When should a team editor be offered its assignment filter? [CRM-BR-292](#crm-br-292)
+- When should an editor be able to change the team assignment filter on the team form? [CRM-BR-292](#crm-br-292)
 - What default capacity should a newly created member start with? [CRM-BR-293](#crm-br-293)
 - Which capacities should each rotation preset propose? [CRM-BR-294](#crm-br-294)
 - When should the membership form offer manual numeric capacity editing? [CRM-BR-295](#crm-br-295)
-- Should out-of-rotation memberships hide their saved routing filters? [CRM-BR-296](#crm-br-296)
+- Should the membership form hide the ordinary and preferred assignment filters for members who are out of rotation? [CRM-BR-296](#crm-br-296)
 - Should CRM reject an unusable team assignment filter on save? [CRM-BR-297](#crm-br-297)
 - Should CRM reject an unusable member ordinary assignment filter on save? [CRM-BR-298](#crm-br-298)
 - Should CRM reject an unusable member preferred assignment filter on save? [CRM-BR-299](#crm-br-299)
@@ -351,7 +355,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Should CRM activities automatically add their owners as followers? [CRM-BR-699](#crm-br-699)
 - How should completed CRM work and its feedback be retained? [CRM-BR-700](#crm-br-700)
 - Which dates, assignees and types should CRM activity scheduling default? [CRM-BR-701](#crm-br-701)
-- Should this scheduler allow immediate completion? [CRM-BR-702](#crm-br-702)
+- Which CRM activities may a user schedule and mark done in one step, and which must remain open until the work is completed? [CRM-BR-702](#crm-br-702)
 - What sequence and responsibility should each CRM plan specify? [CRM-BR-703](#crm-br-703)
 - Which activity should determine the CRM follow-up status? [CRM-BR-704](#crm-br-704)
 - Whose deadlines should prioritize the CRM work queue? [CRM-BR-705](#crm-br-705)
@@ -401,7 +405,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Should a first event sale create one prospect per event on the order? [CRM-BR-137](#crm-br-137)
 - Should later tickets append to existing event opportunities without rerouting them? [CRM-BR-138](#crm-br-138)
 - Should registration imports remain separate from prospect generation and updates? [CRM-BR-139](#crm-br-139)
-- When should a manager’s event backfill run before the action returns? [CRM-BR-140](#crm-br-140)
+- When should an Event Manager’s event backfill run before the action returns? [CRM-BR-140](#crm-br-140)
 - When should event backfill queue rather than run immediately? [CRM-BR-141](#crm-br-141)
 - Who should execute queued event backfills and how often? [CRM-BR-142](#crm-br-142)
 - Should event-sourced CRM records retain visitor and language attribution? [CRM-BR-143](#crm-br-143)
@@ -489,7 +493,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Should ordinary CRM posts link other open records to their matching recipient? [CRM-BR-092](#crm-br-092)
 - When should a website CRM submission reuse a visitor’s contact? [CRM-BR-093](#crm-br-093)
 - Which CRM references should move to a surviving contact? [CRM-BR-094](#crm-br-094)
-- Which records should contribute to the contact’s CRM relationship count? [CRM-BR-095](#crm-br-095)
+- Which records should contribute to the contact’s CRM relationship count? [CRM-BR-740](#crm-br-740)
 - Which empty company fields should enrichment fill without replacing established CRM data? [CRM-BR-096](#crm-br-096)
 - Should state choices depend on the chosen country? [CRM-BR-403](#crm-br-403)
 - Which enrichment mode should CRM require administrators to choose when enabling enrichment? [CRM-BR-404](#crm-br-404)
@@ -535,7 +539,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Which CRM visitor links should survive login and contact merges? [CRM-BR-444](#crm-br-444)
 - Which linked CRM records should contribute to a visitor’s Leads indicator? [CRM-BR-445](#crm-br-445)
 - Should the CRM Page Views total count every visit or only distinct pages? [CRM-BR-446](#crm-br-446)
-- Which records and status filters should the contact’s Opportunities action open? [CRM-BR-447](#crm-br-447)
+- Which records and status filters should the contact’s Opportunities action open? [CRM-BR-095](#crm-br-095)
 - Should contact indicators include assigned-partner records without double counting them? [CRM-BR-448](#crm-br-448)
 - Should partner analysis show all assigned CRM records or only individually reachable ones? [CRM-BR-449](#crm-br-449)
 - Should company enrichment start automatically on installation? [CRM-BR-450](#crm-br-450)
@@ -566,7 +570,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Should ordinary read require a grade, and should writes remain limited to the dedicated actions? [CRM-BR-102](#crm-br-102)
 - Which dedicated partner actions should remain available without general lead write access? [CRM-BR-103](#crm-br-103)
 - Should the main Pipeline start with the salesperson’s own opportunities or a broader view? [CRM-BR-104](#crm-br-104)
-- Which duplicate matches should reviewers be able to open from a CRM record? [CRM-BR-105](#crm-br-105)
+- Which duplicate matches should reviewers be able to open from a CRM record? [CRM-BR-741](#crm-br-741)
 - Which contacts should sales users be able to maintain independently of a CRM link? [CRM-BR-106](#crm-br-106)
 - Should a salesperson’s CRM activity analysis exclude other salespeople’s leads even when the viewer authored the activity? [CRM-BR-107](#crm-br-107)
 - Which deployed CRM automations and server actions need equivalent behavior? [CRM-BR-108](#crm-br-108)
@@ -590,9 +594,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Who should have direct access to event generation requests? [CRM-BR-482](#crm-br-482)
 - Which CRM staff should see the source registrations? [CRM-BR-483](#crm-br-483)
 - Should the event count include archived CRM results? [CRM-BR-484](#crm-br-484)
-- Who should open the event’s attributed lead records? [CRM-BR-485](#crm-br-485)
+- Who should open the event’s attributed leads and opportunities? [CRM-BR-485](#crm-br-485)
 - Should the registration count include archived CRM results? [CRM-BR-486](#crm-br-486)
-- Who should open the registration’s attributed lead records? [CRM-BR-487](#crm-br-487)
+- Who should open the registration’s attributed leads and opportunities? [CRM-BR-487](#crm-br-487)
 - Should sales users be able to perform event registration changes that can affect CRM? [CRM-BR-488](#crm-br-488)
 - Who should see the composer’s CRM command? [CRM-BR-489](#crm-br-489)
 - Who should see the Create Lead quick action? [CRM-BR-490](#crm-br-490)
@@ -605,10 +609,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - Who should be able to manage mining requests? [CRM-BR-497](#crm-br-497)
 - Which generated records should the request total count? [CRM-BR-498](#crm-br-498)
 - Which records should each mining result action expose? [CRM-BR-499](#crm-br-499)
-- Which rules should a Sales Manager be able to access? [CRM-BR-500](#crm-br-500)
+- Which rules should a Sales Administrator be able to access? [CRM-BR-500](#crm-br-500)
 - Which rules should sales users in the All Documents group be able to access? [CRM-BR-501](#crm-br-501)
 - Which rules should sales users in the Own Documents group be able to access? [CRM-BR-502](#crm-br-502)
-- Which visits should a Sales Manager be able to access? [CRM-BR-503](#crm-br-503)
+- Which visits should a Sales Administrator be able to access? [CRM-BR-503](#crm-br-503)
 - Which visits should sales users in the All Documents group be able to access? [CRM-BR-504](#crm-br-504)
 - Which visits should sales users in the Own Documents group be able to access? [CRM-BR-505](#crm-br-505)
 - Which result types should count on each reveal rule? [CRM-BR-506](#crm-br-506)
@@ -779,9 +783,12 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 | CRM automation rules, custom server actions, recycle rules and import mappings and practices | Which additional workflows can create, edit, archive or remove CRM records | CRM System Administrator |
 | Configured stages, teams, member roster, capacities, team pauses and assignment filters | Actual stage choices, routing and assignment eligibility | Sales Operations Manager |
 | Closed-deal history and the scoring frequency table | Whether the deployed history can support useful automatic scores | Sales Operations Manager |
-| Live group memberships (including the Leads setting user), user/company authorizations, active-company context and changed or added access records | Who can actually see or edit records and which company boundaries apply | Security and Access Owner |
+| Live Sales groups and Leads feature permissions, user/company and portal partner authorizations, active-company context and changed or added access records | Which users can see or edit CRM records, which company boundaries apply and which opportunities each portal partner can edit | Security and Access Owner |
+| Active languages | Which user-facing CRM languages can be applied when a customer is linked | CRM System Administrator |
+| Language settings on contacts linked to the affected CRM records | Which language CRM uses, or clears if it is not active | Customer Data Steward |
 | Duplicate handling and contact-merge practice | Whether the implemented lookup, survival and merge behavior matches business policy | Customer Data Steward |
 | Website, chat, survey and event channels in use | Which lead creation variants are in use | Marketing Operations Manager |
+| CRM entry points in use and their quick-update activity-notice settings | Which activity creation and reassignment paths suppress assignment notices | CRM System Administrator |
 | Live email aliases, inbound mail setup and external enrichment or generation responses | Which messages route to CRM and which provider behaviors occur in practice | Integration Owner |
 | Quotation practice after a deal is Won or Lost | Whether the quotation handoff matches the sales process | Sales Order Process Owner |
 | Configured Won, Lost and conversion link templates or callers, and evidence of their distribution or use | Whether the shipped signed-in handlers have deployed callers | Integration Owner |
@@ -799,23 +806,38 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 
 ## 3. Coverage table
 
-`auto_install: False` also denotes a manifest that omits the flag. Grouped exclusions name each screened add-on once. Module rule links reflect material evidence cited in the appendix, not transitive dependencies. Tests corroborate behavior but do not make an excluded module an enforcement source. Workflow and runtime mechanism links identify the rules reviewed for each item.
+**Install gates.** `depends` lists the add-ons required for installation. The `auto_install` value identifies which dependencies can trigger automatic installation:
+
+- **`False` or omitted:** Odoo does not automatically select the add-on under this flag. The add-on can still be installed explicitly or as a required dependency.
+- **`True`:** All declared dependencies are triggers.
+- **A list of dependencies:** Only the listed dependencies are triggers. Odoo still schedules any other required dependencies as needed.
+
+With automatic scheduling enabled, Odoo uses two paths:
+
+- **When creating a database:** Odoo repeatedly marks auto-install add-ons whose dependencies are present and whose triggers are all marked for installation. It also marks their other required dependencies. Add-ons with no triggers, such as `base`, are eligible immediately. No country check applies. If automatic scheduling is disabled, this step marks only `base`.
+- **When installing an add-on in an existing database:** Odoo can schedule an uninstalled add-on set to auto-install only if all its triggers are installed, marked for installation, or marked for upgrade, and at least one is marked for installation. An add-on with no triggers cannot qualify. A country-specific add-on also requires at least one company in a listed country.
+
+These gates describe what Odoo can schedule, not what the customer has installed.
+
+Pinned evidence: `odoo/modules/module.py::_DEFAULT_MANIFEST::L60-L69`; `odoo/modules/module.py::_load_manifest::L480-L493`; `odoo/addons/base/models/ir_module.py::IrModuleModule.button_install::L406-L432`; `odoo/modules/db.py::initialize::L116-L154`.
+
+Grouped exclusions name each screened add-on once. Module rule links reflect material evidence cited in the appendix, not transitive dependencies. An excluded add-on can link to rules its tests corroborate without enforcing any of them. Workflow and runtime mechanism links identify the rules reviewed for each item.
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
-| Lead and opportunity creation | Workflow | Not applicable | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-002](#crm-br-002), [CRM-BR-003](#crm-br-003), [CRM-BR-004](#crm-br-004), [CRM-BR-005](#crm-br-005), [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-008](#crm-br-008), [CRM-BR-009](#crm-br-009), [CRM-BR-010](#crm-br-010), [CRM-BR-011](#crm-br-011), [CRM-BR-012](#crm-br-012), [CRM-BR-013](#crm-br-013), [CRM-BR-014](#crm-br-014), [CRM-BR-015](#crm-br-015), [CRM-BR-016](#crm-br-016), [CRM-BR-017](#crm-br-017), [CRM-BR-018](#crm-br-018), [CRM-BR-019](#crm-br-019), [CRM-BR-020](#crm-br-020), [CRM-BR-021](#crm-br-021), [CRM-BR-022](#crm-br-022), [CRM-BR-110](#crm-br-110), [CRM-BR-131](#crm-br-131), [CRM-BR-132](#crm-br-132), [CRM-BR-133](#crm-br-133), [CRM-BR-134](#crm-br-134), [CRM-BR-135](#crm-br-135), [CRM-BR-136](#crm-br-136), [CRM-BR-137](#crm-br-137), [CRM-BR-138](#crm-br-138), [CRM-BR-139](#crm-br-139), [CRM-BR-140](#crm-br-140), [CRM-BR-141](#crm-br-141), [CRM-BR-142](#crm-br-142), [CRM-BR-143](#crm-br-143), [CRM-BR-144](#crm-br-144), [CRM-BR-145](#crm-br-145), [CRM-BR-146](#crm-br-146), [CRM-BR-147](#crm-br-147), [CRM-BR-148](#crm-br-148), [CRM-BR-149](#crm-br-149), [CRM-BR-150](#crm-br-150), [CRM-BR-151](#crm-br-151), [CRM-BR-152](#crm-br-152), [CRM-BR-153](#crm-br-153), [CRM-BR-154](#crm-br-154), [CRM-BR-155](#crm-br-155), [CRM-BR-156](#crm-br-156), [CRM-BR-157](#crm-br-157), [CRM-BR-158](#crm-br-158), [CRM-BR-159](#crm-br-159), [CRM-BR-160](#crm-br-160), [CRM-BR-161](#crm-br-161), [CRM-BR-162](#crm-br-162), [CRM-BR-163](#crm-br-163), [CRM-BR-164](#crm-br-164), [CRM-BR-165](#crm-br-165), [CRM-BR-166](#crm-br-166), [CRM-BR-167](#crm-br-167), [CRM-BR-168](#crm-br-168), [CRM-BR-169](#crm-br-169), [CRM-BR-170](#crm-br-170), [CRM-BR-171](#crm-br-171), [CRM-BR-172](#crm-br-172), [CRM-BR-173](#crm-br-173), [CRM-BR-174](#crm-br-174), [CRM-BR-175](#crm-br-175), [CRM-BR-176](#crm-br-176), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-182](#crm-br-182), [CRM-BR-183](#crm-br-183), [CRM-BR-184](#crm-br-184), [CRM-BR-185](#crm-br-185), [CRM-BR-186](#crm-br-186), [CRM-BR-187](#crm-br-187), [CRM-BR-188](#crm-br-188), [CRM-BR-189](#crm-br-189), [CRM-BR-190](#crm-br-190), [CRM-BR-191](#crm-br-191), [CRM-BR-192](#crm-br-192), [CRM-BR-193](#crm-br-193), [CRM-BR-194](#crm-br-194), [CRM-BR-195](#crm-br-195), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-198](#crm-br-198), [CRM-BR-199](#crm-br-199), [CRM-BR-200](#crm-br-200), [CRM-BR-201](#crm-br-201), [CRM-BR-202](#crm-br-202), [CRM-BR-203](#crm-br-203), [CRM-BR-204](#crm-br-204), [CRM-BR-205](#crm-br-205), [CRM-BR-206](#crm-br-206), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-210](#crm-br-210), [CRM-BR-211](#crm-br-211), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-214](#crm-br-214), [CRM-BR-215](#crm-br-215), [CRM-BR-216](#crm-br-216), [CRM-BR-217](#crm-br-217), [CRM-BR-218](#crm-br-218), [CRM-BR-219](#crm-br-219), [CRM-BR-220](#crm-br-220), [CRM-BR-221](#crm-br-221), [CRM-BR-222](#crm-br-222), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-225](#crm-br-225), [CRM-BR-226](#crm-br-226), [CRM-BR-227](#crm-br-227), [CRM-BR-228](#crm-br-228), [CRM-BR-314](#crm-br-314), [CRM-BR-411](#crm-br-411), [CRM-BR-440](#crm-br-440), [CRM-BR-657](#crm-br-657), [CRM-BR-737](#crm-br-737) | Live channel usage and external prospect data are not supplied. The pinned source declares `crm.lead_mining_in_pipeline` but the production-source search found no reader; the CRM System Administrator or Integration Owner can supply a deployed consumer. |
+| Lead and opportunity creation | Workflow | Not applicable | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-002](#crm-br-002), [CRM-BR-003](#crm-br-003), [CRM-BR-004](#crm-br-004), [CRM-BR-005](#crm-br-005), [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-008](#crm-br-008), [CRM-BR-009](#crm-br-009), [CRM-BR-010](#crm-br-010), [CRM-BR-011](#crm-br-011), [CRM-BR-012](#crm-br-012), [CRM-BR-013](#crm-br-013), [CRM-BR-014](#crm-br-014), [CRM-BR-015](#crm-br-015), [CRM-BR-016](#crm-br-016), [CRM-BR-017](#crm-br-017), [CRM-BR-018](#crm-br-018), [CRM-BR-738](#crm-br-738), [CRM-BR-020](#crm-br-020), [CRM-BR-021](#crm-br-021), [CRM-BR-022](#crm-br-022), [CRM-BR-110](#crm-br-110), [CRM-BR-131](#crm-br-131), [CRM-BR-132](#crm-br-132), [CRM-BR-133](#crm-br-133), [CRM-BR-134](#crm-br-134), [CRM-BR-135](#crm-br-135), [CRM-BR-136](#crm-br-136), [CRM-BR-137](#crm-br-137), [CRM-BR-138](#crm-br-138), [CRM-BR-139](#crm-br-139), [CRM-BR-140](#crm-br-140), [CRM-BR-141](#crm-br-141), [CRM-BR-142](#crm-br-142), [CRM-BR-143](#crm-br-143), [CRM-BR-144](#crm-br-144), [CRM-BR-145](#crm-br-145), [CRM-BR-146](#crm-br-146), [CRM-BR-147](#crm-br-147), [CRM-BR-148](#crm-br-148), [CRM-BR-149](#crm-br-149), [CRM-BR-150](#crm-br-150), [CRM-BR-151](#crm-br-151), [CRM-BR-152](#crm-br-152), [CRM-BR-153](#crm-br-153), [CRM-BR-154](#crm-br-154), [CRM-BR-155](#crm-br-155), [CRM-BR-156](#crm-br-156), [CRM-BR-157](#crm-br-157), [CRM-BR-158](#crm-br-158), [CRM-BR-159](#crm-br-159), [CRM-BR-160](#crm-br-160), [CRM-BR-161](#crm-br-161), [CRM-BR-162](#crm-br-162), [CRM-BR-163](#crm-br-163), [CRM-BR-164](#crm-br-164), [CRM-BR-165](#crm-br-165), [CRM-BR-166](#crm-br-166), [CRM-BR-167](#crm-br-167), [CRM-BR-168](#crm-br-168), [CRM-BR-169](#crm-br-169), [CRM-BR-170](#crm-br-170), [CRM-BR-171](#crm-br-171), [CRM-BR-172](#crm-br-172), [CRM-BR-173](#crm-br-173), [CRM-BR-174](#crm-br-174), [CRM-BR-175](#crm-br-175), [CRM-BR-176](#crm-br-176), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-182](#crm-br-182), [CRM-BR-183](#crm-br-183), [CRM-BR-184](#crm-br-184), [CRM-BR-185](#crm-br-185), [CRM-BR-186](#crm-br-186), [CRM-BR-187](#crm-br-187), [CRM-BR-188](#crm-br-188), [CRM-BR-189](#crm-br-189), [CRM-BR-190](#crm-br-190), [CRM-BR-191](#crm-br-191), [CRM-BR-192](#crm-br-192), [CRM-BR-193](#crm-br-193), [CRM-BR-194](#crm-br-194), [CRM-BR-195](#crm-br-195), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-198](#crm-br-198), [CRM-BR-199](#crm-br-199), [CRM-BR-200](#crm-br-200), [CRM-BR-201](#crm-br-201), [CRM-BR-202](#crm-br-202), [CRM-BR-203](#crm-br-203), [CRM-BR-204](#crm-br-204), [CRM-BR-205](#crm-br-205), [CRM-BR-206](#crm-br-206), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-210](#crm-br-210), [CRM-BR-211](#crm-br-211), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-214](#crm-br-214), [CRM-BR-215](#crm-br-215), [CRM-BR-216](#crm-br-216), [CRM-BR-217](#crm-br-217), [CRM-BR-218](#crm-br-218), [CRM-BR-219](#crm-br-219), [CRM-BR-220](#crm-br-220), [CRM-BR-221](#crm-br-221), [CRM-BR-222](#crm-br-222), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-225](#crm-br-225), [CRM-BR-226](#crm-br-226), [CRM-BR-227](#crm-br-227), [CRM-BR-228](#crm-br-228), [CRM-BR-314](#crm-br-314), [CRM-BR-411](#crm-br-411), [CRM-BR-440](#crm-br-440), [CRM-BR-657](#crm-br-657), [CRM-BR-737](#crm-br-737) | Live channel usage and external prospect data are not supplied. The pinned source declares `crm.lead_mining_in_pipeline`, but no production reader is identified in the repository. The CRM System Administrator or Integration Owner can identify any deployed consumer. |
 | Stage transitions | Workflow | Not applicable | Covered | [CRM-BR-023](#crm-br-023), [CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026), [CRM-BR-027](#crm-br-027), [CRM-BR-028](#crm-br-028), [CRM-BR-029](#crm-br-029), [CRM-BR-177](#crm-br-177), [CRM-BR-194](#crm-br-194), [CRM-BR-229](#crm-br-229), [CRM-BR-230](#crm-br-230), [CRM-BR-231](#crm-br-231), [CRM-BR-232](#crm-br-232), [CRM-BR-233](#crm-br-233), [CRM-BR-234](#crm-br-234), [CRM-BR-235](#crm-br-235), [CRM-BR-236](#crm-br-236), [CRM-BR-237](#crm-br-237), [CRM-BR-238](#crm-br-238), [CRM-BR-239](#crm-br-239), [CRM-BR-240](#crm-br-240), [CRM-BR-241](#crm-br-241), [CRM-BR-242](#crm-br-242), [CRM-BR-508](#crm-br-508), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-589](#crm-br-589), [CRM-BR-601](#crm-br-601) | — |
 | Won and lost outcomes | Workflow | Not applicable | Covered | [CRM-BR-030](#crm-br-030), [CRM-BR-031](#crm-br-031), [CRM-BR-032](#crm-br-032), [CRM-BR-033](#crm-br-033), [CRM-BR-034](#crm-br-034), [CRM-BR-035](#crm-br-035), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-038](#crm-br-038), [CRM-BR-039](#crm-br-039), [CRM-BR-040](#crm-br-040), [CRM-BR-041](#crm-br-041), [CRM-BR-109](#crm-br-109), [CRM-BR-194](#crm-br-194), [CRM-BR-243](#crm-br-243), [CRM-BR-244](#crm-br-244), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-247](#crm-br-247), [CRM-BR-248](#crm-br-248), [CRM-BR-249](#crm-br-249), [CRM-BR-250](#crm-br-250), [CRM-BR-251](#crm-br-251), [CRM-BR-252](#crm-br-252), [CRM-BR-253](#crm-br-253), [CRM-BR-254](#crm-br-254), [CRM-BR-255](#crm-br-255), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-574](#crm-br-574), [CRM-BR-598](#crm-br-598) | — |
-| Assignment and reassignment | Workflow | Not applicable | Partially covered | [CRM-BR-042](#crm-br-042), [CRM-BR-043](#crm-br-043), [CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-052](#crm-br-052), [CRM-BR-053](#crm-br-053), [CRM-BR-054](#crm-br-054), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-057](#crm-br-057), [CRM-BR-058](#crm-br-058), [CRM-BR-059](#crm-br-059), [CRM-BR-060](#crm-br-060), [CRM-BR-071](#crm-br-071), [CRM-BR-080](#crm-br-080), [CRM-BR-083](#crm-br-083), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-192](#crm-br-192), [CRM-BR-199](#crm-br-199), [CRM-BR-211](#crm-br-211), [CRM-BR-256](#crm-br-256), [CRM-BR-257](#crm-br-257), [CRM-BR-258](#crm-br-258), [CRM-BR-259](#crm-br-259), [CRM-BR-260](#crm-br-260), [CRM-BR-261](#crm-br-261), [CRM-BR-262](#crm-br-262), [CRM-BR-263](#crm-br-263), [CRM-BR-264](#crm-br-264), [CRM-BR-265](#crm-br-265), [CRM-BR-266](#crm-br-266), [CRM-BR-267](#crm-br-267), [CRM-BR-268](#crm-br-268), [CRM-BR-269](#crm-br-269), [CRM-BR-270](#crm-br-270), [CRM-BR-271](#crm-br-271), [CRM-BR-272](#crm-br-272), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-275](#crm-br-275), [CRM-BR-276](#crm-br-276), [CRM-BR-277](#crm-br-277), [CRM-BR-279](#crm-br-279), [CRM-BR-280](#crm-br-280), [CRM-BR-281](#crm-br-281), [CRM-BR-282](#crm-br-282), [CRM-BR-283](#crm-br-283), [CRM-BR-284](#crm-br-284), [CRM-BR-285](#crm-br-285), [CRM-BR-286](#crm-br-286), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-290](#crm-br-290), [CRM-BR-291](#crm-br-291), [CRM-BR-292](#crm-br-292), [CRM-BR-293](#crm-br-293), [CRM-BR-294](#crm-br-294), [CRM-BR-295](#crm-br-295), [CRM-BR-296](#crm-br-296), [CRM-BR-297](#crm-br-297), [CRM-BR-298](#crm-br-298), [CRM-BR-299](#crm-br-299), [CRM-BR-300](#crm-br-300), [CRM-BR-301](#crm-br-301), [CRM-BR-302](#crm-br-302), [CRM-BR-303](#crm-br-303), [CRM-BR-304](#crm-br-304), [CRM-BR-305](#crm-br-305), [CRM-BR-306](#crm-br-306), [CRM-BR-307](#crm-br-307), [CRM-BR-308](#crm-br-308), [CRM-BR-309](#crm-br-309), [CRM-BR-310](#crm-br-310), [CRM-BR-311](#crm-br-311), [CRM-BR-312](#crm-br-312), [CRM-BR-313](#crm-br-313), [CRM-BR-314](#crm-br-314), [CRM-BR-315](#crm-br-315), [CRM-BR-317](#crm-br-317), [CRM-BR-318](#crm-br-318), [CRM-BR-361](#crm-br-361), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-399](#crm-br-399), [CRM-BR-402](#crm-br-402), [CRM-BR-736](#crm-br-736) | Live team settings and job state are not supplied. |
+| Assignment and reassignment | Workflow | Not applicable | Partially covered | [CRM-BR-042](#crm-br-042), [CRM-BR-043](#crm-br-043), [CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-052](#crm-br-052), [CRM-BR-053](#crm-br-053), [CRM-BR-054](#crm-br-054), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-057](#crm-br-057), [CRM-BR-058](#crm-br-058), [CRM-BR-059](#crm-br-059), [CRM-BR-739](#crm-br-739), [CRM-BR-071](#crm-br-071), [CRM-BR-080](#crm-br-080), [CRM-BR-083](#crm-br-083), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-192](#crm-br-192), [CRM-BR-199](#crm-br-199), [CRM-BR-211](#crm-br-211), [CRM-BR-256](#crm-br-256), [CRM-BR-257](#crm-br-257), [CRM-BR-258](#crm-br-258), [CRM-BR-259](#crm-br-259), [CRM-BR-260](#crm-br-260), [CRM-BR-261](#crm-br-261), [CRM-BR-262](#crm-br-262), [CRM-BR-263](#crm-br-263), [CRM-BR-264](#crm-br-264), [CRM-BR-265](#crm-br-265), [CRM-BR-266](#crm-br-266), [CRM-BR-267](#crm-br-267), [CRM-BR-268](#crm-br-268), [CRM-BR-269](#crm-br-269), [CRM-BR-270](#crm-br-270), [CRM-BR-271](#crm-br-271), [CRM-BR-272](#crm-br-272), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-275](#crm-br-275), [CRM-BR-276](#crm-br-276), [CRM-BR-277](#crm-br-277), [CRM-BR-279](#crm-br-279), [CRM-BR-280](#crm-br-280), [CRM-BR-281](#crm-br-281), [CRM-BR-282](#crm-br-282), [CRM-BR-283](#crm-br-283), [CRM-BR-284](#crm-br-284), [CRM-BR-285](#crm-br-285), [CRM-BR-286](#crm-br-286), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-290](#crm-br-290), [CRM-BR-291](#crm-br-291), [CRM-BR-292](#crm-br-292), [CRM-BR-293](#crm-br-293), [CRM-BR-294](#crm-br-294), [CRM-BR-295](#crm-br-295), [CRM-BR-296](#crm-br-296), [CRM-BR-297](#crm-br-297), [CRM-BR-298](#crm-br-298), [CRM-BR-299](#crm-br-299), [CRM-BR-300](#crm-br-300), [CRM-BR-301](#crm-br-301), [CRM-BR-302](#crm-br-302), [CRM-BR-303](#crm-br-303), [CRM-BR-304](#crm-br-304), [CRM-BR-305](#crm-br-305), [CRM-BR-306](#crm-br-306), [CRM-BR-307](#crm-br-307), [CRM-BR-308](#crm-br-308), [CRM-BR-309](#crm-br-309), [CRM-BR-310](#crm-br-310), [CRM-BR-311](#crm-br-311), [CRM-BR-312](#crm-br-312), [CRM-BR-313](#crm-br-313), [CRM-BR-314](#crm-br-314), [CRM-BR-315](#crm-br-315), [CRM-BR-317](#crm-br-317), [CRM-BR-318](#crm-br-318), [CRM-BR-361](#crm-br-361), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-399](#crm-br-399), [CRM-BR-402](#crm-br-402), [CRM-BR-736](#crm-br-736) | Live team settings and job state are not supplied. |
 | Scoring and probability | Workflow | Not applicable | Partially covered | [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062), [CRM-BR-063](#crm-br-063), [CRM-BR-064](#crm-br-064), [CRM-BR-065](#crm-br-065), [CRM-BR-066](#crm-br-066), [CRM-BR-067](#crm-br-067), [CRM-BR-068](#crm-br-068), [CRM-BR-069](#crm-br-069), [CRM-BR-194](#crm-br-194), [CRM-BR-319](#crm-br-319), [CRM-BR-320](#crm-br-320), [CRM-BR-321](#crm-br-321), [CRM-BR-322](#crm-br-322), [CRM-BR-323](#crm-br-323), [CRM-BR-324](#crm-br-324), [CRM-BR-325](#crm-br-325), [CRM-BR-326](#crm-br-326), [CRM-BR-327](#crm-br-327), [CRM-BR-328](#crm-br-328), [CRM-BR-329](#crm-br-329), [CRM-BR-330](#crm-br-330), [CRM-BR-331](#crm-br-331), [CRM-BR-332](#crm-br-332), [CRM-BR-333](#crm-br-333), [CRM-BR-334](#crm-br-334), [CRM-BR-335](#crm-br-335), [CRM-BR-336](#crm-br-336), [CRM-BR-337](#crm-br-337), [CRM-BR-338](#crm-br-338), [CRM-BR-339](#crm-br-339), [CRM-BR-340](#crm-br-340), [CRM-BR-341](#crm-br-341), [CRM-BR-342](#crm-br-342), [CRM-BR-343](#crm-br-343), [CRM-BR-344](#crm-br-344), [CRM-BR-345](#crm-br-345), [CRM-BR-346](#crm-br-346), [CRM-BR-347](#crm-br-347), [CRM-BR-348](#crm-br-348), [CRM-BR-349](#crm-br-349), [CRM-BR-350](#crm-br-350), [CRM-BR-351](#crm-br-351), [CRM-BR-352](#crm-br-352), [CRM-BR-353](#crm-br-353), [CRM-BR-354](#crm-br-354), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-595](#crm-br-595) | Closed history, live settings and scheduled activation are not supplied. |
-| Duplicate detection and merge | Workflow | Not applicable | Covered | [CRM-BR-053](#crm-br-053), [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075), [CRM-BR-076](#crm-br-076), [CRM-BR-077](#crm-br-077), [CRM-BR-078](#crm-br-078), [CRM-BR-082](#crm-br-082), [CRM-BR-105](#crm-br-105), [CRM-BR-355](#crm-br-355), [CRM-BR-356](#crm-br-356), [CRM-BR-357](#crm-br-357), [CRM-BR-358](#crm-br-358), [CRM-BR-359](#crm-br-359), [CRM-BR-360](#crm-br-360), [CRM-BR-361](#crm-br-361), [CRM-BR-362](#crm-br-362), [CRM-BR-363](#crm-br-363), [CRM-BR-364](#crm-br-364), [CRM-BR-365](#crm-br-365), [CRM-BR-366](#crm-br-366), [CRM-BR-367](#crm-br-367), [CRM-BR-368](#crm-br-368), [CRM-BR-369](#crm-br-369), [CRM-BR-370](#crm-br-370), [CRM-BR-371](#crm-br-371), [CRM-BR-372](#crm-br-372), [CRM-BR-373](#crm-br-373), [CRM-BR-374](#crm-br-374), [CRM-BR-375](#crm-br-375), [CRM-BR-376](#crm-br-376), [CRM-BR-377](#crm-br-377), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-380](#crm-br-380), [CRM-BR-381](#crm-br-381), [CRM-BR-382](#crm-br-382), [CRM-BR-383](#crm-br-383), [CRM-BR-384](#crm-br-384), [CRM-BR-385](#crm-br-385), [CRM-BR-386](#crm-br-386), [CRM-BR-395](#crm-br-395), [CRM-BR-398](#crm-br-398), [CRM-BR-400](#crm-br-400), [CRM-BR-576](#crm-br-576) | — |
+| Duplicate detection and merge | Workflow | Not applicable | Covered | [CRM-BR-053](#crm-br-053), [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075), [CRM-BR-076](#crm-br-076), [CRM-BR-077](#crm-br-077), [CRM-BR-078](#crm-br-078), [CRM-BR-082](#crm-br-082), [CRM-BR-741](#crm-br-741), [CRM-BR-355](#crm-br-355), [CRM-BR-356](#crm-br-356), [CRM-BR-357](#crm-br-357), [CRM-BR-358](#crm-br-358), [CRM-BR-359](#crm-br-359), [CRM-BR-360](#crm-br-360), [CRM-BR-361](#crm-br-361), [CRM-BR-362](#crm-br-362), [CRM-BR-363](#crm-br-363), [CRM-BR-364](#crm-br-364), [CRM-BR-365](#crm-br-365), [CRM-BR-366](#crm-br-366), [CRM-BR-367](#crm-br-367), [CRM-BR-368](#crm-br-368), [CRM-BR-369](#crm-br-369), [CRM-BR-370](#crm-br-370), [CRM-BR-371](#crm-br-371), [CRM-BR-372](#crm-br-372), [CRM-BR-373](#crm-br-373), [CRM-BR-374](#crm-br-374), [CRM-BR-375](#crm-br-375), [CRM-BR-376](#crm-br-376), [CRM-BR-377](#crm-br-377), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-380](#crm-br-380), [CRM-BR-381](#crm-br-381), [CRM-BR-382](#crm-br-382), [CRM-BR-383](#crm-br-383), [CRM-BR-384](#crm-br-384), [CRM-BR-385](#crm-br-385), [CRM-BR-386](#crm-br-386), [CRM-BR-395](#crm-br-395), [CRM-BR-398](#crm-br-398), [CRM-BR-400](#crm-br-400), [CRM-BR-576](#crm-br-576) | — |
 | Conversion | Workflow | Not applicable | Covered | [CRM-BR-057](#crm-br-057), [CRM-BR-071](#crm-br-071), [CRM-BR-073](#crm-br-073), [CRM-BR-079](#crm-br-079), [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081), [CRM-BR-082](#crm-br-082), [CRM-BR-083](#crm-br-083), [CRM-BR-084](#crm-br-084), [CRM-BR-085](#crm-br-085), [CRM-BR-086](#crm-br-086), [CRM-BR-279](#crm-br-279), [CRM-BR-302](#crm-br-302), [CRM-BR-361](#crm-br-361), [CRM-BR-387](#crm-br-387), [CRM-BR-388](#crm-br-388), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-391](#crm-br-391), [CRM-BR-392](#crm-br-392), [CRM-BR-393](#crm-br-393), [CRM-BR-394](#crm-br-394), [CRM-BR-395](#crm-br-395), [CRM-BR-396](#crm-br-396), [CRM-BR-397](#crm-br-397), [CRM-BR-398](#crm-br-398), [CRM-BR-399](#crm-br-399), [CRM-BR-400](#crm-br-400), [CRM-BR-401](#crm-br-401), [CRM-BR-402](#crm-br-402), [CRM-BR-575](#crm-br-575), [CRM-BR-736](#crm-br-736) | — |
-| Customer linkage | Workflow | Not applicable | Partially covered | [CRM-BR-081](#crm-br-081), [CRM-BR-084](#crm-br-084), [CRM-BR-087](#crm-br-087), [CRM-BR-088](#crm-br-088), [CRM-BR-089](#crm-br-089), [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091), [CRM-BR-092](#crm-br-092), [CRM-BR-093](#crm-br-093), [CRM-BR-094](#crm-br-094), [CRM-BR-095](#crm-br-095), [CRM-BR-096](#crm-br-096), [CRM-BR-106](#crm-br-106), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-403](#crm-br-403), [CRM-BR-404](#crm-br-404), [CRM-BR-405](#crm-br-405), [CRM-BR-406](#crm-br-406), [CRM-BR-407](#crm-br-407), [CRM-BR-408](#crm-br-408), [CRM-BR-409](#crm-br-409), [CRM-BR-410](#crm-br-410), [CRM-BR-411](#crm-br-411), [CRM-BR-412](#crm-br-412), [CRM-BR-413](#crm-br-413), [CRM-BR-414](#crm-br-414), [CRM-BR-415](#crm-br-415), [CRM-BR-416](#crm-br-416), [CRM-BR-417](#crm-br-417), [CRM-BR-418](#crm-br-418), [CRM-BR-419](#crm-br-419), [CRM-BR-420](#crm-br-420), [CRM-BR-421](#crm-br-421), [CRM-BR-422](#crm-br-422), [CRM-BR-423](#crm-br-423), [CRM-BR-424](#crm-br-424), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-429](#crm-br-429), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-434](#crm-br-434), [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437), [CRM-BR-438](#crm-br-438), [CRM-BR-439](#crm-br-439), [CRM-BR-440](#crm-br-440), [CRM-BR-441](#crm-br-441), [CRM-BR-442](#crm-br-442), [CRM-BR-443](#crm-br-443), [CRM-BR-444](#crm-br-444), [CRM-BR-445](#crm-br-445), [CRM-BR-446](#crm-br-446), [CRM-BR-447](#crm-br-447), [CRM-BR-448](#crm-br-448), [CRM-BR-449](#crm-br-449), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-452](#crm-br-452), [CRM-BR-453](#crm-br-453), [CRM-BR-454](#crm-br-454), [CRM-BR-455](#crm-br-455), [CRM-BR-456](#crm-br-456), [CRM-BR-457](#crm-br-457), [CRM-BR-458](#crm-br-458), [CRM-BR-459](#crm-br-459), [CRM-BR-460](#crm-br-460), [CRM-BR-461](#crm-br-461), [CRM-BR-462](#crm-br-462), [CRM-BR-463](#crm-br-463), [CRM-BR-464](#crm-br-464), [CRM-BR-465](#crm-br-465), [CRM-BR-466](#crm-br-466), [CRM-BR-477](#crm-br-477), [CRM-BR-478](#crm-br-478), [CRM-BR-517](#crm-br-517), [CRM-BR-518](#crm-br-518), [CRM-BR-519](#crm-br-519), [CRM-BR-520](#crm-br-520), [CRM-BR-521](#crm-br-521), [CRM-BR-522](#crm-br-522), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-562](#crm-br-562), [CRM-BR-658](#crm-br-658), [CRM-BR-659](#crm-br-659), [CRM-BR-660](#crm-br-660), [CRM-BR-661](#crm-br-661) | External enrichment results and actual merge practice are not supplied. |
-| Record visibility | Workflow | Not applicable | Partially covered | [CRM-BR-070](#crm-br-070), [CRM-BR-085](#crm-br-085), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-100](#crm-br-100), [CRM-BR-101](#crm-br-101), [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103), [CRM-BR-104](#crm-br-104), [CRM-BR-105](#crm-br-105), [CRM-BR-106](#crm-br-106), [CRM-BR-107](#crm-br-107), [CRM-BR-108](#crm-br-108), [CRM-BR-109](#crm-br-109), [CRM-BR-110](#crm-br-110), [CRM-BR-229](#crm-br-229), [CRM-BR-356](#crm-br-356), [CRM-BR-391](#crm-br-391), [CRM-BR-467](#crm-br-467), [CRM-BR-468](#crm-br-468), [CRM-BR-469](#crm-br-469), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-473](#crm-br-473), [CRM-BR-474](#crm-br-474), [CRM-BR-475](#crm-br-475), [CRM-BR-476](#crm-br-476), [CRM-BR-477](#crm-br-477), [CRM-BR-478](#crm-br-478), [CRM-BR-479](#crm-br-479), [CRM-BR-480](#crm-br-480), [CRM-BR-481](#crm-br-481), [CRM-BR-482](#crm-br-482), [CRM-BR-483](#crm-br-483), [CRM-BR-484](#crm-br-484), [CRM-BR-485](#crm-br-485), [CRM-BR-486](#crm-br-486), [CRM-BR-487](#crm-br-487), [CRM-BR-488](#crm-br-488), [CRM-BR-489](#crm-br-489), [CRM-BR-490](#crm-br-490), [CRM-BR-491](#crm-br-491), [CRM-BR-492](#crm-br-492), [CRM-BR-493](#crm-br-493), [CRM-BR-494](#crm-br-494), [CRM-BR-495](#crm-br-495), [CRM-BR-496](#crm-br-496), [CRM-BR-497](#crm-br-497), [CRM-BR-498](#crm-br-498), [CRM-BR-499](#crm-br-499), [CRM-BR-500](#crm-br-500), [CRM-BR-501](#crm-br-501), [CRM-BR-502](#crm-br-502), [CRM-BR-503](#crm-br-503), [CRM-BR-504](#crm-br-504), [CRM-BR-505](#crm-br-505), [CRM-BR-506](#crm-br-506), [CRM-BR-507](#crm-br-507), [CRM-BR-508](#crm-br-508), [CRM-BR-509](#crm-br-509), [CRM-BR-510](#crm-br-510), [CRM-BR-511](#crm-br-511), [CRM-BR-512](#crm-br-512), [CRM-BR-513](#crm-br-513), [CRM-BR-514](#crm-br-514), [CRM-BR-515](#crm-br-515), [CRM-BR-516](#crm-br-516), [CRM-BR-517](#crm-br-517), [CRM-BR-518](#crm-br-518), [CRM-BR-519](#crm-br-519), [CRM-BR-520](#crm-br-520), [CRM-BR-521](#crm-br-521), [CRM-BR-522](#crm-br-522), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-525](#crm-br-525), [CRM-BR-526](#crm-br-526), [CRM-BR-527](#crm-br-527), [CRM-BR-528](#crm-br-528), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-532](#crm-br-532), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-535](#crm-br-535), [CRM-BR-536](#crm-br-536), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-539](#crm-br-539), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-542](#crm-br-542), [CRM-BR-543](#crm-br-543), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-549](#crm-br-549), [CRM-BR-550](#crm-br-550), [CRM-BR-551](#crm-br-551), [CRM-BR-552](#crm-br-552), [CRM-BR-553](#crm-br-553), [CRM-BR-554](#crm-br-554), [CRM-BR-555](#crm-br-555), [CRM-BR-556](#crm-br-556), [CRM-BR-557](#crm-br-557), [CRM-BR-558](#crm-br-558), [CRM-BR-559](#crm-br-559), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-562](#crm-br-562), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-574](#crm-br-574), [CRM-BR-575](#crm-br-575), [CRM-BR-576](#crm-br-576), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-584](#crm-br-584), [CRM-BR-585](#crm-br-585), [CRM-BR-586](#crm-br-586), [CRM-BR-587](#crm-br-587), [CRM-BR-588](#crm-br-588), [CRM-BR-589](#crm-br-589), [CRM-BR-590](#crm-br-590), [CRM-BR-591](#crm-br-591), [CRM-BR-592](#crm-br-592), [CRM-BR-593](#crm-br-593), [CRM-BR-594](#crm-br-594), [CRM-BR-595](#crm-br-595), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-598](#crm-br-598), [CRM-BR-599](#crm-br-599), [CRM-BR-600](#crm-br-600), [CRM-BR-601](#crm-br-601), [CRM-BR-602](#crm-br-602), [CRM-BR-603](#crm-br-603), [CRM-BR-604](#crm-br-604), [CRM-BR-605](#crm-br-605), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-609](#crm-br-609), [CRM-BR-610](#crm-br-610), [CRM-BR-611](#crm-br-611), [CRM-BR-612](#crm-br-612), [CRM-BR-613](#crm-br-613), [CRM-BR-614](#crm-br-614), [CRM-BR-615](#crm-br-615), [CRM-BR-616](#crm-br-616), [CRM-BR-617](#crm-br-617), [CRM-BR-618](#crm-br-618), [CRM-BR-619](#crm-br-619), [CRM-BR-620](#crm-br-620), [CRM-BR-621](#crm-br-621), [CRM-BR-622](#crm-br-622), [CRM-BR-623](#crm-br-623), [CRM-BR-624](#crm-br-624), [CRM-BR-625](#crm-br-625), [CRM-BR-626](#crm-br-626), [CRM-BR-627](#crm-br-627), [CRM-BR-628](#crm-br-628), [CRM-BR-629](#crm-br-629), [CRM-BR-630](#crm-br-630), [CRM-BR-631](#crm-br-631), [CRM-BR-632](#crm-br-632), [CRM-BR-633](#crm-br-633), [CRM-BR-634](#crm-br-634), [CRM-BR-635](#crm-br-635), [CRM-BR-636](#crm-br-636), [CRM-BR-683](#crm-br-683) | Live grants, allowed companies and custom automation are not supplied. |
+| Customer linkage | Workflow | Not applicable | Partially covered | [CRM-BR-081](#crm-br-081), [CRM-BR-084](#crm-br-084), [CRM-BR-087](#crm-br-087), [CRM-BR-088](#crm-br-088), [CRM-BR-089](#crm-br-089), [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091), [CRM-BR-092](#crm-br-092), [CRM-BR-093](#crm-br-093), [CRM-BR-094](#crm-br-094), [CRM-BR-740](#crm-br-740), [CRM-BR-096](#crm-br-096), [CRM-BR-106](#crm-br-106), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-403](#crm-br-403), [CRM-BR-404](#crm-br-404), [CRM-BR-405](#crm-br-405), [CRM-BR-406](#crm-br-406), [CRM-BR-407](#crm-br-407), [CRM-BR-408](#crm-br-408), [CRM-BR-409](#crm-br-409), [CRM-BR-410](#crm-br-410), [CRM-BR-411](#crm-br-411), [CRM-BR-412](#crm-br-412), [CRM-BR-413](#crm-br-413), [CRM-BR-414](#crm-br-414), [CRM-BR-415](#crm-br-415), [CRM-BR-416](#crm-br-416), [CRM-BR-417](#crm-br-417), [CRM-BR-418](#crm-br-418), [CRM-BR-419](#crm-br-419), [CRM-BR-420](#crm-br-420), [CRM-BR-421](#crm-br-421), [CRM-BR-422](#crm-br-422), [CRM-BR-423](#crm-br-423), [CRM-BR-424](#crm-br-424), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-429](#crm-br-429), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-434](#crm-br-434), [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437), [CRM-BR-438](#crm-br-438), [CRM-BR-439](#crm-br-439), [CRM-BR-440](#crm-br-440), [CRM-BR-441](#crm-br-441), [CRM-BR-442](#crm-br-442), [CRM-BR-443](#crm-br-443), [CRM-BR-444](#crm-br-444), [CRM-BR-445](#crm-br-445), [CRM-BR-446](#crm-br-446), [CRM-BR-095](#crm-br-095), [CRM-BR-448](#crm-br-448), [CRM-BR-449](#crm-br-449), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-452](#crm-br-452), [CRM-BR-453](#crm-br-453), [CRM-BR-454](#crm-br-454), [CRM-BR-455](#crm-br-455), [CRM-BR-456](#crm-br-456), [CRM-BR-457](#crm-br-457), [CRM-BR-458](#crm-br-458), [CRM-BR-459](#crm-br-459), [CRM-BR-460](#crm-br-460), [CRM-BR-461](#crm-br-461), [CRM-BR-462](#crm-br-462), [CRM-BR-463](#crm-br-463), [CRM-BR-464](#crm-br-464), [CRM-BR-465](#crm-br-465), [CRM-BR-466](#crm-br-466), [CRM-BR-477](#crm-br-477), [CRM-BR-478](#crm-br-478), [CRM-BR-517](#crm-br-517), [CRM-BR-518](#crm-br-518), [CRM-BR-519](#crm-br-519), [CRM-BR-520](#crm-br-520), [CRM-BR-521](#crm-br-521), [CRM-BR-522](#crm-br-522), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-562](#crm-br-562), [CRM-BR-658](#crm-br-658), [CRM-BR-659](#crm-br-659), [CRM-BR-660](#crm-br-660), [CRM-BR-661](#crm-br-661) | External enrichment results and actual merge practice are not supplied. |
+| Record visibility | Workflow | Not applicable | Partially covered | [CRM-BR-070](#crm-br-070), [CRM-BR-085](#crm-br-085), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-100](#crm-br-100), [CRM-BR-101](#crm-br-101), [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103), [CRM-BR-104](#crm-br-104), [CRM-BR-741](#crm-br-741), [CRM-BR-106](#crm-br-106), [CRM-BR-107](#crm-br-107), [CRM-BR-108](#crm-br-108), [CRM-BR-109](#crm-br-109), [CRM-BR-110](#crm-br-110), [CRM-BR-229](#crm-br-229), [CRM-BR-356](#crm-br-356), [CRM-BR-391](#crm-br-391), [CRM-BR-467](#crm-br-467), [CRM-BR-468](#crm-br-468), [CRM-BR-469](#crm-br-469), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-473](#crm-br-473), [CRM-BR-474](#crm-br-474), [CRM-BR-475](#crm-br-475), [CRM-BR-476](#crm-br-476), [CRM-BR-477](#crm-br-477), [CRM-BR-478](#crm-br-478), [CRM-BR-479](#crm-br-479), [CRM-BR-480](#crm-br-480), [CRM-BR-481](#crm-br-481), [CRM-BR-482](#crm-br-482), [CRM-BR-483](#crm-br-483), [CRM-BR-484](#crm-br-484), [CRM-BR-485](#crm-br-485), [CRM-BR-486](#crm-br-486), [CRM-BR-487](#crm-br-487), [CRM-BR-488](#crm-br-488), [CRM-BR-489](#crm-br-489), [CRM-BR-490](#crm-br-490), [CRM-BR-491](#crm-br-491), [CRM-BR-492](#crm-br-492), [CRM-BR-493](#crm-br-493), [CRM-BR-494](#crm-br-494), [CRM-BR-495](#crm-br-495), [CRM-BR-496](#crm-br-496), [CRM-BR-497](#crm-br-497), [CRM-BR-498](#crm-br-498), [CRM-BR-499](#crm-br-499), [CRM-BR-500](#crm-br-500), [CRM-BR-501](#crm-br-501), [CRM-BR-502](#crm-br-502), [CRM-BR-503](#crm-br-503), [CRM-BR-504](#crm-br-504), [CRM-BR-505](#crm-br-505), [CRM-BR-506](#crm-br-506), [CRM-BR-507](#crm-br-507), [CRM-BR-508](#crm-br-508), [CRM-BR-509](#crm-br-509), [CRM-BR-510](#crm-br-510), [CRM-BR-511](#crm-br-511), [CRM-BR-512](#crm-br-512), [CRM-BR-513](#crm-br-513), [CRM-BR-514](#crm-br-514), [CRM-BR-515](#crm-br-515), [CRM-BR-516](#crm-br-516), [CRM-BR-517](#crm-br-517), [CRM-BR-518](#crm-br-518), [CRM-BR-519](#crm-br-519), [CRM-BR-520](#crm-br-520), [CRM-BR-521](#crm-br-521), [CRM-BR-522](#crm-br-522), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-525](#crm-br-525), [CRM-BR-526](#crm-br-526), [CRM-BR-527](#crm-br-527), [CRM-BR-528](#crm-br-528), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-532](#crm-br-532), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-535](#crm-br-535), [CRM-BR-536](#crm-br-536), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-539](#crm-br-539), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-542](#crm-br-542), [CRM-BR-543](#crm-br-543), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-549](#crm-br-549), [CRM-BR-550](#crm-br-550), [CRM-BR-551](#crm-br-551), [CRM-BR-552](#crm-br-552), [CRM-BR-553](#crm-br-553), [CRM-BR-554](#crm-br-554), [CRM-BR-555](#crm-br-555), [CRM-BR-556](#crm-br-556), [CRM-BR-557](#crm-br-557), [CRM-BR-558](#crm-br-558), [CRM-BR-559](#crm-br-559), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-562](#crm-br-562), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-574](#crm-br-574), [CRM-BR-575](#crm-br-575), [CRM-BR-576](#crm-br-576), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-584](#crm-br-584), [CRM-BR-585](#crm-br-585), [CRM-BR-586](#crm-br-586), [CRM-BR-587](#crm-br-587), [CRM-BR-588](#crm-br-588), [CRM-BR-589](#crm-br-589), [CRM-BR-590](#crm-br-590), [CRM-BR-591](#crm-br-591), [CRM-BR-592](#crm-br-592), [CRM-BR-593](#crm-br-593), [CRM-BR-594](#crm-br-594), [CRM-BR-595](#crm-br-595), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-598](#crm-br-598), [CRM-BR-599](#crm-br-599), [CRM-BR-600](#crm-br-600), [CRM-BR-601](#crm-br-601), [CRM-BR-602](#crm-br-602), [CRM-BR-603](#crm-br-603), [CRM-BR-604](#crm-br-604), [CRM-BR-605](#crm-br-605), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-609](#crm-br-609), [CRM-BR-610](#crm-br-610), [CRM-BR-611](#crm-br-611), [CRM-BR-612](#crm-br-612), [CRM-BR-613](#crm-br-613), [CRM-BR-614](#crm-br-614), [CRM-BR-615](#crm-br-615), [CRM-BR-616](#crm-br-616), [CRM-BR-617](#crm-br-617), [CRM-BR-618](#crm-br-618), [CRM-BR-619](#crm-br-619), [CRM-BR-620](#crm-br-620), [CRM-BR-621](#crm-br-621), [CRM-BR-622](#crm-br-622), [CRM-BR-623](#crm-br-623), [CRM-BR-624](#crm-br-624), [CRM-BR-625](#crm-br-625), [CRM-BR-626](#crm-br-626), [CRM-BR-627](#crm-br-627), [CRM-BR-628](#crm-br-628), [CRM-BR-629](#crm-br-629), [CRM-BR-630](#crm-br-630), [CRM-BR-631](#crm-br-631), [CRM-BR-632](#crm-br-632), [CRM-BR-633](#crm-br-633), [CRM-BR-634](#crm-br-634), [CRM-BR-635](#crm-br-635), [CRM-BR-636](#crm-br-636), [CRM-BR-683](#crm-br-683) | Live grants, allowed companies and custom automation are not supplied. |
 | Quotation handoff | Workflow | Not applicable | Covered | [CRM-BR-076](#crm-br-076), [CRM-BR-111](#crm-br-111), [CRM-BR-112](#crm-br-112), [CRM-BR-113](#crm-br-113), [CRM-BR-114](#crm-br-114), [CRM-BR-115](#crm-br-115), [CRM-BR-116](#crm-br-116), [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118), [CRM-BR-185](#crm-br-185), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-225](#crm-br-225), [CRM-BR-271](#crm-br-271), [CRM-BR-272](#crm-br-272), [CRM-BR-380](#crm-br-380), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-549](#crm-br-549), [CRM-BR-550](#crm-br-550), [CRM-BR-551](#crm-br-551), [CRM-BR-552](#crm-br-552), [CRM-BR-553](#crm-br-553), [CRM-BR-554](#crm-br-554), [CRM-BR-637](#crm-br-637), [CRM-BR-638](#crm-br-638), [CRM-BR-639](#crm-br-639), [CRM-BR-640](#crm-br-640), [CRM-BR-641](#crm-br-641), [CRM-BR-642](#crm-br-642), [CRM-BR-643](#crm-br-643), [CRM-BR-644](#crm-br-644), [CRM-BR-645](#crm-br-645), [CRM-BR-646](#crm-br-646), [CRM-BR-647](#crm-br-647), [CRM-BR-648](#crm-br-648), [CRM-BR-649](#crm-br-649), [CRM-BR-650](#crm-br-650), [CRM-BR-651](#crm-br-651) | — |
 | Mail, activities and meetings | Workflow | Not applicable | Partially covered | [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-103](#crm-br-103), [CRM-BR-107](#crm-br-107), [CRM-BR-119](#crm-br-119), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-126](#crm-br-126), [CRM-BR-127](#crm-br-127), [CRM-BR-128](#crm-br-128), [CRM-BR-129](#crm-br-129), [CRM-BR-130](#crm-br-130), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-200](#crm-br-200), [CRM-BR-210](#crm-br-210), [CRM-BR-219](#crm-br-219), [CRM-BR-229](#crm-br-229), [CRM-BR-279](#crm-br-279), [CRM-BR-309](#crm-br-309), [CRM-BR-518](#crm-br-518), [CRM-BR-525](#crm-br-525), [CRM-BR-526](#crm-br-526), [CRM-BR-527](#crm-br-527), [CRM-BR-528](#crm-br-528), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-532](#crm-br-532), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-535](#crm-br-535), [CRM-BR-536](#crm-br-536), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-539](#crm-br-539), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-542](#crm-br-542), [CRM-BR-558](#crm-br-558), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-590](#crm-br-590), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-610](#crm-br-610), [CRM-BR-611](#crm-br-611), [CRM-BR-612](#crm-br-612), [CRM-BR-636](#crm-br-636), [CRM-BR-652](#crm-br-652), [CRM-BR-653](#crm-br-653), [CRM-BR-654](#crm-br-654), [CRM-BR-655](#crm-br-655), [CRM-BR-656](#crm-br-656), [CRM-BR-657](#crm-br-657), [CRM-BR-658](#crm-br-658), [CRM-BR-659](#crm-br-659), [CRM-BR-660](#crm-br-660), [CRM-BR-661](#crm-br-661), [CRM-BR-662](#crm-br-662), [CRM-BR-663](#crm-br-663), [CRM-BR-664](#crm-br-664), [CRM-BR-665](#crm-br-665), [CRM-BR-666](#crm-br-666), [CRM-BR-667](#crm-br-667), [CRM-BR-668](#crm-br-668), [CRM-BR-669](#crm-br-669), [CRM-BR-670](#crm-br-670), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-679](#crm-br-679), [CRM-BR-680](#crm-br-680), [CRM-BR-681](#crm-br-681), [CRM-BR-682](#crm-br-682), [CRM-BR-683](#crm-br-683), [CRM-BR-684](#crm-br-684), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-687](#crm-br-687), [CRM-BR-688](#crm-br-688), [CRM-BR-689](#crm-br-689), [CRM-BR-690](#crm-br-690), [CRM-BR-691](#crm-br-691), [CRM-BR-692](#crm-br-692), [CRM-BR-693](#crm-br-693), [CRM-BR-694](#crm-br-694), [CRM-BR-695](#crm-br-695), [CRM-BR-696](#crm-br-696), [CRM-BR-697](#crm-br-697), [CRM-BR-698](#crm-br-698), [CRM-BR-699](#crm-br-699), [CRM-BR-700](#crm-br-700), [CRM-BR-701](#crm-br-701), [CRM-BR-702](#crm-br-702), [CRM-BR-703](#crm-br-703), [CRM-BR-704](#crm-br-704), [CRM-BR-705](#crm-br-705), [CRM-BR-706](#crm-br-706), [CRM-BR-707](#crm-br-707), [CRM-BR-708](#crm-br-708), [CRM-BR-709](#crm-br-709), [CRM-BR-710](#crm-br-710), [CRM-BR-711](#crm-br-711), [CRM-BR-712](#crm-br-712), [CRM-BR-713](#crm-br-713), [CRM-BR-714](#crm-br-714), [CRM-BR-715](#crm-br-715), [CRM-BR-716](#crm-br-716), [CRM-BR-717](#crm-br-717), [CRM-BR-718](#crm-br-718), [CRM-BR-719](#crm-br-719), [CRM-BR-720](#crm-br-720), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-723](#crm-br-723), [CRM-BR-724](#crm-br-724), [CRM-BR-730](#crm-br-730), [CRM-BR-731](#crm-br-731), [CRM-BR-732](#crm-br-732), [CRM-BR-733](#crm-br-733), [CRM-BR-734](#crm-br-734), [CRM-BR-735](#crm-br-735) | The checkout does not establish inbound routing, followers or delivery in the deployment. |
-| `crm` | Core | `depends`: base_setup, base_install_request, sales_team, mail, calendar, resource, utm, web_tour, contacts, digest, phone_validation; `auto_install`: False | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-002](#crm-br-002), [CRM-BR-003](#crm-br-003), [CRM-BR-004](#crm-br-004), [CRM-BR-005](#crm-br-005), [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-010](#crm-br-010), [CRM-BR-021](#crm-br-021), [CRM-BR-023](#crm-br-023), [CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026), [CRM-BR-027](#crm-br-027), [CRM-BR-028](#crm-br-028), [CRM-BR-029](#crm-br-029), [CRM-BR-030](#crm-br-030), [CRM-BR-031](#crm-br-031), [CRM-BR-032](#crm-br-032), [CRM-BR-033](#crm-br-033), [CRM-BR-034](#crm-br-034), [CRM-BR-035](#crm-br-035), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-038](#crm-br-038), [CRM-BR-039](#crm-br-039), [CRM-BR-040](#crm-br-040), [CRM-BR-041](#crm-br-041), [CRM-BR-042](#crm-br-042), [CRM-BR-043](#crm-br-043), [CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-052](#crm-br-052), [CRM-BR-053](#crm-br-053), [CRM-BR-054](#crm-br-054), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-057](#crm-br-057), [CRM-BR-058](#crm-br-058), [CRM-BR-060](#crm-br-060), [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062), [CRM-BR-063](#crm-br-063), [CRM-BR-064](#crm-br-064), [CRM-BR-065](#crm-br-065), [CRM-BR-066](#crm-br-066), [CRM-BR-067](#crm-br-067), [CRM-BR-068](#crm-br-068), [CRM-BR-069](#crm-br-069), [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075), [CRM-BR-076](#crm-br-076), [CRM-BR-077](#crm-br-077), [CRM-BR-078](#crm-br-078), [CRM-BR-079](#crm-br-079), [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081), [CRM-BR-082](#crm-br-082), [CRM-BR-083](#crm-br-083), [CRM-BR-084](#crm-br-084), [CRM-BR-085](#crm-br-085), [CRM-BR-086](#crm-br-086), [CRM-BR-087](#crm-br-087), [CRM-BR-088](#crm-br-088), [CRM-BR-089](#crm-br-089), [CRM-BR-090](#crm-br-090), [CRM-BR-092](#crm-br-092), [CRM-BR-095](#crm-br-095), [CRM-BR-096](#crm-br-096), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-102](#crm-br-102), [CRM-BR-104](#crm-br-104), [CRM-BR-105](#crm-br-105), [CRM-BR-106](#crm-br-106), [CRM-BR-107](#crm-br-107), [CRM-BR-109](#crm-br-109), [CRM-BR-112](#crm-br-112), [CRM-BR-115](#crm-br-115), [CRM-BR-116](#crm-br-116), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-128](#crm-br-128), [CRM-BR-130](#crm-br-130), [CRM-BR-132](#crm-br-132), [CRM-BR-176](#crm-br-176), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-182](#crm-br-182), [CRM-BR-183](#crm-br-183), [CRM-BR-184](#crm-br-184), [CRM-BR-185](#crm-br-185), [CRM-BR-186](#crm-br-186), [CRM-BR-187](#crm-br-187), [CRM-BR-188](#crm-br-188), [CRM-BR-189](#crm-br-189), [CRM-BR-190](#crm-br-190), [CRM-BR-191](#crm-br-191), [CRM-BR-192](#crm-br-192), [CRM-BR-193](#crm-br-193), [CRM-BR-194](#crm-br-194), [CRM-BR-195](#crm-br-195), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-198](#crm-br-198), [CRM-BR-199](#crm-br-199), [CRM-BR-200](#crm-br-200), [CRM-BR-210](#crm-br-210), [CRM-BR-211](#crm-br-211), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-218](#crm-br-218), [CRM-BR-225](#crm-br-225), [CRM-BR-226](#crm-br-226), [CRM-BR-227](#crm-br-227), [CRM-BR-230](#crm-br-230), [CRM-BR-231](#crm-br-231), [CRM-BR-232](#crm-br-232), [CRM-BR-233](#crm-br-233), [CRM-BR-234](#crm-br-234), [CRM-BR-235](#crm-br-235), [CRM-BR-236](#crm-br-236), [CRM-BR-237](#crm-br-237), [CRM-BR-238](#crm-br-238), [CRM-BR-239](#crm-br-239), [CRM-BR-240](#crm-br-240), [CRM-BR-244](#crm-br-244), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-247](#crm-br-247), [CRM-BR-248](#crm-br-248), [CRM-BR-249](#crm-br-249), [CRM-BR-250](#crm-br-250), [CRM-BR-251](#crm-br-251), [CRM-BR-252](#crm-br-252), [CRM-BR-253](#crm-br-253), [CRM-BR-254](#crm-br-254), [CRM-BR-255](#crm-br-255), [CRM-BR-256](#crm-br-256), [CRM-BR-257](#crm-br-257), [CRM-BR-258](#crm-br-258), [CRM-BR-261](#crm-br-261), [CRM-BR-270](#crm-br-270), [CRM-BR-271](#crm-br-271), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-275](#crm-br-275), [CRM-BR-276](#crm-br-276), [CRM-BR-277](#crm-br-277), [CRM-BR-279](#crm-br-279), [CRM-BR-280](#crm-br-280), [CRM-BR-281](#crm-br-281), [CRM-BR-282](#crm-br-282), [CRM-BR-283](#crm-br-283), [CRM-BR-284](#crm-br-284), [CRM-BR-285](#crm-br-285), [CRM-BR-286](#crm-br-286), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-290](#crm-br-290), [CRM-BR-291](#crm-br-291), [CRM-BR-292](#crm-br-292), [CRM-BR-293](#crm-br-293), [CRM-BR-294](#crm-br-294), [CRM-BR-295](#crm-br-295), [CRM-BR-296](#crm-br-296), [CRM-BR-297](#crm-br-297), [CRM-BR-298](#crm-br-298), [CRM-BR-299](#crm-br-299), [CRM-BR-300](#crm-br-300), [CRM-BR-301](#crm-br-301), [CRM-BR-302](#crm-br-302), [CRM-BR-314](#crm-br-314), [CRM-BR-317](#crm-br-317), [CRM-BR-318](#crm-br-318), [CRM-BR-319](#crm-br-319), [CRM-BR-320](#crm-br-320), [CRM-BR-321](#crm-br-321), [CRM-BR-322](#crm-br-322), [CRM-BR-323](#crm-br-323), [CRM-BR-324](#crm-br-324), [CRM-BR-325](#crm-br-325), [CRM-BR-326](#crm-br-326), [CRM-BR-327](#crm-br-327), [CRM-BR-328](#crm-br-328), [CRM-BR-329](#crm-br-329), [CRM-BR-330](#crm-br-330), [CRM-BR-331](#crm-br-331), [CRM-BR-332](#crm-br-332), [CRM-BR-333](#crm-br-333), [CRM-BR-334](#crm-br-334), [CRM-BR-335](#crm-br-335), [CRM-BR-336](#crm-br-336), [CRM-BR-337](#crm-br-337), [CRM-BR-338](#crm-br-338), [CRM-BR-339](#crm-br-339), [CRM-BR-340](#crm-br-340), [CRM-BR-341](#crm-br-341), [CRM-BR-342](#crm-br-342), [CRM-BR-343](#crm-br-343), [CRM-BR-344](#crm-br-344), [CRM-BR-345](#crm-br-345), [CRM-BR-346](#crm-br-346), [CRM-BR-347](#crm-br-347), [CRM-BR-348](#crm-br-348), [CRM-BR-349](#crm-br-349), [CRM-BR-350](#crm-br-350), [CRM-BR-351](#crm-br-351), [CRM-BR-352](#crm-br-352), [CRM-BR-353](#crm-br-353), [CRM-BR-354](#crm-br-354), [CRM-BR-356](#crm-br-356), [CRM-BR-357](#crm-br-357), [CRM-BR-358](#crm-br-358), [CRM-BR-359](#crm-br-359), [CRM-BR-360](#crm-br-360), [CRM-BR-361](#crm-br-361), [CRM-BR-362](#crm-br-362), [CRM-BR-363](#crm-br-363), [CRM-BR-364](#crm-br-364), [CRM-BR-365](#crm-br-365), [CRM-BR-366](#crm-br-366), [CRM-BR-367](#crm-br-367), [CRM-BR-368](#crm-br-368), [CRM-BR-369](#crm-br-369), [CRM-BR-370](#crm-br-370), [CRM-BR-371](#crm-br-371), [CRM-BR-372](#crm-br-372), [CRM-BR-373](#crm-br-373), [CRM-BR-374](#crm-br-374), [CRM-BR-375](#crm-br-375), [CRM-BR-376](#crm-br-376), [CRM-BR-377](#crm-br-377), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-380](#crm-br-380), [CRM-BR-381](#crm-br-381), [CRM-BR-382](#crm-br-382), [CRM-BR-383](#crm-br-383), [CRM-BR-384](#crm-br-384), [CRM-BR-385](#crm-br-385), [CRM-BR-386](#crm-br-386), [CRM-BR-387](#crm-br-387), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-392](#crm-br-392), [CRM-BR-394](#crm-br-394), [CRM-BR-395](#crm-br-395), [CRM-BR-396](#crm-br-396), [CRM-BR-397](#crm-br-397), [CRM-BR-398](#crm-br-398), [CRM-BR-399](#crm-br-399), [CRM-BR-400](#crm-br-400), [CRM-BR-401](#crm-br-401), [CRM-BR-402](#crm-br-402), [CRM-BR-403](#crm-br-403), [CRM-BR-404](#crm-br-404), [CRM-BR-407](#crm-br-407), [CRM-BR-411](#crm-br-411), [CRM-BR-412](#crm-br-412), [CRM-BR-413](#crm-br-413), [CRM-BR-414](#crm-br-414), [CRM-BR-415](#crm-br-415), [CRM-BR-416](#crm-br-416), [CRM-BR-417](#crm-br-417), [CRM-BR-418](#crm-br-418), [CRM-BR-419](#crm-br-419), [CRM-BR-420](#crm-br-420), [CRM-BR-421](#crm-br-421), [CRM-BR-422](#crm-br-422), [CRM-BR-423](#crm-br-423), [CRM-BR-424](#crm-br-424), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437), [CRM-BR-442](#crm-br-442), [CRM-BR-447](#crm-br-447), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-461](#crm-br-461), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-473](#crm-br-473), [CRM-BR-474](#crm-br-474), [CRM-BR-475](#crm-br-475), [CRM-BR-508](#crm-br-508), [CRM-BR-509](#crm-br-509), [CRM-BR-510](#crm-br-510), [CRM-BR-511](#crm-br-511), [CRM-BR-512](#crm-br-512), [CRM-BR-513](#crm-br-513), [CRM-BR-514](#crm-br-514), [CRM-BR-515](#crm-br-515), [CRM-BR-516](#crm-br-516), [CRM-BR-517](#crm-br-517), [CRM-BR-522](#crm-br-522), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-555](#crm-br-555), [CRM-BR-556](#crm-br-556), [CRM-BR-558](#crm-br-558), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-562](#crm-br-562), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-574](#crm-br-574), [CRM-BR-575](#crm-br-575), [CRM-BR-576](#crm-br-576), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-598](#crm-br-598), [CRM-BR-599](#crm-br-599), [CRM-BR-600](#crm-br-600), [CRM-BR-601](#crm-br-601), [CRM-BR-602](#crm-br-602), [CRM-BR-603](#crm-br-603), [CRM-BR-604](#crm-br-604), [CRM-BR-605](#crm-br-605), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-609](#crm-br-609), [CRM-BR-642](#crm-br-642), [CRM-BR-643](#crm-br-643), [CRM-BR-657](#crm-br-657), [CRM-BR-667](#crm-br-667), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-681](#crm-br-681), [CRM-BR-682](#crm-br-682), [CRM-BR-683](#crm-br-683), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-687](#crm-br-687), [CRM-BR-688](#crm-br-688), [CRM-BR-692](#crm-br-692), [CRM-BR-705](#crm-br-705), [CRM-BR-706](#crm-br-706), [CRM-BR-707](#crm-br-707), [CRM-BR-708](#crm-br-708), [CRM-BR-709](#crm-br-709), [CRM-BR-710](#crm-br-710), [CRM-BR-711](#crm-br-711), [CRM-BR-712](#crm-br-712), [CRM-BR-715](#crm-br-715), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-730](#crm-br-730), [CRM-BR-736](#crm-br-736) | Presentation-only charts, celebratory effects, interface layout, translations, media and demo flows are not rules. Actual settings, jobs and use are unverified. The pinned source declares `crm.lead_mining_in_pipeline` but the production-source search found no reader; the CRM System Administrator or Integration Owner can supply a deployed consumer. |
-| `crm_iap_enrich` | CRM extension | `depends`: iap_crm, iap_mail; `auto_install`: True | Partially covered | [CRM-BR-019](#crm-br-019), [CRM-BR-078](#crm-br-078), [CRM-BR-096](#crm-br-096), [CRM-BR-385](#crm-br-385), [CRM-BR-404](#crm-br-404), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-452](#crm-br-452), [CRM-BR-453](#crm-br-453), [CRM-BR-454](#crm-br-454), [CRM-BR-455](#crm-br-455), [CRM-BR-456](#crm-br-456), [CRM-BR-457](#crm-br-457), [CRM-BR-458](#crm-br-458), [CRM-BR-459](#crm-br-459), [CRM-BR-460](#crm-br-460), [CRM-BR-661](#crm-br-661) | External response and actual mode/job state are not supplied. |
+| `crm` | Core | `depends`: base_setup, base_install_request, sales_team, mail, calendar, resource, utm, web_tour, contacts, digest, phone_validation; `auto_install`: False | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-002](#crm-br-002), [CRM-BR-003](#crm-br-003), [CRM-BR-004](#crm-br-004), [CRM-BR-005](#crm-br-005), [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-010](#crm-br-010), [CRM-BR-021](#crm-br-021), [CRM-BR-023](#crm-br-023), [CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026), [CRM-BR-027](#crm-br-027), [CRM-BR-028](#crm-br-028), [CRM-BR-029](#crm-br-029), [CRM-BR-030](#crm-br-030), [CRM-BR-031](#crm-br-031), [CRM-BR-032](#crm-br-032), [CRM-BR-033](#crm-br-033), [CRM-BR-034](#crm-br-034), [CRM-BR-035](#crm-br-035), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-038](#crm-br-038), [CRM-BR-039](#crm-br-039), [CRM-BR-040](#crm-br-040), [CRM-BR-041](#crm-br-041), [CRM-BR-042](#crm-br-042), [CRM-BR-043](#crm-br-043), [CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-052](#crm-br-052), [CRM-BR-053](#crm-br-053), [CRM-BR-054](#crm-br-054), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-057](#crm-br-057), [CRM-BR-058](#crm-br-058), [CRM-BR-739](#crm-br-739), [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062), [CRM-BR-063](#crm-br-063), [CRM-BR-064](#crm-br-064), [CRM-BR-065](#crm-br-065), [CRM-BR-066](#crm-br-066), [CRM-BR-067](#crm-br-067), [CRM-BR-068](#crm-br-068), [CRM-BR-069](#crm-br-069), [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075), [CRM-BR-076](#crm-br-076), [CRM-BR-077](#crm-br-077), [CRM-BR-078](#crm-br-078), [CRM-BR-079](#crm-br-079), [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081), [CRM-BR-082](#crm-br-082), [CRM-BR-083](#crm-br-083), [CRM-BR-084](#crm-br-084), [CRM-BR-085](#crm-br-085), [CRM-BR-086](#crm-br-086), [CRM-BR-087](#crm-br-087), [CRM-BR-088](#crm-br-088), [CRM-BR-089](#crm-br-089), [CRM-BR-090](#crm-br-090), [CRM-BR-092](#crm-br-092), [CRM-BR-740](#crm-br-740), [CRM-BR-096](#crm-br-096), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-102](#crm-br-102), [CRM-BR-104](#crm-br-104), [CRM-BR-741](#crm-br-741), [CRM-BR-106](#crm-br-106), [CRM-BR-107](#crm-br-107), [CRM-BR-109](#crm-br-109), [CRM-BR-112](#crm-br-112), [CRM-BR-115](#crm-br-115), [CRM-BR-116](#crm-br-116), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-128](#crm-br-128), [CRM-BR-130](#crm-br-130), [CRM-BR-132](#crm-br-132), [CRM-BR-176](#crm-br-176), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-182](#crm-br-182), [CRM-BR-183](#crm-br-183), [CRM-BR-184](#crm-br-184), [CRM-BR-185](#crm-br-185), [CRM-BR-186](#crm-br-186), [CRM-BR-187](#crm-br-187), [CRM-BR-188](#crm-br-188), [CRM-BR-189](#crm-br-189), [CRM-BR-190](#crm-br-190), [CRM-BR-191](#crm-br-191), [CRM-BR-192](#crm-br-192), [CRM-BR-193](#crm-br-193), [CRM-BR-194](#crm-br-194), [CRM-BR-195](#crm-br-195), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-198](#crm-br-198), [CRM-BR-199](#crm-br-199), [CRM-BR-200](#crm-br-200), [CRM-BR-210](#crm-br-210), [CRM-BR-211](#crm-br-211), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-218](#crm-br-218), [CRM-BR-225](#crm-br-225), [CRM-BR-226](#crm-br-226), [CRM-BR-227](#crm-br-227), [CRM-BR-230](#crm-br-230), [CRM-BR-231](#crm-br-231), [CRM-BR-232](#crm-br-232), [CRM-BR-233](#crm-br-233), [CRM-BR-234](#crm-br-234), [CRM-BR-235](#crm-br-235), [CRM-BR-236](#crm-br-236), [CRM-BR-237](#crm-br-237), [CRM-BR-238](#crm-br-238), [CRM-BR-239](#crm-br-239), [CRM-BR-240](#crm-br-240), [CRM-BR-244](#crm-br-244), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-247](#crm-br-247), [CRM-BR-248](#crm-br-248), [CRM-BR-249](#crm-br-249), [CRM-BR-250](#crm-br-250), [CRM-BR-251](#crm-br-251), [CRM-BR-252](#crm-br-252), [CRM-BR-253](#crm-br-253), [CRM-BR-254](#crm-br-254), [CRM-BR-255](#crm-br-255), [CRM-BR-256](#crm-br-256), [CRM-BR-257](#crm-br-257), [CRM-BR-258](#crm-br-258), [CRM-BR-261](#crm-br-261), [CRM-BR-270](#crm-br-270), [CRM-BR-271](#crm-br-271), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-275](#crm-br-275), [CRM-BR-276](#crm-br-276), [CRM-BR-277](#crm-br-277), [CRM-BR-279](#crm-br-279), [CRM-BR-280](#crm-br-280), [CRM-BR-281](#crm-br-281), [CRM-BR-282](#crm-br-282), [CRM-BR-283](#crm-br-283), [CRM-BR-284](#crm-br-284), [CRM-BR-285](#crm-br-285), [CRM-BR-286](#crm-br-286), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-290](#crm-br-290), [CRM-BR-291](#crm-br-291), [CRM-BR-292](#crm-br-292), [CRM-BR-293](#crm-br-293), [CRM-BR-294](#crm-br-294), [CRM-BR-295](#crm-br-295), [CRM-BR-296](#crm-br-296), [CRM-BR-297](#crm-br-297), [CRM-BR-298](#crm-br-298), [CRM-BR-299](#crm-br-299), [CRM-BR-300](#crm-br-300), [CRM-BR-301](#crm-br-301), [CRM-BR-302](#crm-br-302), [CRM-BR-314](#crm-br-314), [CRM-BR-317](#crm-br-317), [CRM-BR-318](#crm-br-318), [CRM-BR-319](#crm-br-319), [CRM-BR-320](#crm-br-320), [CRM-BR-321](#crm-br-321), [CRM-BR-322](#crm-br-322), [CRM-BR-323](#crm-br-323), [CRM-BR-324](#crm-br-324), [CRM-BR-325](#crm-br-325), [CRM-BR-326](#crm-br-326), [CRM-BR-327](#crm-br-327), [CRM-BR-328](#crm-br-328), [CRM-BR-329](#crm-br-329), [CRM-BR-330](#crm-br-330), [CRM-BR-331](#crm-br-331), [CRM-BR-332](#crm-br-332), [CRM-BR-333](#crm-br-333), [CRM-BR-334](#crm-br-334), [CRM-BR-335](#crm-br-335), [CRM-BR-336](#crm-br-336), [CRM-BR-337](#crm-br-337), [CRM-BR-338](#crm-br-338), [CRM-BR-339](#crm-br-339), [CRM-BR-340](#crm-br-340), [CRM-BR-341](#crm-br-341), [CRM-BR-342](#crm-br-342), [CRM-BR-343](#crm-br-343), [CRM-BR-344](#crm-br-344), [CRM-BR-345](#crm-br-345), [CRM-BR-346](#crm-br-346), [CRM-BR-347](#crm-br-347), [CRM-BR-348](#crm-br-348), [CRM-BR-349](#crm-br-349), [CRM-BR-350](#crm-br-350), [CRM-BR-351](#crm-br-351), [CRM-BR-352](#crm-br-352), [CRM-BR-353](#crm-br-353), [CRM-BR-354](#crm-br-354), [CRM-BR-356](#crm-br-356), [CRM-BR-357](#crm-br-357), [CRM-BR-358](#crm-br-358), [CRM-BR-359](#crm-br-359), [CRM-BR-360](#crm-br-360), [CRM-BR-361](#crm-br-361), [CRM-BR-362](#crm-br-362), [CRM-BR-363](#crm-br-363), [CRM-BR-364](#crm-br-364), [CRM-BR-365](#crm-br-365), [CRM-BR-366](#crm-br-366), [CRM-BR-367](#crm-br-367), [CRM-BR-368](#crm-br-368), [CRM-BR-369](#crm-br-369), [CRM-BR-370](#crm-br-370), [CRM-BR-371](#crm-br-371), [CRM-BR-372](#crm-br-372), [CRM-BR-373](#crm-br-373), [CRM-BR-374](#crm-br-374), [CRM-BR-375](#crm-br-375), [CRM-BR-376](#crm-br-376), [CRM-BR-377](#crm-br-377), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-380](#crm-br-380), [CRM-BR-381](#crm-br-381), [CRM-BR-382](#crm-br-382), [CRM-BR-383](#crm-br-383), [CRM-BR-384](#crm-br-384), [CRM-BR-385](#crm-br-385), [CRM-BR-386](#crm-br-386), [CRM-BR-387](#crm-br-387), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-392](#crm-br-392), [CRM-BR-394](#crm-br-394), [CRM-BR-395](#crm-br-395), [CRM-BR-396](#crm-br-396), [CRM-BR-397](#crm-br-397), [CRM-BR-398](#crm-br-398), [CRM-BR-399](#crm-br-399), [CRM-BR-400](#crm-br-400), [CRM-BR-401](#crm-br-401), [CRM-BR-402](#crm-br-402), [CRM-BR-403](#crm-br-403), [CRM-BR-404](#crm-br-404), [CRM-BR-407](#crm-br-407), [CRM-BR-411](#crm-br-411), [CRM-BR-412](#crm-br-412), [CRM-BR-413](#crm-br-413), [CRM-BR-414](#crm-br-414), [CRM-BR-415](#crm-br-415), [CRM-BR-416](#crm-br-416), [CRM-BR-417](#crm-br-417), [CRM-BR-418](#crm-br-418), [CRM-BR-419](#crm-br-419), [CRM-BR-420](#crm-br-420), [CRM-BR-421](#crm-br-421), [CRM-BR-422](#crm-br-422), [CRM-BR-423](#crm-br-423), [CRM-BR-424](#crm-br-424), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437), [CRM-BR-442](#crm-br-442), [CRM-BR-095](#crm-br-095), [CRM-BR-448](#crm-br-448), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-461](#crm-br-461), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-473](#crm-br-473), [CRM-BR-474](#crm-br-474), [CRM-BR-475](#crm-br-475), [CRM-BR-508](#crm-br-508), [CRM-BR-509](#crm-br-509), [CRM-BR-510](#crm-br-510), [CRM-BR-511](#crm-br-511), [CRM-BR-512](#crm-br-512), [CRM-BR-513](#crm-br-513), [CRM-BR-514](#crm-br-514), [CRM-BR-515](#crm-br-515), [CRM-BR-516](#crm-br-516), [CRM-BR-517](#crm-br-517), [CRM-BR-522](#crm-br-522), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-555](#crm-br-555), [CRM-BR-556](#crm-br-556), [CRM-BR-558](#crm-br-558), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-562](#crm-br-562), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-574](#crm-br-574), [CRM-BR-575](#crm-br-575), [CRM-BR-576](#crm-br-576), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-598](#crm-br-598), [CRM-BR-599](#crm-br-599), [CRM-BR-600](#crm-br-600), [CRM-BR-601](#crm-br-601), [CRM-BR-602](#crm-br-602), [CRM-BR-603](#crm-br-603), [CRM-BR-604](#crm-br-604), [CRM-BR-605](#crm-br-605), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-609](#crm-br-609), [CRM-BR-642](#crm-br-642), [CRM-BR-643](#crm-br-643), [CRM-BR-657](#crm-br-657), [CRM-BR-667](#crm-br-667), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-681](#crm-br-681), [CRM-BR-682](#crm-br-682), [CRM-BR-683](#crm-br-683), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-687](#crm-br-687), [CRM-BR-688](#crm-br-688), [CRM-BR-692](#crm-br-692), [CRM-BR-705](#crm-br-705), [CRM-BR-706](#crm-br-706), [CRM-BR-707](#crm-br-707), [CRM-BR-708](#crm-br-708), [CRM-BR-709](#crm-br-709), [CRM-BR-710](#crm-br-710), [CRM-BR-711](#crm-br-711), [CRM-BR-712](#crm-br-712), [CRM-BR-715](#crm-br-715), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-730](#crm-br-730), [CRM-BR-736](#crm-br-736) | Presentation-only charts, celebratory effects, interface layout, translations, media and demo flows are not rules. Actual settings, jobs and use are unverified. The pinned source declares `crm.lead_mining_in_pipeline`, but no production reader is identified in the repository. The CRM System Administrator or Integration Owner can identify any deployed consumer. |
+| `crm_iap_enrich` | CRM extension | `depends`: iap_crm, iap_mail; `auto_install`: True | Partially covered | [CRM-BR-738](#crm-br-738), [CRM-BR-078](#crm-br-078), [CRM-BR-096](#crm-br-096), [CRM-BR-385](#crm-br-385), [CRM-BR-404](#crm-br-404), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-452](#crm-br-452), [CRM-BR-453](#crm-br-453), [CRM-BR-454](#crm-br-454), [CRM-BR-455](#crm-br-455), [CRM-BR-456](#crm-br-456), [CRM-BR-457](#crm-br-457), [CRM-BR-458](#crm-br-458), [CRM-BR-459](#crm-br-459), [CRM-BR-460](#crm-br-460), [CRM-BR-661](#crm-br-661) | External response and actual mode/job state are not supplied. |
 | `crm_iap_mine` | CRM extension | `depends`: iap_crm, iap_mail; `auto_install`: True | Partially covered | [CRM-BR-004](#crm-br-004), [CRM-BR-017](#crm-br-017), [CRM-BR-018](#crm-br-018), [CRM-BR-159](#crm-br-159), [CRM-BR-160](#crm-br-160), [CRM-BR-161](#crm-br-161), [CRM-BR-162](#crm-br-162), [CRM-BR-163](#crm-br-163), [CRM-BR-164](#crm-br-164), [CRM-BR-165](#crm-br-165), [CRM-BR-166](#crm-br-166), [CRM-BR-176](#crm-br-176), [CRM-BR-183](#crm-br-183), [CRM-BR-381](#crm-br-381), [CRM-BR-497](#crm-br-497), [CRM-BR-498](#crm-br-498), [CRM-BR-499](#crm-br-499), [CRM-BR-656](#crm-br-656) | External response and actual mining usage are not supplied. |
 | `crm_livechat` | CRM extension | `depends`: crm, im_livechat; `auto_install`: True | Covered | [CRM-BR-009](#crm-br-009), [CRM-BR-010](#crm-br-010), [CRM-BR-048](#crm-br-048), [CRM-BR-110](#crm-br-110), [CRM-BR-154](#crm-br-154), [CRM-BR-155](#crm-br-155), [CRM-BR-157](#crm-br-157), [CRM-BR-410](#crm-br-410), [CRM-BR-489](#crm-br-489), [CRM-BR-490](#crm-br-490), [CRM-BR-491](#crm-br-491), [CRM-BR-492](#crm-br-492), [CRM-BR-493](#crm-br-493), [CRM-BR-494](#crm-br-494), [CRM-BR-559](#crm-br-559), [CRM-BR-655](#crm-br-655) | — |
 | `crm_mail_plugin` | CRM extension | `depends`: crm, mail_plugin; `auto_install`: True | Covered | [CRM-BR-016](#crm-br-016), [CRM-BR-217](#crm-br-217), [CRM-BR-461](#crm-br-461), [CRM-BR-462](#crm-br-462), [CRM-BR-463](#crm-br-463), [CRM-BR-464](#crm-br-464), [CRM-BR-465](#crm-br-465), [CRM-BR-466](#crm-br-466), [CRM-BR-592](#crm-br-592), [CRM-BR-593](#crm-br-593), [CRM-BR-594](#crm-br-594), [CRM-BR-595](#crm-br-595) | — |
@@ -832,19 +854,19 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 | `survey_crm` | CRM extension | `depends`: survey, crm; `auto_install`: True | Covered | [CRM-BR-012](#crm-br-012), [CRM-BR-133](#crm-br-133), [CRM-BR-134](#crm-br-134), [CRM-BR-176](#crm-br-176), [CRM-BR-183](#crm-br-183), [CRM-BR-477](#crm-br-477), [CRM-BR-478](#crm-br-478) | — |
 | `test_crm_full` | CRM extension | `depends`: crm, crm_iap_enrich, crm_iap_mine, crm_sms, event_crm, sale_crm, website_crm, website_crm_iap_reveal, website_crm_partner_assign, website_crm_livechat; `auto_install`: False | Excluded | — | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
 | `test_discuss_full` | CRM extension | `depends`: calendar, crm, crm_livechat, hr_attendance, hr_fleet, hr_holidays, im_livechat, mail, mail_bot, microsoft_calendar, project_todo, website_livechat, website_sale, website_slides; `auto_install`: False | Excluded | — | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
-| `test_event_full` | CRM extension | `depends`: event, event_booth, event_crm, event_crm_sale, event_sale, event_sms, payment_demo, website_event_booth_sale_exhibitor, website_event_exhibitor, website_event_sale, website_event_track, website_event_track_live, website_event_track_quiz; `auto_install`: False | Excluded | — | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
+| `test_event_full` | CRM extension | `depends`: event, event_booth, event_crm, event_crm_sale, event_sale, event_sms, payment_demo, website_event_booth_sale_exhibitor, website_event_exhibitor, website_event_sale, website_event_track, website_event_track_live, website_event_track_quiz; `auto_install`: False | Excluded | [CRM-BR-138](#crm-br-138), [CRM-BR-144](#crm-br-144), [CRM-BR-147](#crm-br-147) | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
 | `test_main_flows` | CRM extension | `depends`: web_tour, crm, sale_timesheet, purchase_stock, mrp, account; `auto_install`: False | Excluded | — | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
 | `test_website_modules` | CRM extension | `depends`: theme_default, website, website_blog, website_event_sale, website_slides, website_livechat, website_crm_iap_reveal, website_sale; `auto_install`: False | Excluded | — | Test-only add-on; existing assertions can corroborate behavior but do not enforce production rules. |
 | `website_crm` | CRM extension | `depends`: website, crm; `auto_install`: True | Covered | [CRM-BR-003](#crm-br-003), [CRM-BR-008](#crm-br-008), [CRM-BR-077](#crm-br-077), [CRM-BR-093](#crm-br-093), [CRM-BR-128](#crm-br-128), [CRM-BR-148](#crm-br-148), [CRM-BR-149](#crm-br-149), [CRM-BR-150](#crm-br-150), [CRM-BR-152](#crm-br-152), [CRM-BR-153](#crm-br-153), [CRM-BR-157](#crm-br-157), [CRM-BR-183](#crm-br-183), [CRM-BR-185](#crm-br-185), [CRM-BR-440](#crm-br-440), [CRM-BR-441](#crm-br-441), [CRM-BR-442](#crm-br-442), [CRM-BR-443](#crm-br-443), [CRM-BR-444](#crm-br-444), [CRM-BR-445](#crm-br-445), [CRM-BR-446](#crm-br-446), [CRM-BR-519](#crm-br-519), [CRM-BR-520](#crm-br-520), [CRM-BR-521](#crm-br-521), [CRM-BR-659](#crm-br-659), [CRM-BR-660](#crm-br-660), [CRM-BR-717](#crm-br-717) | — |
 | `website_crm_iap_reveal` | CRM extension | `depends`: iap_crm, iap_mail, crm_iap_mine, website_crm; `auto_install`: False | Partially covered | [CRM-BR-018](#crm-br-018), [CRM-BR-022](#crm-br-022), [CRM-BR-167](#crm-br-167), [CRM-BR-168](#crm-br-168), [CRM-BR-169](#crm-br-169), [CRM-BR-170](#crm-br-170), [CRM-BR-171](#crm-br-171), [CRM-BR-172](#crm-br-172), [CRM-BR-173](#crm-br-173), [CRM-BR-174](#crm-br-174), [CRM-BR-175](#crm-br-175), [CRM-BR-355](#crm-br-355), [CRM-BR-382](#crm-br-382), [CRM-BR-500](#crm-br-500), [CRM-BR-501](#crm-br-501), [CRM-BR-502](#crm-br-502), [CRM-BR-503](#crm-br-503), [CRM-BR-504](#crm-br-504), [CRM-BR-505](#crm-br-505), [CRM-BR-506](#crm-br-506), [CRM-BR-507](#crm-br-507), [CRM-BR-656](#crm-br-656) | External response, actual reveal rules and job state are not supplied. |
 | `website_crm_livechat` | CRM extension | `depends`: website_crm, website_livechat, crm_livechat; `auto_install`: True | Covered | [CRM-BR-011](#crm-br-011), [CRM-BR-156](#crm-br-156), [CRM-BR-495](#crm-br-495), [CRM-BR-496](#crm-br-496) | — |
-| `website_crm_partner_assign` | CRM extension | `depends`: base_geolocalize, crm, account, website_partnership, website_partner, website_google_map, portal; `auto_install`: False | Partially covered | [CRM-BR-020](#crm-br-020), [CRM-BR-029](#crm-br-029), [CRM-BR-058](#crm-br-058), [CRM-BR-059](#crm-br-059), [CRM-BR-085](#crm-br-085), [CRM-BR-088](#crm-br-088), [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091), [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103), [CRM-BR-126](#crm-br-126), [CRM-BR-214](#crm-br-214), [CRM-BR-215](#crm-br-215), [CRM-BR-216](#crm-br-216), [CRM-BR-229](#crm-br-229), [CRM-BR-241](#crm-br-241), [CRM-BR-303](#crm-br-303), [CRM-BR-304](#crm-br-304), [CRM-BR-305](#crm-br-305), [CRM-BR-306](#crm-br-306), [CRM-BR-307](#crm-br-307), [CRM-BR-308](#crm-br-308), [CRM-BR-309](#crm-br-309), [CRM-BR-310](#crm-br-310), [CRM-BR-311](#crm-br-311), [CRM-BR-312](#crm-br-312), [CRM-BR-313](#crm-br-313), [CRM-BR-314](#crm-br-314), [CRM-BR-315](#crm-br-315), [CRM-BR-383](#crm-br-383), [CRM-BR-387](#crm-br-387), [CRM-BR-391](#crm-br-391), [CRM-BR-392](#crm-br-392), [CRM-BR-393](#crm-br-393), [CRM-BR-405](#crm-br-405), [CRM-BR-406](#crm-br-406), [CRM-BR-407](#crm-br-407), [CRM-BR-408](#crm-br-408), [CRM-BR-419](#crm-br-419), [CRM-BR-425](#crm-br-425), [CRM-BR-447](#crm-br-447), [CRM-BR-448](#crm-br-448), [CRM-BR-449](#crm-br-449), [CRM-BR-476](#crm-br-476), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-584](#crm-br-584), [CRM-BR-585](#crm-br-585), [CRM-BR-586](#crm-br-586), [CRM-BR-587](#crm-br-587), [CRM-BR-588](#crm-br-588), [CRM-BR-589](#crm-br-589), [CRM-BR-590](#crm-br-590), [CRM-BR-591](#crm-br-591), [CRM-BR-642](#crm-br-642), [CRM-BR-690](#crm-br-690), [CRM-BR-691](#crm-br-691), [CRM-BR-737](#crm-br-737) | Covers CRM assignment, customer data, conversion and portal access; public partner directories are excluded. |
+| `website_crm_partner_assign` | CRM extension | `depends`: base_geolocalize, crm, account, website_partnership, website_partner, website_google_map, portal; `auto_install`: False | Partially covered | [CRM-BR-020](#crm-br-020), [CRM-BR-029](#crm-br-029), [CRM-BR-058](#crm-br-058), [CRM-BR-059](#crm-br-059), [CRM-BR-085](#crm-br-085), [CRM-BR-088](#crm-br-088), [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091), [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103), [CRM-BR-126](#crm-br-126), [CRM-BR-214](#crm-br-214), [CRM-BR-215](#crm-br-215), [CRM-BR-216](#crm-br-216), [CRM-BR-229](#crm-br-229), [CRM-BR-241](#crm-br-241), [CRM-BR-303](#crm-br-303), [CRM-BR-304](#crm-br-304), [CRM-BR-305](#crm-br-305), [CRM-BR-306](#crm-br-306), [CRM-BR-307](#crm-br-307), [CRM-BR-308](#crm-br-308), [CRM-BR-309](#crm-br-309), [CRM-BR-310](#crm-br-310), [CRM-BR-311](#crm-br-311), [CRM-BR-312](#crm-br-312), [CRM-BR-313](#crm-br-313), [CRM-BR-314](#crm-br-314), [CRM-BR-315](#crm-br-315), [CRM-BR-383](#crm-br-383), [CRM-BR-387](#crm-br-387), [CRM-BR-391](#crm-br-391), [CRM-BR-392](#crm-br-392), [CRM-BR-393](#crm-br-393), [CRM-BR-405](#crm-br-405), [CRM-BR-406](#crm-br-406), [CRM-BR-407](#crm-br-407), [CRM-BR-408](#crm-br-408), [CRM-BR-419](#crm-br-419), [CRM-BR-425](#crm-br-425), [CRM-BR-095](#crm-br-095), [CRM-BR-448](#crm-br-448), [CRM-BR-449](#crm-br-449), [CRM-BR-476](#crm-br-476), [CRM-BR-523](#crm-br-523), [CRM-BR-524](#crm-br-524), [CRM-BR-584](#crm-br-584), [CRM-BR-585](#crm-br-585), [CRM-BR-586](#crm-br-586), [CRM-BR-587](#crm-br-587), [CRM-BR-588](#crm-br-588), [CRM-BR-589](#crm-br-589), [CRM-BR-590](#crm-br-590), [CRM-BR-591](#crm-br-591), [CRM-BR-642](#crm-br-642), [CRM-BR-690](#crm-br-690), [CRM-BR-691](#crm-br-691), [CRM-BR-737](#crm-br-737) | Covers CRM assignment, customer data, conversion and portal access; public partner directories are excluded. |
 | `website_crm_sms` | CRM extension | `depends`: website_sms, crm; `auto_install`: True | Covered | [CRM-BR-128](#crm-br-128), [CRM-BR-717](#crm-br-717) | — |
 | `website_customer` | CRM extension | `depends`: website_crm_partner_assign, website_partner, website_google_map; `auto_install`: False | Excluded | — | Publishes customer profiles; publication does not change the customer link or CRM record reach. |
 | `website_event_crm` | CRM extension | `depends`: event_crm, website_event; `auto_install`: True | Covered | [CRM-BR-014](#crm-br-014), [CRM-BR-143](#crm-br-143), [CRM-BR-144](#crm-br-144), [CRM-BR-146](#crm-br-146) | — |
 | `website_partnership` | CRM extension | `depends`: partnership, website_partner; `auto_install`: False | Excluded | — | Publishes partner directory and grades; directory visibility is not CRM record visibility. |
-| `sales_team` | Connected module | `depends`: base, mail; `auto_install`: False | Partially covered | [CRM-BR-042](#crm-br-042), [CRM-BR-047](#crm-br-047), [CRM-BR-054](#crm-br-054), [CRM-BR-060](#crm-br-060), [CRM-BR-098](#crm-br-098), [CRM-BR-100](#crm-br-100), [CRM-BR-101](#crm-br-101), [CRM-BR-106](#crm-br-106), [CRM-BR-118](#crm-br-118), [CRM-BR-131](#crm-br-131), [CRM-BR-258](#crm-br-258), [CRM-BR-259](#crm-br-259), [CRM-BR-260](#crm-br-260), [CRM-BR-261](#crm-br-261), [CRM-BR-262](#crm-br-262), [CRM-BR-263](#crm-br-263), [CRM-BR-264](#crm-br-264), [CRM-BR-265](#crm-br-265), [CRM-BR-266](#crm-br-266), [CRM-BR-267](#crm-br-267), [CRM-BR-268](#crm-br-268), [CRM-BR-269](#crm-br-269), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-281](#crm-br-281), [CRM-BR-399](#crm-br-399), [CRM-BR-467](#crm-br-467), [CRM-BR-468](#crm-br-468), [CRM-BR-469](#crm-br-469), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-510](#crm-br-510), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-557](#crm-br-557), [CRM-BR-646](#crm-br-646), [CRM-BR-652](#crm-br-652), [CRM-BR-653](#crm-br-653), [CRM-BR-654](#crm-br-654) | Team defaults, membership and access only; dashboards and invoicing targets excluded. |
-| `base` | Connected module | `depends`: none; `auto_install`: True | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-019](#crm-br-019), [CRM-BR-044](#crm-br-044), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-052](#crm-br-052), [CRM-BR-066](#crm-br-066), [CRM-BR-088](#crm-br-088), [CRM-BR-094](#crm-br-094), [CRM-BR-099](#crm-br-099), [CRM-BR-102](#crm-br-102), [CRM-BR-106](#crm-br-106), [CRM-BR-108](#crm-br-108), [CRM-BR-115](#crm-br-115), [CRM-BR-142](#crm-br-142), [CRM-BR-171](#crm-br-171), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-217](#crm-br-217), [CRM-BR-258](#crm-br-258), [CRM-BR-265](#crm-br-265), [CRM-BR-269](#crm-br-269), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-326](#crm-br-326), [CRM-BR-328](#crm-br-328), [CRM-BR-411](#crm-br-411), [CRM-BR-414](#crm-br-414), [CRM-BR-418](#crm-br-418), [CRM-BR-426](#crm-br-426), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-434](#crm-br-434), [CRM-BR-450](#crm-br-450), [CRM-BR-452](#crm-br-452), [CRM-BR-554](#crm-br-554), [CRM-BR-579](#crm-br-579), [CRM-BR-617](#crm-br-617), [CRM-BR-619](#crm-br-619), [CRM-BR-620](#crm-br-620), [CRM-BR-621](#crm-br-621), [CRM-BR-622](#crm-br-622), [CRM-BR-623](#crm-br-623), [CRM-BR-624](#crm-br-624), [CRM-BR-625](#crm-br-625), [CRM-BR-626](#crm-br-626), [CRM-BR-628](#crm-br-628), [CRM-BR-715](#crm-br-715), [CRM-BR-733](#crm-br-733), [CRM-BR-734](#crm-br-734), [CRM-BR-735](#crm-br-735), [CRM-BR-737](#crm-br-737) | Covered contact merge, contact hierarchy and configured server actions only; no deployed custom actions were supplied. |
+| `sales_team` | Connected module | `depends`: base, mail; `auto_install`: False | Partially covered | [CRM-BR-042](#crm-br-042), [CRM-BR-047](#crm-br-047), [CRM-BR-054](#crm-br-054), [CRM-BR-739](#crm-br-739), [CRM-BR-098](#crm-br-098), [CRM-BR-100](#crm-br-100), [CRM-BR-101](#crm-br-101), [CRM-BR-106](#crm-br-106), [CRM-BR-118](#crm-br-118), [CRM-BR-131](#crm-br-131), [CRM-BR-258](#crm-br-258), [CRM-BR-259](#crm-br-259), [CRM-BR-260](#crm-br-260), [CRM-BR-261](#crm-br-261), [CRM-BR-262](#crm-br-262), [CRM-BR-263](#crm-br-263), [CRM-BR-264](#crm-br-264), [CRM-BR-265](#crm-br-265), [CRM-BR-266](#crm-br-266), [CRM-BR-267](#crm-br-267), [CRM-BR-268](#crm-br-268), [CRM-BR-269](#crm-br-269), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-281](#crm-br-281), [CRM-BR-399](#crm-br-399), [CRM-BR-467](#crm-br-467), [CRM-BR-468](#crm-br-468), [CRM-BR-469](#crm-br-469), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-510](#crm-br-510), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-557](#crm-br-557), [CRM-BR-646](#crm-br-646), [CRM-BR-652](#crm-br-652), [CRM-BR-653](#crm-br-653), [CRM-BR-654](#crm-br-654) | Team defaults, membership and access only; dashboards and invoicing targets excluded. |
+| `base` | Connected module | `depends`: none; `auto_install`: True | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-738](#crm-br-738), [CRM-BR-044](#crm-br-044), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-052](#crm-br-052), [CRM-BR-066](#crm-br-066), [CRM-BR-088](#crm-br-088), [CRM-BR-094](#crm-br-094), [CRM-BR-099](#crm-br-099), [CRM-BR-102](#crm-br-102), [CRM-BR-106](#crm-br-106), [CRM-BR-108](#crm-br-108), [CRM-BR-115](#crm-br-115), [CRM-BR-142](#crm-br-142), [CRM-BR-171](#crm-br-171), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-217](#crm-br-217), [CRM-BR-258](#crm-br-258), [CRM-BR-265](#crm-br-265), [CRM-BR-269](#crm-br-269), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-326](#crm-br-326), [CRM-BR-328](#crm-br-328), [CRM-BR-411](#crm-br-411), [CRM-BR-414](#crm-br-414), [CRM-BR-418](#crm-br-418), [CRM-BR-426](#crm-br-426), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-434](#crm-br-434), [CRM-BR-450](#crm-br-450), [CRM-BR-452](#crm-br-452), [CRM-BR-554](#crm-br-554), [CRM-BR-579](#crm-br-579), [CRM-BR-617](#crm-br-617), [CRM-BR-619](#crm-br-619), [CRM-BR-620](#crm-br-620), [CRM-BR-621](#crm-br-621), [CRM-BR-622](#crm-br-622), [CRM-BR-623](#crm-br-623), [CRM-BR-624](#crm-br-624), [CRM-BR-625](#crm-br-625), [CRM-BR-626](#crm-br-626), [CRM-BR-628](#crm-br-628), [CRM-BR-715](#crm-br-715), [CRM-BR-733](#crm-br-733), [CRM-BR-734](#crm-br-734), [CRM-BR-735](#crm-br-735), [CRM-BR-737](#crm-br-737) | Covered contact merge, contact hierarchy and configured server actions only; no deployed custom actions were supplied. |
 | `contacts` | Connected module | `depends`: base_address_extended, mail, web_hierarchy; `auto_install`: False | Excluded | — | Reviewed Sales Administrator access to the Contacts Configuration menu; CRM, not Contacts, adds that role. General address-book navigation and configuration are excluded. |
 | `mail` | Connected module | `depends`: base, base_setup, bus, web_tour, html_editor; `auto_install`: False | Partially covered | [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-039](#crm-br-039), [CRM-BR-040](#crm-br-040), [CRM-BR-048](#crm-br-048), [CRM-BR-071](#crm-br-071), [CRM-BR-080](#crm-br-080), [CRM-BR-086](#crm-br-086), [CRM-BR-092](#crm-br-092), [CRM-BR-116](#crm-br-116), [CRM-BR-119](#crm-br-119), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-125](#crm-br-125), [CRM-BR-210](#crm-br-210), [CRM-BR-219](#crm-br-219), [CRM-BR-230](#crm-br-230), [CRM-BR-232](#crm-br-232), [CRM-BR-248](#crm-br-248), [CRM-BR-279](#crm-br-279), [CRM-BR-376](#crm-br-376), [CRM-BR-378](#crm-br-378), [CRM-BR-412](#crm-br-412), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-463](#crm-br-463), [CRM-BR-466](#crm-br-466), [CRM-BR-525](#crm-br-525), [CRM-BR-526](#crm-br-526), [CRM-BR-527](#crm-br-527), [CRM-BR-528](#crm-br-528), [CRM-BR-532](#crm-br-532), [CRM-BR-555](#crm-br-555), [CRM-BR-569](#crm-br-569), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-652](#crm-br-652), [CRM-BR-654](#crm-br-654), [CRM-BR-657](#crm-br-657), [CRM-BR-658](#crm-br-658), [CRM-BR-662](#crm-br-662), [CRM-BR-663](#crm-br-663), [CRM-BR-664](#crm-br-664), [CRM-BR-665](#crm-br-665), [CRM-BR-666](#crm-br-666), [CRM-BR-667](#crm-br-667), [CRM-BR-668](#crm-br-668), [CRM-BR-669](#crm-br-669), [CRM-BR-670](#crm-br-670), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-679](#crm-br-679), [CRM-BR-680](#crm-br-680), [CRM-BR-698](#crm-br-698), [CRM-BR-699](#crm-br-699), [CRM-BR-700](#crm-br-700), [CRM-BR-701](#crm-br-701), [CRM-BR-702](#crm-br-702), [CRM-BR-703](#crm-br-703), [CRM-BR-704](#crm-br-704), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-723](#crm-br-723), [CRM-BR-733](#crm-br-733), [CRM-BR-734](#crm-br-734), [CRM-BR-735](#crm-br-735) | Covered routing and recipient effects only; general transport and delivery excluded. |
 | `calendar` | Connected module | `depends`: base, mail; `auto_install`: False | Partially covered | [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-126](#crm-br-126), [CRM-BR-130](#crm-br-130), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-610](#crm-br-610), [CRM-BR-611](#crm-br-611), [CRM-BR-612](#crm-br-612), [CRM-BR-684](#crm-br-684), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-689](#crm-br-689), [CRM-BR-693](#crm-br-693), [CRM-BR-694](#crm-br-694), [CRM-BR-695](#crm-br-695), [CRM-BR-696](#crm-br-696), [CRM-BR-697](#crm-br-697) | Covered CRM-linked calendar behavior only; ordinary invitations and delivery excluded. |
@@ -860,13 +882,13 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 | `product` | Connected module | `depends`: base, mail, uom; `auto_install`: False | Partially covered | [CRM-BR-737](#crm-br-737) | The shipped tracking default leaves partnership-order grading inactive unless a service product has partnership tracking and an assigned grade. Independent product setup is excluded. |
 | `pos_sale` | Outside closure | `depends`: point_of_sale, sale_management; `auto_install`: True | Partially covered | [CRM-BR-101](#crm-br-101), [CRM-BR-273](#crm-br-273), [CRM-BR-553](#crm-br-553) | Covered sales team grant and seed only; independent POS checkout excluded. |
 | `pos_self_order_sale` | Outside closure | `depends`: pos_sale, pos_self_order; `auto_install`: True | Covered | [CRM-BR-274](#crm-br-274) | — |
-| `website_sale` | Outside closure | `depends`: website, sale, website_payment, website_mail, portal_rating, digest, delivery, html_builder; `auto_install`: False | Partially covered | [CRM-BR-060](#crm-br-060) | Covered sales team seed only; pricing, payments, cart recovery and website checkout are outside the quotation handoff. |
-| `account`, `account_edi_ubl_cii`, `account_peppol`, `l10n_ch`, `l10n_hu_edi`, `l10n_id_efaktur_coretax`, `l10n_it_edi_doi`, `l10n_it_edi_sale`, `l10n_it_stock_ddt`, `l10n_ro_edi_stock`, `l10n_sa_edi`, `l10n_tw_edi_ecpay`, `l10n_vn_edi_viettel`, `mrp_delivery`, `mrp_subcontracting_dropshipping`, `pos_event_sale`, `pos_restaurant`, `pos_sale_delivery`, `pos_sale_loyalty`, `pos_sale_stock`, `project_sms`, `sale_gelato`, `sale_margin`, `sale_stock_margin`, `sale_stock_product_expiry`, `stock_dropshipping`, `test_http`, `test_lint`, `test_sale_product_configurators`, `test_sale_purchase_edi_ubl`, `test_utm`, `test_web`, `website_event_booth_sale`, `website_event_sale`, `website_sale_collect`, `website_sale_gelato`, `website_sale_stock` | Outside closure | `account` — `depends`: base_setup, onboarding, product, analytic, portal, digest; `auto_install`: False<br>`account_edi_ubl_cii` — `depends`: account; `auto_install`: True<br>`account_peppol` — `depends`: account_edi_proxy_client, account_edi_ubl_cii; `auto_install`: ['account_edi_ubl_cii']<br>`l10n_ch` — `depends`: account, account_edi_ubl_cii, l10n_din5008; `auto_install`: ['account']<br>`l10n_hu_edi` — `depends`: account_debit_note, l10n_hu; `auto_install`: ['l10n_hu']<br>`l10n_id_efaktur_coretax` — `depends`: l10n_id; `auto_install`: True<br>`l10n_it_edi_doi` — `depends`: l10n_it_edi, sale; `auto_install`: False<br>`l10n_it_edi_sale` — `depends`: l10n_it_edi, sale; `auto_install`: True<br>`l10n_it_stock_ddt` — `depends`: l10n_it_edi, stock_delivery, stock_account; `auto_install`: True<br>`l10n_ro_edi_stock` — `depends`: stock_delivery, l10n_ro_edi; `auto_install`: False<br>`l10n_sa_edi` — `depends`: account_edi_ubl_cii, l10n_sa, certificate; `auto_install`: False<br>`l10n_tw_edi_ecpay` — `depends`: l10n_tw; `auto_install`: False<br>`l10n_vn_edi_viettel` — `depends`: l10n_vn; `auto_install`: False<br>`mrp_delivery` — `depends`: mrp, stock_delivery; `auto_install`: True<br>`mrp_subcontracting_dropshipping` — `depends`: mrp_subcontracting, stock_dropshipping; `auto_install`: True<br>`pos_event_sale` — `depends`: pos_event, pos_sale, event_sale; `auto_install`: True<br>`pos_restaurant` — `depends`: point_of_sale; `auto_install`: False<br>`pos_sale_delivery` — `depends`: pos_sale, stock_delivery; `auto_install`: True<br>`pos_sale_loyalty` — `depends`: pos_sale, pos_loyalty; `auto_install`: True<br>`pos_sale_stock` — `depends`: pos_stock, pos_sale; `auto_install`: True<br>`project_sms` — `depends`: project, sms; `auto_install`: True<br>`sale_gelato` — `depends`: sale, delivery; `auto_install`: False<br>`sale_margin` — `depends`: sale_management; `auto_install`: True<br>`sale_stock_margin` — `depends`: sale_stock, sale_margin; `auto_install`: True<br>`sale_stock_product_expiry` — `depends`: sale_stock, product_expiry; `auto_install`: True<br>`stock_dropshipping` — `depends`: sale_purchase_stock; `auto_install`: False<br>`test_http` — `depends`: web, web_tour, mail, rpc; `auto_install`: False<br>`test_lint` — `depends`: base; `auto_install`: False<br>`test_sale_product_configurators` — `depends`: event_sale, sale_management, sale_product_matrix; `auto_install`: False<br>`test_sale_purchase_edi_ubl` — `depends`: purchase_edi_ubl_bis3, sale_edi_ubl; `auto_install`: False<br>`test_utm` — `depends`: utm; `auto_install`: False<br>`test_web` — `depends`: web, test_base; `auto_install`: False<br>`website_event_booth_sale` — `depends`: event_booth_sale, website_event_booth, website_sale; `auto_install`: True<br>`website_event_sale` — `depends`: website_event, event_sale, website_sale; `auto_install`: True<br>`website_sale_collect` — `depends`: base_geolocalize, payment_custom, website_sale_stock; `auto_install`: False<br>`website_sale_gelato` — `depends`: sale_gelato, website_sale; `auto_install`: True<br>`website_sale_stock` — `depends`: website_sale, sale_stock, stock_delivery; `auto_install`: True | Excluded | — | Matches are tests or fixtures using sales groups, CRM identifiers or existing team records; they install no CRM enforcement. |
-| `delivery`, `sale_mrp`, `sale_purchase`, `sale_purchase_stock`, `sale_stock`, `stock_delivery` | Outside closure | `delivery` — `depends`: sale, payment_custom; `auto_install`: False<br>`sale_mrp` — `depends`: mrp, sale_stock; `auto_install`: True<br>`sale_purchase` — `depends`: sale, purchase; `auto_install`: True<br>`sale_purchase_stock` — `depends`: sale_stock, purchase_stock, sale_purchase; `auto_install`: True<br>`sale_stock` — `depends`: sale, stock_account; `auto_install`: True<br>`stock_delivery` — `depends`: printer, sale_stock, delivery; `auto_install`: ['sale_stock', 'delivery'] | Excluded | — | Sales group, team reference or view belongs to fulfillment, inventory, manufacturing or purchasing beyond the quotation handoff. |
+| `website_sale` | Outside closure | `depends`: website, sale, website_payment, website_mail, portal_rating, digest, delivery, html_builder; `auto_install`: False | Partially covered | [CRM-BR-739](#crm-br-739) | Covered sales team seed only; pricing, payments, cart recovery and website checkout are outside the quotation handoff. |
+| `account`, `account_edi_ubl_cii`, `account_peppol`, `l10n_ch`, `l10n_hu_edi`, `l10n_id_efaktur_coretax`, `l10n_it_edi_doi`, `l10n_it_edi_sale`, `l10n_it_stock_ddt`, `l10n_ro_edi_stock`, `l10n_sa_edi`, `l10n_tw_edi_ecpay`, `l10n_vn_edi_viettel`, `mrp_delivery`, `mrp_subcontracting_dropshipping`, `pos_event_sale`, `pos_restaurant`, `pos_sale_delivery`, `pos_sale_loyalty`, `pos_sale_stock`, `project_sms`, `sale_gelato`, `sale_margin`, `sale_stock_margin`, `sale_stock_product_expiry`, `stock_dropshipping`, `test_http`, `test_lint`, `test_sale_product_configurators`, `test_sale_purchase_edi_ubl`, `test_utm`, `test_web`, `website_event_booth_sale`, `website_event_sale`, `website_sale_collect`, `website_sale_gelato`, `website_sale_stock` | Outside closure | `account` — `depends`: base_setup, onboarding, product, analytic, portal, digest; `auto_install`: False • `account_edi_ubl_cii` — `depends`: account; `auto_install`: True • `account_peppol` — `depends`: account_edi_proxy_client, account_edi_ubl_cii; `auto_install`: ['account_edi_ubl_cii'] • `l10n_ch` — `depends`: account, account_edi_ubl_cii, l10n_din5008; `auto_install`: ['account'] • `l10n_hu_edi` — `depends`: account_debit_note, l10n_hu; `auto_install`: ['l10n_hu'] • `l10n_id_efaktur_coretax` — `depends`: l10n_id; `auto_install`: True • `l10n_it_edi_doi` — `depends`: l10n_it_edi, sale; `auto_install`: False • `l10n_it_edi_sale` — `depends`: l10n_it_edi, sale; `auto_install`: True • `l10n_it_stock_ddt` — `depends`: l10n_it_edi, stock_delivery, stock_account; `auto_install`: True • `l10n_ro_edi_stock` — `depends`: stock_delivery, l10n_ro_edi; `auto_install`: False • `l10n_sa_edi` — `depends`: account_edi_ubl_cii, l10n_sa, certificate; `auto_install`: False • `l10n_tw_edi_ecpay` — `depends`: l10n_tw; `auto_install`: False • `l10n_vn_edi_viettel` — `depends`: l10n_vn; `auto_install`: False • `mrp_delivery` — `depends`: mrp, stock_delivery; `auto_install`: True • `mrp_subcontracting_dropshipping` — `depends`: mrp_subcontracting, stock_dropshipping; `auto_install`: True • `pos_event_sale` — `depends`: pos_event, pos_sale, event_sale; `auto_install`: True • `pos_restaurant` — `depends`: point_of_sale; `auto_install`: False • `pos_sale_delivery` — `depends`: pos_sale, stock_delivery; `auto_install`: True • `pos_sale_loyalty` — `depends`: pos_sale, pos_loyalty; `auto_install`: True • `pos_sale_stock` — `depends`: pos_stock, pos_sale; `auto_install`: True • `project_sms` — `depends`: project, sms; `auto_install`: True • `sale_gelato` — `depends`: sale, delivery; `auto_install`: False • `sale_margin` — `depends`: sale_management; `auto_install`: True • `sale_stock_margin` — `depends`: sale_stock, sale_margin; `auto_install`: True • `sale_stock_product_expiry` — `depends`: sale_stock, product_expiry; `auto_install`: True • `stock_dropshipping` — `depends`: sale_purchase_stock; `auto_install`: False • `test_http` — `depends`: web, web_tour, mail, rpc; `auto_install`: False • `test_lint` — `depends`: base; `auto_install`: False • `test_sale_product_configurators` — `depends`: event_sale, sale_management, sale_product_matrix; `auto_install`: False • `test_sale_purchase_edi_ubl` — `depends`: purchase_edi_ubl_bis3, sale_edi_ubl; `auto_install`: False • `test_utm` — `depends`: utm; `auto_install`: False • `test_web` — `depends`: web, test_base; `auto_install`: False • `website_event_booth_sale` — `depends`: event_booth_sale, website_event_booth, website_sale; `auto_install`: True • `website_event_sale` — `depends`: website_event, event_sale, website_sale; `auto_install`: True • `website_sale_collect` — `depends`: base_geolocalize, payment_custom, website_sale_stock; `auto_install`: False • `website_sale_gelato` — `depends`: sale_gelato, website_sale; `auto_install`: True • `website_sale_stock` — `depends`: website_sale, sale_stock, stock_delivery; `auto_install`: True | Excluded | — | Matches are tests or fixtures using sales groups, CRM identifiers or existing team records; they install no CRM enforcement. |
+| `delivery`, `sale_mrp`, `sale_purchase`, `sale_purchase_stock`, `sale_stock`, `stock_delivery` | Outside closure | `delivery` — `depends`: sale, payment_custom; `auto_install`: False • `sale_mrp` — `depends`: mrp, sale_stock; `auto_install`: True • `sale_purchase` — `depends`: sale, purchase; `auto_install`: True • `sale_purchase_stock` — `depends`: sale_stock, purchase_stock, sale_purchase; `auto_install`: True • `sale_stock` — `depends`: sale, stock_account; `auto_install`: True • `stock_delivery` — `depends`: printer, sale_stock, delivery; `auto_install`: ['sale_stock', 'delivery'] | Excluded | — | Sales group, team reference or view belongs to fulfillment, inventory, manufacturing or purchasing beyond the quotation handoff. |
 | `event_booth_sale` | Outside closure | `event_booth_sale` — `depends`: event_booth, event_sale; `auto_install`: True | Excluded | — | Standalone event sales records, view grants or sales-team fixtures; CRM event generation is owned by its CRM extensions. |
-| `l10n_ph_sale`, `sale_edi_ubl`, `sale_expense`, `sale_loyalty`, `sale_pdf_quote_builder`, `sale_sms`, `website_sale_loyalty`, `website_sale_slides` | Outside closure | `l10n_ph_sale` — `depends`: l10n_ph_invoice, sale; `auto_install`: False<br>`sale_edi_ubl` — `depends`: sale, account_edi_ubl_cii; `auto_install`: True<br>`sale_expense` — `depends`: sale_management, hr_expense; `auto_install`: True<br>`sale_loyalty` — `depends`: sale, loyalty; `auto_install`: True<br>`sale_pdf_quote_builder` — `depends`: sale_management; `auto_install`: True<br>`sale_sms` — `depends`: sale, sms; `auto_install`: True<br>`website_sale_loyalty` — `depends`: website_sale, website_links, sale_loyalty; `auto_install`: ['website_sale', 'sale_loyalty']<br>`website_sale_slides` — `depends`: website_slides, website_sale; `auto_install`: False | Excluded | — | Non-CRM sales or website features reference sales groups or use teams downstream; no additional in-scope CRM record rule or quotation handoff variant was found. |
-| `sale_project_margin`, `sale_timesheet` | Outside closure | `sale_project_margin` — `depends`: sale_margin, sale_project; `auto_install`: True<br>`sale_timesheet` — `depends`: sale_project, hr_timesheet; `auto_install`: True | Excluded | — | Independent project, timesheet and margin workflows; the CRM flag and project-order link are covered under crm_sale_project. |
-| `spreadsheet_dashboard_sale`, `spreadsheet_dashboard_website_sale` | Outside closure | `spreadsheet_dashboard_sale` — `depends`: spreadsheet_dashboard, sale; `auto_install`: ['sale']<br>`spreadsheet_dashboard_website_sale` — `depends`: spreadsheet_dashboard, website_sale; `auto_install`: ['website_sale'] | Excluded | — | Standalone sales or website dashboards; sales groups gate dashboards but do not reach or alter a covered CRM record. |
+| `l10n_ph_sale`, `sale_edi_ubl`, `sale_expense`, `sale_loyalty`, `sale_pdf_quote_builder`, `sale_sms`, `website_sale_loyalty`, `website_sale_slides` | Outside closure | `l10n_ph_sale` — `depends`: l10n_ph_invoice, sale; `auto_install`: False • `sale_edi_ubl` — `depends`: sale, account_edi_ubl_cii; `auto_install`: True • `sale_expense` — `depends`: sale_management, hr_expense; `auto_install`: True • `sale_loyalty` — `depends`: sale, loyalty; `auto_install`: True • `sale_pdf_quote_builder` — `depends`: sale_management; `auto_install`: True • `sale_sms` — `depends`: sale, sms; `auto_install`: True • `website_sale_loyalty` — `depends`: website_sale, website_links, sale_loyalty; `auto_install`: ['website_sale', 'sale_loyalty'] • `website_sale_slides` — `depends`: website_slides, website_sale; `auto_install`: False | Excluded | — | Non-CRM sales or website features reference sales groups or use teams downstream; no additional in-scope CRM record rule or quotation handoff variant was found. |
+| `sale_project_margin`, `sale_timesheet` | Outside closure | `sale_project_margin` — `depends`: sale_margin, sale_project; `auto_install`: True • `sale_timesheet` — `depends`: sale_project, hr_timesheet; `auto_install`: True | Excluded | — | Independent project, timesheet and margin workflows; the CRM flag and project-order link are covered under crm_sale_project. |
+| `spreadsheet_dashboard_sale`, `spreadsheet_dashboard_website_sale` | Outside closure | `spreadsheet_dashboard_sale` — `depends`: spreadsheet_dashboard, sale; `auto_install`: ['sale'] • `spreadsheet_dashboard_website_sale` — `depends`: spreadsheet_dashboard, website_sale; `auto_install`: ['website_sale'] | Excluded | — | Standalone sales or website dashboards; sales groups gate dashboards but do not reach or alter a covered CRM record. |
 | `web` | Outside closure | `web` — `depends`: base; `auto_install`: True | Partially covered | [CRM-BR-104](#crm-br-104), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-211](#crm-br-211), [CRM-BR-213](#crm-br-213), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-230](#crm-br-230), [CRM-BR-233](#crm-br-233), [CRM-BR-247](#crm-br-247), [CRM-BR-596](#crm-br-596), [CRM-BR-601](#crm-br-601) | Covered default CRM filters, stage and forecast groups, form defaults and record creation from shared device files. The CRM System Administrator has not confirmed use of device sharing for CRM intake. |
 | `base_address_extended` | Connected module | `depends`: web; `auto_install`: False | Partially covered | [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437) | Covered how structured city, country and street fields change the saved contact address used by CRM. General address configuration and non-CRM address workflows are excluded. |
 | `base_install_request` | Connected module | `depends`: mail; `auto_install`: True | Partially covered | [CRM-BR-184](#crm-br-184) | Covered installation and access requests sent to Settings administrators when a CRM lead-generation channel is unavailable. Requests for unrelated add-ons are excluded. |
@@ -890,6 +912,20 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 | Contact merge foreign-key updates | Runtime mechanism | Not applicable | Covered | [CRM-BR-094](#crm-br-094), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-429](#crm-br-429), [CRM-BR-430](#crm-br-430), [CRM-BR-444](#crm-br-444) | — |
 | Spreadsheet import | Runtime mechanism | Not applicable | Partially covered | [CRM-BR-005](#crm-br-005), [CRM-BR-182](#crm-br-182), [CRM-BR-201](#crm-br-201), [CRM-BR-202](#crm-br-202), [CRM-BR-203](#crm-br-203), [CRM-BR-204](#crm-br-204), [CRM-BR-205](#crm-br-205), [CRM-BR-206](#crm-br-206), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-210](#crm-br-210) | CRM System Administrator: customer import mappings, defaults and practices. |
 | Custom or licensed add-ons outside the checkout | Runtime mechanism | Not applicable | Unverified | — | CRM System Administrator: installed module names/states and the source or specifications for custom and licensed add-ons. |
+
+**Retired rule IDs.** These numbers are not assigned again:
+
+- `CRM-BR-019` — External provider results. The repository shows how CRM handles [mining](#crm-br-017), [website reveal](#crm-br-018) and [company enrichment](#crm-br-096) results, but actual provider responses remain unverified.
+- `CRM-BR-060` — Website, Point of Sale and kiosk teams in the fallback search. [CRM-BR-042](#crm-br-042) covers selection order; the [Website](#crm-br-739), [Point of Sale](#crm-br-273) and [kiosk](#crm-br-274) rules explain how those candidates become available.
+- `CRM-BR-105` — The elevated Similar Leads count, now covered by [CRM-BR-070](#crm-br-070).
+- `CRM-BR-278` — Chatbot creation falls back to its compatible team’s leader. [CRM-BR-048](#crm-br-048) covers this fallback for records created by inbound email or chatbot.
+- `CRM-BR-316` — Applying the assigned partner’s salesperson to portal-created opportunities, a duplicate of [CRM-BR-314](#crm-br-314).
+- `CRM-BR-447` — The same contact Opportunities list documented under its original ID, [CRM-BR-095](#crm-br-095).
+- `CRM-BR-725` — Copying eligible team subscriptions to CRM-linked orders. This is Sales order messaging outside the [CRM handoff scope](#1-reviewed-scope-and-analyzed-revision).
+- `CRM-BR-726` — Notifying eligible order followers when a CRM-linked order is confirmed. The notice is outside the CRM handoff; [CRM-BR-116](#crm-br-116) covers the effect of confirmation on expected revenue in CRM.
+- `CRM-BR-727` — Sending or queuing the applicable confirmation email when requested. This is Sales order messaging outside the CRM handoff; see `sale_management` in the [coverage table](#3-coverage-table).
+- `CRM-BR-728` — Sending a configured quotation template’s confirmation email without a separate request. This is Sales order messaging outside the CRM handoff; see `sale_management` in the [coverage table](#3-coverage-table).
+- `CRM-BR-729` — Deferring the confirmation email to a sending job when deferral is enabled. This is Sales order messaging outside the [CRM handoff scope](#1-reviewed-scope-and-analyzed-revision).
 
 ## 4. Business rules by capability
 
@@ -941,7 +977,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** How should the initial lead or opportunity type be selected without an explicit action default? Missing evidence: Live CRM settings and configured field defaults (rule-based assignment, scoring fields and start date, enrichment mode, multi-team membership, assignment delay and ir.default) (CRM System Administrator); Live group memberships and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given users with and without the Leads feature, when they create without a type override, then their records get the corresponding type. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given users with and without the Leads feature, when they create without a type override, then their records get the corresponding type. No matching existing test was found.
 
 <a id="crm-br-004"></a>
 #### CRM-BR-004 — Leads starts new records as leads
@@ -957,7 +993,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which entry points should start a lead? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a sales user with the Leads feature, when the user chooses New in Leads, then the action proposes a lead without setting a different salesperson. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a sales user with the Leads feature, when the user chooses New in Leads, then the action proposes a lead without setting a different salesperson. No matching existing test was found.
 
 <a id="crm-br-005"></a>
 #### CRM-BR-005 — Spreadsheet import creates records without an existing identifier
@@ -973,7 +1009,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should identify a new CRM spreadsheet record? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given two rows with the same title and one accepted new External ID, when the row with the new ID and the row with no identifier are imported, then both can create through normal validation rather than matching by title. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two rows with the same title and one accepted new External ID, when the row with the new ID and the row with no identifier are imported, then both can create through normal validation rather than matching by title. No matching existing test was found.
 
 <a id="crm-br-006"></a>
 #### CRM-BR-006 — New inbound mail supplies CRM intake values
@@ -1013,7 +1049,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Rule:** **When** a visitor submits the CRM model form and the website filter receives accepted fields, **if** no further condition applies, **then** the filter takes each nonempty accepted team and salesperson in preference to its own website default, then uses the resulting team’s Leads setting to choose Lead or Opportunity.
 - **Exceptions:** Each missing or blank routing value separately falls back to the corresponding website setting or empty. With no team, type comes from the request user’s Leads group. CRM’s subsequent company/assignment rules still apply. Medium uses an accepted value, then CRM default lookup (including applicable tracking defaults), then Website. The stock form allowlist does not accept an explicit customer; if a trusted filter caller already supplied that key, email and phone are removed. Later contact matching is a separate path (CRM-BR-093): it can use the visitor’s contact when the normalized email agrees and one phone is blank or the inserted value matches the contact’s stored or formatted phone. A CRM record can link to the visitor even if no customer was matched. For omitted attribution values, usable request cookies can replace defaults where the user is eligible; explicit values still take precedence.
 - **Actor:** Website visitor
-- **Entry point:** POST /website/form/<string:model_name> (crm.lead) → crm.lead.website_form_input_filter
+- **Entry point:** POST `/website/form/<string:model_name>` (crm.lead) → crm.lead.website_form_input_filter
 - **Applicability:** Enforced by default; Configuration-dependent: website defaults, Leads group and model access; website.crm_default_team_id/crm_default_user_id and crm.lead.type/team_id/user_id/medium_id; website_crm
 - **Effects:** The accepted form creates under elevated rights; the filter chooses initial values, not a guarantee overriding lead company checks.
 - **Evidence status:** Source-confirmed
@@ -1154,11 +1190,11 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-017"></a>
 #### CRM-BR-017 — Lead mining imports returned prospects
 
-- **Rule:** **When** a Sales Manager submits or retries a mining request, **if** the service returns nonempty results without a credit error, **then** CRM creates one fresh record per returned row under normal CRM create rights, marks the request Done and opens the matching type action.
-- **Exceptions:** Existing visible reveal identifiers are sent to the provider, but returned rows are not deduplicated locally. The server does not repeat the ordinary form’s Draft/Retry state visibility conditions. A configurable reveal.endpoint overrides the service destination; external prospect selection, response availability and actual credits are unverified.
-- **Actor:** Sales Manager
+- **Rule:** **When** a Sales Administrator submits or retries a mining request, **if** the service returns nonempty results without a credit error, **then** CRM creates one fresh record per returned row under normal CRM create rights, marks the request Done and opens the matching type action.
+- **Exceptions:** Existing visible reveal identifiers are sent to the provider, but returned rows are not deduplicated locally. The server does not repeat the ordinary form’s Draft/Retry state visibility conditions. The configured provider address takes precedence; external prospect selection, response availability and actual credits are unverified.
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request.action_submit → _perform_request/_create_leads_from_response
-- **Applicability:** Enforced by default; Configuration-dependent: mining request, sales access and provider results; crm.iap.lead.mining.request.lead_type/team_id/user_id/tag_ids and crm.lead.lead_mining_request_id/reveal_id; crm_iap_mine
+- **Applicability:** Enforced by default; Configuration-dependent: mining request, sales access and provider results (`reveal.endpoint`); crm.iap.lead.mining.request.lead_type/team_id/user_id/tag_ids and crm.lead.lead_mining_request_id/reveal_id; crm_iap_mine
 - **Effects:** Company/prospect fields are mapped, linked to the request and accompanied by a company note.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-017)
@@ -1183,8 +1219,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Question to resolve:** Which qualifying provider results should create prospects and which fields should the rule supply? Missing evidence: Installed reveal module and job/configuration (CRM System Administrator); configured website rules (Marketing Operations Manager); provider availability, responses and credits (Integration Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given a result with a rule, a new company identifier and available contact data, when processed, then CRM creates the routed record and clears its queued views. TestLeadMine.test_reveal corroborates mapping and clearing; missing identifiers and duplicate cases rest on source. Corroboration (limits in appendix): addons/website_crm_iap_reveal/tests/test_lead_reveal.py::TestLeadMine.test_reveal::L131-L190.
 
-<a id="crm-br-019"></a>
-#### CRM-BR-019 — CRM creation requests automatic enrichment asynchronously
+<a id="crm-br-738"></a>
+#### CRM-BR-738 — CRM creation requests automatic enrichment asynchronously
 
 - **Rule:** **When** CRM creates a new lead or opportunity with enrichment installed, **if** enrichment mode is automatic and the enrichment job exists and is active, **then** the create override requests a scheduler run rather than immediately looking up the new record.
 - **Exceptions:** An unset mode means automatic; manual mode or a missing or inactive job does not queue immediate work. The job ships every 24 hours as the system root user and active by scheduler default; the install hook synchronizes it to the configured mode. Job execution still selects eligible records separately under CRM-BR-452. Provider values and live configuration are unverified. This rule concerns scheduling at creation; customer details received and written by an enrichment run remain a separate Customer Data Steward decision (CRM-BR-096).
@@ -1193,7 +1229,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Applicability:** Enforced by default; Configuration-dependent: crm.iap.lead.enrich.setting and job activity; crm.lead and ir.cron.active/user_id; crm_iap_enrich
 - **Effects:** A create can schedule batch enrichment, but does not itself change existing customer data or guarantee the new record qualifies.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-019)
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-738)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM creation request an enrichment job run, and in which mode? Missing evidence: Deployment mode, scheduler state, interval, next run and executor (CRM System Administrator); integration availability (Integration Owner).
@@ -1235,7 +1271,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-022 — Reveal skips an address already stored on a recent CRM record
 
 - **Rule:** **When** the reveal job cleans its queue before processing, **if** a CRM record, including an archived record, has a stored reveal address and was created strictly after the configured cutoff, **then** the job removes all reveal views with that address, regardless of view state or rule.
-- **Exceptions:** reveal.lead_month_valid falls back to six months. A record exactly at the cutoff does not qualify. The form override changes request parameters after the base controller copies its extraction inputs; it does not establish that a normal submission stores the address. A visit’s existing visitor-to-lead link is a separate intake exclusion.
+- **Exceptions:** The duplicate-address lookback defaults to six months. A record exactly at the cutoff does not qualify. The form override changes request parameters after the base controller copies its extraction inputs; it does not establish that a normal submission stores the address. A visit’s existing visitor-to-lead link is a separate intake exclusion.
 - **Actor:** Website reveal job
 - **Entry point:** crm.reveal.rule._process_lead_generation → _unlink_unrelevant_reveal_view
 - **Applicability:** Enforced by default; Configuration-dependent: reveal.lead_month_valid and job; crm.lead.reveal_ip/create_date/active and crm.reveal.view.reveal_ip; website_crm_iap_reveal; Policy intent unresolved
@@ -1261,7 +1297,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM tag definitions require unique names?
-- **Characterization scenario:** Proposed, unexecuted: Given one tag named Web, when a second tag with the same name is saved, then the database rejects it. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given one tag named Web, when a second tag with the same name is saved, then the database rejects it. No matching existing test was found.
 
 <a id="crm-br-132"></a>
 #### CRM-BR-132 — Team form offers inbound alias controls for enabled CRM modes
@@ -1277,7 +1313,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which teams should be offered a configurable inbound alias and sender policy? Missing evidence: Configured aliases, alias domains and inbound sender policies (Integration Owner); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a team with Pipeline on, when its form is opened, then alias controls are offered; a team with both modes off does not show them. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a team with Pipeline on, when its form is opened, then alias controls are offered; a team with both modes off does not show them. No matching existing test was found.
 
 <a id="crm-br-133"></a>
 #### CRM-BR-133 — Assessment editor hides lead generation marking
@@ -1403,7 +1439,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-140)
 - **Migration decision:** Pending review
 - **Owner role:** Marketing Operations Manager
-- **Question to resolve:** When should a manager’s event backfill run before the action returns? Missing evidence: Installed event extensions (CRM System Administrator); configured rules, triggers, filters and event practices (Marketing Operations Manager).
+- **Question to resolve:** When should an Event Manager’s event backfill run before the action returns? Missing evidence: Installed event extensions (CRM System Administrator); configured rules, triggers, filters and event practices (Marketing Operations Manager).
 - **Characterization scenario:** Proposed, unexecuted: Given 200 eligible registrations and one draft, when backfill runs, then it evaluates the 200 immediately and excludes the draft. No matching existing test found.
 
 <a id="crm-br-141"></a>
@@ -1419,8 +1455,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-141)
 - **Migration decision:** Pending review
 - **Owner role:** Marketing Operations Manager
-- **Question to resolve:** When should event backfill queue rather than run immediately? Missing evidence: Installed event extensions (CRM System Administrator); configured rules, triggers, filters and event practices (Marketing Operations Manager). Missing evidence: Live job state and executor (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given 201 eligible registrations and an existing pending request for the event, when a manager requests another backfill, then the unique constraint prevents the duplicate. TestEventCrmFlow.test_action_generate_leads supports queuing and resumption under a lowered batch size; production thresholds and duplicate-request behavior rest on source. Corroboration (limits in appendix): addons/event_crm/tests/test_event_crm_flow.py::TestEventCrmFlow.test_action_generate_leads::L36-L70.
+- **Question to resolve:** When should event backfill queue rather than run immediately? Missing evidence: Installed event extensions and the live job state and executor (CRM System Administrator); configured rules, triggers, filters and event practices (Marketing Operations Manager).
+- **Characterization scenario:** Proposed, unexecuted: Given 201 eligible registrations and an existing pending request for the event, when an Event Manager requests another backfill, then the unique constraint prevents the duplicate. TestEventCrmFlow.test_action_generate_leads supports queuing and resumption under a lowered batch size; production thresholds and duplicate-request behavior rest on source. Corroboration (limits in appendix): addons/event_crm/tests/test_event_crm_flow.py::TestEventCrmFlow.test_action_generate_leads::L36-L70.
 
 <a id="crm-br-142"></a>
 #### CRM-BR-142 — Scheduled event backfill resumes queued requests
@@ -1664,7 +1700,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-157"></a>
 #### CRM-BR-157 — CRM channels recover missing protected attribution defaults
 
-- **Rule:** **When** a channel asks for its standard attribution reference, **if** a protected medium or source is missing, **then** the UTM helper recreates the value and its permanent identifier with elevated rights.
+- **Rule:** **When** a channel asks for its standard attribution reference, **if** a protected medium or source is missing, **then** the marketing attribution feature recreates the value and its permanent identifier with elevated rights.
 - **Exceptions:** Existing values are reused; unlisted missing identifiers are not recreated. Website forms use this only after accepted/default medium lookup; the live-chat operator path requests Website and Livechat for live-chat conversations.
 - **Actor:** Website or live-chat intake
 - **Entry point:** utm.mixin._utm_ref; crm.lead.website_form_input_filter; discuss.channel._prepare_lead_create_values
@@ -1696,9 +1732,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-159"></a>
 #### CRM-BR-159 — New mining requests use the current salesperson and company country
 
-- **Rule:** **When** a Sales Manager creates a mining request without specifying its defaults, **if** no further condition applies, **then** the request starts Draft with three prospects, current user, current company country and Lead or Opportunity based on the user’s Leads group.
+- **Rule:** **When** a Sales Administrator creates a mining request without specifying its defaults, **if** no further condition applies, **then** the request starts Draft with three prospects, current user, current company country and Lead or Opportunity based on the user’s Leads group.
 - **Exceptions:** Explicit values or applicable context defaults can override; company-size filtering defaults off with min 1 and max 100.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request defaults
 - **Applicability:** Enforced by default; Configuration-dependent: Leads group and current company; crm.iap.lead.mining.request.state/lead_number/lead_type/user_id/country_ids; crm_iap_mine
 - **Effects:** The request defaults shape the provider criteria and the type of generated records.
@@ -1714,7 +1750,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 
 - **Rule:** **When** the request’s salesperson or type changes, **if** a salesperson is set and the existing team does not contain or belong to that salesperson as leader, **then** CRM selects a default team limited to the appropriate Lead or Opportunity type.
 - **Exceptions:** An existing team with that member or leader is retained. Clearing the salesperson does not force recomputation of the team. The separate field picker’s domain asks for opportunity-enabled teams.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request._compute_team_id
 - **Applicability:** Enforced by default; Configuration-dependent: team memberships and type; crm.iap.lead.mining.request.user_id/lead_type/team_id; crm_iap_mine
 - **Effects:** The resolved team feeds subsequent prospect routing.
@@ -1728,9 +1764,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-161"></a>
 #### CRM-BR-161 — Mining form offers Submit and Retry for different statuses
 
-- **Rule:** **When** a Sales Manager opens a mining request form, **if** the request is Draft or Error in the ordinary form, or opened in a modal, **then** the screen offers Submit for Draft, Retry for Error, or Generate Leads in the modal.
+- **Rule:** **When** a Sales Administrator opens a mining request form, **if** the request is Draft or Error in the ordinary form, or opened in a modal, **then** the screen offers Submit for Draft, Retry for Error, or Generate Leads in the modal.
 - **Exceptions:** This is screen visibility only. The same server action does not independently reject other request states; normal access still applies.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm_iap_mine.crm_iap_lead_mining_request_view_form → action_submit
 - **Applicability:** Enforced by default; Configuration-dependent: modal context and request state; crm.iap.lead.mining.request.state; crm_iap_mine
 - **Effects:** Screen affordances do not grant server access.
@@ -1743,9 +1779,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-162"></a>
 #### CRM-BR-162 — Mining form clamps requested count and company-size bounds
 
-- **Rule:** **When** a manager edits mining request counts or company-size inputs on the form, **if** a changed value falls outside the form’s permitted range or conflicts with its paired size bound, **then** the form clamps lead count to 1–200 and adjusts the changed company-size bound relative to the other.
+- **Rule:** **When** a Sales Administrator edits mining request counts or company-size inputs on the form, **if** a changed value falls outside the form’s permitted range or conflicts with its paired size bound, **then** the form clamps lead count to 1–200 and adjusts the changed company-size bound relative to the other.
 - **Exceptions:** A nonpositive minimum becomes 1; a minimum above the maximum is lowered to the maximum; a maximum below the minimum is raised. These are form onchanges, not an unconditional database constraint.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request._onchange_lead_number/_onchange_company_size_min/_onchange_company_size_max
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.iap.lead.mining.request.lead_number/company_size_min/company_size_max; crm_iap_mine
 - **Effects:** The form sends the adjusted criteria when the request is submitted.
@@ -1759,9 +1795,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-163"></a>
 #### CRM-BR-163 — Changing mining countries clears selected states
 
-- **Rule:** **When** a manager changes the countries on the mining form, **if** no further condition applies, **then** the form clears previously selected states and limits new state choices to supported countries.
+- **Rule:** **When** a Sales Administrator changes the countries on the mining form, **if** no further condition applies, **then** the form clears previously selected states and limits new state choices to supported countries.
 - **Exceptions:** The form also removes selected states that fall outside the currently available options.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request._onchange_country_ids/_compute_available_state_ids
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.iap.lead.mining.request.country_ids/state_ids/available_state_ids; crm_iap_mine
 - **Effects:** An obsolete geographic selection does not continue to narrow the request silently.
@@ -1775,9 +1811,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-164"></a>
 #### CRM-BR-164 — Mining shortage puts the request in Error
 
-- **Rule:** **When** a manager submits or retries a mining request, **if** the provider reports insufficient credits, **then** CRM records an Insufficient Credits error and sets the request to Error.
+- **Rule:** **When** a Sales Administrator submits or retries a mining request, **if** the provider reports insufficient credits, **then** CRM records an Insufficient Credits error and sets the request to Error.
 - **Exceptions:** No new prospects are created. The normal form can now offer Retry.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request.action_submit → _perform_request
 - **Applicability:** Enforced by default; Configuration-dependent: provider response; crm.iap.lead.mining.request.error_type/state; crm_iap_mine
 - **Effects:** The failed request does not create a prospect.
@@ -1791,9 +1827,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-165"></a>
 #### CRM-BR-165 — Mining empty results leave the request status unchanged
 
-- **Rule:** **When** a manager submits or retries a mining request, **if** the service returns no data without a credit error, **then** CRM records No Result without changing the request status.
+- **Rule:** **When** a Sales Administrator submits or retries a mining request, **if** the service returns no data without a credit error, **then** CRM records No Result without changing the request status.
 - **Exceptions:** No prospect is created. A modal reopens on the same request; an ordinary form refreshes its error display.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request.action_submit → _perform_request
 - **Applicability:** Enforced by default; Configuration-dependent: provider response; crm.iap.lead.mining.request.error_type/state; crm_iap_mine
 - **Effects:** The failed request does not create a prospect.
@@ -1807,9 +1843,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-166"></a>
 #### CRM-BR-166 — Mining service exceptions report a request failure
 
-- **Rule:** **When** a manager submits or retries a mining request, **if** the provider call raises an exception, **then** the server raises the user error Your request could not be executed with the service exception detail.
+- **Rule:** **When** a Sales Administrator submits or retries a mining request, **if** the provider call raises an exception, **then** the server raises the user error Your request could not be executed with the service exception detail.
 - **Exceptions:** This is not the shortage or empty-result state transition.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request.action_submit → _perform_request
 - **Applicability:** Enforced by default; Configuration-dependent: provider response; crm.iap.lead.mining.request.error_type/state; crm_iap_mine
 - **Effects:** The failed request does not create a prospect.
@@ -1841,7 +1877,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 
 - **Rule:** **When** a reveal rule’s URL expression is saved, **if** the nonempty value cannot be compiled as a regular expression, **then** the server refuses it with Enter Valid Regex.
 - **Exceptions:** An empty expression is accepted and later matches all pages; this is a rule validation, not proof of provider results.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.reveal.rule._check_regex_url
 - **Applicability:** Enforced by default; Configuration-dependent: configured reveal rule; crm.reveal.rule.regex_url; website_crm_iap_reveal
 - **Effects:** Invalid rule expressions cannot govern website collection.
@@ -1857,7 +1893,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 
 - **Rule:** **When** a reveal rule stores a contact count, **if** the value is outside the inclusive range one through five, **then** the database refuses the value.
 - **Exceptions:** The default is one. This check is on the rule, independently of whether the provider actually returns contacts.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.reveal.rule._limit_extra_contacts
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.reveal.rule.extra_contacts; website_crm_iap_reveal
 - **Effects:** The provider request can only use a locally accepted rule count.
@@ -1951,7 +1987,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-175 — Reveal purges old Not Found view rows
 
 - **Rule:** **When** the reveal job starts cleanup, **if** a view is Not Found and its creation date is strictly before the configured retention cutoff, **then** the job deletes the view.
-- **Exceptions:** reveal.view_weeks_valid falls back to five weeks. Pending rows and rows exactly at the cutoff do not qualify through this branch. The method docstring says more than one month; use the configured weeks calculation.
+- **Exceptions:** The visit retention period defaults to five weeks. Pending rows and rows exactly at the cutoff do not qualify through this branch. The method description says more than one month; the code applies the configured retention period in weeks.
 - **Actor:** Website reveal job
 - **Entry point:** crm.reveal.view._clean_reveal_views
 - **Applicability:** Enforced by default; Configuration-dependent: reveal.view_weeks_valid and job state; crm.reveal.view.reveal_state/create_date; website_crm_iap_reveal; Policy intent unresolved
@@ -1993,7 +2029,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should quick creation start in the selected Pipeline stage?
-- **Characterization scenario:** Proposed, unexecuted: Given two eligible stage columns, when the user quick-creates in the second, then the stage defaults to the second column. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two eligible stage columns, when the user quick-creates in the second, then the stage defaults to the second column. No matching existing test was found.
 
 <a id="crm-br-178"></a>
 #### CRM-BR-178 — Forecast group supplies the expected closing date
@@ -2025,7 +2061,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should team Lead actions prefill the team and lead type? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a lead-enabled Team B card, when an eligible user starts New Lead there, then the action proposes a lead for Team B. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead-enabled Team B card, when an eligible user starts New Lead there, then the action proposes a lead for Team B. No matching existing test was found.
 
 <a id="crm-br-180"></a>
 #### CRM-BR-180 — Team Opportunity actions default team, type and salesperson
@@ -2041,7 +2077,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should team Opportunity actions prefill both the team and current salesperson? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a user whose usual team differs from the selected Pipeline team, when the user starts New Opportunity from its card, then the card’s team and the current salesperson are proposed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user whose usual team differs from the selected Pipeline team, when the user starts New Opportunity from its card, then the card’s team and the current salesperson are proposed. No matching existing test was found.
 
 <a id="crm-br-181"></a>
 #### CRM-BR-181 — Board team selection defaults New to that team
@@ -2073,7 +2109,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which screen defaults should the Generate import entry carry? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a team Pipeline action with default team and type, when a user opens the Generate import tile, then the import action receives that CRM model and context. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a team Pipeline action with default team and type, when a user opens the Generate import tile, then the import action receives that CRM model and context. No matching existing test was found.
 
 <a id="crm-br-183"></a>
 #### CRM-BR-183 — Generate lets administrators install unavailable lead channels
@@ -2089,7 +2125,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should install lead generation channels from CRM? Missing evidence: Live group memberships (Security and Access Owner); Installed-module states (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an unavailable lead channel and an administrator, when the administrator chooses its tile and cancels the confirmation, then no installation is requested. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unavailable lead channel and an administrator, when the administrator chooses its tile and cancels the confirmation, then no installation is requested. No matching existing test was found.
 
 <a id="crm-br-184"></a>
 #### CRM-BR-184 — Generate opens a request instead of granting channel access
@@ -2105,7 +2141,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should request installation or access for lead generation channels? Missing evidence: Live group memberships (Security and Access Owner); Installed-module states (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a user without access to an installed channel, when the user selects that tile, then the client opens an access request rather than opening the channel. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user without access to an installed channel, when the user selects that tile, then the client opens an access request rather than opening the channel. No matching existing test was found.
 
 <a id="crm-br-185"></a>
 #### CRM-BR-185 — Tracking cookies can replace omitted attribution defaults
@@ -2121,7 +2157,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which creation channels should use attribution from the visitor’s browsing history? Missing evidence: Actual channel and tracking-cookie use (Marketing Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a usable campaign cookie and no supplied campaign, when an ordinary Sales user and a website intake request fetch the defaults, then the ordinary Sales user keeps the base default while eligible website intake can use the cookie. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a usable campaign cookie and no supplied campaign, when an ordinary Sales user and a website intake request fetch the defaults, then the ordinary Sales user keeps the base default while eligible website intake can use the cookie. No matching existing test was found.
 
 <a id="crm-br-186"></a>
 #### CRM-BR-186 — New records default to active
@@ -2136,8 +2172,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-186)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** What initial active should ordinary CRM creation use? Missing evidence: Configured action and field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given one new record omits active and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test found in the reviewed sources.
+- **Question to resolve:** Should new leads and opportunities start active unless the user or a configured default says otherwise? Missing evidence: Configured action and field defaults (CRM System Administrator).
+- **Characterization scenario:** Proposed, unexecuted: Given one new record omits active and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test was found.
 
 <a id="crm-br-187"></a>
 #### CRM-BR-187 — New records default to Low priority
@@ -2153,7 +2189,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What initial priority should ordinary CRM creation use? Missing evidence: Configured action and field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given one new record omits priority and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one new record omits priority and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test was found.
 
 <a id="crm-br-188"></a>
 #### CRM-BR-188 — Expected revenue defaults to zero
@@ -2169,7 +2205,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What initial expected revenue should ordinary CRM creation use? Missing evidence: Configured action and field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given one new record omits expected revenue and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one new record omits expected revenue and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test was found.
 
 <a id="crm-br-189"></a>
 #### CRM-BR-189 — Recurring revenue defaults to zero
@@ -2185,7 +2221,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What initial recurring revenue should ordinary CRM creation use? Missing evidence: Configured action and field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given one new record omits recurring revenue and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one new record omits recurring revenue and another explicitly supplies it, when both records are created without higher defaults, then only the omission uses this model fallback. No matching existing test was found.
 
 <a id="crm-br-190"></a>
 #### CRM-BR-190 — A title is required, with linked-customer fallback
@@ -2201,7 +2237,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should CRM derive the record title instead of requiring the creator to enter it?
-- **Characterization scenario:** Proposed, unexecuted: Given a linked named customer and no entered title, when a sales user creates the record, then CRM derives the title; a supplied title is kept. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a linked named customer and no entered title, when a sales user creates the record, then CRM derives the title; a supplied title is kept. No matching existing test was found.
 
 <a id="crm-br-191"></a>
 #### CRM-BR-191 — The CRM record type must be Lead or Opportunity
@@ -2217,7 +2253,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM require an explicit, valid workflow type once defaults are applied?
-- **Characterization scenario:** Proposed, unexecuted: Given an explicit empty type and an omitted type on otherwise valid creations, when the rows are saved, then the empty type fails validation and the omitted type can use its default. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an explicit empty type and an omitted type on otherwise valid creations, when the rows are saved, then the empty type fails validation and the omitted type can use its default. No matching existing test was found.
 
 <a id="crm-br-192"></a>
 #### CRM-BR-192 — Copy keeps source type and team by default
@@ -2233,7 +2269,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should a copy default to the source record’s workflow and team?
-- **Characterization scenario:** Proposed, unexecuted: Given an opportunity in Team A, when the user duplicates it with a Team B override, then the copy payload preserves the opportunity type and proposes Team B. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an opportunity in Team A, when the user duplicates it with a Team B override, then the copy payload preserves the opportunity type and proposes Team B. No matching existing test was found.
 
 <a id="crm-br-193"></a>
 #### CRM-BR-193 — Copy without the recurring-revenue feature drops amount and plan
@@ -2249,7 +2285,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should retain recurring revenue and plan when duplicating a record? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a source with recurring revenue and a plan, when a user without the feature copies it with explicit amount and plan values, then the copy still has zero recurring revenue and no plan. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a source with recurring revenue and a plan, when a user without the feature copies it with explicit amount and plan values, then the copy still has zero recurring revenue and no plan. No matching existing test was found.
 
 <a id="crm-br-194"></a>
 #### CRM-BR-194 — Copy does not inherit stage, displayed probability or close date
@@ -2265,7 +2301,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which stage and outcome values should start fresh on a duplicate?
-- **Characterization scenario:** Proposed, unexecuted: Given a closed source opportunity, when a user duplicates it without providing a stage, probability or close date, then the old values are not copied even if new defaults produce a stage or date. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a closed source opportunity, when a user duplicates it without providing a stage, probability or close date, then the old values are not copied even if new defaults produce a stage or date. No matching existing test was found.
 
 <a id="crm-br-195"></a>
 #### CRM-BR-195 — Copy carries team-defined property values
@@ -2281,7 +2317,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which team-defined properties should carry into a duplicate? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a source with a custom property in its team, when the user duplicates it into the same team without overriding property values, then the copy carries the property. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a source with a custom property in its team, when the user duplicates it into the same team without overriding property values, then the copy carries the property. No matching existing test was found.
 
 <a id="crm-br-196"></a>
 #### CRM-BR-196 — Saving a team mode refreshes its inbox defaults
@@ -2297,7 +2333,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should a team save refresh its inbox defaults? Missing evidence: Live CRM alias defaults, sender policies and inbound-mail routing (Integration Owner); Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a saved team with an inbox, when the editor saves a changed Leads option, then the next delivery uses the updated alias defaults. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a saved team with an inbox, when the editor saves a changed Leads option, then the next delivery uses the updated alias defaults. No matching existing test was found.
 
 <a id="crm-br-197"></a>
 #### CRM-BR-197 — Saving both team modes off clears the inbox name
@@ -2313,7 +2349,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should disabling both workflows clear the saved team inbox name? Missing evidence: Live CRM alias defaults, sender policies and inbound-mail routing (Integration Owner); Configured sales teams and team feature options (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a named team inbox, when the editor saves both modes off, then the alias name is cleared. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a named team inbox, when the editor saves both modes off, then the alias name is cleared. No matching existing test was found.
 
 <a id="crm-br-198"></a>
 #### CRM-BR-198 — Turning both team modes off clears the draft inbox name
@@ -2329,7 +2365,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should switching off both team modes clear the draft alias? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an existing team with a named alias and Pipeline as its last active mode, when the editor switches Pipeline off without saving, then the draft alias clears but the saved value remains until a save. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an existing team with a named alias and Pipeline as its last active mode, when the editor switches Pipeline off without saving, then the draft alias clears but the saved value remains until a save. No matching existing test was found.
 
 <a id="crm-br-199"></a>
 #### CRM-BR-199 — Settings Leads change propagates to team intake
@@ -2345,7 +2381,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should changing the global Leads feature change the team Leads flags? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Pipeline team and a team without Pipeline, when saving CRM settings changes the administrator’s effective Leads membership, then only the Pipeline team has its Leads flag updated. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Pipeline team and a team without Pipeline, when saving CRM settings changes the administrator’s effective Leads membership, then only the Pipeline team has its Leads flag updated. No matching existing test was found.
 
 <a id="crm-br-200"></a>
 #### CRM-BR-200 — Settings Leads change refreshes searched team inboxes
@@ -2361,7 +2397,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should a CRM Leads setting change refresh every searched team inbox? Missing evidence: Live CRM alias defaults, sender policies and inbound-mail routing (Integration Owner); Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two searchable teams, only one using Pipeline, when saving settings changes the administrator’s effective Leads membership, then both aliases are refreshed although only the Pipeline team gets a new Leads flag. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two searchable teams, only one using Pipeline, when saving settings changes the administrator’s effective Leads membership, then both aliases are refreshed although only the Pipeline team gets a new Leads flag. No matching existing test was found.
 
 <a id="crm-br-201"></a>
 #### CRM-BR-201 — Spreadsheet import updates a record by its identifier
@@ -2377,7 +2413,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which identifiers should be allowed to update existing CRM records? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an imported row targeting an existing CRM External ID and a row with a fresh ID, when both are loaded, then the first updates its existing record and the latter creates a new one. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an imported row targeting an existing CRM External ID and a row with a fresh ID, when both are loaded, then the first updates its existing record and the latter creates a new one. No matching existing test was found.
 
 <a id="crm-br-202"></a>
 #### CRM-BR-202 — Spreadsheet import rejects an External ID from another model
@@ -2393,7 +2429,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** How should import report an identifier assigned to another model? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a contact External ID mapped as the CRM row’s External ID, when the importer loads that row, then the wrong-model error is returned instead of creating or changing a CRM record. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a contact External ID mapped as the CRM row’s External ID, when the importer loads that row, then the wrong-model error is returned instead of creating or changing a CRM record. No matching existing test was found.
 
 <a id="crm-br-203"></a>
 #### CRM-BR-203 — A spreadsheet load error rolls back the current batch
@@ -2409,7 +2445,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What rollback boundary should apply to spreadsheet errors? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given one valid row and one row that raises an import error in the same load, when the loader finishes, then no CRM changes from that load persist. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one valid row and one row that raises an import error in the same load, when the loader finishes, then no CRM changes from that load persist. No matching existing test was found.
 
 <a id="crm-br-204"></a>
 #### CRM-BR-204 — Spreadsheet Test rolls back CRM writes
@@ -2425,7 +2461,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should the Test action leave unchanged? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a valid file that would create a lead, when the user chooses Test instead of Import, then CRM rows and notes from the test do not persist. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a valid file that would create a lead, when the user chooses Test instead of Import, then CRM rows and notes from the test do not persist. No matching existing test was found.
 
 <a id="crm-br-205"></a>
 #### CRM-BR-205 — Import remembers successful header mappings even after Test
@@ -2457,7 +2493,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which spreadsheet values can be replaced by agreed defaults? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an invalid value in a column with a configured selection fallback, when the user imports the row, then the fallback is used while valid cells in the same column are preserved. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an invalid value in a column with a configured selection fallback, when the user imports the row, then the fallback is used while valid cells in the same column are preserved. No matching existing test was found.
 
 <a id="crm-br-207"></a>
 #### CRM-BR-207 — Spreadsheet Set value as empty handles unmatched optional values
@@ -2505,7 +2541,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which missing CRM relationships may an import create automatically? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given two imports containing an unknown optional related name, when the first permits creating new values and the second does not, then only the first attempts to create the related record. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two imports containing an unknown optional related name, when the first permits creating new values and the second does not, then only the first attempts to create the related record. No matching existing test was found.
 
 <a id="crm-br-210"></a>
 #### CRM-BR-210 — Import logs details on qualifying new unlinked CRM records
@@ -2521,7 +2557,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which contact details should be recorded on imported leads without a linked customer? Missing evidence: CRM import mappings, options and practices (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a valid new CRM row with a company name and no linked customer, when the importer saves it instead of choosing Test, then the record and its details note remain. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a valid new CRM row with a company name and no linked customer, when the importer saves it instead of choosing Test, then the record and its details note remain. No matching existing test was found.
 
 <a id="crm-br-211"></a>
 #### CRM-BR-211 — Device file share creates a CRM record with attachments
@@ -2600,7 +2636,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-214)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Which partner grades should expose Create Opportunity in My Opportunities? Missing evidence: whether website_crm_partner_assign is installed (CRM System Administrator) and which partner contacts and commercial partners have grades (Sales Operations Manager).
+- **Question to resolve:** Which partner grades should expose Create Opportunity in My Opportunities? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator) and which partner contacts and commercial partners have grades (Sales Operations Manager).
 - **Characterization scenario:** Proposed, unexecuted: Given an ungraded portal contact with a graded commercial partner, when the contact opens My Opportunities, then Create Opportunity is visible; with neither graded it is hidden. No matching test was found for this button condition.
 
 <a id="crm-br-215"></a>
@@ -2616,7 +2652,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-215)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should a grade on either contact authorize this dedicated create action, or should the eligibility policy be different? Missing evidence: whether website_crm_partner_assign is installed (CRM System Administrator) and which partner contacts and commercial partners have grades (Sales Operations Manager).
+- **Question to resolve:** Should a grade on either contact authorize this dedicated create action, or should the eligibility policy be different? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator) and which partner contacts and commercial partners have grades (Sales Operations Manager).
 - **Characterization scenario:** Proposed, unexecuted: Given a partner with neither the contact nor the commercial partner graded, when the server evaluates creation eligibility, then access is denied and no record is created. No matching test was found for this denial.
 
 <a id="crm-br-216"></a>
@@ -2632,7 +2668,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-216)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Which opportunity details must be present at submission, and how should the portal present errors for blank input? Missing evidence: whether website_crm_partner_assign is installed (CRM System Administrator).
+- **Question to resolve:** Which opportunity details must be present at submission, and how should the portal present errors for blank input? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator).
 - **Characterization scenario:** Proposed, unexecuted: Given an eligible partner with a title and contact name, when the partner leaves the description empty and confirms, then the dialog displays “All fields are required!” and no record is created. No matching test was found for blank input.
 
 <a id="crm-br-217"></a>
@@ -2680,7 +2716,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which sales inbox should receive Lead Recall replies? Missing evidence: Actual Lead Recall channel and team aliases (Marketing Operations Manager and Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a team CRM alias, when Lead Recall is opened and an eligible reply later reaches the alias, then ordinary inbound CRM creation can run; without a CRM route no creation follows. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a team CRM alias, when Lead Recall is opened and an eligible reply later reaches the alias, then ordinary inbound CRM creation can run; without a CRM route no creation follows. No matching existing test was found.
 
 <a id="crm-br-220"></a>
 #### CRM-BR-220 — New Leads goal counts leads and opportunities
@@ -2740,8 +2776,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-223)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should the Opportunity picker propose order tags for this sales role? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an order with customer, campaign and tags, when an authorized user creates an opportunity through this picker branch, then the customer and campaign are proposed and order tags are also proposed. No matching existing test found in the reviewed sources.
+- **Question to resolve:** Which sales users should be offered order tags as defaults when creating an opportunity from the Opportunity picker? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
+- **Characterization scenario:** Proposed, unexecuted: Given an order with customer, campaign and tags, when an authorized user creates an opportunity through this picker branch, then the customer and campaign are proposed and order tags are also proposed. No matching existing test was found.
 
 <a id="crm-br-224"></a>
 #### CRM-BR-224 — Order picker proposes CRM values without passing order tags
@@ -2757,7 +2793,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should users outside Sales get order tag defaults when they create an opportunity? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an order with customer, campaign and tags, when an authorized user creates an opportunity through this picker branch, then the customer and campaign are proposed and no order tag defaults are passed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an order with customer, campaign and tags, when an authorized user creates an opportunity through this picker branch, then the customer and campaign are proposed and no order tag defaults are passed. No matching existing test was found.
 
 <a id="crm-br-225"></a>
 #### CRM-BR-225 — The generic Opportunities action proposes the current salesperson
@@ -2773,7 +2809,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which salesperson should the generic Opportunities action propose? Missing evidence: Installed add-on list and states (CRM System Administrator); Configured field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given two different salespeople, when each starts an opportunity through this action, then each new form proposes its current user as salesperson. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two different salespeople, when each starts an opportunity through this action, then each new form proposes its current user as salesperson. No matching existing test was found.
 
 <a id="crm-br-226"></a>
 #### CRM-BR-226 — CRM list titles are read-only during inline editing
@@ -2789,7 +2825,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should lead and opportunity titles remain read-only in list multi-edit?
-- **Characterization scenario:** Proposed, unexecuted: Given access to edit a lead or opportunity, when editing its main list row, then the title is read-only. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given access to edit a lead or opportunity, when editing its main list row, then the title is read-only. No matching existing test was found.
 
 <a id="crm-br-227"></a>
 #### CRM-BR-227 — The Leads Generation calendar disables creation
@@ -2805,7 +2841,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Leads Generation calendar remain a view without creation?
-- **Characterization scenario:** Proposed, unexecuted: Given a user who can create leads elsewhere, when the user opens Leads Generation in Calendar, then creation is not available there. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user who can create leads elsewhere, when the user opens Leads Generation in Calendar, then creation is not available there. No matching existing test was found.
 
 <a id="crm-br-228"></a>
 #### CRM-BR-228 — Matching CRM creation automation runs after the record is saved
@@ -2855,7 +2891,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should leads expose the stage bar at all?
-- **Characterization scenario:** Proposed, unexecuted: Given a lead and an active opportunity, when their forms open, then only the opportunity shows the stage bar. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead and an active opportunity, when their forms open, then only the opportunity shows the stage bar. No matching existing test was found.
 
 <a id="crm-br-025"></a>
 #### CRM-BR-025 — Lost or archived opportunities have a read-only stage bar
@@ -2871,7 +2907,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the stage bar lock after archival or a Lost outcome?
-- **Characterization scenario:** Proposed, unexecuted: Given an archived opportunity and an active pending opportunity, when their forms open, then only the archived record has a read-only stage bar. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an archived opportunity and an active pending opportunity, when their forms open, then only the archived record has a read-only stage bar. No matching existing test was found.
 
 <a id="crm-br-026"></a>
 #### CRM-BR-026 — Direct stage changes update the batch timestamp
@@ -2903,7 +2939,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When marking a stage as Won, which records should be closed and should existing manual probabilities be overwritten? Missing evidence: Live CRM group memberships, user/company authorization, active companies, and local access records (Security and Access Owner). Configured Won stage flags (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a search-visible active record with a manual probability and an archived record excluded by default, when a stage is saved as Won, then only the active record is set to both 100s and re-dated without moving stages. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a search-visible active record with a manual probability and an archived record excluded by default, when a stage is saved as Won, then only the active record is set to both 100s and re-dated without moving stages. No matching existing test was found.
 
 <a id="crm-br-028"></a>
 #### CRM-BR-028 — Unmarking a Won stage asks scoring for new estimates
@@ -2919,7 +2955,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should happen to manual scores, close dates and Won status when a stage stops being Won? Missing evidence: Live CRM group memberships, user/company authorization, active companies, and local access records (Security and Access Owner). Configured stages and scoring inputs and history (Sales Operations Manager and CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an active follower, an active record with a manual override, and an excluded archive, when their stage is unmarked and an estimate is returned, then the first can change both scores, the second only its automatic score, and the archive may retain its stored Won status; if no estimate is returned, no score is updated. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an active follower, an active record with a manual override, and an excluded archive, when their stage is unmarked and an estimate is returned, then the first can change both scores, the second only its automatic score, and the archive may retain its stored Won status; if no estimate is returned, no score is updated. No matching existing test was found.
 
 <a id="crm-br-029"></a>
 #### CRM-BR-029 — Partner stage updates use the assigned-partner hierarchy
@@ -2935,7 +2971,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which assigned partner hierarchy should authorize a portal stage change, and which validations should apply to the save? Missing evidence: Installed partner assignment add-on and live portal entry setup (CRM System Administrator); assigned-partner hierarchies and configured stages (Sales Operations Manager); portal user and company access settings (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a portal user and a selection of otherwise valid records, when every assigned partner is the user’s commercial partner or its descendant, then the change can save; including a record assigned outside that hierarchy causes refusal before the write. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a portal user and a selection of otherwise valid records, when every assigned partner is the user’s commercial partner or its descendant, then the change can save; including a record assigned outside that hierarchy causes refusal before the write. No matching existing test was found.
 
 <a id="crm-br-229"></a>
 #### CRM-BR-229 — Portal clears an invalid expected close date when saving
@@ -2950,8 +2986,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-229)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should the portal clear an invalid expected close date or keep the previous value?
-- **Characterization scenario:** Proposed, unexecuted: Given an authorized assigned opportunity with an expected close date, when its portal form submits a year before 1900 for that field, then the saved close date is empty. No matching existing test found in the reviewed sources.
+- **Question to resolve:** Should the portal clear an invalid expected close date or keep the previous value? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator) and which portal partners are authorized for the opportunities in use (Security and Access Owner).
+- **Characterization scenario:** Proposed, unexecuted: Given an authorized assigned opportunity with an expected close date, when its portal form submits a year before 1900 for that field, then the saved close date is empty. No matching existing test was found.
 
 <a id="crm-br-230"></a>
 #### CRM-BR-230 — Back-office stage selectors offer shared and team stages
@@ -2967,7 +3003,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which shared and team-specific destinations should back-office users be offered? Missing evidence: Configured stages and team links (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an editable opportunity in Team A, when a stage is selected, then shared and Team A stages are offered, but Team B-only stages are not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an editable opportunity in Team A, when a stage is selected, then shared and Team A stages are offered, but Team B-only stages are not. No matching existing test was found.
 
 <a id="crm-br-231"></a>
 #### CRM-BR-231 — An empty stage timestamp is initialized
@@ -3015,7 +3051,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which empty stage destinations should the pipeline include for a selected team or an unfiltered board? Missing evidence: Configured stages and team links (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a user with teams A and B who selects Team A, when the board expands stage columns, then shared and Team A stages are offered, but Team B does not supply empty columns. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user with teams A and B who selects Team A, when the board expands stage columns, then shared and Team A stages are offered, but Team B does not supply empty columns. No matching existing test was found.
 
 <a id="crm-br-234"></a>
 #### CRM-BR-234 — Stage creation defaults to sequence one
@@ -3031,7 +3067,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What sequence should new stages use when the creator does not supply one? Missing evidence: Configured stage defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a named stage with no sequence override, when saved, then sequence is 1; an explicitly supplied sequence takes precedence. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a named stage with no sequence override, when saved, then sequence is 1; an explicitly supplied sequence takes precedence. No matching existing test was found.
 
 <a id="crm-br-235"></a>
 #### CRM-BR-235 — Stage assignments prevent deletion of their teams
@@ -3047,7 +3083,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should a sales team be deletable while a stage still refers to it? Missing evidence: Configured stages and team links (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a stage that references a sales team, when the team is deleted without removing that link, then deletion is refused. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a stage that references a sales team, when the team is deleted without removing that link, then deletion is refused. No matching existing test was found.
 
 <a id="crm-br-236"></a>
 #### CRM-BR-236 — Stage form limits team assignment controls
@@ -3063,7 +3099,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should the stage form let an editor select teams, and should creation remain separate? Missing evidence: Configured stages and team links (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given one search-visible team, when opening a stage form, then the selector is hidden; with two it appears without a create option. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one search-visible team, when opening a stage form, then the selector is hidden; with two it appears without a create option. No matching existing test was found.
 
 <a id="crm-br-237"></a>
 #### CRM-BR-237 — Stage form hides Days to rot on Won stages
@@ -3079,7 +3115,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should editors be able to set a Rotting threshold for a Won stage?
-- **Characterization scenario:** Proposed, unexecuted: Given an ordinary and a Won stage, when their forms are opened, then Days to rot is editable through this control only on the ordinary stage. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an ordinary and a Won stage, when their forms are opened, then Days to rot is editable through this control only on the ordinary stage. No matching existing test was found.
 
 <a id="crm-br-238"></a>
 #### CRM-BR-238 — Stage names are read-only in the editable stage list
@@ -3095,7 +3131,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should stage renaming be available in bulk list editing?
-- **Characterization scenario:** Proposed, unexecuted: Given a user who can maintain stages, when using multi-edit, then the name is read-only while sequence remains editable. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user who can maintain stages, when using multi-edit, then the name is read-only while sequence remains editable. No matching existing test was found.
 
 <a id="crm-br-239"></a>
 #### CRM-BR-239 — Editing Won on an existing stage warns before save
@@ -3111,7 +3147,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should editors be warned before changing an existing stage’s Won flag?
-- **Characterization scenario:** Proposed, unexecuted: Given an existing stage and a new one, when their Won flags are changed, then only the existing stage shows the warning. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an existing stage and a new one, when their Won flags are changed, then only the existing stage shows the warning. No matching existing test was found.
 
 <a id="crm-br-240"></a>
 #### CRM-BR-240 — Referenced stages cannot be deleted
@@ -3127,7 +3163,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** May a stage be deleted while it is still referenced by a CRM record?
-- **Characterization scenario:** Proposed, unexecuted: Given an archived lead still linked to a stage, when that stage is deleted, then the reference blocks the deletion. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an archived lead still linked to a stage, when that stage is deleted, then the reference blocks the deletion. No matching existing test was found.
 
 <a id="crm-br-241"></a>
 #### CRM-BR-241 — Partner opportunity page offers shared and team non-Won stages
@@ -3143,7 +3179,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which stage destinations should the partner opportunity page offer? Missing evidence: Installed partner assignment add-on and live portal entry setup (CRM System Administrator); assigned-partner hierarchies and configured stages (Sales Operations Manager); portal user and company access settings (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Team A opportunity and readable shared, Team A, Team B, and Won stages, when the assigned partner opens the opportunity detail, then only shared and Team A non-Won choices are offered. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Team A opportunity and readable shared, Team A, Team B, and Won stages, when the assigned partner opens the opportunity detail, then only shared and Team A non-Won choices are offered. No matching existing test was found.
 
 <a id="crm-br-242"></a>
 #### CRM-BR-242 — Matching CRM write automation dispatches after the change
@@ -3263,7 +3299,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-036 — Lost button is offered for active pending records
 
 - **Rule:** **When** the shared CRM form is displayed, **if** the lead or opportunity is active and Pending, **then** the form offers the Lost button that opens the wizard.
-- **Exceptions:** No lead/opportunity type restriction is applied. List and bound actions open the wizard without this active-and-Pending form condition.
+- **Exceptions:** The same visibility rule applies to a lead or opportunity. List and bound actions open the wizard without this active-and-Pending form condition.
 - **Actor:** Sales user
 - **Entry point:** crm.crm_lead_view_form → crm.crm_lead_lost_action
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead.type, active, won_status; crm.lead.lost; crm
@@ -3273,7 +3309,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which lead and opportunity outcomes should expose Lost in the CRM form?
-- **Characterization scenario:** Proposed, unexecuted: Given an active pending lead, an active pending opportunity, and a Won opportunity, when their forms open, then both pending records show Lost and the Won record does not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an active pending lead, an active pending opportunity, and a Won opportunity, when their forms open, then both pending records show Lost and the Won record does not. No matching existing test was found.
 
 <a id="crm-br-037"></a>
 #### CRM-BR-037 — Marking Lost archives and sets both probabilities to zero
@@ -3305,39 +3341,39 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should Restore always align the displayed score, including records already active? Missing evidence: Closed-deal history and scoring frequencies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given one archived record and one already active record with a displayed override, when Restore is called on both, then both display their current automatic values even though only one was newly unarchived. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one archived record and one already active record with a displayed override, when Restore is called on both, then both display their current automatic values even though only one was newly unarchived. No matching existing test was found.
 
 <a id="crm-br-039"></a>
 #### CRM-BR-039 — Signed-in Won route calls the CRM action
 
 - **Rule:** **When** a signed-in caller sends a GET to the installed Won handler with a numeric record ID, **if** the lead or opportunity exists and the link token check succeeds, **then** CRM calls the Won action under ordinary caller permissions and returns a redirect.
-- **Exceptions:** The singleton wrapper’s UI result is discarded; the route returns the prepared redirect. The form’s button visibility predicate is not a route requirement. A failed link check or a missing record does not invoke the action. The helper prepares the redirect separately using read and company checks. Numeric conversion and errors escaping the helper occur outside the action catch. A caught action failure uses the generic fallback (Discuss for signed-in users); the catch itself does not explicitly roll back preceding writes. At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified.
+- **Exceptions:** The singleton wrapper’s UI result is discarded; the route returns the prepared redirect. The form’s button visibility predicate is not a route requirement. A failed link check or a missing record does not invoke the action. The helper prepares the redirect separately using read and company checks. Numeric conversion and errors escaping the helper occur outside the action catch. A caught action failure uses the generic fallback (Discuss for signed-in users); the catch itself does not explicitly roll back preceding writes. The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Actor:** Signed-in caller
 - **Entry point:** /lead/case_mark_won → CrmController.crm_lead_case_mark_won → crm.lead.action_set_won_rainbowman
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead (id, team_id, stage_id, active, probability, automated_probability, won_status, lost_reason_id, date_last_stage_update, date_closed, user_id, company_id), crm.stage (is_won, sequence, team_ids), route parameters res_id and token; crm and mail
 - **Effects:** The link check does not grant write access. A successful action uses the Won stage selection in CRM-BR-031 and, when the stage actually changes to Won, the write effects in CRM-BR-032.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-039); At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified.
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-039); The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who, if anyone, should be allowed to mark a record Won from a signed-in link without opening the CRM form? Missing evidence: Configured Won link templates, custom callers and evidence of distribution or use (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a checked link to an existing record and a signed-in user, when the Won handler runs, then the normal action may save if the user has write access; a failed link check does not invoke it. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a checked link to an existing record and a signed-in user, when the Won handler runs, then the normal action may save if the user has write access; a failed link check does not invoke it. No matching existing test was found.
 
 <a id="crm-br-040"></a>
 #### CRM-BR-040 — Signed-in Lost route calls the CRM action
 
 - **Rule:** **When** a signed-in caller sends a GET to the installed Lost handler with a numeric record ID, **if** the lead or opportunity exists and the link token check succeeds, **then** CRM calls the Lost action under ordinary caller permissions and returns a redirect.
-- **Exceptions:** The route does not collect a reason or feedback. A caught Won-stage validation error takes the fallback rather than showing the wizard’s error. A failed link check or a missing record does not invoke the action. The helper prepares the redirect separately using read and company checks. Numeric conversion and errors escaping the helper occur outside the action catch. A caught action failure uses the generic fallback (Discuss for signed-in users); the catch itself does not explicitly roll back preceding writes. At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified.
+- **Exceptions:** The route does not collect a reason or feedback. A caught Won-stage validation error takes the fallback rather than showing the wizard’s error. A failed link check or a missing record does not invoke the action. The helper prepares the redirect separately using read and company checks. Numeric conversion and errors escaping the helper occur outside the action catch. A caught action failure uses the generic fallback (Discuss for signed-in users); the catch itself does not explicitly roll back preceding writes. The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Actor:** Signed-in caller
 - **Entry point:** /lead/case_mark_lost → CrmController.crm_lead_case_mark_lost → crm.lead.action_set_lost
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead (id, active, probability, automated_probability, stage_id, won_status, date_closed, user_id, company_id), crm.stage.is_won, route parameters res_id and token; crm and mail
 - **Effects:** The link check does not grant write access. A successful action uses the ordinary Lost effects in CRM-BR-037 without changing the reason through the wizard.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-040); At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified.
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-040); The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who, if anyone, should be allowed to mark a record Lost from a signed-in link that does not ask for a loss reason or feedback? Missing evidence: Configured Lost link templates, custom callers and evidence of distribution or use (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a checked link to an existing record and a signed-in user, when the Lost handler runs, then the normal action may save if the user has write access; a failed link check does not invoke it. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a checked link to an existing record and a signed-in user, when the Lost handler runs, then the normal action may save if the user has write access; a failed link check does not invoke it. No matching existing test was found.
 
 <a id="crm-br-041"></a>
 #### CRM-BR-041 — Digest Won counts visible opportunities at 100 percent
@@ -3383,7 +3419,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What elapsed closure time should reporting preserve?
-- **Characterization scenario:** Proposed, unexecuted: Given no closure timestamp and an ordinary later timestamp under one full day after creation, when the measure computes, then the first has no duration and the second has zero whole days. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given no closure timestamp and an ordinary later timestamp under one full day after creation, when the measure computes, then the first has no duration and the second has zero whole days. No matching existing test was found.
 
 <a id="crm-br-245"></a>
 #### CRM-BR-245 — List and bound Mark Lost pass the selected records
@@ -3399,7 +3435,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which records should a list or bound Mark Lost action pass through to confirmation?
-- **Characterization scenario:** Proposed, unexecuted: Given an accessible Won opportunity in the list selection, when Mark Lost opens, then it is passed to the wizard despite the form gate; ordinary confirmation without a stage change is refused. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an accessible Won opportunity in the list selection, when Mark Lost opens, then it is passed to the wizard despite the form gate; ordinary confirmation without a stage change is refused. No matching existing test was found.
 
 <a id="crm-br-246"></a>
 #### CRM-BR-246 — Lost wizard replaces or clears the loss reason
@@ -3431,7 +3467,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the wizard accept only existing reasons without offering creation in the picker? Missing evidence: Configured loss reasons and loss-handling practice (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given permission to maintain loss reasons separately, when a user opens the wizard’s reason picker, then the picker still offers existing reasons only and can be left blank. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given permission to maintain loss reasons separately, when a user opens the wizard’s reason picker, then the picker still offers existing reasons only and can be left blank. No matching existing test was found.
 
 <a id="crm-br-248"></a>
 #### CRM-BR-248 — Lost wizard feedback accompanies tracked changes
@@ -3463,7 +3499,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should sales users be able to edit the reason on a Lost opportunity after confirmation? Missing evidence: Configured loss reasons and loss-handling practice (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a Lost opportunity and a Lost lead, when their forms open, then only the opportunity exposes this loss reason field. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Lost opportunity and a Lost lead, when their forms open, then only the opportunity exposes this loss reason field. No matching existing test was found.
 
 <a id="crm-br-250"></a>
 #### CRM-BR-250 — Unarchive clears the loss reason and requests a new score
@@ -3495,7 +3531,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which records should expose the dedicated Restore button instead of ordinary Unarchive?
-- **Characterization scenario:** Proposed, unexecuted: Given a Lost lead and an inactive Won opportunity, when their forms open, then the lead gets Restore and the Won opportunity does not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Lost lead and an inactive Won opportunity, when their forms open, then the lead gets Restore and the Won opportunity does not. No matching existing test was found.
 
 <a id="crm-br-252"></a>
 #### CRM-BR-252 — New loss reasons start active
@@ -3511,7 +3547,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should new loss reasons start active, and which shipped or configured reasons should be offered? Missing evidence: Configured loss reasons and loss-handling practice (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a named reason with no explicit active flag or higher default, when it is created, then it starts active. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a named reason with no explicit active flag or higher default, when it is created, then it starts active. No matching existing test was found.
 
 <a id="crm-br-253"></a>
 #### CRM-BR-253 — Loss reason totals include archived records
@@ -3527,7 +3563,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which referenced records should loss reason counts include? Missing evidence: Configured loss reasons and loss-handling practice (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given one readable archived opportunity and an active lead with the same reason, when the reason total is read, then both contribute. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one readable archived opportunity and an active lead with the same reason, when the reason total is read, then both contribute. No matching existing test was found.
 
 <a id="crm-br-254"></a>
 #### CRM-BR-254 — Loss reason drill-down opens referenced CRM records
@@ -3543,7 +3579,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should drilling into a loss reason include archived or no-longer-Lost records and prohibit new records in that view? Missing evidence: Configured loss reasons and loss-handling practice (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a readable archived opportunity linked to a reason, when the user opens its Leads button, then it can appear and the list does not offer Create. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a readable archived opportunity linked to a reason, when the user opens its Leads button, then it can appear and the list does not offer Create. No matching existing test was found.
 
 <a id="crm-br-255"></a>
 #### CRM-BR-255 — Referenced loss reasons cannot be deleted
@@ -3559,7 +3595,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** May a loss reason be deleted while it is still referenced by a CRM record?
-- **Characterization scenario:** Proposed, unexecuted: Given an archived lead still linked to a loss reason, when that loss reason is deleted, then the reference blocks the deletion. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an archived lead still linked to a loss reason, when that loss reason is deleted, then the reference blocks the deletion. No matching existing test was found.
 
 ### 4.4 Assignment and reassignment
 
@@ -3625,7 +3661,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the CRM salesperson picker continue to offer only internal users? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an internal and a portal user, when the picker opens, then the portal user is not offered. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an internal and a portal user, when the picker opens, then the portal user is not offered. No matching existing test was found.
 
 <a id="crm-br-046"></a>
 #### CRM-BR-046 — A new salesperson restamps the whole write batch
@@ -3705,7 +3741,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Settings-triggered manual run continue to skip paused teams? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager); Current groups, active companies and changed permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a paused team and an unpaused visible team with both CRM modes off, when an authorized caller invokes the Settings method, then the unpaused team is selected and the paused team is not. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a paused team and an unpaused visible team with both CRM modes off, when an authorized caller invokes the Settings method, then the unpaused team is selected and the paused team is not. No matching existing test was found.
 
 <a id="crm-br-051"></a>
 #### CRM-BR-051 — Direct manual assignment acts on the selected teams
@@ -3721,13 +3757,13 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should a direct team assignment be allowed to run on a paused team? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager); Current groups, active companies and changed permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a paused team and an authorized caller, when its direct method is called, then the team is not filtered out merely because it is paused. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a paused team and an authorized caller, when its direct method is called, then the team is not filtered out merely because it is paused. No matching existing test was found.
 
 <a id="crm-br-052"></a>
 #### CRM-BR-052 — Teamless records are allocated in a capacity-weighted draw
 
 - **Rule:** **When** the assignment runner allocates teamless records, **if** records match the team filter, have neither team nor salesperson, are not Won and meet the run’s creation-time bounds, **then** CRM randomly selects a team weighted by the sum of its active members’ 30-day capacities, then takes its first still-existing, unprocessed candidate in search order.
-- **Exceptions:** Search order is descending priority then descending record ID. Empty team filter adds no condition. A team with no capacity is skipped; weight is not a cap and team allocation can succeed if all members’ daily quotas round to zero. Creation must be at or before now minus crm.assignment.delay hours (default zero); scheduled runs also require creation strictly after now minus seven days by default. Active-only is normal search behavior, not a hard predicate; an explicit active filter or inactive-inclusive context may change it. Deduplication has its own criteria.
+- **Exceptions:** Search order is descending priority then descending record ID. Empty team filter adds no condition. A team with no capacity is skipped; weight is not a cap and team allocation can succeed if all members’ daily quotas round to zero. The record must be at least as old as the configured assignment delay (zero hours by default); scheduled runs also require records to be less than seven days old by default. Searches normally exclude archived records unless the caller requests a different active or archived scope. Deduplication has its own criteria.
 - **Actor:** Authorized assignment runner
 - **Entry point:** crm.team._allocate_leads
 - **Applicability:** Enforced by default; Configuration-dependent: team filters and capacities, crm.assignment.delay, scheduled window and active context; crm.team.assignment_domain/assignment_max; crm.lead.team_id/user_id/create_date/priority/active/won_status; crm
@@ -3775,10 +3811,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-055 — Zero-capacity members are excluded from all assignment runs
 
 - **Rule:** **When** any assignment run builds a selected team’s member rotation, **if** a membership has zero stored capacity, **then** CRM does not add that member to the rotation.
-- **Exceptions:** A member can also be excluded by archived status or nonpositive computed quota even if its capacity is nonzero. In the form, Out of rotation is assignment_rules='opt-out' and sets capacity to zero, but the backend reads capacity, not the nonstored selection. A direct manual salesperson edit does not consult capacity or pause; normal access and company checks still apply. The team pause is a separate caller-specific filter.
+- **Exceptions:** A member can also be excluded by archived status or nonpositive computed quota even if its capacity is nonzero. Out of rotation sets capacity to zero; the server uses the saved capacity, not the form choice. A direct manual salesperson edit does not consult capacity or pause; normal access and company checks still apply. The team pause is a separate caller-specific filter.
 - **Actor:** Authorized assignment runner
 - **Entry point:** crm.team._assign_and_convert_leads; crm.team.member.assignment_rules
-- **Applicability:** Enforced by default; Configuration-dependent: member capacity, status and run selection; crm.team.member.assignment_rules/assignment_max/active; crm.lead.user_id/date_open; crm, sales_team
+- **Applicability:** Enforced by default; Configuration-dependent: member capacity, status and run selection; crm.team.member.assignment_rules/assignment_max/active (Out of rotation uses `assignment_rules='opt-out'`); crm.lead.user_id/date_open; crm, sales_team
 - **Effects:** Other active members with positive quota may still receive work.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-055)
@@ -3851,8 +3887,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Question to resolve:** Should decline remove the external link and remember that partner for later routing exclusions? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Live group/company memberships and changed access records (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given an authorized assigned partner, when they decline without selecting Spam, then the external link and date are cleared and decline history is kept, but the CRM salesperson is not cleared by the decline. Corroboration (limits in appendix): addons/website_crm_partner_assign/tests/test_partner_assign.py::TestPartnerLeadPortal.test_partner_lead_decline::L136-L147; addons/website_crm_partner_assign/tests/test_partner_assign.py::TestPartnerLeadPortal.test_partner_lead_decline_spam::L149-L156.
 
-<a id="crm-br-060"></a>
-#### CRM-BR-060 — Website Sale activates the shipped Website team
+<a id="crm-br-739"></a>
+#### CRM-BR-739 — Website Sale activates the shipped Website team
 
 - **Rule:** **When** Website Sale installation loads its data, **if** the shipped Website team exists, **then** the data set that previously inactive team active.
 - **Exceptions:** The company-less seed and its CRM type switches still matter: activation does not make it a matching team for a type it does not support. It can be a general fallback. Sequence orders eligible candidates rather than excluding them. Deployment activation is unverified.
@@ -3861,7 +3897,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Applicability:** Enforced by default; Configuration-dependent: installation, team activation, company, sequence and Leads/Pipeline settings; crm.team.active/company_id/sequence/use_leads/use_opportunities; crm, sales_team, website_sale
 - **Effects:** An active Website team can enter the ordinary team search.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-060)
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-739)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Website team participate in CRM team selection when activated? Missing evidence: Installed module states and live settings (CRM System Administrator); Configured teams, memberships, team order and companies (Sales Operations Manager).
@@ -3881,7 +3917,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should removing the salesperson also remove the assignment date?
-- **Characterization scenario:** Proposed, unexecuted: Given a record with an assignment date, when the salesperson is cleared and a date is supplied in the same write, then the saved date is empty. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a record with an assignment date, when the salesperson is cleared and a date is supplied in the same write, then the saved date is empty. No matching existing test was found.
 
 <a id="crm-br-257"></a>
 #### CRM-BR-257 — A salesperson fills a missing assignment date
@@ -3913,7 +3949,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should salespeople keep memberships in different teams when Multi Teams is enabled? Missing evidence: Installed module states and live settings (CRM System Administrator); Configured teams, memberships, team order and companies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an active membership in A, when a membership in B is created with Multi Teams on, then A stays active. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an active membership in A, when a membership in B is created with Multi Teams on, then A stays active. No matching existing test was found.
 
 <a id="crm-br-259"></a>
 #### CRM-BR-259 — Duplicate active memberships are refused
@@ -3950,7 +3986,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-261"></a>
 #### CRM-BR-261 — Team roster saves reconcile active membership rows
 
-- **Rule:** **When** a manager saves the Salespersons list, **if** a user is added to or removed from the active roster, **then** the inverse creates missing memberships and archives active rows for removed users.
+- **Rule:** **When** a Sales Administrator saves the Salespersons list, **if** a user is added to or removed from the active roster, **then** the inverse creates missing memberships and archives active rows for removed users.
 - **Exceptions:** Active membership drives the normal roster and assignment; the all-members relation includes inactive rows. Re-adding someone may create a fresh record rather than reactivate history. The salesperson’s team projection drives team-based stage retrieval when requested; roster searches also support an empty roster. Member team and salesperson are required and members start active by default.
 - **Actor:** Sales Administrator
 - **Entry point:** crm.team.member_ids → _inverse_member_ids
@@ -3977,23 +4013,23 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which salespeople should the membership form offer? Missing evidence: Configured teams, memberships, team order and companies (Sales Operations Manager); Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a company-A team and a user allowed only in B, when the salesperson picker opens, then that user is not offered. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a company-A team and a user allowed only in B, when the salesperson picker opens, then that user is not offered. No matching existing test was found.
 
 <a id="crm-br-263"></a>
 #### CRM-BR-263 — Team Members board does not move or quick-create memberships
 
-- **Rule:** **When** a manager uses the Team Members board, **if** no further condition applies, **then** the board blocks quick create, creating groups and dragging cards between teams.
+- **Rule:** **When** a Sales Administrator uses the Team Members board, **if** no further condition applies, **then** the board blocks quick create, creating groups and dragging cards between teams.
 - **Exceptions:** Regular form creation is separate; the Member form hides its team field until a salesperson is present.
 - **Actor:** Sales Administrator
 - **Entry point:** sales_team.crm_team_member_view_kanban and crm_team_member_view_form
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.team.member.crm_team_id/user_id; sales_team
-- **Effects:** Managers must use a separate record action to create or change memberships; dragging cards cannot change anyone’s team.
+- **Effects:** Sales Administrators must use a separate record action to create or change memberships; dragging cards cannot change anyone’s team.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-263)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which membership changes should the board allow?
-- **Characterization scenario:** Proposed, unexecuted: Given two team columns, when a manager tries to move a card by dragging, then that gesture does not change its team. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two team columns, when a Sales Administrator tries to move a card by dragging, then that gesture does not change its team. No matching existing test was found.
 
 <a id="crm-br-264"></a>
 #### CRM-BR-264 — Team company changes check active members
@@ -4025,7 +4061,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What company boundaries should a team leader satisfy? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a team in A and a potential leader allowed only in B, when the leader link is saved, then the ORM refuses it. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a team in A and a potential leader allowed only in B, when the leader link is saved, then the ORM refuses it. No matching existing test was found.
 
 <a id="crm-br-266"></a>
 #### CRM-BR-266 — Archiving a user archives their memberships
@@ -4057,7 +4093,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should deleting a team or salesperson remove its membership rows?
-- **Characterization scenario:** Proposed, unexecuted: Given an otherwise deletable team with a linked membership, when deletion succeeds, then no orphan membership remains. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an otherwise deletable team with a linked membership, when deletion succeeds, then no orphan membership remains. No matching existing test was found.
 
 <a id="crm-br-268"></a>
 #### CRM-BR-268 — Website and Point of Sale seeds are protected from deletion
@@ -4073,7 +4109,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which default teams should ordinary deletion protect?
-- **Characterization scenario:** Proposed, unexecuted: Given an archived shipped Website team, when a manager requests ordinary deletion, then deletion is still refused. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an archived shipped Website team, when a Sales Administrator requests ordinary deletion, then deletion is still refused. No matching existing test was found.
 
 <a id="crm-br-269"></a>
 #### CRM-BR-269 — Membership warning can enable Multi Teams
@@ -4089,7 +4125,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should be able to enable Multi Teams from a membership warning? Missing evidence: Installed module states and live settings (CRM System Administrator); Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a membership warning but no parameter-write permission, when the editor clicks Activate, then the failure is shown and the setting stays off. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a membership warning but no parameter-write permission, when the editor clicks Activate, then the failure is shown and the setting stays off. No matching existing test was found.
 
 <a id="crm-br-270"></a>
 #### CRM-BR-270 — Team definitions determine extra CRM properties
@@ -4105,7 +4141,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should extra CRM properties be defined by the selected team? Missing evidence: Configured teams, memberships, team order and companies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given two teams with different extra fields, when a record changes teams, then the new team’s definition determines the fields offered. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two teams with different extra fields, when a record changes teams, then the new team’s definition determines the fields offered. No matching existing test was found.
 
 <a id="crm-br-271"></a>
 #### CRM-BR-271 — Removing quotation integration re-enables team Opportunities
@@ -4121,7 +4157,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should uninstalling quotation integration re-enable team pipelines? Missing evidence: Installed module states and live settings (CRM System Administrator); Configured teams, memberships, team order and companies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given active and archived teams with Opportunities disabled, when the add-on is uninstalled, then only the active one is found by default. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given active and archived teams with Opportunities disabled, when the add-on is uninstalled, then only the active one is found by default. No matching existing test was found.
 
 <a id="crm-br-272"></a>
 #### CRM-BR-272 — Five non-cancelled orders block team deletion
@@ -4137,7 +4173,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** At what order count should a team be preserved instead of deleted? Missing evidence: Installed module states and live settings (CRM System Administrator); Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given otherwise deletable teams with four and five visible non-cancelled orders respectively, when each is deleted, then this guard refuses only the latter. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given otherwise deletable teams with four and five visible non-cancelled orders respectively, when each is deleted, then this guard refuses only the latter. No matching existing test was found.
 
 <a id="crm-br-273"></a>
 #### CRM-BR-273 — Point of Sale integration activates the shipped Point of Sale team
@@ -4153,7 +4189,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Point of Sale team participate in CRM team selection when activated? Missing evidence: Installed module states and live settings (CRM System Administrator); Configured teams, memberships, team order and companies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an inactive Point of Sale team with Pipeline off, when the integration loads, then the team is active but does not thereby enter the matching Pipeline tier. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an inactive Point of Sale team with Pipeline off, when the integration loads, then the team is active but does not thereby enter the matching Pipeline tier. No matching existing test was found.
 
 <a id="crm-br-274"></a>
 #### CRM-BR-274 — Kiosk integration creates its own sales team
@@ -4169,7 +4205,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the separate kiosk team be eligible for opportunity assignment defaults? Missing evidence: Installed module states and live settings (CRM System Administrator); Configured teams, memberships, team order and companies (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given CRM and kiosk integration data are loaded, when CRM searches for a matching opportunity team, then the kiosk seed can qualify unlike an active Point of Sale seed with Pipeline off. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given CRM and kiosk integration data are loaded, when CRM searches for a matching opportunity team, then the kiosk seed can qualify unlike an active Point of Sale seed with Pipeline off. No matching existing test was found.
 
 <a id="crm-br-275"></a>
 #### CRM-BR-275 — Team unassigned count includes leads and opportunities
@@ -4201,7 +4237,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which records should count toward a team’s opportunity indicator? Missing evidence: Configured teams and memberships (Sales Operations Manager); active companies and permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given one lead and one opportunity visible on the same team, when the count is computed, then it shows one. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given one lead and one opportunity visible on the same team, when the count is computed, then it shows one. No matching existing test was found.
 
 <a id="crm-br-277"></a>
 #### CRM-BR-277 — Team workload warning compares 30-day assignments with capacity
@@ -4217,7 +4253,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should count toward the team’s monthly workload warning? Missing evidence: Configured teams and memberships (Sales Operations Manager); active companies and permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a team with capacity 30, when its eligible count rises from 30 to 31, then only the latter is marked over capacity. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a team with capacity 30, when its eligible count rises from 30 to 31, then only the latter is marked over capacity. No matching existing test was found.
 
 <a id="crm-br-279"></a>
 #### CRM-BR-279 — Member assignment converts eligible records and still assigns skipped records
@@ -4233,7 +4269,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should member rotation keep the customer and assign records that conversion deliberately skips? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a Won team record without salesperson or assignment date, when it reaches member allocation and matches an eligible member, then it gains that salesperson and assignment date but is not rewritten as a new conversion. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a Won team record without salesperson or assignment date, when it reaches member allocation and matches an eligible member, then it gains that salesperson and assignment date but is not rewritten as a new conversion. No matching existing test was found.
 
 <a id="crm-br-280"></a>
 #### CRM-BR-280 — Scheduled assignment deducts recent owner and team matches
@@ -4265,7 +4301,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should be authorized to start assignment independently of their record permissions? Missing evidence: Current groups, active companies and changed permissions (Security and Access Owner); Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an ordinary salesperson outside both administrator paths, when the common runner is reached, then it refuses before allocating work. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an ordinary salesperson outside both administrator paths, when the common runner is reached, then it refuses before allocating work. No matching existing test was found.
 
 <a id="crm-br-282"></a>
 #### CRM-BR-282 — Settings save synchronizes the existing assignment job
@@ -4297,7 +4333,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should Settings show Update now without an active job? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator); Current groups, active companies and changed permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment on and Manually selected, when CRM Settings opens, then Update now remains available. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment on and Manually selected, when CRM Settings opens, then Update now remains available. No matching existing test was found.
 
 <a id="crm-br-284"></a>
 #### CRM-BR-284 — Enabled assignment Settings require a run mode
@@ -4313,7 +4349,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should an explicit run mode be required whenever Rule-Based Assignment is enabled? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a draft Settings record with the feature enabled but no mode, when the form is saved, then the form requires a mode. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a draft Settings record with the feature enabled but no mode, when the form is saved, then the form requires a mode. No matching existing test was found.
 
 <a id="crm-br-285"></a>
 #### CRM-BR-285 — Repeated mode requires an interval in Settings
@@ -4329,7 +4365,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What schedule values should the repeated assignment form require? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given the feature enabled and Repeatedly selected, when the form is saved with no unit, then it requires a unit but does not require an explicit Next Run. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given the feature enabled and Repeatedly selected, when the form is saved with no unit, then it requires a unit but does not require an explicit Next Run. No matching existing test was found.
 
 <a id="crm-br-286"></a>
 #### CRM-BR-286 — Changing an eligible interval proposes the next run
@@ -4361,7 +4397,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What range of repeat counts should CRM Settings accept for scheduled assignment? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a repeat count of 0, when the administrator edits the interval, then the form rejects that value before setting a next-run date. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a repeat count of 0, when the administrator edits the interval, then the form rejects that value before setting a next-run date. No matching existing test was found.
 
 <a id="crm-br-288"></a>
 #### CRM-BR-288 — Settings rejects a repeat number of 100 or more
@@ -4377,7 +4413,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What range of repeat counts should CRM Settings accept for scheduled assignment? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a repeat count of 100, when the administrator edits the interval, then the form rejects that value before setting a next-run date. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a repeat count of 100, when the administrator edits the interval, then the form rejects that value before setting a next-run date. No matching existing test was found.
 
 <a id="crm-br-289"></a>
 #### CRM-BR-289 — Stored assignment job requires a positive interval
@@ -4393,7 +4429,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the scheduler reject nonpositive intervals regardless of entry point? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given an assignment cron edit outside CRM Settings, when the job interval is set to zero, then the database constraint still refuses it. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an assignment cron edit outside CRM Settings, when the job interval is set to zero, then the database constraint still refuses it. No matching existing test was found.
 
 <a id="crm-br-290"></a>
 #### CRM-BR-290 — Team form offers Assign Leads only when the feature and a team CRM mode are on
@@ -4409,7 +4445,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should the team form offer a direct manual assignment action? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment enabled and Pipeline on, when a paused team form is displayed, then Assign Leads can still appear and asks for confirmation. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment enabled and Pipeline on, when a paused team form is displayed, then Assign Leads can still appear and asks for confirmation. No matching existing test was found.
 
 <a id="crm-br-291"></a>
 #### CRM-BR-291 — Team form exposes Pause only for enabled recurrence
@@ -4425,23 +4461,23 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Pause control require an active recurring job to be shown? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment on but the job inactive, when the team form opens, then Pause is hidden even though Assign Leads may appear. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given Rule-Based Assignment on but the job inactive, when the team form opens, then Pause is hidden even though Assign Leads may appear. No matching existing test was found.
 
 <a id="crm-br-292"></a>
-#### CRM-BR-292 — Team form offers routing filter only on enabled and unpaused teams
+#### CRM-BR-292 — Team form shows the team assignment filter only when assignment is enabled and the team is not paused
 
-- **Rule:** **When** an editor opens the Sales Team form, **if** Rule-Based Assignment is enabled and the team is not paused, **then** the team form offers the assignment domain field.
+- **Rule:** **When** an editor opens the Sales Team form, **if** Rule-Based Assignment is enabled and the team is not paused, **then** the form shows the team assignment filter.
 - **Exceptions:** The assignment section displays team capacity when enabled. Enabled assignment switches the roster presentation from the simple Salespersons field to membership rows. Hiding a filter does not remove its stored value or stop server validation if changed through an authorized path.
 - **Actor:** Team editor
-- **Entry point:** crm.sales_team_form_view_in_crm: assignment_domain
+- **Entry point:** crm.sales_team_form_view_in_crm: `assignment_domain` (field label **Assignment Domain**; shown as **Domain** on this form)
 - **Applicability:** Optional or inactive branch; Configuration-dependent: Rule-Based Assignment and team pause; crm.team.assignment_enabled/assignment_optout/assignment_max/assignment_domain/member_ids/crm_team_member_ids; crm
-- **Effects:** The form limits where a routing filter can be edited. Hiding it does not clear it; the stored filter still narrows the candidate search when the server allocates to that team.
+- **Effects:** The form limits where the team assignment filter can be edited. Hiding it does not clear it; the saved filter still determines which records can be assigned to that team.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-292)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** When should a team editor be offered its assignment filter? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a team with a stored filter and assignment enabled, when the team is paused and edited, then the filter is hidden without clearing it. No matching existing test was found in this review.
+- **Question to resolve:** When should an editor be able to change the team assignment filter on the team form? Missing evidence: Live Rule-Based Assignment, delay, cron user, active flag, interval and next run (CRM System Administrator); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
+- **Characterization scenario:** Proposed, unexecuted: Given a team with a stored filter and assignment enabled, when the team is paused and edited, then the filter is hidden without clearing it. No matching existing test was found.
 
 <a id="crm-br-293"></a>
 #### CRM-BR-293 — Member capacity defaults to the high finite preset
@@ -4457,23 +4493,23 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What default capacity should a newly created member start with? Missing evidence: Configured capacity defaults (CRM System Administrator); Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a new membership with no capacity override, when it is created, then capacity is 30,000 and the base daily quota is 1,000. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a new membership with no capacity override, when it is created, then capacity is 30,000 and the base daily quota is 1,000. No matching existing test was found.
 
 <a id="crm-br-294"></a>
 #### CRM-BR-294 — Rotation preset proposes member capacity
 
 - **Rule:** **When** a user changes the rotation mode in the member form, **if** the selected choice is Always, Limited or Out of rotation, **then** the form proposes capacity 30,000, 30 or zero respectively.
-- **Exceptions:** Out of rotation is assignment_rules='opt-out'. The selection is computed and not stored; direct capacity writes or imports do not invoke this onchange. After choosing Limited the editor can adjust the proposed capacity.
+- **Exceptions:** The form choice is not stored. Editing or importing capacity directly does not apply the rotation preset. After choosing Limited the editor can adjust the proposed capacity.
 - **Actor:** Member editor
 - **Entry point:** crm.team.member._onchange_assignment_rules
-- **Applicability:** Enforced by default; Not configuration-dependent; crm.team.member.assignment_rules/assignment_max; crm
+- **Applicability:** Enforced by default; Not configuration-dependent; crm.team.member.assignment_rules/assignment_max (Out of rotation uses `assignment_rules='opt-out'`); crm
 - **Effects:** If saved, the new capacity changes future team weights and member quotas.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-294)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which capacities should each rotation preset propose? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an Always member, when the user changes to Out of rotation, then the draft capacity is zero before saving. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an Always member, when the user changes to Out of rotation, then the draft capacity is zero before saving. No matching existing test was found.
 
 <a id="crm-br-295"></a>
 #### CRM-BR-295 — Only Limited mode exposes editable numeric capacity
@@ -4489,7 +4525,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should the membership form offer manual numeric capacity editing? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a member changing from Always to Limited, when the form updates, then the numeric capacity becomes available. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a member changing from Always to Limited, when the form updates, then the numeric capacity becomes available. No matching existing test was found.
 
 <a id="crm-br-296"></a>
 #### CRM-BR-296 — Out of rotation hides both member filters
@@ -4504,8 +4540,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-296)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should out-of-rotation memberships hide their saved routing filters? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a membership with a preference filter, when Out of rotation is selected, then the filter is no longer offered but is not cleared by the view. No matching existing test was found in this review.
+- **Question to resolve:** Should the membership form hide the ordinary and preferred assignment filters for members who are out of rotation? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
+- **Characterization scenario:** Proposed, unexecuted: Given a membership with a preference filter, when Out of rotation is selected, then the filter is no longer offered but is not cleared by the view. No matching existing test was found.
 
 <a id="crm-br-297"></a>
 #### CRM-BR-297 — Invalid team assignment filter is refused
@@ -4521,7 +4557,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM reject an unusable team assignment filter on save? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an invalid team filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an invalid team filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found.
 
 <a id="crm-br-298"></a>
 #### CRM-BR-298 — Invalid member ordinary assignment filter is refused
@@ -4537,7 +4573,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM reject an unusable member ordinary assignment filter on save? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an invalid member ordinary filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an invalid member ordinary filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found.
 
 <a id="crm-br-299"></a>
 #### CRM-BR-299 — Invalid member preferred assignment filter is refused
@@ -4553,7 +4589,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should CRM reject an unusable member preferred assignment filter on save? Missing evidence: Configured teams, pauses, filters, capacities and memberships (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an invalid member preferred filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an invalid member preferred filter, when the editor saves it, then the respective validation error appears and the previous saved filter remains. No matching existing test was found.
 
 <a id="crm-br-300"></a>
 #### CRM-BR-300 — Successful manual assignment logs and reports its result
@@ -4616,7 +4652,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the Automatic Assignment button skip country-less records with a warning? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given one record with no country and one with a country, when Automatic Assignment is invoked, then the former is named in the warning and only the latter proceeds. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given one record with no country and one with a country, when Automatic Assignment is invoked, then the former is named in the warning and only the latter proceeds. No matching existing test was found.
 
 <a id="crm-br-304"></a>
 #### CRM-BR-304 — Geographic partner selection prioritizes nearby eligible pools
@@ -4648,7 +4684,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should automatic batch assignment reuse the first match or select independently for each record? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Geocoder availability and response evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two records with valid but different geographic matches, when assigned together without an explicit partner, then the second receives the partner matched for the first. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two records with valid but different geographic matches, when assigned together without an explicit partner, then the second receives the partner matched for the first. No matching existing test was found.
 
 <a id="crm-br-306"></a>
 #### CRM-BR-306 — Unmatched automatic assignment adds the unavailable tag
@@ -4664,7 +4700,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should an unsuccessful partner match add a tag and leave existing assignment untouched? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Geocoder availability and response evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a record with a country but unusable coordinates and no earlier batch match, when automatic assignment runs and the tag exists, then it adds the tag without writing a partner. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a record with a country but unusable coordinates and no earlier batch match, when automatic assignment runs and the tag exists, then it adds the tag without writing a partner. No matching existing test was found.
 
 <a id="crm-br-307"></a>
 #### CRM-BR-307 — Assigned Partner tab offers a graded partner picker
@@ -4680,7 +4716,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which partner grades should be eligible to appear in the assigned-partner picker? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Live group/company memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a graded and an ungraded partner, when the salesperson uses Assigned Partner, then the graded one meets the grade filter and the ungraded one does not. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a graded and an ungraded partner, when the salesperson uses Assigned Partner, then the graded one meets the grade filter and the ungraded one does not. No matching existing test was found.
 
 <a id="crm-br-308"></a>
 #### CRM-BR-308 — Inline assigned-partner creation proposes grade and activation
@@ -4696,7 +4732,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which defaults should a partner created from the Assigned Partner picker receive? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given both fields are requested, a grade default is already set and activation is empty, when defaults load, then CRM supplies only the first activation. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given both fields are requested, a grade default is already set and activation is empty, when defaults load, then CRM supplies only the first activation. No matching existing test was found.
 
 <a id="crm-br-309"></a>
 #### CRM-BR-309 — Forwarding uses template mail and overwrites the CRM salesperson
@@ -4712,7 +4748,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should forwarding replace CRM ownership even if the recipient partner has no salesperson? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Live group/company memberships and changed access records (Security and Access Owner); Template configuration and mail delivery evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a forwarding recipient with an email but no salesperson, when the wizard successfully forwards the owned lead, then CRM links the recipient and clears the previous salesperson. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a forwarding recipient with an email but no salesperson, when the wizard successfully forwards the owned lead, then CRM links the recipient and clears the previous salesperson. No matching existing test was found.
 
 <a id="crm-br-310"></a>
 #### CRM-BR-310 — Forwarding is refused without a template
@@ -4728,7 +4764,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should forwarding stop when no forwarding email template is available, or should it use a fallback? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Template configuration and mail delivery evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a request without a template, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a request without a template, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found.
 
 <a id="crm-br-311"></a>
 #### CRM-BR-311 — Forwarding is refused without a single recipient email
@@ -4744,7 +4780,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should happen when forwarding to a single partner who has no recipient email address? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Template configuration and mail delivery evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a request without a single recipient email, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a request without a single recipient email, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found.
 
 <a id="crm-br-312"></a>
 #### CRM-BR-312 — Forwarding is refused with missing emails on selected partner lines
@@ -4760,7 +4796,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** If any selected partner in a multi-partner send has no email address, should CRM stop the whole send or proceed with the other recipients? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Template configuration and mail delivery evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a request with missing emails on selected partner lines, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a request with missing emails on selected partner lines, when Send is clicked, then the wizard returns the stated error before sending or changing CRM ownership. No matching existing test was found.
 
 <a id="crm-br-313"></a>
 #### CRM-BR-313 — Mass forward previews per-record geographic partner matches
@@ -4776,7 +4812,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should the mass forwarding preview propose separate partners for each record? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Geocoder availability and response evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two selected leads with different geographic matches, when the wizard opens from the bound list action, then each line displays its own suggestion. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two selected leads with different geographic matches, when the wizard opens from the bound list action, then each line displays its own suggestion. No matching existing test was found.
 
 <a id="crm-br-314"></a>
 #### CRM-BR-314 — Portal-created opportunities adopt the assigned partner’s salesperson when eligible
@@ -4824,7 +4860,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What elapsed assignment time should reporting preserve?
-- **Characterization scenario:** Proposed, unexecuted: Given no assignment timestamp and an ordinary later timestamp under one full day after creation, when the measure computes, then the first has no duration and the second has zero whole days. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given no assignment timestamp and an ordinary later timestamp under one full day after creation, when the measure computes, then the first has no duration and the second has zero whole days. No matching existing test was found.
 
 <a id="crm-br-318"></a>
 #### CRM-BR-318 — Deleting a team clears the CRM team link
@@ -4840,7 +4876,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should happen to leads and opportunities linked to a team that can be deleted?
-- **Characterization scenario:** Proposed, unexecuted: Given a record linked to an otherwise deletable team, when the team is deleted, then the record survives and has no team link. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a record linked to an otherwise deletable team, when the team is deleted, then the record survives and has no team link. No matching existing test was found.
 
 ### 4.5 Scoring and probability
 
@@ -5116,7 +5152,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-327"></a>
 #### CRM-BR-327 — Changing the scoring fields reloads calculation dependencies
 
-- **Rule:** **When** a system parameter is created, updated or deleted, **if** its relevant key is crm.pls_fields, **then** CRM saves pending values and reloads which lead fields trigger scoring recalculation.
+- **Rule:** **When** a system setting is created, updated or deleted, **if** the change concerns the setting for extra scoring fields, **then** CRM saves pending values and reloads which fields trigger scoring recalculation.
 - **Exceptions:** Write checks the key after updating; deletion checks the old key and skips the reload on module uninstall. Updating the start date on its own does not trigger these hooks. The dependency reload is not a full score refresh.
 - **Actor:** System parameter editor or scoring wizard
 - **Entry point:** ir.config_parameter.create / write / unlink
@@ -5569,7 +5605,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Actor:** Sales user
 - **Entry point:** CRM form Similar Leads indicator / CrmLead._compute_potential_lead_duplicates
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead.duplicate_lead_count, duplicate_lead_ids, email_domain_criterion, phone_sanitized, partner_id; crm
-- **Effects:** A counted record can be unreadable to the user. The candidate IDs include the source itself, unlike the count. See CRM-BR-105 for ordinary-access navigation and CRM-BR-071 for the separate operational lookup.
+- **Effects:** A counted record can be unreadable to the user. The candidate IDs include the source itself, unlike the count. See CRM-BR-741 for ordinary-access navigation and CRM-BR-071 for the separate operational lookup.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-070)
 - **Migration decision:** Pending review
@@ -5596,7 +5632,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-072"></a>
 #### CRM-BR-072 — Merge wizard omits Won records from the initial selection
 
-- **Rule:** **When** the Merge Leads/Opportunities wizard asks for the selected records as defaults, **if** the context contains selected record IDs and the opportunity_ids default is requested, **then** CRM seeds the wizard with those records except ones already Won.
+- **Rule:** **When** the merge assistant opens from selected leads or opportunities, **if** it is preparing the initial selection, **then** CRM proposes the selected records except those already Won.
 - **Exceptions:** Otherwise inherited defaults remain. Archived non-Won records can be selected. The selector has no Won filter of its own; applying uses the current selection and the model merge does not recheck Won status. The minimum size guard still applies.
 - **Actor:** Sales user
 - **Entry point:** crm.action_merge_opportunities → crm.merge.opportunity.default_get
@@ -5725,7 +5761,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-356 — Similar Leads appears only when the indicator is positive
 
 - **Rule:** **When** a lead or opportunity form renders, **if** the number of other similar records is at least one, **then** the form offers the Similar Leads button.
-- **Exceptions:** At zero the form hides it. The public action does not repeat this guard; see CRM-BR-105 for its list and access rules.
+- **Exceptions:** At zero the form hides it. The public action does not repeat this guard; see CRM-BR-741 for its list and access rules.
 - **Actor:** Sales user
 - **Entry point:** crm.crm_lead_view_form / Similar Leads
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead.duplicate_lead_count; crm
@@ -5740,7 +5776,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-357"></a>
 #### CRM-BR-357 — Include-lost duplicate search admits archived non-Won opportunities
 
-- **Rule:** **When** a caller requests operational duplicate lookup with include_lost enabled, **if** a visible record exactly matches a supplied normalized email or customer ID, **then** CRM includes it if it is a non-Won opportunity regardless of active status, or an active non-Won lead.
+- **Rule:** **When** CRM searches for duplicates with historical outcomes included, **if** a record the user can see matches the email address after normalization or is linked to the same customer, **then** CRM includes it if it is an opportunity that is not Won, whether active or archived, or an active lead that is not Won.
 - **Exceptions:** Archived leads and Won records remain excluded. An archived Pending opportunity is eligible; the flag does not require the opportunity to be Lost. The normal assignment and mass wizard lookups leave this flag off.
 - **Actor:** Caller of the duplicate lookup
 - **Entry point:** CrmLead._get_lead_duplicates(include_lost=True)
@@ -6233,7 +6269,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** In which states should the form offer conversion?
-- **Characterization scenario:** Proposed, unexecuted: Given an archived lead and an active lead, when their forms open, then only the active lead offers the Convert action. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an archived lead and an active lead, when their forms open, then only the active lead offers the Convert action. No matching existing test was found.
 
 <a id="crm-br-080"></a>
 #### CRM-BR-080 — Shared conversion updates the same active non-Won record
@@ -6335,13 +6371,13 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-086 — Signed-in conversion route uses the record’s current customer
 
 - **Rule:** **When** the server receives a signed-in GET to /lead/convert, **if** the token check passes and the record exists, **then** CRM attempts shared conversion using the current customer under the caller’s normal write and company checks.
-- **Exceptions:** Archived and Won records skip the shared write. The signed link does not grant write access. An invalid token, unavailable record or caught conversion failure falls back to Discuss for signed-in users; the successful path returns the controller’s ordinary access-aware redirect. A nonnumeric record ID fails parsing before the caught conversion branch. At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified.
+- **Exceptions:** Archived and Won records skip the shared write. The signed link does not grant write access. An invalid token, unavailable record or caught conversion failure falls back to Discuss for signed-in users; the successful path returns the controller’s ordinary access-aware redirect. A nonnumeric record ID fails parsing before the caught conversion branch. The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Actor:** Signed-in CRM route caller
 - **Entry point:** GET /lead/convert — CrmController.crm_lead_convert
 - **Applicability:** Enforced by default; Not configuration-dependent; crm.lead.type, date_conversion, partner_id, stage_id; signed route input; crm, mail
 - **Effects:** Does not match or create a customer or explicitly allocate a salesperson or team. It is distinct from direct form conversion (CRM-BR-081).
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-086); Pinned whole-word search of the three /lead paths and handler names in addons/ and odoo/ finds only route and handler declarations inside addons/crm/controllers/main.py; no call or link generator was found in those trees. Deployed callers and actual use are unverified.
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-086); The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified.
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who, if anyone, should be allowed to convert a lead to an opportunity from a signed-in link that uses the existing customer link rather than matching or creating a customer? Missing evidence: Configured conversion link templates, custom callers and evidence of distribution or use (Integration Owner).
@@ -6360,7 +6396,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-387)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should the portal immediately convert its active non-Won records, or leave them as leads for review? Missing evidence: whether website_crm_partner_assign is installed (CRM System Administrator).
+- **Question to resolve:** Should the portal immediately convert its active non-Won records, or leave them as leads for review? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator).
 - **Characterization scenario:** Proposed, unexecuted: Given an active non-Won portal-created record and a record already Won, when the conversion step processes each in its own creation flow, then the first receives the opportunity type and conversion date while the second keeps its pre-conversion values. No matching test was found for the portal conversion boundary.
 
 <a id="crm-br-388"></a>
@@ -6448,7 +6484,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Rule:** **When** a partner confirms interest on the lead detail screen, **if** the comment is nonempty and “I have contacted the customer” is checked, **then** the browser sends lead acceptance with the comment.
 - **Exceptions:** Otherwise it sends no acceptance request and shows “You need to fill up the next action and contact the customer before accepting the lead”. The server method does not require a comment and receives no checkbox value; see CRM-BR-085.
 - **Actor:** Portal partner
-- **Entry point:** /my/lead/<lead> → website_crm_partner_assign.portal_my_lead / CRMPartnerAssign.onInterestedPartnerConfirmClick
+- **Entry point:** `/my/lead/<lead>` → website_crm_partner_assign.portal_my_lead / CRMPartnerAssign.onInterestedPartnerConfirmClick
 - **Applicability:** Enforced by default; Not configuration-dependent; CRMPartnerAssign .comment_interested, .contacted_interested; crm.lead.partner_interested(comment); crm, website_crm_partner_assign
 - **Effects:** Prevents the portal form from initiating the note or conversion until both inputs are supplied.
 - **Evidence status:** Source-confirmed
@@ -6748,8 +6784,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Question to resolve:** Which CRM references should move to a surviving contact? Missing evidence: Actual contact merge practice (Customer Data Steward) and partner-manager and administrative group memberships (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given a lead customer link to a source contact, when the authorized merge runs with a different survivor, then the lead points to the survivor without running the ordinary CRM link write. CRM-specific link changes rest on source; the pinned generic merge test checks attachment references. Corroboration (limits in appendix): odoo/addons/base/tests/test_wizard_base_partner_merge.py::TestMergePartner.test_merge_partners_with_references::L96-L104.
 
-<a id="crm-br-095"></a>
-#### CRM-BR-095 — Contact opportunity count includes reachable CRM records across the contact hierarchy
+<a id="crm-br-740"></a>
+#### CRM-BR-740 — Contact opportunity count includes reachable CRM records across the contact hierarchy
 
 - **Rule:** **When** CRM computes the Opportunities count on a contact, **if** the viewer has the Sales group and the lead or opportunity links to the contact or a descendant, **then** the base computation counts normally reachable active and archived CRM records and rolls them up through the contact hierarchy.
 - **Exceptions:** The direct Opportunities relation alone is restricted to opportunity type. The group check, field and stat button are distinct from the list action. The partner-assignment extension also counts by assigned partner. The contact application-statistics hook uses a nonzero count for sales users.
@@ -6758,7 +6794,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Applicability:** Enforced by default; Configuration-dependent: sales_team.group_sale_salesman and ordinary lead access; res.partner.opportunity_count, opportunity_ids, parent_id; crm.lead.partner_id, active, type; crm, base, sales_team
 - **Effects:** Users see a contact-hierarchy indicator that can include leads and archived records.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-095)
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-740)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** Which records should contribute to the contact’s CRM relationship count? Missing evidence: Sales and website group memberships and any changed access records (Security and Access Owner).
@@ -6794,7 +6830,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** Should state choices depend on the chosen country?
-- **Characterization scenario:** Proposed, unexecuted: Given states for two countries, when a record with the first country selected opens the picker, then the second country’s states are not offered. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given states for two countries, when a record with the first country selected opens the picker, then the second country’s states are not offered. No matching existing test was found.
 
 <a id="crm-br-404"></a>
 #### CRM-BR-404 — CRM Settings requires an enrichment mode when exposed
@@ -6825,7 +6861,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** Should nonzero coordinates supplied to partner routing replace previously stored ones? Missing evidence: Current geolocation entry practices (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a record with existing coordinates, when a different nonzero pair is explicitly passed, then the new pair replaces it. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a record with existing coordinates, when a different nonzero pair is explicitly passed, then the new pair replaces it. No matching existing test was found.
 
 <a id="crm-br-406"></a>
 #### CRM-BR-406 — Geocoder fills incomplete lead coordinates only with a country
@@ -6857,7 +6893,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** Should newly created customers inherit CRM lead coordinates? Missing evidence: Installed partner integration (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a lead with a stored pair, when CRM creates a customer from it, then the contact creation values contain that same pair. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead with a stored pair, when CRM creates a customer from it, then the contact creation values contain that same pair. No matching existing test was found.
 
 <a id="crm-br-408"></a>
 #### CRM-BR-408 — A graded portal partner’s address edit refreshes prior geolocation
@@ -6873,7 +6909,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** When should a portal address edit refresh the partner location used for lead routing? Missing evidence: Installed partner integration (CRM System Administrator); configured grades, routing partners and previous decline history (Sales Operations Manager); Geocoder availability and response evidence (Integration Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two partners whose city changes, when only one is graded and previously localized, then only that partner triggers the refresh. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two partners whose city changes, when only one is graded and previously localized, then only that partner triggers the refresh. No matching existing test was found.
 
 <a id="crm-br-409"></a>
 #### CRM-BR-409 — Changing an event order customer synchronizes eligible CRM contacts
@@ -6921,7 +6957,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
 - **Question to resolve:** How should CRM normalize a supplied contact website?
-- **Characterization scenario:** Proposed, unexecuted: Given a bare host and a host with an HTTPS scheme, when a user saves each as a website, then the bare host gains HTTP and the other retains HTTPS. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a bare host and a host with an HTTPS scheme, when a user saves each as a website, then the bare host gains HTTP and the other retains HTTPS. No matching existing test was found.
 
 <a id="crm-br-412"></a>
 #### CRM-BR-412 — Rank reachable contacts for CRM email matching
@@ -6974,7 +7010,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-415"></a>
 #### CRM-BR-415 — Default a blank CRM title from the linked contact
 
-- **Rule:** **When** the lead or opportunity recomputes its title on a customer change, **if** the title is blank and the linked contact has a name, **then** CRM sets the title to the translated equivalent of “<contact name>’s opportunity”.
+- **Rule:** **When** the lead or opportunity recomputes its title on a customer change, **if** the title is blank and the linked contact has a name, **then** CRM sets the title to the translated equivalent of “`<contact name>’s opportunity`”.
 - **Exceptions:** An existing or explicitly supplied title is kept. The compute does not test the CRM record type.
 - **Actor:** Sales user
 - **Entry point:** crm.lead._compute_name
@@ -7032,7 +7068,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-418)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
-- **Question to resolve:** Should linking a customer without an active language clear the CRM language?
+- **Question to resolve:** Should linking a customer without an active language clear the CRM language? Missing evidence: active languages (CRM System Administrator) and contact language settings for affected contacts (Customer Data Steward).
 - **Characterization scenario:** Proposed, unexecuted: Given a lead with a language, when it links to a contact with an inactive language, then the lead language clears; unlink alone would not clear it. No matching test was found.
 
 <a id="crm-br-419"></a>
@@ -7368,7 +7404,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-439)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
-- **Question to resolve:** Should authorized operators clear a phone block and optionally record a reason?
+- **Question to resolve:** Should authorized operators clear a phone block and optionally record a reason? Missing evidence: Live blacklist and unblocking-wizard access grants (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given an actively blocked phone and an authorized operator, when the operator confirms removal, then the matching entry is inactive. No matching test was found for this boundary.
 
 <a id="crm-br-440"></a>
@@ -7483,8 +7519,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Question to resolve:** Should the CRM Page Views total count every visit or only distinct pages?
 - **Characterization scenario:** Proposed, unexecuted: Given two visitors with three tracking rows including repeats, when the indicator computes, then the resulting count is three. No matching test was found.
 
-<a id="crm-br-447"></a>
-#### CRM-BR-447 — Contact Opportunities list uses the customer hierarchy instead of the opportunity-only action
+<a id="crm-br-095"></a>
+#### CRM-BR-095 — Contact Opportunities list uses the customer hierarchy instead of the opportunity-only action
 
 - **Rule:** **When** a user opens the Opportunities action for a contact, **if** the user can invoke the action, **then** the result opens list first with the contact hierarchy domain for active and archived leads and opportunities.
 - **Exceptions:** The action replaces the original XML opportunity-only domain. Its Won, ongoing and Lost default keys do not match the shipped filter identifiers, so those filters are not selected by these keys. Partner assignment adds assigned partners to the domain; ordinary lead access still narrows the list.
@@ -7493,10 +7529,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Applicability:** Enforced by default; Configuration-dependent: ordinary lead access and optional partner-assignment add-on; res.partner.parent_id; crm.lead.partner_id, partner_assigned_id, type, active, won_status; crm, website_crm_partner_assign
 - **Effects:** The opened list is a separate query from the direct Opportunity relation and from the contact indicator.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-447)
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-095)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
-- **Question to resolve:** Which records and status filters should the contact’s Opportunities action open?
+- **Question to resolve:** Which records and status filters should the contact’s Opportunities action open? Missing evidence: whether the website partner-assignment add-on is installed (CRM System Administrator) and the sales users’ live permissions (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given a parent contact with an accessible archived lead on a child contact, when the action opens, then its replacement domain can include that lead and does not activate the named status filters. No matching test was found.
 
 <a id="crm-br-448"></a>
@@ -7726,17 +7762,17 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-462"></a>
 #### CRM-BR-462 — A missing selected contact stops mail plug-in creation
 
-- **Rule:** **When** the plug-in resolves an explicitly selected contact for CRM creation, **if** the supplied contact identifier no longer exists, **then** the plug-in returns partner_not_found and creates no CRM record.
+- **Rule:** **When** the plug-in resolves an explicitly selected contact for CRM creation, **if** the supplied contact identifier no longer exists, **then** the plug-in reports that the selected contact was not found and creates no lead or opportunity.
 - **Exceptions:** A selected contact that cannot be found is not replaced by a contact found or created from the email. The email path is taken only when no contact identifier is supplied.
 - **Actor:** Authenticated Outlook mail plug-in user
-- **Entry point:** Outlook CRM mail plug-in (/mail_plugin/lead/create; MailPluginController.crm_lead_create)
+- **Entry point:** Outlook CRM mail plug-in (/mail_plugin/lead/create; MailPluginController.crm_lead_create); error code `partner_not_found`
 - **Applicability:** Enforced by default; Not configuration-dependent; res.partner(id), crm.lead(partner_id); crm_mail_plugin
 - **Effects:** The operation ends before looking up or creating an email contact, creating the CRM record, or storing attachments.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-462)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
-- **Question to resolve:** Should the plug-in require the user to select a contact again if their original selection no longer exists? Missing evidence: installed crm_mail_plugin and mail_plugin modules (CRM System Administrator) and which mail plug-in workflows are in use (Integration Owner).
+- **Question to resolve:** Should the plug-in require the user to select a contact again if their original selection no longer exists? Missing evidence: whether the CRM email plug-in and its base add-on are installed (CRM System Administrator) and which mail plug-in workflows are in use (Integration Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given a contact deleted after the user selected it, when the user submits the email to CRM, then the plug-in returns partner_not_found instead of using its email address to find a replacement. No matching test was found for this error.
 
 <a id="crm-br-463"></a>
@@ -7784,7 +7820,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-465)
 - **Migration decision:** Pending review
 - **Owner role:** Customer Data Steward
-- **Question to resolve:** What should be required to correct or reject an invalid sender address before email-only intake creates records? Missing evidence: installed crm_mail_plugin and mail_plugin modules (CRM System Administrator) and which mail plug-in workflows are in use (Integration Owner).
+- **Question to resolve:** What should be required to correct or reject an invalid sender address before email-only intake creates records? Missing evidence: whether the CRM email plug-in and its base add-on are installed (CRM System Administrator) and which mail plug-in workflows are in use (Integration Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given an email whose sender address cannot be normalized, when the user submits it without selecting a contact, then the plug-in reports a bad request and creates neither contact nor CRM record. No matching test was found for this invalid-address boundary on CRM creation.
 
 <a id="crm-br-466"></a>
@@ -7824,7 +7860,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-098"></a>
 #### CRM-BR-098 — All Documents grants access independently of salesperson
 
-- **Rule:** **When** an All Documents user creates, reads or updates a lead or opportunity, **if** the lead passes the company restriction, **then** the All Documents grant permits the operation regardless of salesperson.
+- **Rule:** **When** an All Documents user creates, reads or updates a lead or opportunity, **if** the lead or opportunity passes the company restriction, **then** the All Documents grant permits the operation regardless of salesperson.
 - **Exceptions:** The grant does not permit deletion. A Sales Administrator inherits All Documents; that role is not superuser mode.
 - **Actor:** All Documents salesperson
 - **Entry point:** crm.lead.create, read and write
@@ -7838,9 +7874,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Characterization scenario:** Proposed, unexecuted: Given an All Documents salesperson and an active teammate’s opportunity in an enabled company, when they read it, then its different salesperson does not block access. No matching test found.
 
 <a id="crm-br-099"></a>
-#### CRM-BR-099 — Enabled-company restriction applies across ordinary lead grants
+#### CRM-BR-099 — Enabled-company restriction applies to leads and opportunities
 
-- **Rule:** **When** the ORM evaluates ordinary access to a lead or opportunity, **if** the user has an applicable operation grant and the lead company is blank or enabled for the request, **then** the company restriction allows the record to remain in scope.
+- **Rule:** **When** CRM checks ordinary access to a lead or opportunity, **if** the user has the relevant grant and the lead or opportunity has no company or belongs to a company enabled for that request, **then** the company restriction allows the record to remain in scope.
 - **Exceptions:** If no nonempty enabled-company list is supplied, all companies permitted to the user are used. Unauthorized or invalid company selections raise an access error. A permitted search omits records outside the domain; a forbidden direct read raises an access error. The restriction grants nothing by itself and does not apply in superuser mode.
 - **Actor:** CRM reader or editor
 - **Entry point:** crm.lead ORM access; Environment.companies
@@ -7872,7 +7908,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-101"></a>
 #### CRM-BR-101 — Point of Sale managers gain team operations
 
-- **Rule:** **When** a Point of Sale manager accesses sales teams, **if** the pos_sale grant is active, **then** the manager receives create, read, update and delete rights on sales teams within the same company restriction.
+- **Rule:** **When** a Point of Sale manager accesses sales teams, **if** the Point of Sale Sales Teams grant applies, **then** the manager receives create, read, update and delete rights on sales teams within the same company restriction.
 - **Exceptions:** This does not by itself grant CRM lead access.
 - **Actor:** Point of Sale manager
 - **Entry point:** pos_sale_rule_pos_channel_pos_manager
@@ -7883,7 +7919,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** What should the Point of Sale role allow on sales teams? Missing evidence: Installed add-on list and states, including custom and licensed add-ons (CRM System Administrator); Live group memberships and changed or added access records (Security and Access Owner); User/company authorization and active-company context (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Point of Sale manager without the Sales Administrator role, when editing a team in an active company, then the POS grant supplies the team operation but not access to its leads. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Point of Sale manager without the Sales Administrator role, when editing a team in an active company, then the POS grant supplies the team operation but not access to its leads. No matching existing test was found.
 
 <a id="crm-br-102"></a>
 #### CRM-BR-102 — Portal model read covers the assigned partner hierarchy
@@ -7933,8 +7969,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Question to resolve:** Should the main Pipeline start with the salesperson’s own opportunities or a broader view? Missing evidence: shared searches, personal favorites and access settings (Security and Access Owner); CRM search view customizations (CRM System Administrator).
 - **Characterization scenario:** Proposed, unexecuted: Given an All Documents user, an accessible teammate’s active opportunity and no other excluding filters, when My Opportunities is removed, then the teammate’s opportunity can appear but leads still do not. No matching test found.
 
-<a id="crm-br-105"></a>
-#### CRM-BR-105 — Similar Leads opens readable results from its computed set
+<a id="crm-br-741"></a>
+#### CRM-BR-741 — Similar Leads opens readable results from its computed set
 
 - **Rule:** **When** a user opens the Similar Leads action on one CRM record, **if** no further condition applies, **then** CRM requests records from the computed matches, including archived matches, through ordinary read access and with creation disabled in that list.
 - **Exceptions:** The form hides its button at zero, but the action does not test that count. It replaces the ordinary opportunity-only search domain with the computed IDs. Those IDs can include the initiating record even though the elevated count excludes it. An unreadable match may count without appearing in the results.
@@ -7943,7 +7979,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Applicability:** Enforced by default; Configuration-dependent: ordinary lead access versus elevated computation; crm.lead.duplicate_lead_ids, duplicate_lead_count and active; crm
 - **Effects:** The action does not grant read access or disable creating CRM records outside this list.
 - **Evidence status:** Source-confirmed
-- **Evidence:** [Evidence appendix entry](#evidence-crm-br-105)
+- **Evidence:** [Evidence appendix entry](#evidence-crm-br-741)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which duplicate matches should reviewers be able to open from a CRM record? Missing evidence: Actual access and user/company context (Security and Access Owner).
@@ -8043,7 +8079,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be able to inspect archived teams and membership history? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given one active and one inactive visible membership, when Archived is selected, then only the inactive one matches. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given one active and one inactive visible membership, when Archived is selected, then only the inactive one matches. No matching existing test was found.
 
 <a id="crm-br-468"></a>
 #### CRM-BR-468 — Sales Team form limits editing options
@@ -8059,7 +8095,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which team editing controls should each role see? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an otherwise authorized editor without the multi-company group, when the editor opens the form, then the Company field is not offered. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given an otherwise authorized editor without the multi-company group, when the editor opens the form, then the Company field is not offered. No matching existing test was found.
 
 <a id="crm-br-469"></a>
 #### CRM-BR-469 — Internal users can read membership rows
@@ -8075,7 +8111,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which internal users should be able to inspect membership records? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user relying only on the internal grant, when they request a membership row and then its team, then membership read is granted without inheriting the separate team company restriction. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a user relying only on the internal grant, when they request a membership row and then its team, then membership read is granted without inheriting the separate team company restriction. No matching existing test was found.
 
 <a id="crm-br-470"></a>
 #### CRM-BR-470 — Sales Administrators can maintain membership rows
@@ -8091,7 +8127,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should maintain sales-team memberships? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator, when a membership is saved for an incompatible company, then the membership grant permits the operation but the validation still refuses the data. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator, when a membership is saved for an incompatible company, then the membership grant permits the operation but the validation still refuses the data. No matching existing test was found.
 
 <a id="crm-br-471"></a>
 #### CRM-BR-471 — Sales user tag operations
@@ -8107,7 +8143,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which operations on shared tags should sales users have? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user relying on the named grant, when they maintain the tag, then the listed operations are available and this grant permits deletion only for Sales Administrators. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a user relying on the named grant, when they maintain the tag, then the listed operations are available and this grant permits deletion only for Sales Administrators. No matching existing test was found.
 
 <a id="crm-br-472"></a>
 #### CRM-BR-472 — Sales Administrator tag operations
@@ -8123,7 +8159,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which operations on shared tags should sales administrators have? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user relying on the named grant, when they maintain the tag, then the listed operations are available and this grant permits deletion only for Sales Administrators. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a user relying on the named grant, when they maintain the tag, then the listed operations are available and this grant permits deletion only for Sales Administrators. No matching existing test was found.
 
 <a id="crm-br-473"></a>
 #### CRM-BR-473 — Team switcher availability and choices use different filters
@@ -8139,7 +8175,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which teams should a sales user be able to select in Pipeline? Missing evidence: Configured teams and memberships (Sales Operations Manager); active companies and permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two normally accessible Pipeline teams and no membership or All Documents grant, when choices load, then the switcher can appear without a specific team choice. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given two normally accessible Pipeline teams and no membership or All Documents grant, when choices load, then the switcher can appear without a specific team choice. No matching existing test was found.
 
 <a id="crm-br-474"></a>
 #### CRM-BR-474 — Pipeline team selection includes teamless records in eligible stages
@@ -8155,7 +8191,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should teamless records in a shared or team stage appear when that team is selected? Missing evidence: Configured teams and memberships (Sales Operations Manager); active companies and permissions (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given teamless opportunities in a shared stage and a different team’s private stage, when this team is selected, then only the one in the shared stage meets the switcher filter. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given teamless opportunities in a shared stage and a different team’s private stage, when this team is selected, then only the one in the shared stage meets the switcher filter. No matching existing test was found.
 
 <a id="crm-br-475"></a>
 #### CRM-BR-475 — Team Unassigned shortcut opens both record types
@@ -8187,7 +8223,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be able to prepare a partner forwarding request? Missing evidence: Live group/company memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a salesperson relying only on these grants, when they create then edit a forwarding request, then these permissions allow the operations but do not grant wizard deletion. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a salesperson relying only on these grants, when they create then edit a forwarding request, then these permissions allow the operations but do not grant wizard deletion. No matching existing test was found.
 
 <a id="crm-br-477"></a>
 #### CRM-BR-477 — Survey lead count can exceed the accessible results
@@ -8330,7 +8366,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-485)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Who should open the event’s attributed lead records? Missing evidence: Actual groups and CRM permissions (Security and Access Owner).
+- **Question to resolve:** Who should open the event’s attributed leads and opportunities? Missing evidence: Actual groups and CRM permissions (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given one readable archived result, when opening the event Leads action, then it requests the matching form. No matching existing test found.
 
 <a id="crm-br-486"></a>
@@ -8362,7 +8398,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-487)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Who should open the registration’s attributed lead records? Missing evidence: Actual groups and CRM permissions (Security and Access Owner).
+- **Question to resolve:** Who should open the registration’s attributed leads and opportunities? Missing evidence: Actual groups and CRM permissions (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given a registration with one linked lead the viewer cannot read, when the viewer selects Leads on the registration, then the action requests a form without selecting that lead. No matching existing test found.
 
 <a id="crm-br-488"></a>
@@ -8510,27 +8546,27 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Characterization scenario:** Proposed, unexecuted: Given one linked discussion with messages and one without, when opening Sessions, then only the first matches the action. No matching existing test found.
 
 <a id="crm-br-497"></a>
-#### CRM-BR-497 — Mining request maintenance requires a Sales Manager grant
+#### CRM-BR-497 — Mining request maintenance requires a Sales Administrator grant
 
-- **Rule:** **When** a user accesses a prospect mining request, **if** the user has the Sales Manager group, **then** the user can create, read, update and delete requests.
+- **Rule:** **When** a user accesses a prospect mining request, **if** the user has the Sales Administrator group, **then** the user can create, read, update and delete requests.
 - **Exceptions:** Request access does not bypass normal CRM create checks or establish actual service use.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request ORM access
-- **Applicability:** Enforced by default; Configuration-dependent: Sales Manager membership; crm.iap.lead.mining.request; crm_iap_mine
+- **Applicability:** Enforced by default; Configuration-dependent: Sales Administrator membership; crm.iap.lead.mining.request; crm_iap_mine
 - **Effects:** The grant controls access to request records independently of individual generated CRM records.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-497)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be able to manage mining requests? Missing evidence: Actual request configuration (CRM System Administrator), provider results and credits (Integration Owner), and live sales groups (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a salesperson without the Sales Manager grant or a custom equivalent, when they try to open a mining request, then this access record does not allow it. No matching existing test found.
+- **Characterization scenario:** Proposed, unexecuted: Given a salesperson without the Sales Administrator grant or a custom equivalent, when they try to open a mining request, then this access record does not allow it. No matching existing test found.
 
 <a id="crm-br-498"></a>
 #### CRM-BR-498 — Mining requests count their readable generated CRM records
 
 - **Rule:** **When** a mining request’s generated count is computed, **if** no further condition applies, **then** CRM counts matching linked records using the viewer’s ordinary access and active filter.
 - **Exceptions:** The result actions separately narrow navigation to leads or to opportunities.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request._compute_lead_count
 - **Applicability:** Enforced by default; Configuration-dependent: CRM read access; crm.iap.lead.mining.request.lead_count and crm.lead.lead_mining_request_id; crm_iap_mine
 - **Effects:** An archived or unreadable generated record need not contribute to the count.
@@ -8544,9 +8580,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 <a id="crm-br-499"></a>
 #### CRM-BR-499 — Mining actions open the selected CRM result type
 
-- **Rule:** **When** a Sales Manager opens a request result action, **if** the selected action is for Leads or Opportunities, **then** the action opens only linked CRM records of its named type.
+- **Rule:** **When** a Sales Administrator opens a request result action, **if** the selected action is for Leads or Opportunities, **then** the action opens only linked CRM records of its named type.
 - **Exceptions:** Ordinary CRM rights still apply; successful submission returns the action matching the request type.
-- **Actor:** Sales Manager
+- **Actor:** Sales Administrator
 - **Entry point:** crm.iap.lead.mining.request.action_get_lead_action/action_get_opportunity_action
 - **Applicability:** Enforced by default; Configuration-dependent: request type and CRM read access; crm.lead.type/lead_mining_request_id; crm_iap_mine
 - **Effects:** The result action is scoped to this request and does not grant broader visibility.
@@ -8558,11 +8594,11 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Characterization scenario:** Proposed, unexecuted: Given linked lead and opportunity records, when opening the Leads action, then the opportunity does not match its domain. No matching existing test found.
 
 <a id="crm-br-500"></a>
-#### CRM-BR-500 — Sales Manager access to reveal rules
+#### CRM-BR-500 — Sales Administrator access to reveal rules
 
-- **Rule:** **When** a user accesses a reveal rule, **if** the user is in the Sales Manager group, **then** the user can create, read, update and delete all reveal rules.
+- **Rule:** **When** a user accesses a reveal rule, **if** the user is in the Sales Administrator group, **then** the user can create, read, update and delete all reveal rules.
 - **Exceptions:** Other inherited and changed access grants can expand access. This grant does not change the user’s permissions on generated CRM leads.
-- **Actor:** Sales user
+- **Actor:** Sales Administrator
 - **Entry point:** crm.reveal.rule ORM access
 - **Applicability:** Enforced by default; Configuration-dependent: live sales group membership; crm.reveal.rule and assigned rule salesperson; website_crm_iap_reveal
 - **Effects:** Rule and queue visibility are distinct from access to generated prospects.
@@ -8570,8 +8606,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-500)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Which rules should a Sales Manager be able to access? Missing evidence: Live groups and access changes (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user relying solely on the Sales Manager grant, when accessing a rule assigned to another salesperson, then it is within the group grant. No matching existing test found.
+- **Question to resolve:** Which rules should a Sales Administrator be able to access? Missing evidence: Live groups and access changes (Security and Access Owner).
+- **Characterization scenario:** Proposed, unexecuted: Given a user relying solely on the Sales Administrator grant, when accessing a rule assigned to another salesperson, then it is within the group grant. No matching existing test found.
 
 <a id="crm-br-501"></a>
 #### CRM-BR-501 — All Documents sales user access to reveal rules
@@ -8606,11 +8642,11 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Characterization scenario:** Proposed, unexecuted: Given a user relying solely on the Own Documents sales user grant, when accessing a rule assigned to another salesperson, then it is outside the group grant. No matching existing test found.
 
 <a id="crm-br-503"></a>
-#### CRM-BR-503 — Sales Manager access to reveal visits
+#### CRM-BR-503 — Sales Administrator access to reveal visits
 
-- **Rule:** **When** a user accesses a reveal linked visit, **if** the user is in the Sales Manager group, **then** the user can create, read, update and delete all reveal visits.
+- **Rule:** **When** a user accesses a reveal linked visit, **if** the user is in the Sales Administrator group, **then** the user can create, read, update and delete all reveal visits.
 - **Exceptions:** Other inherited and changed access grants can expand access. This grant does not change the user’s permissions on generated CRM leads.
-- **Actor:** Sales user
+- **Actor:** Sales Administrator
 - **Entry point:** crm.reveal.view ORM access
 - **Applicability:** Enforced by default; Configuration-dependent: live sales group membership; crm.reveal.view and assigned rule salesperson; website_crm_iap_reveal
 - **Effects:** Rule and queue visibility are distinct from access to generated prospects.
@@ -8618,8 +8654,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-503)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Which visits should a Sales Manager be able to access? Missing evidence: Live groups and access changes (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user relying solely on the Sales Manager grant, when accessing a linked visit assigned to another salesperson, then it is within the group grant. No matching existing test found.
+- **Question to resolve:** Which visits should a Sales Administrator be able to access? Missing evidence: Live groups and access changes (Security and Access Owner).
+- **Characterization scenario:** Proposed, unexecuted: Given a user relying solely on the Sales Administrator grant, when accessing a linked visit assigned to another salesperson, then it is within the group grant. No matching existing test found.
 
 <a id="crm-br-504"></a>
 #### CRM-BR-504 — All Documents sales user access to reveal visits
@@ -8699,7 +8735,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which CRM records should the selected team filter show? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a teamless record in a global stage and a teamless record in an unrelated dedicated stage, when the user selects the team, then the global-stage record qualifies for the board but the unrelated-stage record does not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a teamless record in a global stage and a teamless record in an unrelated dedicated stage, when the user selects the team, then the global-stage record qualifies for the board but the unrelated-stage record does not. No matching existing test was found.
 
 <a id="crm-br-509"></a>
 #### CRM-BR-509 — Manage Teams appears only for Sales Administrators
@@ -8715,7 +8751,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be offered team configuration from the board? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales User and a Sales Administrator with the dropdown available, when each opens the team dropdown, then only the administrator sees Manage Teams. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales User and a Sales Administrator with the dropdown available, when each opens the team dropdown, then only the administrator sees Manage Teams. No matching existing test was found.
 
 <a id="crm-br-510"></a>
 #### CRM-BR-510 — CRM sales and reporting menus require Sales access
@@ -8731,7 +8767,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which sales roles should reach CRM work and analysis menus? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales User without the Leads feature, when the user opens CRM Reporting, then Leads Analysis can be available even though the main Leads menu is absent. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales User without the Leads feature, when the user opens CRM Reporting, then Leads Analysis can be available even though the main Leads menu is absent. No matching existing test was found.
 
 <a id="crm-br-511"></a>
 #### CRM-BR-511 — CRM configuration navigation follows the administrator role
@@ -8747,7 +8783,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which configuration menus should each CRM administrator role see? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator without Settings access, when the user opens CRM Configuration, then the sales setup items can be offered but Settings is not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator without Settings access, when the user opens CRM Configuration, then the sales setup items can be offered but Settings is not. No matching existing test was found.
 
 <a id="crm-br-512"></a>
 #### CRM-BR-512 — Sales Administrators can reach Contacts configuration
@@ -8763,7 +8799,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should Sales Administrators see Contacts Configuration? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator who can reach Contacts, when the user opens the app menu, then this grant can make Configuration visible without changing contact read access. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator who can reach Contacts, when the user opens the app menu, then this grant can make Configuration visible without changing contact read access. No matching existing test was found.
 
 <a id="crm-br-513"></a>
 #### CRM-BR-513 — Leads feature exposes team setup controls
@@ -8779,7 +8815,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be able to configure the team’s Leads and Pipeline switches on screen? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two team editors with different Leads membership, when each opens the same team form, then only the editor with the feature sees both switches. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two team editors with different Leads membership, when each opens the same team form, then only the editor with the feature sees both switches. No matching existing test was found.
 
 <a id="crm-br-514"></a>
 #### CRM-BR-514 — Team dashboard reports follow the team’s enabled workflow
@@ -8795,7 +8831,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which analysis shortcuts should each team show? Missing evidence: Configured sales teams and team feature options (Sales Operations Manager); Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a team with Leads on and Pipeline off, when an eligible user opens its report shortcuts, then Leads appears but Opportunities and Activities do not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a team with Leads on and Pipeline off, when an eligible user opens its report shortcuts, then Leads appears but Opportunities and Activities do not. No matching existing test was found.
 
 <a id="crm-br-515"></a>
 #### CRM-BR-515 — Leads feature exposes type and conversion report filters
@@ -8811,7 +8847,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should be able to split CRM views by type or conversion date? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales User without the Leads feature, when the user opens Activities Analysis, then the separate lead and opportunity filters are not offered. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales User without the Leads feature, when the user opens Activities Analysis, then the separate lead and opportunity filters are not offered. No matching existing test was found.
 
 <a id="crm-br-516"></a>
 #### CRM-BR-516 — Recurring Plans menu requires the Recurring Revenues feature
@@ -8827,7 +8863,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should reach Recurring Plans configuration? Missing evidence: Live group memberships (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator without the Recurring Revenues feature, when the user opens CRM Configuration, then Recurring Plans is absent. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator without the Recurring Revenues feature, when the user opens CRM Configuration, then Recurring Plans is absent. No matching existing test was found.
 
 <a id="crm-br-517"></a>
 #### CRM-BR-517 — An internal CRM user can see the blocked-phone control
@@ -8842,7 +8878,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-517)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Who should see the blocked-phone control on CRM forms?
+- **Question to resolve:** Who should see the blocked-phone control on CRM forms? Missing evidence: Live internal-user group memberships (Security and Access Owner).
 - **Characterization scenario:** Proposed, unexecuted: Given an internal user without unblocking permission and a blocked phone, when opening the form, then the user sees the control but is not authorized to proceed. No matching test was found for this boundary.
 
 <a id="crm-br-518"></a>
@@ -8971,7 +9007,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should be able to read CRM activities? Missing evidence: Effective activity and CRM access grants (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting read, then this activity grant does not admit the operation. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting read, then this activity grant does not admit the operation. No matching existing test was found.
 
 <a id="crm-br-526"></a>
 #### CRM-BR-526 — CRM activity create follows activity and source access
@@ -8987,7 +9023,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should be able to create CRM activities? Missing evidence: Effective activity and CRM access grants (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting create, then this activity grant does not admit the operation. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting create, then this activity grant does not admit the operation. No matching existing test was found.
 
 <a id="crm-br-527"></a>
 #### CRM-BR-527 — CRM activity update follows activity and source access
@@ -9003,7 +9039,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should be able to update CRM activities? Missing evidence: Effective activity and CRM access grants (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting update, then this activity grant does not admit the operation. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting update, then this activity grant does not admit the operation. No matching existing test was found.
 
 <a id="crm-br-528"></a>
 #### CRM-BR-528 — CRM activity delete follows activity and source access
@@ -9019,7 +9055,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should be able to delete CRM activities? Missing evidence: Effective activity and CRM access grants (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting delete, then this activity grant does not admit the operation. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unrelated user without applicable source or activity rights, when requesting delete, then this activity grant does not admit the operation. No matching existing test was found.
 
 <a id="crm-br-529"></a>
 #### CRM-BR-529 — Lead Activity Plans lists CRM-specific plans
@@ -9035,7 +9071,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which activity plans should be available from CRM configuration?
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM plan and a plan for an unrelated model, when the configuration action opens, then only the CRM plan is offered. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM plan and a plan for an unrelated model, when the configuration action opens, then only the CRM plan is offered. No matching existing test was found.
 
 <a id="crm-br-530"></a>
 #### CRM-BR-530 — CRM Activity Types limits the records it opens
@@ -9083,7 +9119,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who may open the CRM email unblocking confirmation? Missing evidence: Effective blacklist access grants (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an internal CRM user who can see a blocked value but lacks blacklist write access, when using the shortcut, then the server denies access. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an internal CRM user who can see a blocked value but lacks blacklist write access, when using the shortcut, then the server denies access. No matching existing test was found.
 
 <a id="crm-br-533"></a>
 #### CRM-BR-533 — New Leads recipients open Leads or Pipeline
@@ -9099,7 +9135,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which CRM view should the New Leads digest open? Missing evidence: Current digest KPI switches, companies, recipient subscriptions and eligible groups (CRM System Administrator and Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given recipients with and without the Leads feature, when each opens the link, then their destinations are Leads and Pipeline respectively. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given recipients with and without the Leads feature, when each opens the link, then their destinations are Leads and Pipeline respectively. No matching existing test was found.
 
 <a id="crm-br-534"></a>
 #### CRM-BR-534 — Only All Documents sales users see CRM digest switches
@@ -9115,10 +9151,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should see and configure CRM digest KPI switches? Missing evidence: Current digest KPI switches, companies, recipient subscriptions and eligible groups (CRM System Administrator and Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given two otherwise eligible editors, when comparing the form with and without All Documents, then only the former sees the CRM switches. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two otherwise eligible editors, when comparing the form with and without All Documents, then only the former sees the CRM switches. No matching existing test was found.
 
 <a id="crm-br-535"></a>
-#### CRM-BR-535 — Sales managers can read SMS templates
+#### CRM-BR-535 — Sales Administrators can read SMS templates
 
 - **Rule:** **When** a Sales Administrator requests template access, **if** the request is for reading, **then** this grant allows template read.
 - **Exceptions:** Other effective grants are separate. The Sales Administrator’s maintenance grant does not cover templates for other models.
@@ -9131,10 +9167,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which sales roles should read templates? Missing evidence: Current group assignments and SMS access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator, when checking the read grant, then the CRM integration adds read without a template-model filter. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator, when checking the read grant, then the CRM integration adds read without a template-model filter. No matching existing test was found.
 
 <a id="crm-br-536"></a>
-#### CRM-BR-536 — Sales managers can maintain CRM and contact SMS templates
+#### CRM-BR-536 — Sales Administrators can maintain CRM and contact SMS templates
 
 - **Rule:** **When** a Sales Administrator requests template access, **if** the template targets CRM leads or contacts, **then** this grant allows template creation, update and deletion.
 - **Exceptions:** Other effective grants are separate. The Sales Administrator’s maintenance grant does not cover templates for other models.
@@ -9147,7 +9183,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should maintain CRM and contact SMS templates? Missing evidence: Current group assignments and SMS access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM template and unrelated-model template, when a Sales Administrator requests an edit, then this grant covers only the CRM template. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM template and unrelated-model template, when a Sales Administrator requests an edit, then this grant covers only the CRM template. No matching existing test was found.
 
 <a id="crm-br-537"></a>
 #### CRM-BR-537 — A UTM campaign counts its visible CRM records
@@ -9163,7 +9199,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which records and users should the core campaign count include? Missing evidence: Effective Sales access (Security and Access Owner) and deployed CRM campaign attribution (Marketing Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given sales and non-sales users, when viewing the same campaign, then only the sales user sees the CRM indicator, with ordinary CRM access applied to its calculation. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given sales and non-sales users, when viewing the same campaign, then only the sales user sees the CRM indicator, with ordinary CRM access applied to its calculation. No matching existing test was found.
 
 <a id="crm-br-538"></a>
 #### CRM-BR-538 — Core campaign drill-down includes accessible archived CRM records
@@ -9179,7 +9215,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which CRM records should the campaign drill-down open? Missing evidence: Effective group and CRM record access (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given accessible active and archived matches and one inaccessible match, when opening the campaign action, then the accessible matches can appear and Create is disabled. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given accessible active and archived matches and one inaccessible match, when opening the campaign action, then the accessible matches can appear and Create is disabled. No matching existing test was found.
 
 <a id="crm-br-539"></a>
 #### CRM-BR-539 — Mailing drill-down opens readable CRM records for that mailing
@@ -9195,7 +9231,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which mailing-attributed records should the operator be able to open? Missing evidence: Current campaign statistics, attribution and responsible users (Marketing Operations Manager); reporting switch and daily job (CRM System Administrator); CRM read access (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a sent mailing with a readable archived and an unreadable match, when opening the drill-down, then the archived record can appear but the unreadable one cannot. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a sent mailing with a readable archived and an unreadable match, when opening the drill-down, then the archived record can appear but the unreadable one cannot. No matching existing test was found.
 
 <a id="crm-br-540"></a>
 #### CRM-BR-540 — Campaign form exposes its CRM count to Sales users
@@ -9210,8 +9246,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-540)
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
-- **Question to resolve:** Who should see the CRM count on the campaign form?
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales viewer with a zero count, when opening the form, then it still shows the CRM count and shortcut. No matching existing test found in the reviewed sources.
+- **Question to resolve:** Who should see the CRM count on the campaign form? Missing evidence: live Sales groups and Leads feature permissions (Security and Access Owner).
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales viewer with a zero count, when opening the form, then it still shows the CRM count and shortcut. No matching existing test was found.
 
 <a id="crm-br-541"></a>
 #### CRM-BR-541 — Campaign cards omit the CRM shortcut at zero
@@ -9227,7 +9263,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should campaign cards show a zero CRM count? Missing evidence: Actual campaign form and card audiences (Marketing Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given comparable sales-visible campaign cards at zero and above zero, when viewing the cards, then only the nonzero card shows the shortcut. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given comparable sales-visible campaign cards at zero and above zero, when viewing the cards, then only the nonzero card shows the shortcut. No matching existing test was found.
 
 <a id="crm-br-542"></a>
 #### CRM-BR-542 — Draft mailings hide the CRM count shortcut
@@ -9243,7 +9279,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** At what mailing state should the CRM analysis shortcut appear?
-- **Characterization scenario:** Proposed, unexecuted: Given Draft and sent mailings, when viewing both forms, then only the non-Draft form can show the CRM shortcut. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given Draft and sent mailings, when viewing both forms, then only the non-Draft form can show the CRM shortcut. No matching existing test was found.
 
 <a id="crm-br-543"></a>
 #### CRM-BR-543 — Salesperson grant allows working with the quotation customer wizard
@@ -9259,7 +9295,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which sales roles should be able to operate the quotation customer wizard? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a sales user relying on this grant, when they request create and then delete on the wizard model, then the grant allows create but not delete. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a sales user relying on this grant, when they request create and then delete on the wizard model, then the grant allows create but not delete. No matching existing test was found.
 
 <a id="crm-br-544"></a>
 #### CRM-BR-544 — Own Documents grants create, read and update on own or unassigned orders
@@ -9275,7 +9311,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should users with Own Documents be limited to their own or unassigned orders? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an order assigned to another seller and one without a seller, when a user relying on Own Documents reads both in an active company, then the grant allows reading the unassigned order but not the other seller’s. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an order assigned to another seller and one without a seller, when a user relying on Own Documents reads both in an active company, then the grant allows reading the unassigned order but not the other seller’s. No matching existing test was found.
 
 <a id="crm-br-545"></a>
 #### CRM-BR-545 — Own Documents grants line operations on own or unassigned orders
@@ -9291,7 +9327,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which order-line operations should Own Documents users have, including deletion? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given own and another seller’s lines in an active company, when an Own Documents user requests line deletion, then the rule permits deletion of the user’s own line, not the other seller’s. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given own and another seller’s lines in an active company, when an Own Documents user requests line deletion, then the rule permits deletion of the user’s own line, not the other seller’s. No matching existing test was found.
 
 <a id="crm-br-546"></a>
 #### CRM-BR-546 — All Documents grants order access across salespeople
@@ -9307,7 +9343,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which users should read or maintain orders across salespeople? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given orders belonging to two sellers in an active company, when the user reads both with All Documents, then both can be read regardless of owner. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given orders belonging to two sellers in an active company, when the user reads both with All Documents, then both can be read regardless of owner. No matching existing test was found.
 
 <a id="crm-br-547"></a>
 #### CRM-BR-547 — All Documents grants line operations across salespeople
@@ -9323,7 +9359,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should All Documents users be able to delete other sellers’ order lines? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a line owned by a different seller in an active company, when an All Documents user requests line deletion, then ownership does not bar the line operation under the access grant. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a line owned by a different seller in an active company, when an All Documents user requests line deletion, then ownership does not bar the line operation under the access grant. No matching existing test was found.
 
 <a id="crm-br-548"></a>
 #### CRM-BR-548 — Sales Administrator adds the order deletion grant
@@ -9339,7 +9375,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should order deletion be reserved for Sales Administrators? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an otherwise deletable linked quotation in an active company, when a Sales Administrator requests deletion, then the order grant permits it. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an otherwise deletable linked quotation in an active company, when a Sales Administrator requests deletion, then the order grant permits it. No matching existing test was found.
 
 <a id="crm-br-549"></a>
 #### CRM-BR-549 — Portal order read follows the commercial contact hierarchy
@@ -9355,7 +9391,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which customers’ orders should a portal user be able to read? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given one order for a customer in the portal user’s commercial hierarchy and one outside it, when an otherwise permitted portal user reads both, then only the first passes the portal order grant. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one order for a customer in the portal user’s commercial hierarchy and one outside it, when an otherwise permitted portal user reads both, then only the first passes the portal order grant. No matching existing test was found.
 
 <a id="crm-br-550"></a>
 #### CRM-BR-550 — Portal line read follows access to the parent order
@@ -9371,7 +9407,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should portal order-line visibility follow the parent order’s read access? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a user with portal read access to one linked quotation but not another, when they read lines from both orders, then only lines from the readable order pass the portal grant. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a user with portal read access to one linked quotation but not another, when they read lines from both orders, then only lines from the readable order pass the portal grant. No matching existing test was found.
 
 <a id="crm-br-551"></a>
 #### CRM-BR-551 — Accounting read-only users can read linked orders and lines
@@ -9387,7 +9423,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should Accounting Read-only users see CRM-linked orders and lines across salespeople? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a linked order and line in an active company, when a user with only this Accounting grant asks to read and then update them, then the grant permits read only. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a linked order and line in an active company, when a user with only this Accounting grant asks to read and then update them, then the grant permits read only. No matching existing test was found.
 
 <a id="crm-br-552"></a>
 #### CRM-BR-552 — Invoicing users can read and update linked orders and lines
@@ -9403,7 +9439,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should Invoicing users be permitted to update CRM-linked orders and their lines? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a linked order and line in an active company, when a user relying on the Invoicing grant asks to update and then delete them, then the grant permits update but not delete. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a linked order and line in an active company, when a user relying on the Invoicing grant asks to update and then delete them, then the grant permits update but not delete. No matching existing test was found.
 
 <a id="crm-br-553"></a>
 #### CRM-BR-553 — POS users can read linked orders and lines without owning them
@@ -9419,7 +9455,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Should POS users be able to read CRM-linked orders and lines regardless of sales owner or order origin? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an order owned by another seller in an active company and one outside the active companies, when a user relying on the POS grant reads them, then only the first passes both the grant and company rule. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an order owned by another seller in an active company and one outside the active companies, when a user relying on the POS grant reads them, then only the first passes both the grant and company rule. No matching existing test was found.
 
 <a id="crm-br-554"></a>
 #### CRM-BR-554 — Active companies limit all order and order-line grants
@@ -9435,7 +9471,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Which active companies should limit access to CRM-linked sales documents? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an All Documents user with a linked order in a company outside their active context, when the user opens the linked Sales view, then the broad salesperson grant does not make that order readable. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an All Documents user with a linked order in a company outside their active context, when the user opens the linked Sales view, then the broad salesperson grant does not make that order readable. No matching existing test was found.
 
 <a id="crm-br-555"></a>
 #### CRM-BR-555 — Rotting search applies a separate lookback
@@ -9483,7 +9519,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Security and Access Owner
 - **Question to resolve:** Who should be able to maintain sales teams, and within which companies? Missing evidence: effective groups and active access records, each relevant user’s permitted companies, and the companies enabled in the request (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator and a new team in an enabled company, when the administrator creates, edits and deletes it, then the team grant permits the operations. The sales manager access test corroborates the maintenance sequence; the company domain comes from source. Corroboration (limits in appendix): addons/sales_team/tests/test_sales_team.py::TestAccessRights.test_access_sales_manager::L239-L260.
+- **Characterization scenario:** Proposed, unexecuted: Given a Sales Administrator and a new team in an enabled company, when the administrator creates, edits and deletes it, then the team grant permits the operations. The Sales Administrator access test corroborates the maintenance sequence; the company domain comes from source. Corroboration (limits in appendix): addons/sales_team/tests/test_sales_team.py::TestAccessRights.test_access_sales_manager::L239-L260.
 
 <a id="crm-br-558"></a>
 #### CRM-BR-558 — All Documents can read CRM activity reports across salespeople
@@ -10035,7 +10071,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Rule:** **When** an Outlook add-in user searches CRM by name, **if** CRM is allowed for read and at least one query term matches the record name, **then** the add-in returns a count and an ordered, limited list of matching accessible active CRM records.
 - **Exceptions:** Terms shorter than three characters are ignored; no remaining terms returns an empty list and zero. Remaining terms match case-insensitively and are combined with OR. The order is increasing probability and priority, then newest first. The count is not reduced to the page limit. Contact panel inclusion has a separate create gate.
 - **Actor:** Authorized mail plug-in user
-- **Entry point:** /mail_plugin/search_records/<string:model>; MailPluginController.search_records and _search_records
+- **Entry point:** `/mail_plugin/search_records/<string:model>`; MailPluginController.search_records and _search_records
 - **Applicability:** Enforced by default; Configuration-dependent: effective groups and active access records; crm.lead.name, active, probability, priority and create_date; crm_mail_plugin, mail_plugin, crm
 - **Effects:** No record values are changed by this rule.
 - **Evidence status:** Source-confirmed
@@ -10193,9 +10229,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-602 — Pipeline Analysis uses a removable opportunity filter, not a hard type domain
 
 - **Rule:** **When** a CRM viewer opens Pipeline Analysis from Reporting, **if** the shipped search view exposes the Leads-group type filter and startup defaults are applied, **then** the report starts with the Opportunities filter on otherwise readable CRM records.
-- **Exceptions:** The action has no hard type domain; users can remove a visible filter. The shipped search view has no current filter corresponding to search_default_current, so this key does not establish a current-date scope. Ordinary defaults normally exclude archived records until explicitly selected. Attribution and grouping options do not create access.
+- **Exceptions:** The action has no hard type domain; users can remove a visible filter. The startup preset has no matching current-date filter in the search screen. Ordinary defaults normally exclude archived records until explicitly selected. Attribution and grouping options do not create access.
 - **Actor:** CRM analyst
-- **Entry point:** crm.crm_opportunity_report_action; crm_opportunity_report_view_search
+- **Entry point:** crm.crm_opportunity_report_action (`search_default_current`); crm_opportunity_report_view_search
 - **Applicability:** Enforced by default; Configuration-dependent: Leads group and startup search; crm.lead.type, active, won_status, create_date, date_deadline and date_closed; crm
 - **Effects:** No record values are changed by this rule.
 - **Evidence status:** Source-confirmed
@@ -10241,9 +10277,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-605 — Team Leads Analysis starts with the chosen team without a matching date default
 
 - **Rule:** **When** a user opens Leads Analysis from a sales team, **if** the shipped startup search applies, **then** the chosen team is selected as a removable search filter.
-- **Exceptions:** The action has no hard type domain. It supplies filter_create_date, but its shipped Leads search defines filter_creation_date instead; that key does not activate the month filter on this path. Ordinary record access and active defaults still apply.
+- **Exceptions:** The action has no hard type domain. The requested month filter does not match the filter supplied by the search screen, so it is not applied by default. Ordinary record access and active defaults still apply.
 - **Actor:** CRM analyst
-- **Entry point:** crm.action_report_crm_lead_salesteam; view_crm_case_leads_filter
+- **Entry point:** crm.action_report_crm_lead_salesteam (`search_default_filter_create_date`); view_crm_case_leads_filter (`filter_creation_date`)
 - **Applicability:** Enforced by default; Configuration-dependent: report startup filters; crm.lead.team_id, type, active and create_date; crm
 - **Effects:** No record values are changed by this rule.
 - **Evidence status:** Source-confirmed
@@ -10797,7 +10833,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Which existing CRM records should the Opportunity picker offer? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a lead, an opportunity in another company and a company-less opportunity, when selecting from the form, then only the company-less opportunity of those three passes this domain. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead, an opportunity in another company and a company-less opportunity, when selecting from the form, then only the company-less opportunity of those three passes this domain. No matching existing test was found.
 
 <a id="crm-br-114"></a>
 #### CRM-BR-114 — Quotation count includes readable draft and sent quotations
@@ -10813,7 +10849,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Which readable quotation states should count on an opportunity? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a readable draft quotation, another seller’s unreadable sent quotation and a readable cancelled quotation on the same opportunity, when a user with only Own Documents access reads the CRM indicator, then only the readable draft quotation counts. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a readable draft quotation, another seller’s unreadable sent quotation and a readable cancelled quotation on the same opportunity, when a user with only Own Documents access reads the CRM indicator, then only the readable draft quotation counts. No matching existing test was found.
 
 <a id="crm-br-115"></a>
 #### CRM-BR-115 — Order indicators count and total readable nonquotation orders
@@ -10829,7 +10865,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Which orders, taxes and currency basis should the CRM order indicators use? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a company-less opportunity with a readable confirmed foreign-currency order and a readable cancelled order, when CRM computes the order indicators, then only the confirmed order counts and its tax-inclusive total is converted and rounded into the current company’s currency at the order date. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a company-less opportunity with a readable confirmed foreign-currency order and a readable cancelled order, when CRM computes the order indicators, then only the confirmed order counts and its tax-inclusive total is converted and rounded into the current company’s currency at the order date. No matching existing test was found.
 
 <a id="crm-br-116"></a>
 #### CRM-BR-116 — Confirmation raises expected revenue only for a greater untaxed amount in the opportunity company currency
@@ -10909,7 +10945,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Which CRM record states should offer New Quotation? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an inactive opportunity at zero probability and one at nonzero probability, when their forms open, then this condition hides the button only on the zero-probability opportunity. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an inactive opportunity at zero probability and one at nonzero probability, when their forms open, then this condition hides the button only on the zero-probability opportunity. No matching existing test was found.
 
 <a id="crm-br-639"></a>
 #### CRM-BR-639 — Quotations visibility on the CRM form
@@ -10925,7 +10961,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should the Quotations shortcut be limited to opportunity forms? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an opportunity with zero draft or sent quotations, when its CRM form opens, then zero alone does not hide Quotations. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an opportunity with zero draft or sent quotations, when its CRM form opens, then zero alone does not hide Quotations. No matching existing test was found.
 
 <a id="crm-br-640"></a>
 #### CRM-BR-640 — Orders visibility on the CRM form
@@ -10941,7 +10977,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should the Orders shortcut require a nonzero order count? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an opportunity whose only linked quotation was cancelled, when its CRM form opens, then the zero order count hides Orders. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an opportunity whose only linked quotation was cancelled, when its CRM form opens, then the zero order count hides Orders. No matching existing test was found.
 
 <a id="crm-br-641"></a>
 #### CRM-BR-641 — Existing customer selection is required on the wizard form
@@ -10957,7 +10993,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should a customer selection be mandatory for the Existing choice? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given the Existing choice with no selected customer, when the user tries to submit the form, then the form requires a selection. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given the Existing choice with no selected customer, when the user tries to submit the form, then the form requires a selection. No matching existing test was found.
 
 <a id="crm-br-642"></a>
 #### CRM-BR-642 — Create links a new customer only when the CRM record is still unlinked
@@ -11021,7 +11057,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Who should own a quotation when CRM did not supply a salesperson? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Current customer and commercial customer salesperson assignments (Sales Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given an unassigned opportunity and a linked customer whose commercial customer has a salesperson, when quotation defaults are calculated, then that salesperson is proposed if the contact itself has none. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unassigned opportunity and a linked customer whose commercial customer has a salesperson, when quotation defaults are calculated, then that salesperson is proposed if the contact itself has none. No matching existing test was found.
 
 <a id="crm-br-646"></a>
 #### CRM-BR-646 — Quotation team follows the Sales fallback
@@ -11037,7 +11073,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** How should Sales choose a team when CRM does not supply one? Missing evidence: Installed add-on list and states (CRM System Administrator); Configured sales teams, companies, membership and ordering (Sales Operations Manager); Configured field defaults (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM record with no team and a quotation salesperson with one eligible team, when the fallback runs, then Sales proposes that team. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM record with no team and a quotation salesperson with one eligible team, when the fallback runs, then Sales proposes that team. No matching existing test was found.
 
 <a id="crm-br-647"></a>
 #### CRM-BR-647 — The order’s CRM link must agree with its company
@@ -11053,7 +11089,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should orders and CRM records ever be linked across incompatible companies? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given an order in company A linked to a company-A opportunity, when the order company is changed to B without changing the link, then the incompatible link is refused even if the actor can access both companies. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an order in company A linked to a company-A opportunity, when the order company is changed to B without changing the link, then the incompatible link is refused even if the actor can access both companies. No matching existing test was found.
 
 <a id="crm-br-648"></a>
 #### CRM-BR-648 — CRM My Quotations starts with the current salesperson filter
@@ -11069,7 +11105,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should CRM offer a starting list of the current user’s quotations outside an opportunity? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given readable quotations for the current user and another seller, when the current user opens My Quotations, then only the current user’s quotations match the initial salesperson filter. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given readable quotations for the current user and another seller, when the current user opens My Quotations, then only the current user’s quotations match the initial salesperson filter. No matching existing test was found.
 
 <a id="crm-br-649"></a>
 #### CRM-BR-649 — Quotations opens readable linked draft, sent or cancelled quotations
@@ -11085,7 +11121,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Should users reach cancelled quotations from the CRM Quotations shortcut? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given one readable cancelled quotation and one unreadable draft linked to the same opportunity, when the user opens Quotations, then the cancelled quotation opens directly because it is the sole readable match. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one readable cancelled quotation and one unreadable draft linked to the same opportunity, when the user opens Quotations, then the cancelled quotation opens directly because it is the sole readable match. No matching existing test was found.
 
 <a id="crm-br-650"></a>
 #### CRM-BR-650 — Orders opens readable linked sales orders
@@ -11101,7 +11137,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** How should the CRM Orders shortcut choose its initial view and records? Missing evidence: Installed add-on list and states (CRM System Administrator); Live group memberships, active and permitted companies, and changed or added access records (Security and Access Owner); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given one readable and one unreadable confirmed order linked to a CRM record, when the sales user opens Orders, then the readable order opens directly. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given one readable and one unreadable confirmed order linked to a CRM record, when the sales user opens Orders, then the readable order opens directly. No matching existing test was found.
 
 <a id="crm-br-651"></a>
 #### CRM-BR-651 — Only draft or sent quotations can be confirmed
@@ -11117,7 +11153,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Order Process Owner
 - **Question to resolve:** Which quotation states should be eligible for confirmation? Missing evidence: Installed add-on list and states (CRM System Administrator); Quotation practice, including after Won or Lost (Sales Order Process Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a cancelled linked quotation whose untaxed amount exceeds expected revenue and an eligible draft in the same batch, when the user attempts to confirm both, then Sales rejects the batch before either state or CRM revenue changes. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a cancelled linked quotation whose untaxed amount exceeds expected revenue and an eligible draft in the same batch, when the user attempts to confirm both, then Sales rejects the batch before either state or CRM revenue changes. No matching existing test was found.
 
 ### 4.11 Mail, activities and meetings
 
@@ -11157,10 +11193,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-121 — Creation notices use followers of the CRM record
 
 - **Rule:** **When** CRM posts a creation event on a lead or opportunity, **if** an eligible follower of that record subscribes to the creation event, **then** the follower can receive the creation notice.
-- **Exceptions:** Ordinary creation logging is suppressed by tracking_disable or mail_create_nolog. The mail gateway omits the automatic post and uses the creation subtype on the incoming message for a new thread. The author and inactive recipients are normally excluded.
+- **Exceptions:** The caller can suppress automatic creation logging. The mail gateway omits the automatic post and uses the creation subtype on the incoming message for a new thread. The author and inactive recipients are normally excluded.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create → crm.lead._creation_subtype → mail.thread._notify_get_recipients
-- **Applicability:** Enforced by default; Configuration-dependent: creation-event subscriptions; crm.lead (team_id, message_follower_ids), crm.team.message_follower_ids, mail.followers (res_model, res_id, partner_id, subtype_ids), mail.message.subtype_id; crm and mail
+- **Applicability:** Enforced by default; Configuration-dependent: creation-event subscriptions and logging context (`tracking_disable`, `mail_create_nolog`); crm.lead (team_id, message_follower_ids), crm.team.message_follower_ids, mail.followers (res_model, res_id, partner_id, subtype_ids), mail.message.subtype_id; crm and mail
 - **Effects:** A creation notice can reach followers copied from the team only after they are followers of the CRM record.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-121)
@@ -11264,9 +11300,9 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-128 — Visitor SMS can target the highest-ranked matching CRM record
 
 - **Rule:** **When** the website SMS composer context is prepared, **if** the visitor has no contact and a linked record’s phone equals the visitor’s mobile, **then** the composer targets the highest-ranked matching CRM record.
-- **Exceptions:** The visitor mobile uses the contact phone or newest linked record with a phone. An unrelated usable number is not enough. A linked contact uses the ordinary composer context. Ties in CRM ranking favor the lower ID; the context key number_field_name is not a default_ field override.
+- **Exceptions:** The visitor mobile uses the contact phone or newest linked record with a phone. An unrelated usable number is not enough. A linked contact uses the ordinary composer context. Ties in CRM ranking favor the lower ID; the selected phone-field name is passed to the composer; it does not set a default field value.
 - **Actor:** Website operator
-- **Entry point:** website.visitor._prepare_sms_composer_context
+- **Entry point:** website.visitor._prepare_sms_composer_context (`number_field_name`)
 - **Applicability:** Enforced by default; Not configuration-dependent; website.visitor.mobile, partner_id and lead_ids; crm.lead.phone; website_crm_sms, website_crm, website_sms and crm; Policy intent unresolved
 - **Effects:** Prefills a target, not proof of number usability or delivery.
 - **Evidence status:** Source-confirmed
@@ -11289,7 +11325,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should mailing statistics show the full attributed CRM count to the responsible user? Missing evidence: Live campaign reporting setting and mailing queue job active flag, interval and next run (CRM System Administrator); campaign statistics setup and CRM attribution (Marketing Operations Manager); actual owner’s CRM read access (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a responsible user with CRM model read access and no attributed records, when preparing statistics, then it displays zero and a tip; without model read access it omits the metric. Archived matches count when present. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a responsible user with CRM model read access and no attributed records, when preparing statistics, then it displays zero and a tip; without model read access it omits the metric. Archived matches count when present. No matching existing test was found.
 
 <a id="crm-br-130"></a>
 #### CRM-BR-130 — Deleting CRM records cleans writable generic meeting links
@@ -11351,7 +11387,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which team readers should be able to post in team chatter? Missing evidence: Allowed and active companies, live group memberships and changed access records (Security and Access Owner).
-- **Characterization scenario:** Proposed, unexecuted: Given a team reader without team write, when the document-level check is performed for a post, then lack of team write alone does not block it. No matching existing test was found in this review.
+- **Characterization scenario:** Proposed, unexecuted: Given a team reader without team write, when the document-level check is performed for a post, then lack of team write alone does not block it. No matching existing test was found.
 
 <a id="crm-br-655"></a>
 #### CRM-BR-655 — Operator creation posts an internal-facing CRM link in chat
@@ -11399,7 +11435,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which unlinked-record details should appear in ordinary CRM creation history?
-- **Characterization scenario:** Proposed, unexecuted: Given two otherwise equivalent new records with company details, one linked to a customer, when ordinary creation chatter runs for both, then only the unlinked record uses the CRM detail body. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two otherwise equivalent new records with company details, one linked to a customer, when ordinary creation chatter runs for both, then only the unlinked record uses the CRM detail body. No matching existing test was found.
 
 <a id="crm-br-658"></a>
 #### CRM-BR-658 — A CRM call activity prefers a formatted phone number
@@ -11700,10 +11736,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-677 — An active CRM salesperson becomes a follower
 
 - **Rule:** **When** CRM auto-subscription processes a create or write, **if** the processed values include an active salesperson and auto-subscription runs, **then** the salesperson’s contact is added to the CRM record’s followers.
-- **Exceptions:** Tracking disable skips this path. Self-assignment and mail_auto_subscribe_no_notify can still subscribe the salesperson; ordinary writes preserve an existing follower configuration.
+- **Exceptions:** The caller can suppress the assignment notice without preventing subscription; disabling tracking bypasses automatic subscription. Self-assignment can still subscribe the salesperson, and ordinary writes preserve an existing follower configuration.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create/write → _message_auto_subscribe
-- **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context; crm.lead.user_id and mail.followers; crm and mail
+- **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context (`tracking_disable`, `mail_auto_subscribe_no_notify`); crm.lead.user_id and mail.followers; crm and mail
 - **Effects:** Separate from stage or creation notifications.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-677)
@@ -11715,10 +11751,10 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 #### CRM-BR-678 — Assignment can send a separate notice
 
 - **Rule:** **When** CRM auto-subscription processes a create or write, **if** a supplied active salesperson differs from the acting user and assignment notices are not suppressed, **then** CRM sends a separate assignment notice.
-- **Exceptions:** Self-assignment does not generate the notice; install, demo and mail_auto_subscribe_no_notify suppress the notice, not subscription. tracking_disable skips the automatic path.
+- **Exceptions:** The caller can suppress the assignment notice without preventing subscription; disabling tracking bypasses automatic subscription. Self-assignment does not send a notice; installation and demo mode suppress the notice but do not prevent subscription.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create/write → _message_auto_subscribe
-- **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context; crm.lead.user_id and mail.followers; crm and mail
+- **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context (`tracking_disable`, `mail_auto_subscribe_no_notify`); crm.lead.user_id and mail.followers; crm and mail
 - **Effects:** Separate from stage or creation notifications.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-678)
@@ -11770,7 +11806,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should a meeting inherit from the CRM record?
-- **Characterization scenario:** Proposed, unexecuted: Given a lead and opportunity with linked customers, when the model action opens each, then both get attendee defaults but only the opportunity receives the explicit link. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead and opportunity with linked customers, when the model action opens each, then both get attendee defaults but only the opportunity receives the explicit link. No matching existing test was found.
 
 <a id="crm-br-682"></a>
 #### CRM-BR-682 — The CRM meeting button is for saved opportunities
@@ -11786,7 +11822,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which records should offer the CRM meeting button?
-- **Characterization scenario:** Proposed, unexecuted: Given an unsaved opportunity and a saved opportunity, when the form opens, then the button appears only on the saved opportunity. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an unsaved opportunity and a saved opportunity, when the form opens, then the button appears only on the saved opportunity. No matching existing test was found.
 
 <a id="crm-br-683"></a>
 #### CRM-BR-683 — CRM shows its nearest future meeting or latest past meeting
@@ -11817,7 +11853,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should calendar scheduling be limited to one CRM record at a time?
-- **Characterization scenario:** Proposed, unexecuted: Given a two-record selection, when scheduling via Calendar, then the action refuses; a single-record selection can proceed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a two-record selection, when scheduling via Calendar, then the action refuses; a single-record selection can proceed. No matching existing test was found.
 
 <a id="crm-br-685"></a>
 #### CRM-BR-685 — Calendar opened from an activity defaults the organizer and attendees
@@ -11833,7 +11869,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which activity participants should be offered on a new meeting?
-- **Characterization scenario:** Proposed, unexecuted: Given an activity whose source customer can be read and another whose source cannot, when Calendar opens, then the source customer is offered only in the readable case. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an activity whose source customer can be read and another whose source cannot, when Calendar opens, then the source customer is offered only in the readable case. No matching existing test was found.
 
 <a id="crm-br-686"></a>
 #### CRM-BR-686 — CRM resource context defaults the calendar opportunity link
@@ -11849,7 +11885,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which CRM resource should be carried into a new meeting?
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM chatter resource and no opportunity default, when a meeting is opened, then it takes the CRM resource link; unrelated resources do not. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM chatter resource and no opportunity default, when a meeting is opened, then it takes the CRM resource link; unrelated resources do not. No matching existing test was found.
 
 <a id="crm-br-687"></a>
 #### CRM-BR-687 — The calendar CRM picker offers opportunities only
@@ -11865,15 +11901,15 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which CRM records should be selectable from Calendar?
-- **Characterization scenario:** Proposed, unexecuted: Given a readable lead and opportunity, when opening the picker, then only the opportunity is offered. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a readable lead and opportunity, when opening the picker, then only the opportunity is offered. No matching existing test was found.
 
 <a id="crm-br-688"></a>
 #### CRM-BR-688 — The standalone Meetings action supplies its own defaults
 
 - **Rule:** **When** the standalone CRM Meetings window action is invoked, **if** no further condition applies, **then** the action supplies a duration of four hours and the active CRM record as the opportunity default.
-- **Exceptions:** The pinned tree contains the loaded action but no other checked-in reference to its ID. The CRM form button calls action_schedule_meeting instead; actual use of the standalone action is unverified.
+- **Exceptions:** The CRM form opens the standard meeting planner instead; actual use of the standalone action is unverified.
 - **Actor:** Caller of standalone Meetings action
-- **Entry point:** crm.act_crm_opportunity_calendar_event_new
+- **Entry point:** Standalone crm.act_crm_opportunity_calendar_event_new; CRM form uses crm.lead.action_schedule_meeting
 - **Applicability:** Enforced by default; Not configuration-dependent; calendar.event duration and opportunity_id defaults; crm and calendar
 - **Effects:** Supplies action defaults if called; no saved event is implied.
 - **Evidence status:** Source-confirmed
@@ -11928,7 +11964,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What should an invalid portal activity date do to existing follow-up work?
-- **Characterization scenario:** Proposed, unexecuted: Given an authorized portal user and existing activity, when a pre-1900 or invalid date is entered, then the activity stays unchanged; a valid 1900 date is not emptied by this browser check. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an authorized portal user and existing activity, when a pre-1900 or invalid date is entered, then the activity stays unchanged; a valid 1900 date is not emptied by this browser check. No matching existing test was found.
 
 <a id="crm-br-692"></a>
 #### CRM-BR-692 — Deleting a CRM record clears the calendar opportunity relation
@@ -11960,7 +11996,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which event changes should update its linked CRM activity?
-- **Characterization scenario:** Proposed, unexecuted: Given a meeting with linked CRM work, when its organizer changes, then the activity assignee follows. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a meeting with linked CRM work, when its organizer changes, then the activity assignee follows. No matching existing test was found.
 
 <a id="crm-br-694"></a>
 #### CRM-BR-694 — A linked activity deadline can move the Calendar meeting
@@ -11992,7 +12028,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should completing a meeting activity copy its feedback to Calendar notes?
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM activity connected to a meeting, when completing with feedback, then the existing event notes gain the feedback. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM activity connected to a meeting, when completing with feedback, then the existing event notes gain the feedback. No matching existing test was found.
 
 <a id="crm-br-696"></a>
 #### CRM-BR-696 — Deleting a meeting removes its linked activities
@@ -12008,7 +12044,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should deleting a meeting also remove all referencing CRM activities?
-- **Characterization scenario:** Proposed, unexecuted: Given a meeting with one linked CRM activity, when the organizer deletes the event, then the activity is removed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a meeting with one linked CRM activity, when the organizer deletes the event, then the activity is removed. No matching existing test was found.
 
 <a id="crm-br-697"></a>
 #### CRM-BR-697 — Explicit delete-with-meeting removes both records
@@ -12024,7 +12060,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Should users have a dedicated action to delete CRM work and its meeting together?
-- **Characterization scenario:** Proposed, unexecuted: Given the allowed delete-with-meeting action on linked CRM work, when invoked, then both the activity and event are removed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given the allowed delete-with-meeting action on linked CRM work, when invoked, then both the activity and event are removed. No matching existing test was found.
 
 <a id="crm-br-698"></a>
 #### CRM-BR-698 — Activity assignment can notify another user
@@ -12039,7 +12075,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-698)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** When should an activity assignment notify another user?
+- **Question to resolve:** When should an activity assignment notify another user? Missing evidence: the CRM entry points in use and whether they suppress activity notices during quick updates (CRM System Administrator).
 
 <a id="crm-br-699"></a>
 #### CRM-BR-699 — Activity assignment subscribes the responsible user
@@ -12070,7 +12106,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** How should completed CRM work and its feedback be retained?
-- **Characterization scenario:** Proposed, unexecuted: Given an activity with feedback on an existing lead, when completed, then the CRM chatter records it and the activity no longer appears active. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given an activity with feedback on an existing lead, when completed, then the CRM chatter records it and the activity no longer appears active. No matching existing test was found.
 
 <a id="crm-br-701"></a>
 #### CRM-BR-701 — Activity scheduling creates linked CRM work
@@ -12086,7 +12122,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which dates, assignees and types should CRM activity scheduling default? Missing evidence: Deployed CRM activity types and deadlines (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a permitted CRM activity, when submitting the selected action, then it is created without being automatically completed. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a permitted CRM activity, when submitting the selected action, then it is created without being automatically completed. No matching existing test was found.
 
 <a id="crm-br-702"></a>
 #### CRM-BR-702 — Schedule and complete creates finished CRM work
@@ -12101,8 +12137,8 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-702)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should this scheduler allow immediate completion? Missing evidence: Deployed CRM activity types and deadlines (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a permitted CRM activity, when submitting the selected action, then it is created and immediately completed. No matching existing test found in the reviewed sources.
+- **Question to resolve:** Which CRM activities may a user schedule and mark done in one step, and which must remain open until the work is completed? Missing evidence: Deployed CRM activity types and deadlines (CRM System Administrator).
+- **Characterization scenario:** Proposed, unexecuted: Given a permitted CRM activity, when submitting the selected action, then it is created and immediately completed. No matching existing test was found.
 
 <a id="crm-br-703"></a>
 #### CRM-BR-703 — Starting a CRM activity plan creates its configured work
@@ -12118,7 +12154,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** What sequence and responsibility should each CRM plan specify? Missing evidence: Active CRM plans and template settings (CRM System Administrator).
-- **Characterization scenario:** Proposed, unexecuted: Given a CRM plan with two configured tasks, when launched for a record, then its activities use their respective owners and plan-relative deadlines. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a CRM plan with two configured tasks, when launched for a record, then its activities use their respective owners and plan-relative deadlines. No matching existing test was found.
 
 <a id="crm-br-704"></a>
 #### CRM-BR-704 — The CRM activity status reflects its most urgent open work
@@ -12164,7 +12200,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which CRM records should a selected follower change apply to?
-- **Characterization scenario:** Proposed, unexecuted: Given two selected records and an unselected third record, when opening the wizard, then it targets only the selected records. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given two selected records and an unselected third record, when opening the wizard, then it targets only the selected records. No matching existing test was found.
 
 <a id="crm-br-707"></a>
 #### CRM-BR-707 — CRM form email opens the single-record composer
@@ -12210,7 +12246,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which opportunities should offer a single-row email shortcut?
-- **Characterization scenario:** Proposed, unexecuted: Given a Lost and a pending opportunity, when comparing list rows, then the Email shortcut is absent from the Lost row. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a Lost and a pending opportunity, when comparing list rows, then the Email shortcut is absent from the Lost row. No matching existing test was found.
 
 <a id="crm-br-710"></a>
 #### CRM-BR-710 — CRM email unblock button requires a blocked value
@@ -12226,7 +12262,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should see the CRM email unblock shortcut?
-- **Characterization scenario:** Proposed, unexecuted: Given a blocked and an unblocked value, when an internal user opens each record, then only the blocked value offers unblocking. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a blocked and an unblocked value, when an internal user opens each record, then only the blocked value offers unblocking. No matching existing test was found.
 
 <a id="crm-br-711"></a>
 #### CRM-BR-711 — CRM phone unblock button requires a blocked value
@@ -12242,7 +12278,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Who should see the CRM phone unblock shortcut?
-- **Characterization scenario:** Proposed, unexecuted: Given a blocked and an unblocked value, when an internal user opens each record, then only the blocked value offers unblocking. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a blocked and an unblocked value, when an internal user opens each record, then only the blocked value offers unblocking. No matching existing test was found.
 
 <a id="crm-br-712"></a>
 #### CRM-BR-712 — New internal users can join the default digest automatically
@@ -12333,7 +12369,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** When should opening visitor SMS be permitted? Missing evidence: Installed website SMS add-ons and SMS channel use (CRM System Administrator and Marketing Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a visitor without a contact and without any matching CRM record, when requesting the SMS action, then it fails the eligibility check rather than opening a composer. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a visitor without a contact and without any matching CRM record, when requesting the SMS action, then it fails the eligibility check rather than opening a composer. No matching existing test was found.
 
 <a id="crm-br-718"></a>
 #### CRM-BR-718 — Visitor SMS buttons require a displayed mobile value
@@ -12349,7 +12385,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** Which visitor views should show SMS when mobile is empty? Missing evidence: Installed website SMS add-ons and SMS channel use (CRM System Administrator and Marketing Operations Manager).
-- **Characterization scenario:** Proposed, unexecuted: Given a visitor with an empty mobile, when opening any of the three views, then no SMS shortcut appears. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a visitor with an empty mobile, when opening any of the three views, then no SMS shortcut appears. No matching existing test was found.
 
 <a id="crm-br-719"></a>
 #### CRM-BR-719 — Email A/B testing can choose the variant with most CRM matches
@@ -12394,7 +12430,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-721)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Who should add followers to selected CRM records?
+- **Question to resolve:** Who should add followers to selected CRM records? Missing evidence: Live access to the selected CRM records and permission to change their followers (Security and Access Owner).
 
 <a id="crm-br-722"></a>
 #### CRM-BR-722 — The follower wizard removes selected followers
@@ -12409,7 +12445,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-722)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Who should remove followers in bulk?
+- **Question to resolve:** Who should remove followers in bulk? Missing evidence: Live access to the selected CRM records and permission to change their followers (Security and Access Owner).
 
 <a id="crm-br-723"></a>
 #### CRM-BR-723 — Adding followers can send an explicit invitation
@@ -12455,7 +12491,7 @@ The decision owners below are proposed roles, not named approvers. The deploymen
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
 - **Question to resolve:** How should CRM retain or clear campaign, medium and source attribution when a referenced value is deleted?
-- **Characterization scenario:** Proposed, unexecuted: Given a lead with both a campaign and a source, when an otherwise deletable campaign is removed, then only the campaign link clears and the lead survives. No matching existing test found in the reviewed sources.
+- **Characterization scenario:** Proposed, unexecuted: Given a lead with both a campaign and a source, when an otherwise deletable campaign is removed, then only the campaign link clears and the lead survives. No matching existing test was found.
 
 <a id="crm-br-731"></a>
 #### CRM-BR-731 — Eligible received CRM messages can dispatch configured actions
@@ -12770,7 +12806,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm_iap_mine/security/ir.access.csv::access_crm_iap_lead_mining_request::L6-L6` | Sales Manager create, read, update and delete grant for mining requests. |
+| Enforces | symbol/record | `addons/crm_iap_mine/security/ir.access.csv::access_crm_iap_lead_mining_request::L6-L6` | Sales Administrator create, read, update and delete grant for mining requests. |
 | Enforces | symbol/record | `addons/crm_iap_mine/models/crm_iap_lead_mining_request.py::CrmIapLeadMiningRequest.action_submit::L270-L298` | Gives the request a number, calls the service and sets Done only on success; no Draft/Error state check. |
 | Enforces | symbol/record | `addons/crm_iap_mine/models/crm_iap_lead_mining_request.py::CrmIapLeadMiningRequest._perform_request::L191-L224` | Prepares request, sends visible reveal IDs and distinguishes credit, empty and service failure. |
 | Enforces | symbol/record | `addons/crm_iap_mine/models/crm_iap_lead_mining_request.py::CrmIapLeadMiningRequest._create_leads_from_response::L230-L254` | Creates one lead per result row and posts the company note. |
@@ -12792,9 +12828,9 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Shipped default | symbol/record | `addons/website_crm_iap_reveal/models/crm_reveal_rule.py::CrmRevealRule.lead_type::L54-L54` | New reveal rules default to Opportunity. |
 | Corroborating test | symbol/record | `addons/website_crm_iap_reveal/tests/test_lead_reveal.py::TestLeadMine.test_reveal::L131-L190` | Asserts CRM field mapping and all test visits removed after acknowledged success; not duplicate suppression or live provider behavior. |
 
-<a id="evidence-crm-br-019"></a>
-### Evidence for CRM-BR-019
-[CRM-BR-019 rule record](#crm-br-019)
+<a id="evidence-crm-br-738"></a>
+### Evidence for CRM-BR-738
+[CRM-BR-738 rule record](#crm-br-738)
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
@@ -13968,6 +14004,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.write::L760-L822` | A stage difference on any selected record stamps the batch; subsequent Won and close-date branches are separate. |
+| Supporting context | symbol/record | `odoo/orm/models.py::get_public_method::L199-L225` | Remote callers can resolve public model methods independently of a form. This does not remove access checks on a stage write. |
 | UI restriction | symbol/record | `addons/crm/views/crm_lead_views.xml::crm_lead_view_form::L18-L21` | The type, status, and team selection predicates apply only to this control. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._compute_date_last_stage_update::L351-L355` | The computed stage timestamp fills a blank rather than unconditionally restamping. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._check_won_validity::L257-L261` | A participating write must leave displayed probability at 100 in a Won stage. |
@@ -14299,7 +14336,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_case_mark_won::L13-L22` | The installed controller declares a signed-in GET, invokes the action in the caller’s environment, and catches action exceptions separately from parameter or helper failures. The pinned production-source search for the three route paths and exact handler names found no reference outside `addons/crm/controllers/main.py`; actual distribution or use is unverified. |
+| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_case_mark_won::L13-L22` | The installed controller declares a signed-in GET, invokes the action in the caller’s environment, and catches action exceptions separately from parameter or helper failures. |
 | Enforces | symbol/record | `addons/mail/controllers/mail.py::MailController._check_token_and_record_or_redirect::L61-L74` | Checks the link and record, and prepares the redirect separately from the CRM action. |
 | Supporting context | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_record::L90-L134` | Determines the redirect destination using record read access and company context, not a permission to write. |
 | Supporting context | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_generic_fallback::L31-L37` | A signed-in user takes the messaging fallback. |
@@ -14309,7 +14346,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_rule_all_lead_1::L4-L4` | All Documents create/read/write grant. |
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_rule_all_lead::L2-L2` | Sales administrator grant. |
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_lead_company_rule::L5-L5` | Company authorization applies to the CRM record. |
-| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified. |
+| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.action_set_won_rainbowman::L1089-L1091` | Calls Won on a singleton, without testing the form predicate. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.action_set_won::L1057-L1081` | Applies ordinary Won stage-selection and write rules. |
 
@@ -14319,7 +14356,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_case_mark_lost::L24-L33` | The installed controller declares a signed-in GET, invokes the action in the caller’s environment, and catches action exceptions separately from parameter or helper failures. The pinned production-source search for the three route paths and exact handler names found no reference outside `addons/crm/controllers/main.py`; actual distribution or use is unverified. |
+| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_case_mark_lost::L24-L33` | The installed controller declares a signed-in GET, invokes the action in the caller’s environment, and catches action exceptions separately from parameter or helper failures. |
 | Enforces | symbol/record | `addons/mail/controllers/mail.py::MailController._check_token_and_record_or_redirect::L61-L74` | Checks the link and record, and prepares the redirect separately from the CRM action. |
 | Supporting context | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_record::L90-L134` | Determines the redirect destination using record read access and company context, not a permission to write. |
 | Supporting context | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_generic_fallback::L31-L37` | A signed-in user takes the messaging fallback. |
@@ -14329,7 +14366,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_rule_all_lead_1::L4-L4` | All Documents create/read/write grant. |
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_rule_all_lead::L2-L2` | Sales administrator grant. |
 | Supporting context | symbol/record | `addons/crm/security/ir.access.csv::crm_lead_company_rule::L5-L5` | Company authorization applies to the CRM record. |
-| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | At the analyzed revision, a literal search of addons/ and odoo/ for all three /lead route paths and their handler names found no callers or links outside the declaring CRM controller. Distribution and deployment use are unverified. |
+| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.action_set_lost::L1051-L1055` | The delegate archives and sets both probabilities to zero without opening a wizard. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._check_won_validity::L257-L261` | The Lost action can trigger the Won constraint; the handler catches the error. |
 
@@ -14724,9 +14761,9 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Corroborating test | symbol/record | `addons/website_crm_partner_assign/tests/test_partner_assign.py::TestPartnerLeadPortal.test_partner_lead_decline::L136-L147` | Asserts external partner removal and decline history, not the date clear, continued salesperson or follower removal. |
 | Corroborating test | symbol/record | `addons/website_crm_partner_assign/tests/test_partner_assign.py::TestPartnerLeadPortal.test_partner_lead_decline_spam::L149-L156` | Asserts link clear, decline history and Spam tag; does not assert date or follower effects. |
 
-<a id="evidence-crm-br-060"></a>
-### Evidence for CRM-BR-060
-[CRM-BR-060 rule record](#crm-br-060)
+<a id="evidence-crm-br-739"></a>
+### Evidence for CRM-BR-739
+[CRM-BR-739 rule record](#crm-br-739)
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
@@ -15670,7 +15707,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.prepare_pls_tooltip_data::L2817-L2832` | Ranks factors and filters misleading phone/email signals. |
+| Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.prepare_pls_tooltip_data::L2817-L2832` | Omits blank or invalid phone/email quality from positive factors, and valid quality from negative factors. |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.prepare_pls_tooltip_data::L2854-L2871` | Limits the returned positive and negative lists and excludes neutral results. |
 | Supporting context | symbol/record | `addons/crm/static/src/views/crm_form/crm_pls_tooltip_button.xml::crm.PlsTooltip::L12-L16` | Defines when historic win rate is used as a placeholder. |
 | Supporting context | symbol/record | `addons/crm/static/src/views/crm_form/crm_pls_tooltip_button.xml::crm.PlsTooltipSectionContent::L137-L143` | Renders the historic win-rate placeholder. |
@@ -16009,9 +16046,11 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Supporting context | symbol/record | `odoo/orm/fields_relational.py::Many2many.write_batch::L1557-L1591` | Set updates relation links, not linked visit rows. |
 | Supporting context | symbol/record | `odoo/modules/module_graph.py::ModuleNode.phase::L183-L199` | Module phase can differ during installation or update. |
 | Supporting context | symbol/record | `odoo/modules/module_graph.py::ModuleGraph.__iter__::L224-L225` | Orders graph entries by phase, depth and order name. |
+| Supporting context | symbol/record | `odoo/modules/module_graph.py::ModuleNode.order_name::L165-L172` | Test add-ons prefix their order name with that of the dependency with the greatest depth and then the latest order name. |
+| Supporting context | symbol/record | `odoo/modules/loading.py::load_module_graph::L142-L181` | Iterates in graph order, importing each add-on and registering its model definitions. |
 | Supporting context | symbol/record | `odoo/orm/model_classes.py::add_to_registry::L165-L223` | Later extension definitions precede earlier definitions in the assembled model. |
 | Corroborating test | symbol/record | `addons/website_crm/tests/test_crm_lead_merge.py::TestLeadVisitorMerge.test_merge_method_dependencies::L11-L42` | Checks the survivor union with deletion off, not original-link retention or combined add-on execution. |
-| Supporting context | symbol/record | `odoo/modules/module_graph.py::ModuleNode.depth::L174-L181` | Regular modules have depth one plus the maximum depth of their dependencies. |
+| Supporting context | symbol/record | `odoo/modules/module_graph.py::ModuleNode.depth::L174-L181` | Regular add-ons have depth one plus the deepest dependency’s depth; test add-ons take the selected dependency’s depth. |
 
 <a id="evidence-crm-br-078"></a>
 ### Evidence for CRM-BR-078
@@ -16483,8 +16522,8 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | Signed-in GET; parses the record ID, calls shared conversion in caller context and handles conversion failures. The pinned production-source search for the three route paths and exact handler names found no reference outside `addons/crm/controllers/main.py`; actual distribution or use is unverified. |
-| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController::L13-L36` | Pinned whole-word search of the three /lead paths and handler names in addons/ and odoo/ finds only route and handler declarations inside addons/crm/controllers/main.py; no call or link generator was found in those trees. Deployed callers and actual use are unverified. |
+| Enforces | symbol/record | `addons/crm/controllers/main.py::CrmController.crm_lead_convert::L35-L44` | Signed-in GET; parses the record ID, calls shared conversion in caller context and handles conversion failures. |
+| Supporting context | symbol/record | `addons/crm/controllers/main.py::CrmController::L13-L36` | The pinned repository declares all three routes in the CRM controller. No other caller or link to them was found under addons/ or odoo/. Their deployment use is unverified. |
 | Enforces | symbol/record | `addons/mail/controllers/mail.py::MailController._check_token_and_record_or_redirect::L61-L74` | Validates entry and prepares the redirect; does not authorize the CRM write. |
 | Supporting context | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_record::L77-L134` | Uses record existence and read access for the usual redirect decision. |
 | Enforces | symbol/record | `addons/mail/controllers/mail.py::MailController._redirect_to_generic_fallback::L31-L37` | Signed-in fallback goes to messaging. |
@@ -16789,9 +16828,9 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Enforces | symbol/record | `odoo/addons/base/wizard/base_partner_merge.py::BasePartnerMergeAutomaticWizard._update_foreign_keys_generic::L118-L183` | Locates foreign keys and repoints them directly through SQL. |
 | Corroborating test | symbol/record | `odoo/addons/base/tests/test_wizard_base_partner_merge.py::TestMergePartner.test_merge_partners_with_references::L96-L104` | Corroborates retaining the selected contact, removing the source and moving generic attachment references, not CRM link repointing. |
 
-<a id="evidence-crm-br-095"></a>
-### Evidence for CRM-BR-095
-[CRM-BR-095 rule record](#crm-br-095)
+<a id="evidence-crm-br-740"></a>
+### Evidence for CRM-BR-740
+[CRM-BR-740 rule record](#crm-br-740)
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
@@ -17264,9 +17303,9 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Enforces | symbol/record | `addons/website_crm/models/crm_lead.py::CrmLead._compute_visitor_page_count::L13-L30` | Counts website_track rows across linked visitors using SQL. |
 | UI restriction | symbol/record | `addons/website_crm/views/crm_lead_views.xml::crm_lead_view_form::L8-L13` | Hides the Page Views control at zero. |
 
-<a id="evidence-crm-br-447"></a>
-### Evidence for CRM-BR-447
-[CRM-BR-447 rule record](#crm-br-447)
+<a id="evidence-crm-br-095"></a>
+### Evidence for CRM-BR-095
+[CRM-BR-095 rule record](#crm-br-095)
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
@@ -17284,6 +17323,8 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | --- | --- | --- | --- |
 | Extension | symbol/record | `addons/website_crm_partner_assign/models/res_partner.py::ResPartner._get_contact_opportunities_domain::L59-L61` | Accepts customer or assigned partner from the hierarchy. |
 | Enforces | symbol/record | `addons/website_crm_partner_assign/models/res_partner.py::ResPartner._compute_opportunity_count::L63-L84` | Reads active and archived records in ordinary access and deduplicates by ancestor. |
+| Supporting context | symbol/record | `addons/crm/models/res_partner.py::ResPartner.opportunity_ids::L9-L9` | The direct Opportunities field uses a list filter that selects opportunities linked to this contact, unlike the hierarchy-based count. |
+| Supporting context | symbol/record | `odoo/orm/fields_relational.py::One2many.read::L993-L1011` | Applies a list filter along with the inverse relationship when reading the related records on the server. |
 | Corroborating test | symbol/record | `addons/website_crm_partner_assign/tests/test_res_partner.py::TestResPartnerWAssign.test_fields_opportunity_count::L19-L39` | Corroborates extended hierarchy and assigned-partner counts, not the list or an isolated overlap test. |
 
 <a id="evidence-crm-br-449"></a>
@@ -17498,6 +17539,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Enforces | symbol/record | `odoo/addons/base/models/ir_access.py::IrAccess._eval_context::L312-L324` | Supplies enabled company IDs to access domains. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel.check_access::L3441-L3461` | Raises access errors on forbidden direct operations. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4879-L4917` | Applies the read access domain to ordinary searches. |
+| Supporting context | symbol/record | `odoo/orm/models.py::BaseModel.has_access::L3463-L3470` | Returns before applying ordinary access checks in superuser mode. |
 | Corroborating test | symbol/record | `addons/crm/tests/test_crm_lead_multicompany.py::TestCRMLeadMultiCompany.test_lead_mc_company_form::L239-L251` | Checks computation of blank form company and denied direct reading of another-company lead, not a permitted company-less read. |
 
 <a id="evidence-crm-br-100"></a>
@@ -17562,9 +17604,9 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Enforces | symbol/record | `addons/web/static/src/search/search_model.js::SearchModel._activateDefaultSearchItems::L1493-L1516` | Activates a default favorite or the action defaults, not both. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4887-L4897` | Unless explicitly changed, the ORM adds active-only filtering to ordinary search. |
 
-<a id="evidence-crm-br-105"></a>
-### Evidence for CRM-BR-105
-[CRM-BR-105 rule record](#crm-br-105)
+<a id="evidence-crm-br-741"></a>
+### Evidence for CRM-BR-741
+[CRM-BR-741 rule record](#crm-br-741)
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
@@ -17944,7 +17986,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm_iap_mine/security/ir.access.csv::access_crm_iap_lead_mining_request::L6-L6` | Sales Manager create, read, update and delete grant for mining requests. |
+| Enforces | symbol/record | `addons/crm_iap_mine/security/ir.access.csv::access_crm_iap_lead_mining_request::L6-L6` | Sales Administrator create, read, update and delete grant for mining requests. |
 
 <a id="evidence-crm-br-498"></a>
 ### Evidence for CRM-BR-498
@@ -20565,11 +20607,11 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Check | Method and result |
 | --- | --- |
-| Rule IDs and record completeness | Parsed 730 unique rule IDs and the fixed record labels: 729 Source-confirmed, 1 Unverified and 0 Inferred. Every rule has one allowed owner and a Pending review decision. Of 672 proposed scenarios, 227 cite existing evidence; the rest state that no matching test was found. |
-| Coverage | Recomputed the pinned inventory using 657 top-level add-on manifests (excluding three nested test-fixture manifests). The 87 rows cover all 11 capabilities, core CRM, 28 CRM dependents (five test-only), 75 outside reference matches (19 with `crm.`), other connected modules and six runtime items. Each of the 120 named add-ons appears once. Non-Covered rows name a gap or exclusion; module rule links are backed by appendix evidence, and excluded items carry no rule IDs. The rule, coverage and appendix ID sets match. The appendix cites all 34 access records in `addons/crm/security/ir.access.csv`. |
-| Links | Resolved 1,460 explicit anchors and 4,207 internal links, including the same-ID rule/appendix cross-links and the coverage and decision links. The relative CSV link resolves. The 23 deployment evidence requests each name an evidence item, what it settles and its supplier. |
-| Pinned evidence | Checked 2,910 appendix locator occurrences (2,896 symbol/record and 14 heading/key) in 397 pinned source files. Each Source-confirmed rule has non-test enforcement evidence. Confirmed that enforcement sources are set to load by checking 155 Python files against package imports, 105 XML and CSV data files against manifest `data` lists, and 39 client scripts and templates against manifest asset bundles. The Unverified rule names the configured action path, required deployment evidence and its supplier. |
-| CSV structure and parity | The two files use one rule set. Strict UTF-8/LF parsing confirmed the exact 17-column header, 730 unique rows in catalog order and no byte order mark. All 12,410 data fields matched, including 2,896 ordered symbol/record references and full evidence and decision maps. Re-serialization was byte-identical. |
+| Rule IDs and record completeness | Parsed 730 unique rule IDs and the fixed record labels: 729 Source-confirmed, 1 Unverified and 0 Inferred. Section 3 lists all 11 unused numbers from `CRM-BR-001` to `CRM-BR-741` as retired; none is reused. Every rule has one allowed owner and a Pending review decision. Of 672 proposed scenarios, 227 cite existing evidence; the rest state that no matching test was found. |
+| Coverage | Recomputed the pinned inventory using 657 top-level add-on manifests (excluding three nested test-fixture manifests). The 87 rows cover all 11 capabilities, core CRM, 28 CRM dependents (five test-only), 75 outside reference matches (19 with `crm.`), other connected modules and six runtime items. Each of the 120 named add-ons appears once. Non-Covered rows name a gap or exclusion, and module rule links are backed by appendix evidence. Excluded items enforce no rules; one test-only add-on links to the three rules its tests corroborate. The rule, coverage and appendix ID sets match. The appendix cites all 34 access records in `addons/crm/security/ir.access.csv`. |
+| Links | Resolved 1,460 explicit anchors and 4,258 internal links, including the same-ID rule/appendix cross-links and the coverage and decision links. The relative CSV link resolves. The 26 deployment evidence requests each name an evidence item, what it settles and its supplier. |
+| Pinned evidence | Resolved 2,916 appendix locator occurrences (2,902 symbol/record and 14 heading/key) in 398 pinned source files. Each Source-confirmed rule has non-test enforcement evidence. Confirmed that enforcement sources are set to load by checking 155 Python files against package imports, 105 XML and CSV data files against manifest `data` lists, and 39 client scripts and templates against manifest asset bundles. The Unverified rule names the configured action path, required deployment evidence and its supplier. |
+| CSV structure and parity | The two files use one rule set. Strict UTF-8/LF parsing confirmed the exact 17-column header, 730 unique rows in catalog order and no byte order mark. All 12,410 data fields matched, including 2,902 ordered symbol/record references and full evidence and decision maps. Re-serialization was byte-identical. |
 | Representative cases | Traced the five cases below using pinned source and existing assertions. No scenario or test was executed. |
 | Changed files | Compared tracked and staged diffs, untracked names and untracked content hashes with the baseline recorded before the work began. The two catalog files are the only additions relative to the analyzed revision; nothing else changed. |
 
@@ -20579,6 +20621,6 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 - **Lost transition** ([CRM-BR-034](#crm-br-034), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-248](#crm-br-248)). The form offers Lost only for active Pending records. The list action opens the wizard without that per-record check. On confirmation the wizard calls the Lost action, which archives active records and sets both probabilities to zero. The optional reason replaces the previous one or clears it when blank. A nonempty closing note supplies the body of a tracking message if a tracked change is logged. The Won-stage probability guard refuses zero; the form hides Lost for Won records but the list action can offer it. `TestLeadLost.test_lead_lost` corroborates archive, both zero probabilities and a supplied reason; `TestLeadLost.test_lead_lost_batch_wfeedback` corroborates the tracked closing note. `TestCrmPlsSides.test_won_lost_validity` corroborates the server rejection and a bare Lost action without a reason. The form and list availability, and the wizard’s optional reason and clearing behavior, follow from the views and wizard code.
 - **Assignment opt-out** ([CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-280](#crm-br-280), [CRM-BR-294](#crm-br-294)). Selecting Out of rotation (`assignment_rules='opt-out'`) in the member form proposes zero capacity. Once saved, the zero capacity excludes the member from the scheduled, Settings and direct team-form runs. Daily quota is capacity divided by 30, rounded half-up, so capacities of 1–14 also yield zero before any deduction. Both manual runs force the full daily quota; the scheduled default deducts records whose assignment date is on or after the 24-hour cutoff and that still belong to the same salesperson and team. The scheduled and Settings selectors skip paused teams; the direct team action has no pause filter. Manually setting a new salesperson stamps the assignment date without using capacity or pause; the internal-user picker and the server’s company check still apply. `TestLeadAssign.test_assign_count` corroborates exclusion at zero stored capacity, and `TestLeadAssign.test_assign_quota` corroborates full and reduced quotas. The form preset, pause distinction, 1–14 boundary and separate manual write path rest on source; the pinned test search found no uses of `assignment_optout`.
 - **Merge** ([CRM-BR-053](#crm-br-053), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-361](#crm-br-361), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379)). The wizard drops Won records from the default selection, then delegates the selection as confirmed. The ordinary non-superuser merge requires two to five records; the generic method does not drop Won records merely for their status. It keeps the highest-ranked record and deletes the others with elevated rights by default. The lower ID wins a full tie, contrary to the ranking comment. Superuser mode can exceed five. Automatic team allocation merges qualifying duplicates without the upper limit or immediate deletion, then deletes the collected non-survivors in the allocation run’s access context. `TestLeadMerge.test_lead_merge_internals` corroborates the wizard filter, survivor and deletion. `TestLeadMerge.test_merge_method` corroborates ranking but disables both the limit and deletion. The size guard and exceptions and the allocator’s later deletion follow from the implementation, not those assertions.
-- **Record visibility** ([CRM-BR-070](#crm-br-070), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-105](#crm-br-105), [CRM-BR-556](#crm-br-556)). Own Documents grants access to own and unassigned leads and opportunities. All Documents and Sales Administrator grant access irrespective of salesperson; the Sales Administrator grant also permits deletion. The ordinary grants are restricted to records in the enabled companies or without a company. The Similar Leads count uses elevated rights and can include records that the user cannot open through the ordinary-access results action. `TestLeadLost.test_lead_lost_crm_rights` corroborates refusal when trying to use the wizard on someone else’s lead, and `TestCRMLeadMultiCompany.test_lead_mc_company_form` corroborates the cross-company read restriction. The full grant matrix, company-less branch and elevated count distinction follow from the access records and code, not those assertions.
+- **Record visibility** ([CRM-BR-070](#crm-br-070), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-741](#crm-br-741), [CRM-BR-556](#crm-br-556)). Own Documents grants access to own and unassigned leads and opportunities. All Documents and Sales Administrator grant access irrespective of salesperson; the Sales Administrator grant also permits deletion. The ordinary grants are restricted to records in the enabled companies or without a company. The Similar Leads count uses elevated rights and can include records that the user cannot open through the ordinary-access results action. `TestLeadLost.test_lead_lost_crm_rights` corroborates refusal when trying to use the wizard on someone else’s lead, and `TestCRMLeadMultiCompany.test_lead_mc_company_form` corroborates the cross-company read restriction. The full grant matrix, company-less branch and elevated count distinction follow from the access records and code, not those assertions.
 
 The review was static. No Odoo instance, database, integration, job, action or application test was run. Installation, configuration, access changes, job state, customizations, channel use and external responses remain unverified until the deployment evidence in §2 is available. Locators apply only at the analyzed revision.
