@@ -62,7 +62,7 @@ On recalculation, 100% displayed probability in a Won stage means Won; otherwise
 | Review point | What the catalog shows |
 | --- | --- |
 | Won stage | When a batch actually moves records into a stage marked Won, CRM activates the selection, sets both probabilities to 100% and sets the close date for records whose previous stage was not Won. [CRM-BR-032](#crm-br-032) |
-| Lost action | The action archives active records and sets both probabilities to zero. CRM refuses the write if the resulting stage is Won. [CRM-BR-034](#crm-br-034), [CRM-BR-037](#crm-br-037) |
+| Lost action | Lost archives active records and zeros both probabilities. CRM rejects Lost writes leaving displayed probability at 0% in a Won stage. [CRM-BR-034](#crm-br-034), [CRM-BR-037](#crm-br-037) |
 | Loss reason | The Lost confirmation form accepts a blank reason, which clears a previous reason; the bare Lost action leaves it alone. [CRM-BR-246](#crm-br-246) |
 | Open decision | Sales Operations Manager: what should qualify as Won or Lost? [CRM-BR-035](#crm-br-035) |
 
@@ -83,7 +83,7 @@ CRM keeps an automatic estimate and a displayed probability. The forecast weight
 | Review point | What the catalog shows |
 | --- | --- |
 | Scoring inputs | Stage is the base criterion, the team determines which history to use, and settings can add criteria. The database accepts displayed probabilities from 0% to 100%, inclusive; the Won stage has a separate rule. [CRM-BR-065](#crm-br-065), [CRM-BR-068](#crm-br-068), [CRM-BR-034](#crm-br-034) |
-| Following and reset | On recalculation, an active record follows a returned estimate only if its displayed and previous automatic probabilities match to two decimals. Reset recalculates one record and, if permitted, displays the new estimate or falls back to the stored one. [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062) |
+| Following and reset | During ordinary record recalculation, active records follow returned estimates only if their displayed and previous automatic probabilities match to two decimals. Reset recalculates one record and, if permitted, displays the new estimate, falling back to the stored automatic value. [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062) |
 | Open decisions | Sales Operations Manager: what inputs should influence the estimate, and when should the display follow it? [CRM-BR-061](#crm-br-061), [CRM-BR-065](#crm-br-065) |
 
 ### Duplicate detection and merge
@@ -135,7 +135,7 @@ The quotation form can prefill customer, company and salesperson from CRM. The c
 | --- | --- |
 | Revenue | Confirming a linked order raises expected revenue only if the order currency matches the opportunity company currency and the untaxed total is higher. [CRM-BR-116](#crm-br-116) |
 | Quotation count | Readable, linked draft and sent quotations count. Cancelled and confirmed orders do not, even though the quotation list can show readable cancelled quotations. [CRM-BR-114](#crm-br-114) |
-| Project gate | The optional Project integration proposes the last related project, if any. If order creation carries the sales-order flag and the creator has Project User access, CRM links only the first new order to readable projects on its opportunity that lack a reinvoicing order. For that link, only the update uses elevated access. [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118) |
+| Project gate | Preparing New Quotation or Quotations with Project integration installed sets the sales-order flag and proposes the last related project, if any, using elevated lookup regardless of Project User access. When Project Users create flagged orders, CRM links only the first to its opportunity’s readable projects without reinvoicing orders, elevating only the update. [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118) |
 | Open decisions | Sales Order Process Owner: which CRM values should prefill the quotation, and when should order confirmation raise expected revenue? [CRM-BR-111](#crm-br-111), [CRM-BR-116](#crm-br-116) |
 
 ### Mail, activities and meetings
