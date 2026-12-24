@@ -1,5 +1,7 @@
 # Legacy CRM business rules catalog
 
+<div style="white-space: normal; overflow-wrap: break-word;">
+
 - [Executive summary](#executive-summary)
 - [Business rules by capability](#business-rules-by-capability)
   - [Lead and opportunity creation](#lead-and-opportunity-creation)
@@ -24,8 +26,8 @@ A lead and an opportunity are [two types of the same CRM record](#crm-br-003). T
 | Finding | Basis |
 | --- | --- |
 | The entry point matters: Leads and Pipeline propose different record types without restricting the types the server accepts. | [CRM-BR-004](#crm-br-004), [CRM-BR-176](#crm-br-176) |
-| Probability alone does not establish a win: a record at 100% outside a Won stage can remain Pending. | [CRM-BR-031](#crm-br-031), [CRM-BR-035](#crm-br-035) |
-| Starting a quotation prefills Sales information without closing the opportunity or moving it to another stage. | [CRM-BR-111](#crm-br-111) |
+| Without an eligible Won stage, the Won action clears the stage and sets displayed probability to 100%, but status is Pending on recalculation. | [CRM-BR-031](#crm-br-031), [CRM-BR-035](#crm-br-035) |
+| Opening a quotation form from one opportunity leaves its stage and outcome unchanged. **New Quotation** asks for a customer first if none is linked. | [CRM-BR-111](#crm-br-111) |
 
 Repository evidence shows available behavior, not the customer’s installed features, settings or use, and the proposed scenarios were not run.
 
@@ -35,7 +37,7 @@ Each section summarizes representative rules and identifies an open decision. Th
 
 ### Lead and opportunity creation
 
-Intake can start in a CRM screen or through channels such as an admitted email or website form ([CRM-BR-006](#crm-br-006), [CRM-BR-008](#crm-br-008)). For an ordinary omitted field, CRM tries the entry point’s default, then the configured default for the applicable user and company, then its built-in default if one exists ([CRM-BR-001](#crm-br-001)). [121 rules and evidence](#rule-records-lead-and-opportunity-creation)
+Intake can start in a CRM screen, through accepted incoming email or via a website form ([CRM-BR-006](#crm-br-006), [CRM-BR-008](#crm-br-008)). For omitted fields, CRM tries the entry point’s default, then the configured user and company default, then any built-in default ([CRM-BR-001](#crm-br-001)). [121 rules and evidence](#rule-records-lead-and-opportunity-creation)
 
 | Review point | What the catalog shows |
 | --- | --- |
@@ -45,33 +47,33 @@ Intake can start in a CRM screen or through channels such as an admitted email o
 
 ### Stage transitions
 
-When CRM calculates the stage at creation or after a team or type change, it can fill an empty stage or replace a team-specific stage the current team cannot use ([CRM-BR-023](#crm-br-023)). The stage bar shown on screen is separate from what a permitted save can do ([CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026)). [21 rules and evidence](#rule-records-stage-transitions)
+At creation or after a team or type change, CRM can fill an empty stage. Replacing a team-specific stage requires an assigned team that cannot use it; clearing the team alone keeps the stage. [CRM-BR-023](#crm-br-023) · [21 rules and evidence](#rule-records-stage-transitions)
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Stage choice | CRM looks for the first expanded (not folded) shared or eligible team stage by sequence, then record ID; with no candidate it can leave the stage empty. [CRM-BR-023](#crm-br-023) |
+| Stage choice | An explicit stage at creation takes precedence. When needed, CRM selects the first expanded (not folded) shared or eligible team stage by sequence, then record ID, or leaves it empty. [CRM-BR-023](#crm-br-023) |
 | Stage changes | The form hides the bar for leads and locks it on Lost or inactive opportunities. A permitted batch save that moves any record restarts the stage clock for the whole selection. [CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026) |
 | Open decision | Sales Operations Manager: which stages should start a record or replace an incompatible stage? [CRM-BR-023](#crm-br-023) |
 
 ### Won and lost outcomes
 
-On recalculation, a record at 100% in a Won stage is Won; otherwise it is Lost if inactive at zero, and Pending in other cases. Archiving alone does not make it Lost. [CRM-BR-035](#crm-br-035) · [25 rules and evidence](#rule-records-won-and-lost-outcomes)
+On recalculation, 100% displayed probability in a Won stage means Won; otherwise an inactive record at 0% is Lost, and everything else is Pending. [CRM-BR-035](#crm-br-035) · [25 rules and evidence](#rule-records-won-and-lost-outcomes)
 
 | Review point | What the catalog shows |
 | --- | --- |
 | Won stage | When a batch actually moves records into a stage marked Won, CRM activates the selection, sets both probabilities to 100% and sets the close date for records whose previous stage was not Won. [CRM-BR-032](#crm-br-032) |
-| Lost action | A permitted Lost action archives active records and zeroes both probabilities; the resulting stage cannot be Won. [CRM-BR-037](#crm-br-037) |
+| Lost action | The action archives active records and sets both probabilities to zero. CRM refuses the write if the resulting stage is Won. [CRM-BR-034](#crm-br-034), [CRM-BR-037](#crm-br-037) |
 | Loss reason | The Lost confirmation form accepts a blank reason, which clears a previous reason; the bare Lost action leaves it alone. [CRM-BR-246](#crm-br-246) |
 | Open decision | Sales Operations Manager: what should qualify as Won or Lost? [CRM-BR-035](#crm-br-035) |
 
 ### Assignment and reassignment
 
-The scheduled run allocates records to qualifying teams and then distributes eligible records already on those teams to salespeople. A direct salesperson edit is separate from automatic rotation. [CRM-BR-049](#crm-br-049), [CRM-BR-055](#crm-br-055) · [80 rules and evidence](#rule-records-assignment-and-reassignment)
+The assignment job ships disabled. When enabled, the default cutoff excludes teamless records aged seven days or more from team allocation. Distribution of eligible records already on a team has no age cutoff. [CRM-BR-049](#crm-br-049) · [80 rules and evidence](#rule-records-assignment-and-reassignment)
 
 | Review point | What the catalog shows |
 | --- | --- |
 | Team pause | Both the scheduled run and the manual run from Settings skip paused teams. A direct manual run on a selected team does not recheck pause. [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051) |
-| Member capacity | Zero saved capacity keeps a member out of rotation, without preventing an otherwise permitted direct salesperson change. Scheduled rotation also deducts recent assignments to that salesperson and team from their daily quota. [CRM-BR-055](#crm-br-055), [CRM-BR-280](#crm-br-280) |
+| Member capacity | Zero saved capacity excludes members from rotation, not from permitted direct assignment. The scheduled run deducts from daily quota visible records assigned at or after the 24-hour cutoff and still with that salesperson and team, including archived or Lost records. [CRM-BR-055](#crm-br-055), [CRM-BR-280](#crm-br-280) |
 | Open decisions | Sales Operations Manager: which teams should the scheduled run include, at what cadence, and should zero capacity exclude members from every run? [CRM-BR-049](#crm-br-049), [CRM-BR-055](#crm-br-055) |
 
 ### Scoring and probability
@@ -81,27 +83,27 @@ CRM keeps an automatic estimate and a displayed probability. The forecast weight
 | Review point | What the catalog shows |
 | --- | --- |
 | Scoring inputs | Stage is the base criterion, the team determines which history to use, and settings can add criteria. The database accepts displayed probabilities from 0% to 100%, inclusive; the Won stage has a separate rule. [CRM-BR-065](#crm-br-065), [CRM-BR-068](#crm-br-068), [CRM-BR-034](#crm-br-034) |
-| Following and reset | On ordinary recalculation, an active record follows a new estimate if the displayed and previous automatic values agree to two decimals. A permitted reset can copy the automatic value back to the display. [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062) |
+| Following and reset | On recalculation, an active record follows a returned estimate only if its displayed and previous automatic probabilities match to two decimals. Reset recalculates one record and, if permitted, displays the new estimate or falls back to the stored one. [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062) |
 | Open decisions | Sales Operations Manager: what inputs should influence the estimate, and when should the display follow it? [CRM-BR-061](#crm-br-061), [CRM-BR-065](#crm-br-065) |
 
 ### Duplicate detection and merge
 
-Similar Leads can count matches beyond those a user can open. The duplicate search used in operational workflows instead returns only visible active Pending records matching the supplied normalized email (the address in standard form) or exact customer ID. [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-741](#crm-br-741) · [41 rules and evidence](#rule-records-duplicate-detection-and-merge)
+Team allocation searches by standardized email only. Batch conversion can also match the exact customer and uses that customer’s email if available, otherwise the lead’s. Both return only visible, active Pending records. [CRM-BR-071](#crm-br-071) · [41 rules and evidence](#rule-records-duplicate-detection-and-merge)
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Merge gates | The merge screen omits Won records from its suggested selection. The ordinary merge allows two to five records; superuser mode is exempt from the upper limit. [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-361](#crm-br-361) |
-| Survivor | When every other ranking criterion ties, the lower record ID survives. For ordinary fields on the merge list, CRM takes the first populated value for each field in rank order. [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075) |
+| Merge gates | Only the initial selection excludes Won records; neither the selector nor the merge rechecks Won status. Ordinary merges take two to five records. Superuser mode (which bypasses ordinary access checks) and automatic team allocation bypass only the maximum. [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-361](#crm-br-361) |
+| Survivor | When other ranking criteria tie, the lower record ID survives. For fields merged by rank, CRM takes the first filled value per field; zero or blank can be skipped. [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075) |
 | Open decision | Customer Data Steward: which identities should qualify as operational duplicates? [CRM-BR-071](#crm-br-071) |
 
 ### Conversion
 
-The shared conversion operation changes the same active, non-Won record to an opportunity and refreshes its conversion date. An archived or Won record skips that write; the customer outcome can still depend on how conversion started. [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081) · [25 rules and evidence](#rule-records-conversion)
+Conversion sets opportunity type and refreshes the conversion date on the same active, non-Won record. Archived and Won records skip that write; customer handling depends on the action. [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081) · [25 rules and evidence](#rule-records-conversion)
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Direct conversion | If the shared operation returns without error, the direct form action keeps the linked customer, otherwise looks for a match by email and creates a customer if none was linked. [CRM-BR-081](#crm-br-081) |
-| Batch conversion | Matching or creating a customer in the batch requires **Link to matching customers**. Without a salesperson selection the batch does not start its separate assignment step, even if a team is selected. [CRM-BR-084](#crm-br-084), [CRM-BR-083](#crm-br-083) |
+| Direct conversion | If conversion returns without error, the form action keeps the linked customer, links an email match, or creates and links a customer only if neither exists. [CRM-BR-081](#crm-br-081) |
+| Batch conversion | **Link to matching customers** is off by default. When on, the batch can match or create customers for active Won records without converting them; archived records and opportunities that survive **Convert & Merge** skip this step. Assignment requires a selected salesperson even with a team. [CRM-BR-084](#crm-br-084), [CRM-BR-083](#crm-br-083) |
 | Open decision | Sales Operations Manager: when should conversion match or create a customer, including when type does not change? [CRM-BR-081](#crm-br-081), [CRM-BR-084](#crm-br-084) |
 
 ### Customer linkage
@@ -110,39 +112,39 @@ When CRM looks up a customer for a record that already has one, it keeps that li
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Contact updates | An ordinary CRM edit can send a materially changed, nonempty email or phone to the linked contact under normal permission checks. Allowed edits via the dedicated partner portal stay on the CRM record. [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091) |
-| Contact consolidation | A contact merge repoints affected CRM customer and installed assigned-partner links to the surviving contact. [CRM-BR-094](#crm-br-094) |
+| Contact updates | Under ordinary contact permissions, CRM can update a linked contact’s email or phone when a new, nonblank value differs beyond formatting. Allowed partner-portal edits stay on the CRM record. [CRM-BR-090](#crm-br-090), [CRM-BR-091](#crm-br-091) |
+| Contact consolidation | When contacts merge, CRM customer links move to the surviving contact, as do links to assigned partners if the partner-assignment add-on is installed. [CRM-BR-094](#crm-br-094) |
 | Open decision | Customer Data Steward: which CRM email and phone edits should update the shared contact? [CRM-BR-090](#crm-br-090) |
 
 ### Record visibility
 
-The Pipeline’s usual view of the salesperson’s own opportunities is a search filter, not a permission. Sales grants depend on the user’s access level and are limited by the company restriction. [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-104](#crm-br-104) · [184 rules and evidence](#rule-records-record-visibility)
+Pipeline defaults to your opportunities unless a shared search or default favorite overrides it. This filter does not set permissions. [CRM-BR-104](#crm-br-104) · [184 rules and evidence](#rule-records-record-visibility)
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Sales access | Own Documents admits own and unassigned records; All Documents is independent of salesperson. Both still require an enabled company or a record without a company. [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099) |
-| Partner access | The portal read grant checks the assigned partner’s account hierarchy and company. Dedicated edits check the assignment hierarchy separately. [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103) |
-| Similar records | The count can include records a user cannot open. The result list still uses ordinary read permissions. [CRM-BR-070](#crm-br-070), [CRM-BR-741](#crm-br-741) |
+| Sales access | Both grants allow creating, reading and editing, not deletion. Own Documents covers records assigned to you or unassigned; All Documents ignores salesperson. Both require a company enabled for the request or no company. [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099) |
+| Partner access | With the partner-assignment add-on, the portal grant only allows reading records assigned to the user’s account or a contact under it, in an enabled company or no company. For ordinary portal users, dedicated actions check every selected record against that account hierarchy before making supported edits. [CRM-BR-102](#crm-br-102), [CRM-BR-103](#crm-br-103) |
+| Similar Leads | The count can include records a user cannot open. The result list still uses ordinary read permissions. [CRM-BR-070](#crm-br-070), [CRM-BR-741](#crm-br-741) |
 | Open decision | Security and Access Owner: which enabled-company boundary should apply to ordinary grants? [CRM-BR-099](#crm-br-099) |
 
 ### Quotation handoff
 
-New Quotation opens a prefilled form and leaves the CRM outcome unchanged. For an unlinked source record, the customer selection step can suggest a match or propose creating a customer. [CRM-BR-111](#crm-br-111), [CRM-BR-112](#crm-br-112) · [23 rules and evidence](#rule-records-quotation-handoff)
+The quotation form can prefill customer, company and salesperson from CRM. The customer step can suggest linking a match or creating a customer without doing either yet. [CRM-BR-111](#crm-br-111), [CRM-BR-112](#crm-br-112) · [23 rules and evidence](#rule-records-quotation-handoff)
 
 | Review point | What the catalog shows |
 | --- | --- |
 | Revenue | Confirming a linked order raises expected revenue only if the order currency matches the opportunity company currency and the untaxed total is higher. [CRM-BR-116](#crm-br-116) |
 | Quotation count | Readable, linked draft and sent quotations count. Cancelled and confirmed orders do not, even though the quotation list can show readable cancelled quotations. [CRM-BR-114](#crm-br-114) |
-| Project gate | The optional CRM/Sales/Project integration can propose a related project on the quotation; this is separate from linking an order to those projects. [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118) |
+| Project gate | The optional Project integration proposes the last related project, if any. If order creation carries the sales-order flag and the creator has Project User access, CRM links only the first new order to readable projects on its opportunity that lack a reinvoicing order. For that link, only the update uses elevated access. [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118) |
 | Open decisions | Sales Order Process Owner: which CRM values should prefill the quotation, and when should order confirmation raise expected revenue? [CRM-BR-111](#crm-br-111), [CRM-BR-116](#crm-br-116) |
 
 ### Mail, activities and meetings
 
-When routed to an existing CRM thread that accepts updates, an admitted email reply adds to that record’s message history without creating another record for the route. [CRM-BR-120](#crm-br-120) · [91 rules and evidence](#rule-records-mail-activities-and-meetings)
+CRM adds accepted replies to the existing lead or opportunity’s message history without creating another record for that route. [CRM-BR-120](#crm-br-120) · [91 rules and evidence](#rule-records-mail-activities-and-meetings)
 
 | Review point | What the catalog shows |
 | --- | --- |
-| Mail and notices | An inbound message with a previously recorded message ID is dropped. A creation notice can reach a record follower subscribed to that event. [CRM-BR-119](#crm-br-119), [CRM-BR-121](#crm-br-121) |
+| Mail and notices | CRM drops incoming mail if its message ID is already recorded or being processed. A posted creation event can notify eligible subscribed followers; the creation channel can suppress the ordinary event. [CRM-BR-119](#crm-br-119), [CRM-BR-121](#crm-br-121) |
 | Meetings | When Calendar creates an event linked to an opportunity and there is no meeting activity, CRM adds a note with the scheduled time, subject and duration. [CRM-BR-125](#crm-br-125) |
 | Open decisions | Sales Operations Manager: which followers should receive creation notices, and when is a meeting note needed in addition to activity history? [CRM-BR-121](#crm-br-121), [CRM-BR-125](#crm-br-125) |
 
@@ -181,751 +183,822 @@ Terms used in the questions:
 - **Field-change tracking:** Automatic chatter entries that show a field’s old and new values.
 - **All automatic chatter:** This includes automatic creation messages, field-change tracking and automatic subscription of followers.
 
+#### Issues for owner review
+
+These issues were present in the first-run catalog. The Markdown and CSV agree on evidence status and migration decision; the issues below concern behavior classification or wording, not that agreement.
+
+| Rule IDs | Decision owner | Issue for review |
+| --- | --- | --- |
+| [CRM-BR-084](#crm-br-084), [CRM-BR-390](#crm-br-390), [CRM-BR-723](#crm-br-723) | Sales Operations Manager | All three are labeled **Enforced by default**, but their respective options (**Link to matching customers**, **Even if assigned**, and **Notify Recipients**) ship off. The catalog defines paths that require enabling such an option as **Optional or inactive branch**. |
+| [CRM-BR-003](#crm-br-003), [CRM-BR-301](#crm-br-301) | Sales Operations Manager | Use business terms for configured field defaults in the question and for the assignment checkpoint batch-size setting in the exceptions, rather than internal setting names. |
+| [CRM-BR-555](#crm-br-555), [CRM-BR-581](#crm-br-581), [CRM-BR-583](#crm-br-583), [CRM-BR-594](#crm-br-594), [CRM-BR-597](#crm-br-597) | Security and Access Owner | Explain the Rotting search lookback setting in the exceptions and question. Use business terms for CRM records in the rule text and one term for the Outlook add-in’s list of record types allowed for an operation. |
+
 #### Sales Operations Manager
 
-- Which CRM fields should use configured defaults, and when should explicit values override them? [CRM-BR-001](#crm-br-001)
-- Who should be the initial salesperson on ordinary creation? [CRM-BR-002](#crm-br-002)
-- How should the initial lead or opportunity type be selected without an explicit action default? [CRM-BR-003](#crm-br-003)
-- Which entry points should start a lead? [CRM-BR-004](#crm-br-004)
-- What should identify a new CRM spreadsheet record? [CRM-BR-005](#crm-br-005)
-- What sender values and salesperson defaults should new CRM inbox records use? [CRM-BR-006](#crm-br-006)
-- Which record type should each sales team’s inbox store? [CRM-BR-007](#crm-br-007)
-- Should email-to-CRM continue to use normal CRM create permissions and store the subject and body as the record name and description? [CRM-BR-016](#crm-br-016)
-- Should CRM creation request an enrichment job run, and in which mode? [CRM-BR-738](#crm-br-738)
-- Which commercial partner, priority and creation tag should be recorded for partner-originated opportunities? [CRM-BR-020](#crm-br-020)
-- When should a duplicate start without a salesperson? [CRM-BR-021](#crm-br-021)
-- Should CRM tag definitions require unique names? [CRM-BR-131](#crm-br-131)
-- Which teams should be offered a configurable inbound alias and sender policy? [CRM-BR-132](#crm-br-132)
-- Which standard channel attribution values should be protected? [CRM-BR-158](#crm-br-158)
-- Which entry points should start an opportunity? [CRM-BR-176](#crm-br-176)
-- Should quick creation start in the selected Pipeline stage? [CRM-BR-177](#crm-br-177)
-- Should a Forecast period supply the initial expected closing date? [CRM-BR-178](#crm-br-178)
-- Should team Lead actions prefill the team and lead type? [CRM-BR-179](#crm-br-179)
-- Should team Opportunity actions prefill both the team and current salesperson? [CRM-BR-180](#crm-br-180)
-- Should the selected board team become the team on new records? [CRM-BR-181](#crm-br-181)
-- Which screen defaults should the Generate import entry carry? [CRM-BR-182](#crm-br-182)
-- Who should install lead generation channels from CRM? [CRM-BR-183](#crm-br-183)
-- Who should request installation or access for lead generation channels? [CRM-BR-184](#crm-br-184)
-- Which creation channels should use attribution from the visitor’s browsing history? [CRM-BR-185](#crm-br-185)
-- Should new leads and opportunities start active unless the user or a configured default says otherwise? [CRM-BR-186](#crm-br-186)
-- What initial priority should ordinary CRM creation use? [CRM-BR-187](#crm-br-187)
-- What initial expected revenue should ordinary CRM creation use? [CRM-BR-188](#crm-br-188)
-- What initial recurring revenue should ordinary CRM creation use? [CRM-BR-189](#crm-br-189)
-- When should CRM derive the record title instead of requiring the creator to enter it? [CRM-BR-190](#crm-br-190)
-- Should CRM require an explicit, valid workflow type once defaults are applied? [CRM-BR-191](#crm-br-191)
-- Should a copy default to the source record’s workflow and team? [CRM-BR-192](#crm-br-192)
-- Who should retain recurring revenue and plan when duplicating a record? [CRM-BR-193](#crm-br-193)
-- Which stage and outcome values should start fresh on a duplicate? [CRM-BR-194](#crm-br-194)
-- Which team-defined properties should carry into a duplicate? [CRM-BR-195](#crm-br-195)
-- When should a team save refresh its inbox defaults? [CRM-BR-196](#crm-br-196)
-- Should disabling both workflows clear the saved team inbox name? [CRM-BR-197](#crm-br-197)
-- Should switching off both team modes clear the draft alias? [CRM-BR-198](#crm-br-198)
-- Should changing the global Leads feature change the team Leads flags? [CRM-BR-199](#crm-br-199)
-- Should a CRM Leads setting change refresh every searched team inbox? [CRM-BR-200](#crm-br-200)
-- Which identifiers should be allowed to update existing CRM records? [CRM-BR-201](#crm-br-201)
-- How should import report an identifier assigned to another model? [CRM-BR-202](#crm-br-202)
-- What rollback boundary should apply to spreadsheet errors? [CRM-BR-203](#crm-br-203)
-- What should the Test action leave unchanged? [CRM-BR-204](#crm-br-204)
-- Should CRM import Test remember mappings even though it rolls back record changes? [CRM-BR-205](#crm-br-205)
-- Which spreadsheet values can be replaced by agreed defaults? [CRM-BR-206](#crm-br-206)
-- Which optional CRM inputs may be emptied rather than failing import? [CRM-BR-207](#crm-br-207)
-- Which unresolved inputs should skip the whole CRM row? [CRM-BR-208](#crm-br-208)
-- Which missing CRM relationships may an import create automatically? [CRM-BR-209](#crm-br-209)
-- Which contact details should be recorded on imported leads without a linked customer? [CRM-BR-210](#crm-br-210)
-- Should shared files start a CRM record, and which teams should be offered? [CRM-BR-211](#crm-br-211)
-- Which customer and type should New propose when it starts from a contact? [CRM-BR-213](#crm-br-213)
-- Which confirmed partnership products, if any, should set the customer’s partner grade for CRM portal creation and routing? [CRM-BR-737](#crm-br-737)
-- Which partner grades should expose Create Opportunity in My Opportunities? [CRM-BR-214](#crm-br-214)
-- Should a grade on either contact authorize this dedicated create action, or should the eligibility policy be different? [CRM-BR-215](#crm-br-215)
-- Which opportunity details must be present at submission, and how should the portal present errors for blank input? [CRM-BR-216](#crm-br-216)
-- Should mail plug-in intake retain submitted attachments on the CRM record under normal access checks? [CRM-BR-217](#crm-br-217)
-- Should New Leads include newly created opportunities? [CRM-BR-218](#crm-br-218)
-- Which sales inbox should receive Lead Recall replies? [CRM-BR-219](#crm-br-219)
-- Which CRM records and date values should New Leads measure? [CRM-BR-220](#crm-br-220)
-- Which CRM records and date values should New Opportunities measure? [CRM-BR-221](#crm-br-221)
-- Which CRM targets and reporting cadence should the Lead Acquisition challenge use? [CRM-BR-222](#crm-br-222)
-- Which sales users should be offered order tags as defaults when creating an opportunity from the Opportunity picker? [CRM-BR-223](#crm-br-223)
-- Should users outside Sales get order tag defaults when they create an opportunity? [CRM-BR-224](#crm-br-224)
-- Which salesperson should the generic Opportunities action propose? [CRM-BR-225](#crm-br-225)
-- Should lead and opportunity titles remain read-only in list multi-edit? [CRM-BR-226](#crm-br-226)
-- Should the Leads Generation calendar remain a view without creation? [CRM-BR-227](#crm-br-227)
-- Which additional CRM actions should run after a lead or opportunity is created? [CRM-BR-228](#crm-br-228)
-- Which stages should start a record or replace an incompatible stage; should the first stage require sequence 1 as the old note says? [CRM-BR-023](#crm-br-023)
-- Should leads expose the stage bar at all? [CRM-BR-024](#crm-br-024)
-- Should the stage bar lock after archival or a Lost outcome? [CRM-BR-025](#crm-br-025)
-- Which callers should be able to move stages, and when should a batch move restart the stage clock? [CRM-BR-026](#crm-br-026)
-- When marking a stage as Won, which records should be closed and should existing manual probabilities be overwritten? [CRM-BR-027](#crm-br-027)
-- What should happen to manual scores, close dates and Won status when a stage stops being Won? [CRM-BR-028](#crm-br-028)
-- Which assigned partner hierarchy should authorize a portal stage change, and which validations should apply to the save? [CRM-BR-029](#crm-br-029)
-- Should the portal clear an invalid expected close date or keep the previous value? [CRM-BR-229](#crm-br-229)
-- Which shared and team-specific destinations should back-office users be offered? [CRM-BR-230](#crm-br-230)
-- What should start the stage-age clock before the first move? [CRM-BR-231](#crm-br-231)
-- When should a pending opportunity be flagged, and should threshold changes apply to existing deals? [CRM-BR-232](#crm-br-232)
-- Which empty stage destinations should the pipeline include for a selected team or an unfiltered board? [CRM-BR-233](#crm-br-233)
-- What sequence should new stages use when the creator does not supply one? [CRM-BR-234](#crm-br-234)
-- Should a sales team be deletable while a stage still refers to it? [CRM-BR-235](#crm-br-235)
-- When should the stage form let an editor select teams, and should creation remain separate? [CRM-BR-236](#crm-br-236)
-- Should editors be able to set a Rotting threshold for a Won stage? [CRM-BR-237](#crm-br-237)
-- Should stage renaming be available in bulk list editing? [CRM-BR-238](#crm-br-238)
-- When should editors be warned before changing an existing stage’s Won flag? [CRM-BR-239](#crm-br-239)
-- May a stage be deleted while it is still referenced by a CRM record? [CRM-BR-240](#crm-br-240)
-- Which stage destinations should the partner opportunity page offer? [CRM-BR-241](#crm-br-241)
-- Which CRM changes should trigger additional updates, notices or assignment rules? [CRM-BR-242](#crm-br-242)
-- Which records should expose the Won button in the CRM form? [CRM-BR-030](#crm-br-030)
-- Which shared or team Won stage should the action choose, including ties, no successor and no candidate? [CRM-BR-031](#crm-br-031)
-- Should changing one record to a Won stage activate and set 100 for the entire selection, and which close dates should stay? [CRM-BR-032](#crm-br-032)
-- Should CRM stamp the close date when a newly created record starts in Won without a supplied date? [CRM-BR-033](#crm-br-033)
-- Should Won stages always require displayed probability 100, and how should users correct a conflicting outcome? [CRM-BR-034](#crm-br-034)
-- What should qualify as Won or Lost, and should either historical stage-based definition inform policy? [CRM-BR-035](#crm-br-035)
-- Which lead and opportunity outcomes should expose Lost in the CRM form? [CRM-BR-036](#crm-br-036)
-- Should marking a non-Won record Lost archive it and reset both probabilities, and should a repeat change its close time? [CRM-BR-037](#crm-br-037)
-- Should Restore always align the displayed score, including records already active? [CRM-BR-038](#crm-br-038)
-- Who, if anyone, should be allowed to mark a record Won from a signed-in link without opening the CRM form? [CRM-BR-039](#crm-br-039)
-- Who, if anyone, should be allowed to mark a record Lost from a signed-in link that does not ask for a loss reason or feedback? [CRM-BR-040](#crm-br-040)
-- For Opportunities Won, should opportunities with a close date in the period count only when their status is Won, or whenever their probability is 100%? [CRM-BR-041](#crm-br-041)
-- Which CRM records and date values should Days to Close measure? [CRM-BR-243](#crm-br-243)
-- What elapsed closure time should reporting preserve? [CRM-BR-244](#crm-br-244)
-- Which records should a list or bound Mark Lost action pass through to confirmation? [CRM-BR-245](#crm-br-245)
-- Should leaving the wizard reason blank clear an existing reason, or should a reason be required or retained? [CRM-BR-246](#crm-br-246)
-- Should the wizard accept only existing reasons without offering creation in the picker? [CRM-BR-247](#crm-br-247)
-- Should loss feedback accompany tracked changes, or should it be recorded even without a tracked change? [CRM-BR-248](#crm-br-248)
-- Should sales users be able to edit the reason on a Lost opportunity after confirmation? [CRM-BR-249](#crm-br-249)
-- Which loss metadata or probabilities should plain Unarchive reset, separately from Restore? [CRM-BR-250](#crm-br-250)
-- Which records should expose the dedicated Restore button instead of ordinary Unarchive? [CRM-BR-251](#crm-br-251)
-- Should new loss reasons start active, and which shipped or configured reasons should be offered? [CRM-BR-252](#crm-br-252)
-- Which referenced records should loss reason counts include? [CRM-BR-253](#crm-br-253)
-- Should drilling into a loss reason include archived or no-longer-Lost records and prohibit new records in that view? [CRM-BR-254](#crm-br-254)
-- May a loss reason be deleted while it is still referenced by a CRM record? [CRM-BR-255](#crm-br-255)
-- What order should CRM use to choose the default team? [CRM-BR-042](#crm-br-042)
-- When should an existing CRM company be kept, replaced or cleared? [CRM-BR-043](#crm-br-043)
-- Which company combinations should a CRM record allow for its owner, team and contact? [CRM-BR-044](#crm-br-044)
-- Should the CRM salesperson picker continue to offer only internal users? [CRM-BR-045](#crm-br-045)
-- Should assigning a salesperson restamp every record in the selected batch? [CRM-BR-046](#crm-br-046)
-- Should a new or reactivated membership archive other teams automatically? [CRM-BR-047](#crm-br-047)
-- Should unassigned leads and opportunities from inbound email or chatbot go to their team leader when Rule-Based Assignment is off? [CRM-BR-048](#crm-br-048)
-- Which teams should the scheduled run include, and at what cadence? [CRM-BR-049](#crm-br-049)
-- Should the Settings-triggered manual run continue to skip paused teams? [CRM-BR-050](#crm-br-050)
-- Should a direct team assignment be allowed to run on a paused team? [CRM-BR-051](#crm-br-051)
-- Which team eligibility, age and capacity-weighted routing should assignment enforce? [CRM-BR-052](#crm-br-052)
-- Should assignment automatically collapse all actionable email duplicates even across teams? [CRM-BR-053](#crm-br-053)
-- How should member quota, lead priority and preference filters determine rotation? [CRM-BR-054](#crm-br-054)
-- Should out-of-rotation members remain ineligible for all assignment runs while allowing an explicit owner edit? [CRM-BR-055](#crm-br-055)
-- Should manual assignment ignore recent usage when calculating member quotas? [CRM-BR-056](#crm-br-056)
-- Which order should batch assignment follow, and should one supplied team apply to every record? [CRM-BR-057](#crm-br-057)
-- Should an assigned external partner replace the CRM salesperson only when the partner has one? [CRM-BR-058](#crm-br-058)
-- Should decline remove the external link and remember that partner for later routing exclusions? [CRM-BR-059](#crm-br-059)
-- Should the Website team participate in CRM team selection when activated? [CRM-BR-739](#crm-br-739)
-- Should removing the salesperson also remove the assignment date? [CRM-BR-256](#crm-br-256)
-- Should CRM fill a missing assignment date when a salesperson already exists? [CRM-BR-257](#crm-br-257)
-- Should salespeople keep memberships in different teams when Multi Teams is enabled? [CRM-BR-258](#crm-br-258)
-- Should each salesperson have at most one active membership for a given team? [CRM-BR-259](#crm-br-259)
-- Which salesperson and team company combinations should membership accept? [CRM-BR-260](#crm-br-260)
-- Should changing the team roster keep historical membership rows? [CRM-BR-261](#crm-br-261)
-- Which salespeople should the membership form offer? [CRM-BR-262](#crm-br-262)
-- Which membership changes should the board allow? [CRM-BR-263](#crm-br-263)
-- Should a team’s company change be refused while an active member is incompatible? [CRM-BR-264](#crm-br-264)
-- What company boundaries should a team leader satisfy? [CRM-BR-265](#crm-br-265)
-- Should archiving a user remove their active team memberships? [CRM-BR-266](#crm-br-266)
-- Should deleting a team or salesperson remove its membership rows? [CRM-BR-267](#crm-br-267)
-- Which default teams should ordinary deletion protect? [CRM-BR-268](#crm-br-268)
-- Who should be able to enable Multi Teams from a membership warning? [CRM-BR-269](#crm-br-269)
-- Should extra CRM properties be defined by the selected team? [CRM-BR-270](#crm-br-270)
-- Should uninstalling quotation integration re-enable team pipelines? [CRM-BR-271](#crm-br-271)
-- At what order count should a team be preserved instead of deleted? [CRM-BR-272](#crm-br-272)
-- Should the Point of Sale team participate in CRM team selection when activated? [CRM-BR-273](#crm-br-273)
-- Should the separate kiosk team be eligible for opportunity assignment defaults? [CRM-BR-274](#crm-br-274)
-- What should the team count as unassigned CRM work? [CRM-BR-275](#crm-br-275)
-- Which records should count toward a team’s opportunity indicator? [CRM-BR-276](#crm-br-276)
-- What should count toward the team’s monthly workload warning? [CRM-BR-277](#crm-br-277)
-- Should member rotation keep the customer and assign records that conversion deliberately skips? [CRM-BR-279](#crm-br-279)
-- Which recent assignments, including archived Lost records, should consume scheduled capacity? [CRM-BR-280](#crm-br-280)
-- Who should be authorized to start assignment independently of their record permissions? [CRM-BR-281](#crm-br-281)
-- Which settings should activate recurring assignment and set its schedule? [CRM-BR-282](#crm-br-282)
-- Should Settings show Update now without an active job? [CRM-BR-283](#crm-br-283)
-- Should an explicit run mode be required whenever Rule-Based Assignment is enabled? [CRM-BR-284](#crm-br-284)
-- What schedule values should the repeated assignment form require? [CRM-BR-285](#crm-br-285)
-- Should interval edits propose a new next run from the current time? [CRM-BR-286](#crm-br-286)
-- What range of repeat counts should CRM Settings accept for scheduled assignment? [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288)
-- Should the scheduler reject nonpositive intervals regardless of entry point? [CRM-BR-289](#crm-br-289)
-- When should the team form offer a direct manual assignment action? [CRM-BR-290](#crm-br-290)
-- Should the Pause control require an active recurring job to be shown? [CRM-BR-291](#crm-br-291)
-- When should an editor be able to change the team assignment filter on the team form? [CRM-BR-292](#crm-br-292)
-- What default capacity should a newly created member start with? [CRM-BR-293](#crm-br-293)
-- Which capacities should each rotation preset propose? [CRM-BR-294](#crm-br-294)
-- When should the membership form offer manual numeric capacity editing? [CRM-BR-295](#crm-br-295)
-- Should the membership form hide the ordinary and preferred assignment filters for members who are out of rotation? [CRM-BR-296](#crm-br-296)
-- Should CRM reject an unusable team assignment filter on save? [CRM-BR-297](#crm-br-297)
-- Should CRM reject an unusable member ordinary assignment filter on save? [CRM-BR-298](#crm-br-298)
-- Should CRM reject an unusable member preferred assignment filter on save? [CRM-BR-299](#crm-br-299)
-- What audit and feedback should a manual assignment run provide even when nothing changes? [CRM-BR-300](#crm-br-300)
-- Should earlier assignment work remain after a later record fails? [CRM-BR-301](#crm-br-301)
-- Should an explicit conversion call still be able to change team without changing salesperson? [CRM-BR-302](#crm-br-302)
-- Should the Automatic Assignment button skip country-less records with a warning? [CRM-BR-303](#crm-br-303)
-- How should geographic proximity, grades and previous declines determine the partner search? [CRM-BR-304](#crm-br-304)
-- Should automatic batch assignment reuse the first match or select independently for each record? [CRM-BR-305](#crm-br-305)
-- Should an unsuccessful partner match add a tag and leave existing assignment untouched? [CRM-BR-306](#crm-br-306)
-- Which partner grades should be eligible to appear in the assigned-partner picker? [CRM-BR-307](#crm-br-307)
-- Which defaults should a partner created from the Assigned Partner picker receive? [CRM-BR-308](#crm-br-308)
-- Should forwarding replace CRM ownership even if the recipient partner has no salesperson? [CRM-BR-309](#crm-br-309)
-- Should forwarding stop when no forwarding email template is available, or should it use a fallback? [CRM-BR-310](#crm-br-310)
-- What should happen when forwarding to a single partner who has no recipient email address? [CRM-BR-311](#crm-br-311)
-- If any selected partner in a multi-partner send has no email address, should CRM stop the whole send or proceed with the other recipients? [CRM-BR-312](#crm-br-312)
-- Should the mass forwarding preview propose separate partners for each record? [CRM-BR-313](#crm-br-313)
-- Should a portal-created record take the commercial partner’s salesperson even if that clears an existing salesperson? [CRM-BR-314](#crm-br-314)
-- Should the partner’s Spam choice add the shared CRM Spam tag on decline? [CRM-BR-315](#crm-br-315)
-- What elapsed assignment time should reporting preserve? [CRM-BR-317](#crm-br-317)
-- What should happen to leads and opportunities linked to a team that can be deleted? [CRM-BR-318](#crm-br-318)
-- When should the displayed probability follow the automatic estimate, including when a manual value matches the estimate again? [CRM-BR-061](#crm-br-061)
-- Should a requested reset replace the displayed probability with the automatic estimate even when only a previously saved estimate is available? [CRM-BR-062](#crm-br-062)
-- How should the estimate handle limited or missing history? [CRM-BR-063](#crm-br-063)
-- Should entering and leaving Won or Lost adjust training counts using the resulting record values? [CRM-BR-064](#crm-br-064)
-- How should stage, sales team and any additional lead details influence the automatic probability? [CRM-BR-065](#crm-br-065)
-- How should bulk scoring preserve overrides and reconcile dependent forecasts? [CRM-BR-066](#crm-br-066)
-- Should Forecast weight one-time expected revenue by the displayed probability? [CRM-BR-067](#crm-br-067)
-- What displayed probability range should the target reject? [CRM-BR-068](#crm-br-068)
-- Which events should stamp the close date, including archiving a record or setting its probability to 100% outside a Won stage? [CRM-BR-069](#crm-br-069)
-- Which closed deals should be used when replacing the scoring history? [CRM-BR-319](#crm-br-319)
-- Should deleting a team preserve its historical signal for aggregate scoring? [CRM-BR-320](#crm-br-320)
-- Which creation cutoff should apply to training data and bulk scoring? [CRM-BR-321](#crm-br-321)
-- What cutoff date and additional scoring criteria should the Update Probabilities wizard propose when it opens? [CRM-BR-322](#crm-br-322)
-- How should Settings display a missing or malformed cutoff without changing the stored value? [CRM-BR-323](#crm-br-323)
-- How should CRM Settings show and save selected scoring criteria, including an empty selection? [CRM-BR-324](#crm-br-324)
-- Who should be able to open the scoring settings update from the CRM screen? [CRM-BR-325](#crm-br-325)
-- Who should be allowed to change scoring inputs and refresh forecasts immediately? [CRM-BR-326](#crm-br-326)
-- Should changed scoring criteria take effect on later lead edits, trigger an immediate refresh of existing estimates, or both? [CRM-BR-327](#crm-br-327)
-- Should scoring refresh on a schedule, and under which account? [CRM-BR-328](#crm-br-328)
-- Which outcomes should allow direct probability editing on the form? [CRM-BR-329](#crm-br-329)
-- When should the CRM form show the reset link and automatic estimate, including for Lost records or when both probabilities match? [CRM-BR-330](#crm-br-330)
-- Which probability states should let users open a score explanation? [CRM-BR-331](#crm-br-331)
-- Should opening the probability explanation save pending form edits before requesting the explanation? [CRM-BR-332](#crm-br-332)
-- Should requesting the probability explanation update the saved estimate and also the displayed probability when it follows that estimate, rather than only showing the calculation? [CRM-BR-333](#crm-br-333)
-- Which recorded scoring factors should the explanation emphasize or omit? [CRM-BR-334](#crm-br-334)
-- Should an unscored record show illustrative scoring factors or no factors? [CRM-BR-335](#crm-br-335)
-- Should phone quality, including an unset value, affect the probability estimate? [CRM-BR-336](#crm-br-336)
-- Should email quality, including an unset value, affect the probability estimate? [CRM-BR-337](#crm-br-337)
-- Should setting the displayed probability above 0% and below 100% clear the close date even if the stage does not change? [CRM-BR-338](#crm-br-338)
-- Which moves to a stage that is not marked Won or to no stage should clear the close date when probability is not edited, including in a batch? [CRM-BR-339](#crm-br-339)
-- How should CRM compute monthly revenue when the plan has no usable duration? [CRM-BR-340](#crm-br-340)
-- Should the monthly recurring forecast use displayed probability as a weight? [CRM-BR-341](#crm-br-341)
-- Should Forecast show the weighted full recurring amount on each opportunity card? [CRM-BR-342](#crm-br-342)
-- Which company’s currency should a company-less CRM record use? [CRM-BR-343](#crm-br-343)
-- Which recurring plans and durations should be available at rollout? [CRM-BR-344](#crm-br-344)
-- Should a new recurring plan be available for selection immediately? [CRM-BR-345](#crm-br-345)
-- How should plan choices be ordered? [CRM-BR-346](#crm-br-346)
-- What minimum duration should CRM allow for a recurring plan? [CRM-BR-347](#crm-br-347)
-- Who should have the Recurring Revenues feature enabled and see its controls and indicators in CRM? [CRM-BR-348](#crm-br-348)
-- When should a nonzero recurring amount require selection of an existing plan on the form? [CRM-BR-349](#crm-br-349)
-- What recurring amount and plan information should Pipeline cards show, including when the amount is zero? [CRM-BR-350](#crm-br-350)
-- What recurring amount should Forecast cards show alongside the plan, including when the probability is zero? [CRM-BR-351](#crm-br-351)
-- Which monthly recurring revenue measures should appear in the Pipeline and Forecast column summaries? [CRM-BR-352](#crm-br-352)
-- Which recurring revenue columns should Opportunity and Forecast lists offer, and which should be visible by default? [CRM-BR-353](#crm-br-353)
-- Which recurring revenue measures should CRM analysis charts and pivot tables offer to users with and without the feature? [CRM-BR-354](#crm-br-354)
-- In which states should the form offer conversion? [CRM-BR-079](#crm-br-079)
-- What should happen to the conversion date, customer and stage on repeat or skipped conversions? [CRM-BR-080](#crm-br-080)
-- Should direct conversion change customer links when the type write is skipped? [CRM-BR-081](#crm-br-081)
-- Should removed originals be processed separately, and what maximum should apply to retained matches? [CRM-BR-082](#crm-br-082)
-- Which unassigned records should enter batch assignment, and should a team alone be enough? [CRM-BR-083](#crm-br-083)
-- When should a conversion batch match or create customer records? [CRM-BR-084](#crm-br-084)
-- Which authored lead and prior customer should survive partner acceptance, and should archives or Won remain unchanged? [CRM-BR-085](#crm-br-085)
-- Who, if anyone, should be allowed to convert a lead to an opportunity from a signed-in link that uses the existing customer link rather than matching or creating a customer? [CRM-BR-086](#crm-br-086)
-- Should the portal immediately convert its active non-Won records, or leave them as leads for review? [CRM-BR-387](#crm-br-387)
-- Which CRM records and date values should Time to Qualify measure? [CRM-BR-388](#crm-br-388)
-- Should shared conversion assign records that did not change type? [CRM-BR-389](#crm-br-389)
-- When should an existing owner be overwritten during batch conversion? [CRM-BR-390](#crm-br-390)
-- Which assigned partner hierarchy should be authorized to accept leads? [CRM-BR-391](#crm-br-391)
-- Should customer-contact confirmation or a comment be required before recording interest in the lead? [CRM-BR-392](#crm-br-392)
-- Should the customer-contact check and comment be required only in the portal form or across acceptance entry points? [CRM-BR-393](#crm-br-393)
-- Which starting selection and mode should the batch dialog offer? [CRM-BR-394](#crm-br-394)
-- Which duplicate groups should be proposed before conversion? [CRM-BR-395](#crm-br-395)
-- Should the merge choice be shown when no duplicate group was proposed? [CRM-BR-396](#crm-br-396)
-- Should removing all suggestions automatically restore plain Convert? [CRM-BR-397](#crm-br-397)
-- Should a batch merge allow adding candidates outside the proposed match set? [CRM-BR-398](#crm-br-398)
-- Which salesperson should determine the default team for a multi-person allocation? [CRM-BR-399](#crm-br-399)
-- Should plain conversion always retain duplicates, even when the wizard finds them? [CRM-BR-400](#crm-br-400)
-- How should users see conversions, merges and skipped records in the result notice? [CRM-BR-401](#crm-br-401)
-- Which properties should be preserved when conversion changes sales team? [CRM-BR-402](#crm-br-402)
-- When should the mass conversion form offer the choice to overwrite existing assignments, including when only a team is selected? [CRM-BR-736](#crm-br-736)
-- Which duplicate deliveries should be discarded without a new CRM history entry? [CRM-BR-119](#crm-br-119)
-- Which accepted replies should become part of existing CRM history? [CRM-BR-120](#crm-br-120)
-- Which followers should receive a CRM creation notice? [CRM-BR-121](#crm-br-121)
-- Which Won-stage moves should notify subscribed followers? [CRM-BR-122](#crm-br-122)
-- Which reply address should CRM thread notifications use without a sales team alias? [CRM-BR-123](#crm-br-123)
-- Which opportunity and date should be used when reopening an activity meeting? [CRM-BR-124](#crm-br-124)
-- When is a meeting note needed in addition to scheduled activity history? [CRM-BR-125](#crm-br-125)
-- Which existing activity may a portal user change? [CRM-BR-126](#crm-br-126)
-- Which record screens should offer single-record SMS? [CRM-BR-127](#crm-br-127)
-- Which matching CRM record should a visitor message target? [CRM-BR-128](#crm-br-128)
-- Should mailing statistics show the full attributed CRM count to the responsible user? [CRM-BR-129](#crm-br-129)
-- Should Calendar write restrictions prevent deleting a linked CRM record? [CRM-BR-130](#crm-br-130)
-- Should making a team or membership subscribe its creator? [CRM-BR-652](#crm-br-652)
-- Should installation leave the root contact unsubscribed from the default teams? [CRM-BR-653](#crm-br-653)
-- Which team readers should be able to post in team chatter? [CRM-BR-654](#crm-br-654)
-- Who should see a notice when an operator links a new CRM record? [CRM-BR-655](#crm-br-655)
-- Who should receive reveal shortage notices and when should repeats be allowed? [CRM-BR-656](#crm-br-656)
-- Which unlinked-record details should appear in ordinary CRM creation history? [CRM-BR-657](#crm-br-657)
-- Which phone should CRM show on a call activity? [CRM-BR-658](#crm-br-658)
-- Should related CRM records allow composing an email without a complete visitor contact? [CRM-BR-659](#crm-br-659)
-- Which CRM thread and contact should be proposed for visitor email? [CRM-BR-660](#crm-br-660)
-- Should interactive enrichment success communicate request completion or per-record results? [CRM-BR-661](#crm-br-661)
-- Should replies to automated loop notices be discarded? [CRM-BR-662](#crm-br-662)
-- What repetition limit and approved sender policy should CRM inbound mail use? [CRM-BR-663](#crm-br-663)
-- Which bounced deliveries should affect CRM contactability? [CRM-BR-664](#crm-br-664)
-- When should inbound mail make a previously bouncing address contactable again? [CRM-BR-665](#crm-br-665)
-- When should a reply stay with its original CRM record? [CRM-BR-666](#crm-br-666)
-- Which sales mailboxes should create records or direct mail to a fixed CRM thread? [CRM-BR-667](#crm-br-667)
-- Should unrouted CRM mail have an explicit fallback or be returned? [CRM-BR-668](#crm-br-668)
-- Who should be permitted to reach a CRM inbox alias? [CRM-BR-669](#crm-br-669)
-- Which participants should CRM include when an inbound reply arrives? [CRM-BR-670](#crm-br-670)
-- Which team event subscriptions should carry to a CRM record? [CRM-BR-671](#crm-br-671)
-- Should a reason change notify followers even when the record is not Lost? [CRM-BR-672](#crm-br-672)
-- Which remaining stage changes warrant a notice? [CRM-BR-673](#crm-br-673)
-- Should Restored require that the record was previously Lost? [CRM-BR-674](#crm-br-674)
-- Should a status-only move to Lost notify followers? [CRM-BR-675](#crm-br-675)
-- Which changes should be kept as ordinary CRM audit history? [CRM-BR-676](#crm-br-676)
-- Should the salesperson automatically follow assigned CRM records? [CRM-BR-677](#crm-br-677)
-- When should the assigned salesperson receive a distinct notice? [CRM-BR-678](#crm-br-678)
-- Which address should update-thread composer messages use? [CRM-BR-679](#crm-br-679)
-- Which address should replies to new-thread messages use? [CRM-BR-680](#crm-br-680)
-- What should a meeting inherit from the CRM record? [CRM-BR-681](#crm-br-681)
-- Which records should offer the CRM meeting button? [CRM-BR-682](#crm-br-682)
-- Which meeting date should drive opportunity follow-up? [CRM-BR-683](#crm-br-683)
-- Should calendar scheduling be limited to one CRM record at a time? [CRM-BR-684](#crm-br-684)
-- Which activity participants should be offered on a new meeting? [CRM-BR-685](#crm-br-685)
-- Which CRM resource should be carried into a new meeting? [CRM-BR-686](#crm-br-686)
-- Which CRM records should be selectable from Calendar? [CRM-BR-687](#crm-br-687)
-- Does any deployed entry point need these standalone meeting defaults? [CRM-BR-688](#crm-br-688)
-- When should a saved meeting create a separate CRM activity? [CRM-BR-689](#crm-br-689)
-- When should a portal user get a new CRM activity? [CRM-BR-690](#crm-br-690)
-- What should an invalid portal activity date do to existing follow-up work? [CRM-BR-691](#crm-br-691)
-- Should linked meetings survive with their opportunity reference cleared? [CRM-BR-692](#crm-br-692)
-- Which event changes should update its linked CRM activity? [CRM-BR-693](#crm-br-693)
-- Should a CRM activity deadline move an existing Calendar meeting? [CRM-BR-694](#crm-br-694)
-- Should completing a meeting activity copy its feedback to Calendar notes? [CRM-BR-695](#crm-br-695)
-- Should deleting a meeting also remove all referencing CRM activities? [CRM-BR-696](#crm-br-696)
-- Should users have a dedicated action to delete CRM work and its meeting together? [CRM-BR-697](#crm-br-697)
-- When should an activity assignment notify another user? [CRM-BR-698](#crm-br-698)
-- Should CRM activities automatically add their owners as followers? [CRM-BR-699](#crm-br-699)
-- How should completed CRM work and its feedback be retained? [CRM-BR-700](#crm-br-700)
-- Which dates, assignees and types should CRM activity scheduling default? [CRM-BR-701](#crm-br-701)
-- Which CRM activities may a user schedule and mark done in one step, and which must remain open until the work is completed? [CRM-BR-702](#crm-br-702)
-- What sequence and responsibility should each CRM plan specify? [CRM-BR-703](#crm-br-703)
-- Which activity should determine the CRM follow-up status? [CRM-BR-704](#crm-br-704)
-- Whose deadlines should prioritize the CRM work queue? [CRM-BR-705](#crm-br-705)
-- Which CRM records should a selected follower change apply to? [CRM-BR-706](#crm-br-706)
-- Which CRM email entry points should use a single thread? [CRM-BR-707](#crm-br-707)
-- Which CRM email entry points should work in bulk? [CRM-BR-708](#crm-br-708)
-- Which opportunities should offer a single-row email shortcut? [CRM-BR-709](#crm-br-709)
-- Who should see the CRM email unblock shortcut? [CRM-BR-710](#crm-br-710)
-- Who should see the CRM phone unblock shortcut? [CRM-BR-711](#crm-br-711)
-- Who should be automatically enrolled in the CRM digest? [CRM-BR-712](#crm-br-712)
-- Who may opt into the digest? [CRM-BR-713](#crm-br-713)
-- Who may opt out of the digest? [CRM-BR-714](#crm-br-714)
-- When should scheduled CRM figures be sent to subscribers? [CRM-BR-715](#crm-br-715)
-- Which selected CRM records should default to logged mass SMS? [CRM-BR-716](#crm-br-716)
-- When should opening visitor SMS be permitted? [CRM-BR-717](#crm-br-717)
-- Which visitor views should show SMS when mobile is empty? [CRM-BR-718](#crm-br-718)
-- Should CRM attribution choose the automatic email campaign winner? [CRM-BR-719](#crm-br-719)
-- Should CRM attribution choose the automatic SMS campaign winner? [CRM-BR-720](#crm-br-720)
-- Who should add followers to selected CRM records? [CRM-BR-721](#crm-br-721)
-- Who should remove followers in bulk? [CRM-BR-722](#crm-br-722)
-- When should adding CRM followers send an explicit invitation? [CRM-BR-723](#crm-br-723)
-- Should recipients be able to opt out directly from scheduled CRM digest mail? [CRM-BR-724](#crm-br-724)
-- How should CRM retain or clear campaign, medium and source attribution when a referenced value is deleted? [CRM-BR-730](#crm-br-730)
-- Which received CRM messages should trigger additional follow-up? [CRM-BR-731](#crm-br-731)
-- Which sent CRM messages should trigger additional follow-up? [CRM-BR-732](#crm-br-732)
-- Which CRM definitions should be allowed to use the Log Note action? [CRM-BR-733](#crm-br-733)
-- Which CRM definitions should be allowed to use the Send Email action? [CRM-BR-734](#crm-br-734)
-- Which CRM definitions should be allowed to use the Create Activity action? [CRM-BR-735](#crm-br-735)
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which CRM fields should use configured defaults, and when should explicit values override them? | [CRM-BR-001](#crm-br-001) |
+| Who should be the initial salesperson on ordinary creation? | [CRM-BR-002](#crm-br-002) |
+| How should the initial lead or opportunity type be selected without an explicit action default? | [CRM-BR-003](#crm-br-003) |
+| Which entry points should start a lead? | [CRM-BR-004](#crm-br-004) |
+| What should identify a new CRM spreadsheet record? | [CRM-BR-005](#crm-br-005) |
+| What sender values and salesperson defaults should new CRM inbox records use? | [CRM-BR-006](#crm-br-006) |
+| Which record type should each sales team’s inbox store? | [CRM-BR-007](#crm-br-007) |
+| Should email-to-CRM continue to use normal CRM create permissions and store the subject and body as the record name and description? | [CRM-BR-016](#crm-br-016) |
+| Should CRM creation request an enrichment job run, and in which mode? | [CRM-BR-738](#crm-br-738) |
+| Which commercial partner, priority and creation tag should be recorded for partner-originated opportunities? | [CRM-BR-020](#crm-br-020) |
+| When should a duplicate start without a salesperson? | [CRM-BR-021](#crm-br-021) |
+| Should CRM tag definitions require unique names? | [CRM-BR-131](#crm-br-131) |
+| Which teams should be offered a configurable inbound alias and sender policy? | [CRM-BR-132](#crm-br-132) |
+| Which standard channel attribution values should be protected? | [CRM-BR-158](#crm-br-158) |
+| Which entry points should start an opportunity? | [CRM-BR-176](#crm-br-176) |
+| Should quick creation start in the selected Pipeline stage? | [CRM-BR-177](#crm-br-177) |
+| Should a Forecast period supply the initial expected closing date? | [CRM-BR-178](#crm-br-178) |
+| Should team Lead actions prefill the team and lead type? | [CRM-BR-179](#crm-br-179) |
+| Should team Opportunity actions prefill both the team and current salesperson? | [CRM-BR-180](#crm-br-180) |
+| Should the selected board team become the team on new records? | [CRM-BR-181](#crm-br-181) |
+| Which screen defaults should the Generate import entry carry? | [CRM-BR-182](#crm-br-182) |
+| Who should install lead generation channels from CRM? | [CRM-BR-183](#crm-br-183) |
+| Who should request installation or access for lead generation channels? | [CRM-BR-184](#crm-br-184) |
+| Which creation channels should use attribution from the visitor’s browsing history? | [CRM-BR-185](#crm-br-185) |
+| Should new leads and opportunities start active unless the user or a configured default says otherwise? | [CRM-BR-186](#crm-br-186) |
+| What initial priority should ordinary CRM creation use? | [CRM-BR-187](#crm-br-187) |
+| What initial expected revenue should ordinary CRM creation use? | [CRM-BR-188](#crm-br-188) |
+| What initial recurring revenue should ordinary CRM creation use? | [CRM-BR-189](#crm-br-189) |
+| When should CRM derive the record title instead of requiring the creator to enter it? | [CRM-BR-190](#crm-br-190) |
+| Should CRM require an explicit, valid workflow type once defaults are applied? | [CRM-BR-191](#crm-br-191) |
+| Should a copy default to the source record’s workflow and team? | [CRM-BR-192](#crm-br-192) |
+| Who should retain recurring revenue and plan when duplicating a record? | [CRM-BR-193](#crm-br-193) |
+| Which stage and outcome values should start fresh on a duplicate? | [CRM-BR-194](#crm-br-194) |
+| Which team-defined properties should carry into a duplicate? | [CRM-BR-195](#crm-br-195) |
+| When should a team save refresh its inbox defaults? | [CRM-BR-196](#crm-br-196) |
+| Should disabling both workflows clear the saved team inbox name? | [CRM-BR-197](#crm-br-197) |
+| Should switching off both team modes clear the draft alias? | [CRM-BR-198](#crm-br-198) |
+| Should changing the global Leads feature change the team Leads flags? | [CRM-BR-199](#crm-br-199) |
+| Should a CRM Leads setting change refresh every searched team inbox? | [CRM-BR-200](#crm-br-200) |
+| Which identifiers should be allowed to update existing CRM records? | [CRM-BR-201](#crm-br-201) |
+| How should import report an identifier assigned to another model? | [CRM-BR-202](#crm-br-202) |
+| What rollback boundary should apply to spreadsheet errors? | [CRM-BR-203](#crm-br-203) |
+| What should the Test action leave unchanged? | [CRM-BR-204](#crm-br-204) |
+| Should CRM import Test remember mappings even though it rolls back record changes? | [CRM-BR-205](#crm-br-205) |
+| Which spreadsheet values can be replaced by agreed defaults? | [CRM-BR-206](#crm-br-206) |
+| Which optional CRM inputs may be emptied rather than failing import? | [CRM-BR-207](#crm-br-207) |
+| Which unresolved inputs should skip the whole CRM row? | [CRM-BR-208](#crm-br-208) |
+| Which missing CRM relationships may an import create automatically? | [CRM-BR-209](#crm-br-209) |
+| Which contact details should be recorded on imported leads without a linked customer? | [CRM-BR-210](#crm-br-210) |
+| Should shared files start a CRM record, and which teams should be offered? | [CRM-BR-211](#crm-br-211) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which customer and type should New propose when it starts from a contact? | [CRM-BR-213](#crm-br-213) |
+| Which confirmed partnership products, if any, should set the customer’s partner grade for CRM portal creation and routing? | [CRM-BR-737](#crm-br-737) |
+| Which partner grades should expose Create Opportunity in My Opportunities? | [CRM-BR-214](#crm-br-214) |
+| Should a grade on either contact authorize this dedicated create action, or should the eligibility policy be different? | [CRM-BR-215](#crm-br-215) |
+| Which opportunity details must be present at submission, and how should the portal present errors for blank input? | [CRM-BR-216](#crm-br-216) |
+| Should mail plug-in intake retain submitted attachments on the CRM record under normal access checks? | [CRM-BR-217](#crm-br-217) |
+| Should New Leads include newly created opportunities? | [CRM-BR-218](#crm-br-218) |
+| Which sales inbox should receive Lead Recall replies? | [CRM-BR-219](#crm-br-219) |
+| Which CRM records and date values should New Leads measure? | [CRM-BR-220](#crm-br-220) |
+| Which CRM records and date values should New Opportunities measure? | [CRM-BR-221](#crm-br-221) |
+| Which CRM targets and reporting cadence should the Lead Acquisition challenge use? | [CRM-BR-222](#crm-br-222) |
+| Which sales users should be offered order tags as defaults when creating an opportunity from the Opportunity picker? | [CRM-BR-223](#crm-br-223) |
+| Should users outside Sales get order tag defaults when they create an opportunity? | [CRM-BR-224](#crm-br-224) |
+| Which salesperson should the generic Opportunities action propose? | [CRM-BR-225](#crm-br-225) |
+| Should lead and opportunity titles remain read-only in list multi-edit? | [CRM-BR-226](#crm-br-226) |
+| Should the Leads Generation calendar remain a view without creation? | [CRM-BR-227](#crm-br-227) |
+| Which additional CRM actions should run after a lead or opportunity is created? | [CRM-BR-228](#crm-br-228) |
+| Which stages should start a record or replace an incompatible stage; should the first stage require sequence 1 as the old note says? | [CRM-BR-023](#crm-br-023) |
+| Should leads expose the stage bar at all? | [CRM-BR-024](#crm-br-024) |
+| Should the stage bar lock after archival or a Lost outcome? | [CRM-BR-025](#crm-br-025) |
+| Which callers should be able to move stages, and when should a batch move restart the stage clock? | [CRM-BR-026](#crm-br-026) |
+| When marking a stage as Won, which records should be closed and should existing manual probabilities be overwritten? | [CRM-BR-027](#crm-br-027) |
+| What should happen to manual scores, close dates and Won status when a stage stops being Won? | [CRM-BR-028](#crm-br-028) |
+| Which assigned partner hierarchy should authorize a portal stage change, and which validations should apply to the save? | [CRM-BR-029](#crm-br-029) |
+| Should the portal clear an invalid expected close date or keep the previous value? | [CRM-BR-229](#crm-br-229) |
+| Which shared and team-specific destinations should back-office users be offered? | [CRM-BR-230](#crm-br-230) |
+| What should start the stage-age clock before the first move? | [CRM-BR-231](#crm-br-231) |
+| When should a pending opportunity be flagged, and should threshold changes apply to existing deals? | [CRM-BR-232](#crm-br-232) |
+| Which empty stage destinations should the pipeline include for a selected team or an unfiltered board? | [CRM-BR-233](#crm-br-233) |
+| What sequence should new stages use when the creator does not supply one? | [CRM-BR-234](#crm-br-234) |
+| Should a sales team be deletable while a stage still refers to it? | [CRM-BR-235](#crm-br-235) |
+| When should the stage form let an editor select teams, and should creation remain separate? | [CRM-BR-236](#crm-br-236) |
+| Should editors be able to set a Rotting threshold for a Won stage? | [CRM-BR-237](#crm-br-237) |
+| Should stage renaming be available in bulk list editing? | [CRM-BR-238](#crm-br-238) |
+| When should editors be warned before changing an existing stage’s Won flag? | [CRM-BR-239](#crm-br-239) |
+| May a stage be deleted while it is still referenced by a CRM record? | [CRM-BR-240](#crm-br-240) |
+| Which stage destinations should the partner opportunity page offer? | [CRM-BR-241](#crm-br-241) |
+| Which CRM changes should trigger additional updates, notices or assignment rules? | [CRM-BR-242](#crm-br-242) |
+| Which records should expose the Won button in the CRM form? | [CRM-BR-030](#crm-br-030) |
+| Which shared or team Won stage should the action choose, including ties, no successor and no candidate? | [CRM-BR-031](#crm-br-031) |
+| Should changing one record to a Won stage activate and set 100 for the entire selection, and which close dates should stay? | [CRM-BR-032](#crm-br-032) |
+| Should CRM stamp the close date when a newly created record starts in Won without a supplied date? | [CRM-BR-033](#crm-br-033) |
+| Should Won stages always require displayed probability 100, and how should users correct a conflicting outcome? | [CRM-BR-034](#crm-br-034) |
+| What should qualify as Won or Lost, and should either historical stage-based definition inform policy? | [CRM-BR-035](#crm-br-035) |
+| Which lead and opportunity outcomes should expose Lost in the CRM form? | [CRM-BR-036](#crm-br-036) |
+| Should marking a non-Won record Lost archive it and reset both probabilities, and should a repeat change its close time? | [CRM-BR-037](#crm-br-037) |
+| Should Restore always align the displayed score, including records already active? | [CRM-BR-038](#crm-br-038) |
+| Who, if anyone, should be allowed to mark a record Won from a signed-in link without opening the CRM form? | [CRM-BR-039](#crm-br-039) |
+| Who, if anyone, should be allowed to mark a record Lost from a signed-in link that does not ask for a loss reason or feedback? | [CRM-BR-040](#crm-br-040) |
+| For Opportunities Won, should opportunities with a close date in the period count only when their status is Won, or whenever their probability is 100%? | [CRM-BR-041](#crm-br-041) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which CRM records and date values should Days to Close measure? | [CRM-BR-243](#crm-br-243) |
+| What elapsed closure time should reporting preserve? | [CRM-BR-244](#crm-br-244) |
+| Which records should a list or bound Mark Lost action pass through to confirmation? | [CRM-BR-245](#crm-br-245) |
+| Should leaving the wizard reason blank clear an existing reason, or should a reason be required or retained? | [CRM-BR-246](#crm-br-246) |
+| Should the wizard accept only existing reasons without offering creation in the picker? | [CRM-BR-247](#crm-br-247) |
+| Should loss feedback accompany tracked changes, or should it be recorded even without a tracked change? | [CRM-BR-248](#crm-br-248) |
+| Should sales users be able to edit the reason on a Lost opportunity after confirmation? | [CRM-BR-249](#crm-br-249) |
+| Which loss metadata or probabilities should plain Unarchive reset, separately from Restore? | [CRM-BR-250](#crm-br-250) |
+| Which records should expose the dedicated Restore button instead of ordinary Unarchive? | [CRM-BR-251](#crm-br-251) |
+| Should new loss reasons start active, and which shipped or configured reasons should be offered? | [CRM-BR-252](#crm-br-252) |
+| Which referenced records should loss reason counts include? | [CRM-BR-253](#crm-br-253) |
+| Should drilling into a loss reason include archived or no-longer-Lost records and prohibit new records in that view? | [CRM-BR-254](#crm-br-254) |
+| May a loss reason be deleted while it is still referenced by a CRM record? | [CRM-BR-255](#crm-br-255) |
+| What order should CRM use to choose the default team? | [CRM-BR-042](#crm-br-042) |
+| When should an existing CRM company be kept, replaced or cleared? | [CRM-BR-043](#crm-br-043) |
+| Which company combinations should a CRM record allow for its owner, team and contact? | [CRM-BR-044](#crm-br-044) |
+| Should the CRM salesperson picker continue to offer only internal users? | [CRM-BR-045](#crm-br-045) |
+| Should assigning a salesperson restamp every record in the selected batch? | [CRM-BR-046](#crm-br-046) |
+| Should a new or reactivated membership archive other teams automatically? | [CRM-BR-047](#crm-br-047) |
+| Should unassigned leads and opportunities from inbound email or chatbot go to their team leader when Rule-Based Assignment is off? | [CRM-BR-048](#crm-br-048) |
+| Which teams should the scheduled run include, and at what cadence? | [CRM-BR-049](#crm-br-049) |
+| Should the Settings-triggered manual run continue to skip paused teams? | [CRM-BR-050](#crm-br-050) |
+| Should a direct team assignment be allowed to run on a paused team? | [CRM-BR-051](#crm-br-051) |
+| Which team eligibility, age and capacity-weighted routing should assignment enforce? | [CRM-BR-052](#crm-br-052) |
+| Should assignment automatically collapse all actionable email duplicates even across teams? | [CRM-BR-053](#crm-br-053) |
+| How should member quota, lead priority and preference filters determine rotation? | [CRM-BR-054](#crm-br-054) |
+| Should out-of-rotation members remain ineligible for all assignment runs while allowing an explicit owner edit? | [CRM-BR-055](#crm-br-055) |
+| Should manual assignment ignore recent usage when calculating member quotas? | [CRM-BR-056](#crm-br-056) |
+| Which order should batch assignment follow, and should one supplied team apply to every record? | [CRM-BR-057](#crm-br-057) |
+| Should an assigned external partner replace the CRM salesperson only when the partner has one? | [CRM-BR-058](#crm-br-058) |
+| Should decline remove the external link and remember that partner for later routing exclusions? | [CRM-BR-059](#crm-br-059) |
+| Should the Website team participate in CRM team selection when activated? | [CRM-BR-739](#crm-br-739) |
+| Should removing the salesperson also remove the assignment date? | [CRM-BR-256](#crm-br-256) |
+| Should CRM fill a missing assignment date when a salesperson already exists? | [CRM-BR-257](#crm-br-257) |
+| Should salespeople keep memberships in different teams when Multi Teams is enabled? | [CRM-BR-258](#crm-br-258) |
+| Should each salesperson have at most one active membership for a given team? | [CRM-BR-259](#crm-br-259) |
+| Which salesperson and team company combinations should membership accept? | [CRM-BR-260](#crm-br-260) |
+| Should changing the team roster keep historical membership rows? | [CRM-BR-261](#crm-br-261) |
+| Which salespeople should the membership form offer? | [CRM-BR-262](#crm-br-262) |
+| Which membership changes should the board allow? | [CRM-BR-263](#crm-br-263) |
+| Should a team’s company change be refused while an active member is incompatible? | [CRM-BR-264](#crm-br-264) |
+| What company boundaries should a team leader satisfy? | [CRM-BR-265](#crm-br-265) |
+| Should archiving a user remove their active team memberships? | [CRM-BR-266](#crm-br-266) |
+| Should deleting a team or salesperson remove its membership rows? | [CRM-BR-267](#crm-br-267) |
+| Which default teams should ordinary deletion protect? | [CRM-BR-268](#crm-br-268) |
+| Who should be able to enable Multi Teams from a membership warning? | [CRM-BR-269](#crm-br-269) |
+| Should extra CRM properties be defined by the selected team? | [CRM-BR-270](#crm-br-270) |
+| Should uninstalling quotation integration re-enable team pipelines? | [CRM-BR-271](#crm-br-271) |
+| At what order count should a team be preserved instead of deleted? | [CRM-BR-272](#crm-br-272) |
+| Should the Point of Sale team participate in CRM team selection when activated? | [CRM-BR-273](#crm-br-273) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Should the separate kiosk team be eligible for opportunity assignment defaults? | [CRM-BR-274](#crm-br-274) |
+| What should the team count as unassigned CRM work? | [CRM-BR-275](#crm-br-275) |
+| Which records should count toward a team’s opportunity indicator? | [CRM-BR-276](#crm-br-276) |
+| What should count toward the team’s monthly workload warning? | [CRM-BR-277](#crm-br-277) |
+| Should member rotation keep the customer and assign records that conversion deliberately skips? | [CRM-BR-279](#crm-br-279) |
+| Which recent assignments, including archived Lost records, should consume scheduled capacity? | [CRM-BR-280](#crm-br-280) |
+| Who should be authorized to start assignment independently of their record permissions? | [CRM-BR-281](#crm-br-281) |
+| Which settings should activate recurring assignment and set its schedule? | [CRM-BR-282](#crm-br-282) |
+| Should Settings show Update now without an active job? | [CRM-BR-283](#crm-br-283) |
+| Should an explicit run mode be required whenever Rule-Based Assignment is enabled? | [CRM-BR-284](#crm-br-284) |
+| What schedule values should the repeated assignment form require? | [CRM-BR-285](#crm-br-285) |
+| Should interval edits propose a new next run from the current time? | [CRM-BR-286](#crm-br-286) |
+| What range of repeat counts should CRM Settings accept for scheduled assignment? | [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288) |
+| Should the scheduler reject nonpositive intervals regardless of entry point? | [CRM-BR-289](#crm-br-289) |
+| When should the team form offer a direct manual assignment action? | [CRM-BR-290](#crm-br-290) |
+| Should the Pause control require an active recurring job to be shown? | [CRM-BR-291](#crm-br-291) |
+| When should an editor be able to change the team assignment filter on the team form? | [CRM-BR-292](#crm-br-292) |
+| What default capacity should a newly created member start with? | [CRM-BR-293](#crm-br-293) |
+| Which capacities should each rotation preset propose? | [CRM-BR-294](#crm-br-294) |
+| When should the membership form offer manual numeric capacity editing? | [CRM-BR-295](#crm-br-295) |
+| Should the membership form hide the ordinary and preferred assignment filters for members who are out of rotation? | [CRM-BR-296](#crm-br-296) |
+| Should CRM reject an unusable team assignment filter on save? | [CRM-BR-297](#crm-br-297) |
+| Should CRM reject an unusable member ordinary assignment filter on save? | [CRM-BR-298](#crm-br-298) |
+| Should CRM reject an unusable member preferred assignment filter on save? | [CRM-BR-299](#crm-br-299) |
+| What audit and feedback should a manual assignment run provide even when nothing changes? | [CRM-BR-300](#crm-br-300) |
+| Should earlier assignment work remain after a later record fails? | [CRM-BR-301](#crm-br-301) |
+| Should an explicit conversion call still be able to change team without changing salesperson? | [CRM-BR-302](#crm-br-302) |
+| Should the Automatic Assignment button skip country-less records with a warning? | [CRM-BR-303](#crm-br-303) |
+| How should geographic proximity, grades and previous declines determine the partner search? | [CRM-BR-304](#crm-br-304) |
+| Should automatic batch assignment reuse the first match or select independently for each record? | [CRM-BR-305](#crm-br-305) |
+| Should an unsuccessful partner match add a tag and leave existing assignment untouched? | [CRM-BR-306](#crm-br-306) |
+| Which partner grades should be eligible to appear in the assigned-partner picker? | [CRM-BR-307](#crm-br-307) |
+| Which defaults should a partner created from the Assigned Partner picker receive? | [CRM-BR-308](#crm-br-308) |
+| Should forwarding replace CRM ownership even if the recipient partner has no salesperson? | [CRM-BR-309](#crm-br-309) |
+| Should forwarding stop when no forwarding email template is available, or should it use a fallback? | [CRM-BR-310](#crm-br-310) |
+| What should happen when forwarding to a single partner who has no recipient email address? | [CRM-BR-311](#crm-br-311) |
+| If any selected partner in a multi-partner send has no email address, should CRM stop the whole send or proceed with the other recipients? | [CRM-BR-312](#crm-br-312) |
+| Should the mass forwarding preview propose separate partners for each record? | [CRM-BR-313](#crm-br-313) |
+| Should a portal-created record take the commercial partner’s salesperson even if that clears an existing salesperson? | [CRM-BR-314](#crm-br-314) |
+| Should the partner’s Spam choice add the shared CRM Spam tag on decline? | [CRM-BR-315](#crm-br-315) |
+| What elapsed assignment time should reporting preserve? | [CRM-BR-317](#crm-br-317) |
+| What should happen to leads and opportunities linked to a team that can be deleted? | [CRM-BR-318](#crm-br-318) |
+| When should the displayed probability follow the automatic estimate, including when a manual value matches the estimate again? | [CRM-BR-061](#crm-br-061) |
+| Should a requested reset replace the displayed probability with the automatic estimate even when only a previously saved estimate is available? | [CRM-BR-062](#crm-br-062) |
+| How should the estimate handle limited or missing history? | [CRM-BR-063](#crm-br-063) |
+| Should entering and leaving Won or Lost adjust training counts using the resulting record values? | [CRM-BR-064](#crm-br-064) |
+| How should stage, sales team and any additional lead details influence the automatic probability? | [CRM-BR-065](#crm-br-065) |
+| How should bulk scoring preserve overrides and reconcile dependent forecasts? | [CRM-BR-066](#crm-br-066) |
+| Should Forecast weight one-time expected revenue by the displayed probability? | [CRM-BR-067](#crm-br-067) |
+| What displayed probability range should the target reject? | [CRM-BR-068](#crm-br-068) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which events should stamp the close date, including archiving a record or setting its probability to 100% outside a Won stage? | [CRM-BR-069](#crm-br-069) |
+| Which closed deals should be used when replacing the scoring history? | [CRM-BR-319](#crm-br-319) |
+| Should deleting a team preserve its historical signal for aggregate scoring? | [CRM-BR-320](#crm-br-320) |
+| Which creation cutoff should apply to training data and bulk scoring? | [CRM-BR-321](#crm-br-321) |
+| What cutoff date and additional scoring criteria should the Update Probabilities wizard propose when it opens? | [CRM-BR-322](#crm-br-322) |
+| How should Settings display a missing or malformed cutoff without changing the stored value? | [CRM-BR-323](#crm-br-323) |
+| How should CRM Settings show and save selected scoring criteria, including an empty selection? | [CRM-BR-324](#crm-br-324) |
+| Who should be able to open the scoring settings update from the CRM screen? | [CRM-BR-325](#crm-br-325) |
+| Who should be allowed to change scoring inputs and refresh forecasts immediately? | [CRM-BR-326](#crm-br-326) |
+| Should changed scoring criteria take effect on later lead edits, trigger an immediate refresh of existing estimates, or both? | [CRM-BR-327](#crm-br-327) |
+| Should scoring refresh on a schedule, and under which account? | [CRM-BR-328](#crm-br-328) |
+| Which outcomes should allow direct probability editing on the form? | [CRM-BR-329](#crm-br-329) |
+| When should the CRM form show the reset link and automatic estimate, including for Lost records or when both probabilities match? | [CRM-BR-330](#crm-br-330) |
+| Which probability states should let users open a score explanation? | [CRM-BR-331](#crm-br-331) |
+| Should opening the probability explanation save pending form edits before requesting the explanation? | [CRM-BR-332](#crm-br-332) |
+| Should requesting the probability explanation update the saved estimate and also the displayed probability when it follows that estimate, rather than only showing the calculation? | [CRM-BR-333](#crm-br-333) |
+| Which recorded scoring factors should the explanation emphasize or omit? | [CRM-BR-334](#crm-br-334) |
+| Should an unscored record show illustrative scoring factors or no factors? | [CRM-BR-335](#crm-br-335) |
+| Should phone quality, including an unset value, affect the probability estimate? | [CRM-BR-336](#crm-br-336) |
+| Should email quality, including an unset value, affect the probability estimate? | [CRM-BR-337](#crm-br-337) |
+| Should setting the displayed probability above 0% and below 100% clear the close date even if the stage does not change? | [CRM-BR-338](#crm-br-338) |
+| Which moves to a stage that is not marked Won or to no stage should clear the close date when probability is not edited, including in a batch? | [CRM-BR-339](#crm-br-339) |
+| How should CRM compute monthly revenue when the plan has no usable duration? | [CRM-BR-340](#crm-br-340) |
+| Should the monthly recurring forecast use displayed probability as a weight? | [CRM-BR-341](#crm-br-341) |
+| Should Forecast show the weighted full recurring amount on each opportunity card? | [CRM-BR-342](#crm-br-342) |
+| Which company’s currency should a company-less CRM record use? | [CRM-BR-343](#crm-br-343) |
+| Which recurring plans and durations should be available at rollout? | [CRM-BR-344](#crm-br-344) |
+| Should a new recurring plan be available for selection immediately? | [CRM-BR-345](#crm-br-345) |
+| How should plan choices be ordered? | [CRM-BR-346](#crm-br-346) |
+| What minimum duration should CRM allow for a recurring plan? | [CRM-BR-347](#crm-br-347) |
+| Who should have the Recurring Revenues feature enabled and see its controls and indicators in CRM? | [CRM-BR-348](#crm-br-348) |
+| When should a nonzero recurring amount require selection of an existing plan on the form? | [CRM-BR-349](#crm-br-349) |
+| What recurring amount and plan information should Pipeline cards show, including when the amount is zero? | [CRM-BR-350](#crm-br-350) |
+| What recurring amount should Forecast cards show alongside the plan, including when the probability is zero? | [CRM-BR-351](#crm-br-351) |
+| Which monthly recurring revenue measures should appear in the Pipeline and Forecast column summaries? | [CRM-BR-352](#crm-br-352) |
+| Which recurring revenue columns should Opportunity and Forecast lists offer, and which should be visible by default? | [CRM-BR-353](#crm-br-353) |
+| Which recurring revenue measures should CRM analysis charts and pivot tables offer to users with and without the feature? | [CRM-BR-354](#crm-br-354) |
+| In which states should the form offer conversion? | [CRM-BR-079](#crm-br-079) |
+| What should happen to the conversion date, customer and stage on repeat or skipped conversions? | [CRM-BR-080](#crm-br-080) |
+| Should direct conversion change customer links when the type write is skipped? | [CRM-BR-081](#crm-br-081) |
+| Should removed originals be processed separately, and what maximum should apply to retained matches? | [CRM-BR-082](#crm-br-082) |
+| Which unassigned records should enter batch assignment, and should a team alone be enough? | [CRM-BR-083](#crm-br-083) |
+| When should a conversion batch match or create customer records? | [CRM-BR-084](#crm-br-084) |
+| Which authored lead and prior customer should survive partner acceptance, and should archives or Won remain unchanged? | [CRM-BR-085](#crm-br-085) |
+| Who, if anyone, should be allowed to convert a lead to an opportunity from a signed-in link that uses the existing customer link rather than matching or creating a customer? | [CRM-BR-086](#crm-br-086) |
+| Should the portal immediately convert its active non-Won records, or leave them as leads for review? | [CRM-BR-387](#crm-br-387) |
+| Which CRM records and date values should Time to Qualify measure? | [CRM-BR-388](#crm-br-388) |
+| Should shared conversion assign records that did not change type? | [CRM-BR-389](#crm-br-389) |
+| When should an existing owner be overwritten during batch conversion? | [CRM-BR-390](#crm-br-390) |
+| Which assigned partner hierarchy should be authorized to accept leads? | [CRM-BR-391](#crm-br-391) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Should customer-contact confirmation or a comment be required before recording interest in the lead? | [CRM-BR-392](#crm-br-392) |
+| Should the customer-contact check and comment be required only in the portal form or across acceptance entry points? | [CRM-BR-393](#crm-br-393) |
+| Which starting selection and mode should the batch dialog offer? | [CRM-BR-394](#crm-br-394) |
+| Which duplicate groups should be proposed before conversion? | [CRM-BR-395](#crm-br-395) |
+| Should the merge choice be shown when no duplicate group was proposed? | [CRM-BR-396](#crm-br-396) |
+| Should removing all suggestions automatically restore plain Convert? | [CRM-BR-397](#crm-br-397) |
+| Should a batch merge allow adding candidates outside the proposed match set? | [CRM-BR-398](#crm-br-398) |
+| Which salesperson should determine the default team for a multi-person allocation? | [CRM-BR-399](#crm-br-399) |
+| Should plain conversion always retain duplicates, even when the wizard finds them? | [CRM-BR-400](#crm-br-400) |
+| How should users see conversions, merges and skipped records in the result notice? | [CRM-BR-401](#crm-br-401) |
+| Which properties should be preserved when conversion changes sales team? | [CRM-BR-402](#crm-br-402) |
+| When should the mass conversion form offer the choice to overwrite existing assignments, including when only a team is selected? | [CRM-BR-736](#crm-br-736) |
+| Which duplicate deliveries should be discarded without a new CRM history entry? | [CRM-BR-119](#crm-br-119) |
+| Which accepted replies should become part of existing CRM history? | [CRM-BR-120](#crm-br-120) |
+| Which followers should receive a CRM creation notice? | [CRM-BR-121](#crm-br-121) |
+| Which Won-stage moves should notify subscribed followers? | [CRM-BR-122](#crm-br-122) |
+| Which reply address should CRM thread notifications use without a sales team alias? | [CRM-BR-123](#crm-br-123) |
+| Which opportunity and date should be used when reopening an activity meeting? | [CRM-BR-124](#crm-br-124) |
+| When is a meeting note needed in addition to scheduled activity history? | [CRM-BR-125](#crm-br-125) |
+| Which existing activity may a portal user change? | [CRM-BR-126](#crm-br-126) |
+| Which record screens should offer single-record SMS? | [CRM-BR-127](#crm-br-127) |
+| Which matching CRM record should a visitor message target? | [CRM-BR-128](#crm-br-128) |
+| Should mailing statistics show the full attributed CRM count to the responsible user? | [CRM-BR-129](#crm-br-129) |
+| Should Calendar write restrictions prevent deleting a linked CRM record? | [CRM-BR-130](#crm-br-130) |
+| Should making a team or membership subscribe its creator? | [CRM-BR-652](#crm-br-652) |
+| Should installation leave the root contact unsubscribed from the default teams? | [CRM-BR-653](#crm-br-653) |
+| Which team readers should be able to post in team chatter? | [CRM-BR-654](#crm-br-654) |
+| Who should see a notice when an operator links a new CRM record? | [CRM-BR-655](#crm-br-655) |
+| Who should receive reveal shortage notices and when should repeats be allowed? | [CRM-BR-656](#crm-br-656) |
+| Which unlinked-record details should appear in ordinary CRM creation history? | [CRM-BR-657](#crm-br-657) |
+| Which phone should CRM show on a call activity? | [CRM-BR-658](#crm-br-658) |
+| Should related CRM records allow composing an email without a complete visitor contact? | [CRM-BR-659](#crm-br-659) |
+| Which CRM thread and contact should be proposed for visitor email? | [CRM-BR-660](#crm-br-660) |
+| Should interactive enrichment success communicate request completion or per-record results? | [CRM-BR-661](#crm-br-661) |
+| Should replies to automated loop notices be discarded? | [CRM-BR-662](#crm-br-662) |
+| What repetition limit and approved sender policy should CRM inbound mail use? | [CRM-BR-663](#crm-br-663) |
+| Which bounced deliveries should affect CRM contactability? | [CRM-BR-664](#crm-br-664) |
+| When should inbound mail make a previously bouncing address contactable again? | [CRM-BR-665](#crm-br-665) |
+| When should a reply stay with its original CRM record? | [CRM-BR-666](#crm-br-666) |
+| Which sales mailboxes should create records or direct mail to a fixed CRM thread? | [CRM-BR-667](#crm-br-667) |
+| Should unrouted CRM mail have an explicit fallback or be returned? | [CRM-BR-668](#crm-br-668) |
+| Who should be permitted to reach a CRM inbox alias? | [CRM-BR-669](#crm-br-669) |
+| Which participants should CRM include when an inbound reply arrives? | [CRM-BR-670](#crm-br-670) |
+| Which team event subscriptions should carry to a CRM record? | [CRM-BR-671](#crm-br-671) |
+| Should a reason change notify followers even when the record is not Lost? | [CRM-BR-672](#crm-br-672) |
+| Which remaining stage changes warrant a notice? | [CRM-BR-673](#crm-br-673) |
+| Should Restored require that the record was previously Lost? | [CRM-BR-674](#crm-br-674) |
+| Should a status-only move to Lost notify followers? | [CRM-BR-675](#crm-br-675) |
+| Which changes should be kept as ordinary CRM audit history? | [CRM-BR-676](#crm-br-676) |
+| Should the salesperson automatically follow assigned CRM records? | [CRM-BR-677](#crm-br-677) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| When should the assigned salesperson receive a distinct notice? | [CRM-BR-678](#crm-br-678) |
+| Which address should update-thread composer messages use? | [CRM-BR-679](#crm-br-679) |
+| Which address should replies to new-thread messages use? | [CRM-BR-680](#crm-br-680) |
+| What should a meeting inherit from the CRM record? | [CRM-BR-681](#crm-br-681) |
+| Which records should offer the CRM meeting button? | [CRM-BR-682](#crm-br-682) |
+| Which meeting date should drive opportunity follow-up? | [CRM-BR-683](#crm-br-683) |
+| Should calendar scheduling be limited to one CRM record at a time? | [CRM-BR-684](#crm-br-684) |
+| Which activity participants should be offered on a new meeting? | [CRM-BR-685](#crm-br-685) |
+| Which CRM resource should be carried into a new meeting? | [CRM-BR-686](#crm-br-686) |
+| Which CRM records should be selectable from Calendar? | [CRM-BR-687](#crm-br-687) |
+| Does any deployed entry point need these standalone meeting defaults? | [CRM-BR-688](#crm-br-688) |
+| When should a saved meeting create a separate CRM activity? | [CRM-BR-689](#crm-br-689) |
+| When should a portal user get a new CRM activity? | [CRM-BR-690](#crm-br-690) |
+| What should an invalid portal activity date do to existing follow-up work? | [CRM-BR-691](#crm-br-691) |
+| Should linked meetings survive with their opportunity reference cleared? | [CRM-BR-692](#crm-br-692) |
+| Which event changes should update its linked CRM activity? | [CRM-BR-693](#crm-br-693) |
+| Should a CRM activity deadline move an existing Calendar meeting? | [CRM-BR-694](#crm-br-694) |
+| Should completing a meeting activity copy its feedback to Calendar notes? | [CRM-BR-695](#crm-br-695) |
+| Should deleting a meeting also remove all referencing CRM activities? | [CRM-BR-696](#crm-br-696) |
+| Should users have a dedicated action to delete CRM work and its meeting together? | [CRM-BR-697](#crm-br-697) |
+| When should an activity assignment notify another user? | [CRM-BR-698](#crm-br-698) |
+| Should CRM activities automatically add their owners as followers? | [CRM-BR-699](#crm-br-699) |
+| How should completed CRM work and its feedback be retained? | [CRM-BR-700](#crm-br-700) |
+| Which dates, assignees and types should CRM activity scheduling default? | [CRM-BR-701](#crm-br-701) |
+| Which CRM activities may a user schedule and mark done in one step, and which must remain open until the work is completed? | [CRM-BR-702](#crm-br-702) |
+| What sequence and responsibility should each CRM plan specify? | [CRM-BR-703](#crm-br-703) |
+| Which activity should determine the CRM follow-up status? | [CRM-BR-704](#crm-br-704) |
+| Whose deadlines should prioritize the CRM work queue? | [CRM-BR-705](#crm-br-705) |
+| Which CRM records should a selected follower change apply to? | [CRM-BR-706](#crm-br-706) |
+| Which CRM email entry points should use a single thread? | [CRM-BR-707](#crm-br-707) |
+| Which CRM email entry points should work in bulk? | [CRM-BR-708](#crm-br-708) |
+| Which opportunities should offer a single-row email shortcut? | [CRM-BR-709](#crm-br-709) |
+| Who should see the CRM email unblock shortcut? | [CRM-BR-710](#crm-br-710) |
+| Who should see the CRM phone unblock shortcut? | [CRM-BR-711](#crm-br-711) |
+| Who should be automatically enrolled in the CRM digest? | [CRM-BR-712](#crm-br-712) |
+| Who may opt into the digest? | [CRM-BR-713](#crm-br-713) |
+| Who may opt out of the digest? | [CRM-BR-714](#crm-br-714) |
+| When should scheduled CRM figures be sent to subscribers? | [CRM-BR-715](#crm-br-715) |
+| Which selected CRM records should default to logged mass SMS? | [CRM-BR-716](#crm-br-716) |
+| When should opening visitor SMS be permitted? | [CRM-BR-717](#crm-br-717) |
+| Which visitor views should show SMS when mobile is empty? | [CRM-BR-718](#crm-br-718) |
+| Should CRM attribution choose the automatic email campaign winner? | [CRM-BR-719](#crm-br-719) |
+| Should CRM attribution choose the automatic SMS campaign winner? | [CRM-BR-720](#crm-br-720) |
+| Who should add followers to selected CRM records? | [CRM-BR-721](#crm-br-721) |
+| Who should remove followers in bulk? | [CRM-BR-722](#crm-br-722) |
+| When should adding CRM followers send an explicit invitation? | [CRM-BR-723](#crm-br-723) |
+| Should recipients be able to opt out directly from scheduled CRM digest mail? | [CRM-BR-724](#crm-br-724) |
+| How should CRM retain or clear campaign, medium and source attribution when a referenced value is deleted? | [CRM-BR-730](#crm-br-730) |
+| Which received CRM messages should trigger additional follow-up? | [CRM-BR-731](#crm-br-731) |
+| Which sent CRM messages should trigger additional follow-up? | [CRM-BR-732](#crm-br-732) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which CRM definitions should be allowed to use the Log Note action? | [CRM-BR-733](#crm-br-733) |
+| Which CRM definitions should be allowed to use the Send Email action? | [CRM-BR-734](#crm-br-734) |
+| Which CRM definitions should be allowed to use the Create Activity action? | [CRM-BR-735](#crm-br-735) |
 
 #### Marketing Operations Manager
 
-- How should website leads be typed, routed and attributed? [CRM-BR-008](#crm-br-008)
-- Which chatbot scripts should create leads or opportunities, and which team should each use? [CRM-BR-009](#crm-br-009)
-- Should a titled command support new prospects from readable conversations without assigning the operator by default? [CRM-BR-010](#crm-br-010)
-- Should website chatbot records replace the base title with the visitor title and retain visitor attribution? [CRM-BR-011](#crm-br-011)
-- Which completed responses should generate opportunities and who should receive them? [CRM-BR-012](#crm-br-012)
-- Which creation, confirmation or attendance triggers should generate one CRM record per attendee? [CRM-BR-013](#crm-br-013)
-- Which event answers should sales see in prospect notes? [CRM-BR-014](#crm-br-014)
-- Which attendee changes should update existing pipeline contact data? [CRM-BR-015](#crm-br-015)
-- Which returned prospects should mining create and how should they be routed? [CRM-BR-017](#crm-br-017)
-- Which qualifying provider results should create prospects and which fields should the rule supply? [CRM-BR-018](#crm-br-018)
-- Should a recent CRM record suppress all repeat reveal views for its stored address? [CRM-BR-022](#crm-br-022)
-- On which survey types should authors see the lead-generation control? [CRM-BR-133](#crm-br-133)
-- Should the host create opportunities at session end before individual submission? [CRM-BR-134](#crm-br-134)
-- Should a cancelled or archived sales result stop the same event rule from generating again? [CRM-BR-135](#crm-br-135)
-- Should ticket batches without orders share one CRM record? [CRM-BR-136](#crm-br-136)
-- Should a first event sale create one prospect per event on the order? [CRM-BR-137](#crm-br-137)
-- Should later tickets append to existing event opportunities without rerouting them? [CRM-BR-138](#crm-br-138)
-- Should registration imports remain separate from prospect generation and updates? [CRM-BR-139](#crm-br-139)
-- When should an Event Manager’s event backfill run before the action returns? [CRM-BR-140](#crm-br-140)
-- When should event backfill queue rather than run immediately? [CRM-BR-141](#crm-br-141)
-- Who should execute queued event backfills and how often? [CRM-BR-142](#crm-br-142)
-- Should event-sourced CRM records retain visitor and language attribution? [CRM-BR-143](#crm-br-143)
-- Which registration changes should be appended to existing CRM notes? [CRM-BR-144](#crm-br-144)
-- Should order-based prospects follow changes to the registrations’ main contact? [CRM-BR-145](#crm-br-145)
-- Where should staff choose the grouping basis? [CRM-BR-146](#crm-br-146)
-- When should registrations from a confirmed order enter prospect generation? [CRM-BR-147](#crm-br-147)
-- Which website targets should be allowed to create a CRM record? [CRM-BR-148](#crm-br-148)
-- Which website answers should populate structured CRM fields? [CRM-BR-149](#crm-br-149)
-- Which extra form details should be retained on the CRM record? [CRM-BR-150](#crm-br-150)
-- Which website form files should remain attached to prospects? [CRM-BR-151](#crm-br-151)
-- Which records should be selectable as the default website team? [CRM-BR-152](#crm-br-152)
-- Which records should be selectable as the default website salesperson? [CRM-BR-153](#crm-br-153)
-- Should anonymous chatbot answers be retained without creating contact records? [CRM-BR-154](#crm-br-154)
-- Should an untitled command remain guidance-only? [CRM-BR-155](#crm-br-155)
-- Should chat operator records use the visitor country only when not already set? [CRM-BR-156](#crm-br-156)
-- Which CRM channel attribution defaults should recover automatically? [CRM-BR-157](#crm-br-157)
-- Which mining request defaults should apply to a new request? [CRM-BR-159](#crm-br-159)
-- How should changing a mining salesperson affect the destination team? [CRM-BR-160](#crm-br-160)
-- Which mining request states should offer submission or retry? [CRM-BR-161](#crm-br-161)
-- Which count and size limits should the mining form enforce? [CRM-BR-162](#crm-br-162)
-- How should mining keep country and state criteria consistent? [CRM-BR-163](#crm-br-163)
-- When should a mining credit shortage mark the request Error and offer a retry? [CRM-BR-164](#crm-br-164)
-- Should an empty mining result leave the previous status unchanged? [CRM-BR-165](#crm-br-165)
-- How should mining provider exceptions be shown without confusing them with empty results or credit shortage? [CRM-BR-166](#crm-br-166)
-- Which visits should be collected for provider matching? [CRM-BR-167](#crm-br-167)
-- What validation should apply to configured reveal pages? [CRM-BR-168](#crm-br-168)
-- Which contact count limits should reveal rules apply? [CRM-BR-169](#crm-br-169)
-- Which reveal filters should be sent for companies and people? [CRM-BR-170](#crm-br-170)
-- When and under which user should the reveal queue run? [CRM-BR-171](#crm-br-171)
-- Should acknowledgement clear historical view rows when nothing was created? [CRM-BR-172](#crm-br-172)
-- When should reveal stop retrying unmatched visits? [CRM-BR-173](#crm-br-173)
-- Should a credit shortage stop processing but retain unresolved visits? [CRM-BR-174](#crm-br-174)
-- How long should unsuccessful visit records be retained? [CRM-BR-175](#crm-br-175)
-- Which contact or registration values should source event-created CRM records? [CRM-BR-212](#crm-br-212)
+| Question to resolve | Rule IDs |
+| --- | --- |
+| How should website leads be typed, routed and attributed? | [CRM-BR-008](#crm-br-008) |
+| Which chatbot scripts should create leads or opportunities, and which team should each use? | [CRM-BR-009](#crm-br-009) |
+| Should a titled command support new prospects from readable conversations without assigning the operator by default? | [CRM-BR-010](#crm-br-010) |
+| Should website chatbot records replace the base title with the visitor title and retain visitor attribution? | [CRM-BR-011](#crm-br-011) |
+| Which completed responses should generate opportunities and who should receive them? | [CRM-BR-012](#crm-br-012) |
+| Which creation, confirmation or attendance triggers should generate one CRM record per attendee? | [CRM-BR-013](#crm-br-013) |
+| Which event answers should sales see in prospect notes? | [CRM-BR-014](#crm-br-014) |
+| Which attendee changes should update existing pipeline contact data? | [CRM-BR-015](#crm-br-015) |
+| Which returned prospects should mining create and how should they be routed? | [CRM-BR-017](#crm-br-017) |
+| Which qualifying provider results should create prospects and which fields should the rule supply? | [CRM-BR-018](#crm-br-018) |
+| Should a recent CRM record suppress all repeat reveal views for its stored address? | [CRM-BR-022](#crm-br-022) |
+| On which survey types should authors see the lead-generation control? | [CRM-BR-133](#crm-br-133) |
+| Should the host create opportunities at session end before individual submission? | [CRM-BR-134](#crm-br-134) |
+| Should a cancelled or archived sales result stop the same event rule from generating again? | [CRM-BR-135](#crm-br-135) |
+| Should ticket batches without orders share one CRM record? | [CRM-BR-136](#crm-br-136) |
+| Should a first event sale create one prospect per event on the order? | [CRM-BR-137](#crm-br-137) |
+| Should later tickets append to existing event opportunities without rerouting them? | [CRM-BR-138](#crm-br-138) |
+| Should registration imports remain separate from prospect generation and updates? | [CRM-BR-139](#crm-br-139) |
+| When should an Event Manager’s event backfill run before the action returns? | [CRM-BR-140](#crm-br-140) |
+| When should event backfill queue rather than run immediately? | [CRM-BR-141](#crm-br-141) |
+| Who should execute queued event backfills and how often? | [CRM-BR-142](#crm-br-142) |
+| Should event-sourced CRM records retain visitor and language attribution? | [CRM-BR-143](#crm-br-143) |
+| Which registration changes should be appended to existing CRM notes? | [CRM-BR-144](#crm-br-144) |
+| Should order-based prospects follow changes to the registrations’ main contact? | [CRM-BR-145](#crm-br-145) |
+| Where should staff choose the grouping basis? | [CRM-BR-146](#crm-br-146) |
+| When should registrations from a confirmed order enter prospect generation? | [CRM-BR-147](#crm-br-147) |
+| Which website targets should be allowed to create a CRM record? | [CRM-BR-148](#crm-br-148) |
+| Which website answers should populate structured CRM fields? | [CRM-BR-149](#crm-br-149) |
+| Which extra form details should be retained on the CRM record? | [CRM-BR-150](#crm-br-150) |
+| Which website form files should remain attached to prospects? | [CRM-BR-151](#crm-br-151) |
+| Which records should be selectable as the default website team? | [CRM-BR-152](#crm-br-152) |
+| Which records should be selectable as the default website salesperson? | [CRM-BR-153](#crm-br-153) |
+| Should anonymous chatbot answers be retained without creating contact records? | [CRM-BR-154](#crm-br-154) |
+| Should an untitled command remain guidance-only? | [CRM-BR-155](#crm-br-155) |
+| Should chat operator records use the visitor country only when not already set? | [CRM-BR-156](#crm-br-156) |
+| Which CRM channel attribution defaults should recover automatically? | [CRM-BR-157](#crm-br-157) |
+| Which mining request defaults should apply to a new request? | [CRM-BR-159](#crm-br-159) |
+| How should changing a mining salesperson affect the destination team? | [CRM-BR-160](#crm-br-160) |
+| Which mining request states should offer submission or retry? | [CRM-BR-161](#crm-br-161) |
+| Which count and size limits should the mining form enforce? | [CRM-BR-162](#crm-br-162) |
+| How should mining keep country and state criteria consistent? | [CRM-BR-163](#crm-br-163) |
+| When should a mining credit shortage mark the request Error and offer a retry? | [CRM-BR-164](#crm-br-164) |
+| Should an empty mining result leave the previous status unchanged? | [CRM-BR-165](#crm-br-165) |
+| How should mining provider exceptions be shown without confusing them with empty results or credit shortage? | [CRM-BR-166](#crm-br-166) |
+| Which visits should be collected for provider matching? | [CRM-BR-167](#crm-br-167) |
+| What validation should apply to configured reveal pages? | [CRM-BR-168](#crm-br-168) |
+| Which contact count limits should reveal rules apply? | [CRM-BR-169](#crm-br-169) |
+| Which reveal filters should be sent for companies and people? | [CRM-BR-170](#crm-br-170) |
+| When and under which user should the reveal queue run? | [CRM-BR-171](#crm-br-171) |
+| Should acknowledgement clear historical view rows when nothing was created? | [CRM-BR-172](#crm-br-172) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| When should reveal stop retrying unmatched visits? | [CRM-BR-173](#crm-br-173) |
+| Should a credit shortage stop processing but retain unresolved visits? | [CRM-BR-174](#crm-br-174) |
+| How long should unsuccessful visit records be retained? | [CRM-BR-175](#crm-br-175) |
+| Which contact or registration values should source event-created CRM records? | [CRM-BR-212](#crm-br-212) |
 
 #### Customer Data Steward
 
-- Which clues and cutoff should govern the similar-record indicator? [CRM-BR-070](#crm-br-070)
-- Which exact identities should qualify as operational duplicates in assignment and mass conversion? [CRM-BR-071](#crm-br-071)
-- Should Won records be excluded only when proposing a selection, or also when applying a merge? [CRM-BR-072](#crm-br-072)
-- Should merging require at least two retained records for every caller? [CRM-BR-073](#crm-br-073)
-- Should a full tie continue to favor the lower record ID? [CRM-BR-074](#crm-br-074)
-- Which ordinary source values should take precedence when leads are combined? [CRM-BR-075](#crm-br-075)
-- Which orders should move when the source CRM record is merged? [CRM-BR-076](#crm-br-076)
-- Should the survivor retain links to all source visitors? [CRM-BR-077](#crm-br-077)
-- Which reveal request should remain linked after merging records? [CRM-BR-078](#crm-br-078)
-- Should an active prospect stop reveal from creating another record for the same company? [CRM-BR-355](#crm-br-355)
-- Should users be offered the Similar Leads drill-down when only inaccessible records match? [CRM-BR-356](#crm-br-356)
-- Should archived and Lost opportunities be considered in exact duplicate searches that request historical matches? [CRM-BR-357](#crm-br-357)
-- Should a single existing owner be carried forward without a separate choice? [CRM-BR-358](#crm-br-358)
-- Which compatible team should be offered when a salesperson belongs to multiple teams? [CRM-BR-359](#crm-br-359)
-- Which users should be offered for survivor ownership? [CRM-BR-360](#crm-br-360)
-- Should the same maximum apply to manual, batch and automatic merges? [CRM-BR-361](#crm-br-361)
-- Which address should survive when ranked records disagree? [CRM-BR-362](#crm-br-362)
-- Which descriptions should be kept in a merged record? [CRM-BR-363](#crm-br-363)
-- Should the highest source priority always carry through to the survivor? [CRM-BR-364](#crm-br-364)
-- Should all tags carry through, even when they disagree? [CRM-BR-365](#crm-br-365)
-- Should merging any opportunity make the result an opportunity? [CRM-BR-366](#crm-br-366)
-- When should a reason for loss survive a merge? [CRM-BR-367](#crm-br-367)
-- When should the merge operator override the ranked salesperson? [CRM-BR-368](#crm-br-368)
-- When should the merge operator override the ranked sales team? [CRM-BR-369](#crm-br-369)
-- Which stage should a merged record enter when its proposed stage is incompatible with the surviving team? [CRM-BR-370](#crm-br-370)
-- How should recorded conversations identify their source after a merge? [CRM-BR-371](#crm-br-371)
-- Should open activities always move to the survivor? [CRM-BR-372](#crm-br-372)
-- Should the file name retain its origin even when there is no collision? [CRM-BR-373](#crm-br-373)
-- Which CRM-linked meetings should move with the merge? [CRM-BR-374](#crm-br-374)
-- Which prior engagement should be required to move a follower to the survivor? [CRM-BR-375](#crm-br-375)
-- What audit details and Notes subscriptions should apply to a merge? [CRM-BR-376](#crm-br-376)
-- What should the merge dialog show for a successful or refused request? [CRM-BR-377](#crm-br-377)
-- Which callers should remove the originals and when should deletion occur? [CRM-BR-378](#crm-br-378)
-- Should team allocation delete merged records or keep them for review? [CRM-BR-379](#crm-br-379)
-- Which linked order details should remain in the merge audit note? [CRM-BR-380](#crm-br-380)
-- Which mining request should remain linked after merging records? [CRM-BR-381](#crm-br-381)
-- Which visit identification values should survive when selected records disagree? [CRM-BR-382](#crm-br-382)
-- Which assigned partner, coordinates and assignment date should take precedence after a merge? [CRM-BR-383](#crm-br-383)
-- Which event and generation rule should be recorded when merging leads from different events? [CRM-BR-384](#crm-br-384)
-- Should any completed source enrichment mark the survivor as complete? [CRM-BR-385](#crm-br-385)
-- Which registration links should stay available from the surviving lead? [CRM-BR-386](#crm-br-386)
-- Should an existing customer link always take precedence over email matching? [CRM-BR-087](#crm-br-087)
-- Which CRM values should be carried into a new customer contact? [CRM-BR-088](#crm-br-088)
-- Should a partial customer address replace the entire CRM address? [CRM-BR-089](#crm-br-089)
-- Which CRM email and phone changes should update a shared contact? [CRM-BR-090](#crm-br-090)
-- Which contact details may an assigned partner edit on the CRM record alone? [CRM-BR-091](#crm-br-091)
-- Should ordinary CRM posts link other open records to their matching recipient? [CRM-BR-092](#crm-br-092)
-- When should a website CRM submission reuse a visitor’s contact? [CRM-BR-093](#crm-br-093)
-- Which CRM references should move to a surviving contact? [CRM-BR-094](#crm-br-094)
-- Which records should contribute to the contact’s CRM relationship count? [CRM-BR-740](#crm-br-740)
-- Which empty company fields should enrichment fill without replacing established CRM data? [CRM-BR-096](#crm-br-096)
-- Should state choices depend on the chosen country? [CRM-BR-403](#crm-br-403)
-- Which enrichment mode should CRM require administrators to choose when enabling enrichment? [CRM-BR-404](#crm-br-404)
-- Should nonzero coordinates supplied to partner routing replace previously stored ones? [CRM-BR-405](#crm-br-405)
-- When should CRM ask its geocoder to fill incomplete coordinates? [CRM-BR-406](#crm-br-406)
-- Should newly created customers inherit CRM lead coordinates? [CRM-BR-407](#crm-br-407)
-- When should a portal address edit refresh the partner location used for lead routing? [CRM-BR-408](#crm-br-408)
-- Should changed order customers propagate to existing CRM prospects? [CRM-BR-409](#crm-br-409)
-- Should chatbot answers fill missing saved contact details but never overwrite them? [CRM-BR-410](#crm-br-410)
-- How should CRM normalize a supplied contact website? [CRM-BR-411](#crm-br-411)
-- Which contact should CRM choose when an email address is shared? [CRM-BR-412](#crm-br-412)
-- Should unnamed CRM records retain the linked contact? [CRM-BR-413](#crm-br-413)
-- Should the lead title name a new customer when there is no other contact name? [CRM-BR-414](#crm-br-414)
-- Should CRM use the contact name when the title is blank? [CRM-BR-415](#crm-br-415)
-- Which names should be kept when the CRM customer changes? [CRM-BR-416](#crm-br-416)
-- Should CRM retain job title or website when the customer leaves it blank? [CRM-BR-417](#crm-br-417)
-- Should linking a customer without an active language clear the CRM language? [CRM-BR-418](#crm-br-418)
-- Should shared-contact email and phone updates reach linked CRM records? [CRM-BR-419](#crm-br-419)
-- Should CRM warn before a save can update shared contact data? [CRM-BR-420](#crm-br-420)
-- Should a CRM form save also synchronize flagged contact values the user did not edit? [CRM-BR-421](#crm-br-421)
-- Should the full lead form copy the lead's contact details into a new contact without substituting the company name for a blank contact name? [CRM-BR-422](#crm-br-422)
-- Should the full opportunity form prefill a new contact's details and use the company name when the contact name is blank? [CRM-BR-423](#crm-br-423)
-- Should opportunity quick-create propose a standard contact with just a name, phone, email, salesperson and team rather than copying the full contact details? [CRM-BR-424](#crm-br-424)
-- Which admitted CRM chatter posts should apply links beyond their originating record? [CRM-BR-425](#crm-br-425)
-- Which CRM values should prefill a contact created from a mail suggestion? [CRM-BR-426](#crm-br-426)
-- Which contacts should be eligible for merging? [CRM-BR-427](#crm-br-427)
-- Which contact should survive an otherwise eligible merge? [CRM-BR-428](#crm-br-428)
-- Should shared course enrolment prevent contacts linked to CRM from merging? [CRM-BR-429](#crm-br-429)
-- Which data should survive a contact merge? [CRM-BR-430](#crm-br-430)
-- Should ordinary child contacts follow parent address edits? [CRM-BR-431](#crm-br-431)
-- When should editing a child’s address also change its parent? [CRM-BR-432](#crm-br-432)
-- When should reparenting preserve a child’s distinct address? [CRM-BR-433](#crm-br-433)
-- Should the first child’s address become an empty company address? [CRM-BR-434](#crm-br-434)
-- How should a structured city fill or clear customer address fields used by CRM? [CRM-BR-435](#crm-br-435)
-- Should a country change clear a city chosen for another country? [CRM-BR-436](#crm-br-436)
-- How should a structured street and door be combined for CRM address use? [CRM-BR-437](#crm-br-437)
-- Which country should determine CRM phone normalization? [CRM-BR-438](#crm-br-438)
-- Should authorized operators clear a phone block and optionally record a reason? [CRM-BR-439](#crm-br-439)
-- Should CRM retain the website visitor link independently of the customer link? [CRM-BR-440](#crm-br-440)
-- Which CRM contact details should fill empty visitor fields? [CRM-BR-441](#crm-br-441)
-- Should opening email resolve a customer for visitors with only unlinked CRM records? [CRM-BR-442](#crm-br-442)
-- How long should visitor history linked to CRM be retained? [CRM-BR-443](#crm-br-443)
-- Which CRM visitor links should survive login and contact merges? [CRM-BR-444](#crm-br-444)
-- Which linked CRM records should contribute to a visitor’s Leads indicator? [CRM-BR-445](#crm-br-445)
-- Should the CRM Page Views total count every visit or only distinct pages? [CRM-BR-446](#crm-br-446)
-- Which records and status filters should the contact’s Opportunities action open? [CRM-BR-095](#crm-br-095)
-- Should contact indicators include assigned-partner records without double counting them? [CRM-BR-448](#crm-br-448)
-- Should partner analysis show all assigned CRM records or only individually reachable ones? [CRM-BR-449](#crm-br-449)
-- Should company enrichment start automatically on installation? [CRM-BR-450](#crm-br-450)
-- Which enrichment modes should administrators be able to select? [CRM-BR-451](#crm-br-451)
-- Which records should automatic enrichment consider and for how long? [CRM-BR-452](#crm-br-452)
-- When should a sales user see the form’s Enrich action? [CRM-BR-453](#crm-br-453)
-- Which selected records should be eligible for bulk enrichment? [CRM-BR-454](#crm-br-454)
-- Should already completed, probability-100, or email-less records be skipped without recording a new attempt? [CRM-BR-455](#crm-br-455)
-- Should an invalid nonempty email mark enrichment complete? [CRM-BR-456](#crm-br-456)
-- Should an address at a listed generic provider complete enrichment without reaching the company service? [CRM-BR-457](#crm-br-457)
-- Should an explicit no-match response close the enrichment attempt? [CRM-BR-458](#crm-br-458)
-- How should users and the scheduler handle an enrichment credit shortage? [CRM-BR-459](#crm-br-459)
-- What notice should a user receive when manual enrichment fails without a response? [CRM-BR-460](#crm-br-460)
-- Should selecting a contact change the company context used for CRM defaults, or should it always keep the user’s current company? [CRM-BR-461](#crm-br-461)
-- Should the plug-in require the user to select a contact again if their original selection no longer exists? [CRM-BR-462](#crm-br-462)
-- Should email-only intake reuse a matching contact without changing it or require the user to confirm that contact? [CRM-BR-463](#crm-br-463)
-- Should email-only intake create an unmatched contact automatically or require an existing selection? [CRM-BR-464](#crm-br-464)
-- What should be required to correct or reject an invalid sender address before email-only intake creates records? [CRM-BR-465](#crm-br-465)
-- Which configured inbound or system addresses must remain ineligible for automatic contact creation? [CRM-BR-466](#crm-br-466)
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which clues and cutoff should govern the similar-record indicator? | [CRM-BR-070](#crm-br-070) |
+| Which exact identities should qualify as operational duplicates in assignment and mass conversion? | [CRM-BR-071](#crm-br-071) |
+| Should Won records be excluded only when proposing a selection, or also when applying a merge? | [CRM-BR-072](#crm-br-072) |
+| Should merging require at least two retained records for every caller? | [CRM-BR-073](#crm-br-073) |
+| Should a full tie continue to favor the lower record ID? | [CRM-BR-074](#crm-br-074) |
+| Which ordinary source values should take precedence when leads are combined? | [CRM-BR-075](#crm-br-075) |
+| Which orders should move when the source CRM record is merged? | [CRM-BR-076](#crm-br-076) |
+| Should the survivor retain links to all source visitors? | [CRM-BR-077](#crm-br-077) |
+| Which reveal request should remain linked after merging records? | [CRM-BR-078](#crm-br-078) |
+| Should an active prospect stop reveal from creating another record for the same company? | [CRM-BR-355](#crm-br-355) |
+| Should users be offered the Similar Leads drill-down when only inaccessible records match? | [CRM-BR-356](#crm-br-356) |
+| Should archived and Lost opportunities be considered in exact duplicate searches that request historical matches? | [CRM-BR-357](#crm-br-357) |
+| Should a single existing owner be carried forward without a separate choice? | [CRM-BR-358](#crm-br-358) |
+| Which compatible team should be offered when a salesperson belongs to multiple teams? | [CRM-BR-359](#crm-br-359) |
+| Which users should be offered for survivor ownership? | [CRM-BR-360](#crm-br-360) |
+| Should the same maximum apply to manual, batch and automatic merges? | [CRM-BR-361](#crm-br-361) |
+| Which address should survive when ranked records disagree? | [CRM-BR-362](#crm-br-362) |
+| Which descriptions should be kept in a merged record? | [CRM-BR-363](#crm-br-363) |
+| Should the highest source priority always carry through to the survivor? | [CRM-BR-364](#crm-br-364) |
+| Should all tags carry through, even when they disagree? | [CRM-BR-365](#crm-br-365) |
+| Should merging any opportunity make the result an opportunity? | [CRM-BR-366](#crm-br-366) |
+| When should a reason for loss survive a merge? | [CRM-BR-367](#crm-br-367) |
+| When should the merge operator override the ranked salesperson? | [CRM-BR-368](#crm-br-368) |
+| When should the merge operator override the ranked sales team? | [CRM-BR-369](#crm-br-369) |
+| Which stage should a merged record enter when its proposed stage is incompatible with the surviving team? | [CRM-BR-370](#crm-br-370) |
+| How should recorded conversations identify their source after a merge? | [CRM-BR-371](#crm-br-371) |
+| Should open activities always move to the survivor? | [CRM-BR-372](#crm-br-372) |
+| Should the file name retain its origin even when there is no collision? | [CRM-BR-373](#crm-br-373) |
+| Which CRM-linked meetings should move with the merge? | [CRM-BR-374](#crm-br-374) |
+| Which prior engagement should be required to move a follower to the survivor? | [CRM-BR-375](#crm-br-375) |
+| What audit details and Notes subscriptions should apply to a merge? | [CRM-BR-376](#crm-br-376) |
+| What should the merge dialog show for a successful or refused request? | [CRM-BR-377](#crm-br-377) |
+| Which callers should remove the originals and when should deletion occur? | [CRM-BR-378](#crm-br-378) |
+| Should team allocation delete merged records or keep them for review? | [CRM-BR-379](#crm-br-379) |
+| Which linked order details should remain in the merge audit note? | [CRM-BR-380](#crm-br-380) |
+| Which mining request should remain linked after merging records? | [CRM-BR-381](#crm-br-381) |
+| Which visit identification values should survive when selected records disagree? | [CRM-BR-382](#crm-br-382) |
+| Which assigned partner, coordinates and assignment date should take precedence after a merge? | [CRM-BR-383](#crm-br-383) |
+| Which event and generation rule should be recorded when merging leads from different events? | [CRM-BR-384](#crm-br-384) |
+| Should any completed source enrichment mark the survivor as complete? | [CRM-BR-385](#crm-br-385) |
+| Which registration links should stay available from the surviving lead? | [CRM-BR-386](#crm-br-386) |
+| Should an existing customer link always take precedence over email matching? | [CRM-BR-087](#crm-br-087) |
+| Which CRM values should be carried into a new customer contact? | [CRM-BR-088](#crm-br-088) |
+| Should a partial customer address replace the entire CRM address? | [CRM-BR-089](#crm-br-089) |
+| Which CRM email and phone changes should update a shared contact? | [CRM-BR-090](#crm-br-090) |
+| Which contact details may an assigned partner edit on the CRM record alone? | [CRM-BR-091](#crm-br-091) |
+| Should ordinary CRM posts link other open records to their matching recipient? | [CRM-BR-092](#crm-br-092) |
+| When should a website CRM submission reuse a visitor’s contact? | [CRM-BR-093](#crm-br-093) |
+| Which CRM references should move to a surviving contact? | [CRM-BR-094](#crm-br-094) |
+| Which records should contribute to the contact’s CRM relationship count? | [CRM-BR-740](#crm-br-740) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which empty company fields should enrichment fill without replacing established CRM data? | [CRM-BR-096](#crm-br-096) |
+| Should state choices depend on the chosen country? | [CRM-BR-403](#crm-br-403) |
+| Which enrichment mode should CRM require administrators to choose when enabling enrichment? | [CRM-BR-404](#crm-br-404) |
+| Should nonzero coordinates supplied to partner routing replace previously stored ones? | [CRM-BR-405](#crm-br-405) |
+| When should CRM ask its geocoder to fill incomplete coordinates? | [CRM-BR-406](#crm-br-406) |
+| Should newly created customers inherit CRM lead coordinates? | [CRM-BR-407](#crm-br-407) |
+| When should a portal address edit refresh the partner location used for lead routing? | [CRM-BR-408](#crm-br-408) |
+| Should changed order customers propagate to existing CRM prospects? | [CRM-BR-409](#crm-br-409) |
+| Should chatbot answers fill missing saved contact details but never overwrite them? | [CRM-BR-410](#crm-br-410) |
+| How should CRM normalize a supplied contact website? | [CRM-BR-411](#crm-br-411) |
+| Which contact should CRM choose when an email address is shared? | [CRM-BR-412](#crm-br-412) |
+| Should unnamed CRM records retain the linked contact? | [CRM-BR-413](#crm-br-413) |
+| Should the lead title name a new customer when there is no other contact name? | [CRM-BR-414](#crm-br-414) |
+| Should CRM use the contact name when the title is blank? | [CRM-BR-415](#crm-br-415) |
+| Which names should be kept when the CRM customer changes? | [CRM-BR-416](#crm-br-416) |
+| Should CRM retain job title or website when the customer leaves it blank? | [CRM-BR-417](#crm-br-417) |
+| Should linking a customer without an active language clear the CRM language? | [CRM-BR-418](#crm-br-418) |
+| Should shared-contact email and phone updates reach linked CRM records? | [CRM-BR-419](#crm-br-419) |
+| Should CRM warn before a save can update shared contact data? | [CRM-BR-420](#crm-br-420) |
+| Should a CRM form save also synchronize flagged contact values the user did not edit? | [CRM-BR-421](#crm-br-421) |
+| Should the full lead form copy the lead's contact details into a new contact without substituting the company name for a blank contact name? | [CRM-BR-422](#crm-br-422) |
+| Should the full opportunity form prefill a new contact's details and use the company name when the contact name is blank? | [CRM-BR-423](#crm-br-423) |
+| Should opportunity quick-create propose a standard contact with just a name, phone, email, salesperson and team rather than copying the full contact details? | [CRM-BR-424](#crm-br-424) |
+| Which admitted CRM chatter posts should apply links beyond their originating record? | [CRM-BR-425](#crm-br-425) |
+| Which CRM values should prefill a contact created from a mail suggestion? | [CRM-BR-426](#crm-br-426) |
+| Which contacts should be eligible for merging? | [CRM-BR-427](#crm-br-427) |
+| Which contact should survive an otherwise eligible merge? | [CRM-BR-428](#crm-br-428) |
+| Should shared course enrolment prevent contacts linked to CRM from merging? | [CRM-BR-429](#crm-br-429) |
+| Which data should survive a contact merge? | [CRM-BR-430](#crm-br-430) |
+| Should ordinary child contacts follow parent address edits? | [CRM-BR-431](#crm-br-431) |
+| When should editing a child’s address also change its parent? | [CRM-BR-432](#crm-br-432) |
+| When should reparenting preserve a child’s distinct address? | [CRM-BR-433](#crm-br-433) |
+| Should the first child’s address become an empty company address? | [CRM-BR-434](#crm-br-434) |
+| How should a structured city fill or clear customer address fields used by CRM? | [CRM-BR-435](#crm-br-435) |
+| Should a country change clear a city chosen for another country? | [CRM-BR-436](#crm-br-436) |
+| How should a structured street and door be combined for CRM address use? | [CRM-BR-437](#crm-br-437) |
+| Which country should determine CRM phone normalization? | [CRM-BR-438](#crm-br-438) |
+| Should authorized operators clear a phone block and optionally record a reason? | [CRM-BR-439](#crm-br-439) |
+| Should CRM retain the website visitor link independently of the customer link? | [CRM-BR-440](#crm-br-440) |
+| Which CRM contact details should fill empty visitor fields? | [CRM-BR-441](#crm-br-441) |
+| Should opening email resolve a customer for visitors with only unlinked CRM records? | [CRM-BR-442](#crm-br-442) |
+| How long should visitor history linked to CRM be retained? | [CRM-BR-443](#crm-br-443) |
+| Which CRM visitor links should survive login and contact merges? | [CRM-BR-444](#crm-br-444) |
+| Which linked CRM records should contribute to a visitor’s Leads indicator? | [CRM-BR-445](#crm-br-445) |
+| Should the CRM Page Views total count every visit or only distinct pages? | [CRM-BR-446](#crm-br-446) |
+| Which records and status filters should the contact’s Opportunities action open? | [CRM-BR-095](#crm-br-095) |
+| Should contact indicators include assigned-partner records without double counting them? | [CRM-BR-448](#crm-br-448) |
+| Should partner analysis show all assigned CRM records or only individually reachable ones? | [CRM-BR-449](#crm-br-449) |
+| Should company enrichment start automatically on installation? | [CRM-BR-450](#crm-br-450) |
+| Which enrichment modes should administrators be able to select? | [CRM-BR-451](#crm-br-451) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which records should automatic enrichment consider and for how long? | [CRM-BR-452](#crm-br-452) |
+| When should a sales user see the form’s Enrich action? | [CRM-BR-453](#crm-br-453) |
+| Which selected records should be eligible for bulk enrichment? | [CRM-BR-454](#crm-br-454) |
+| Should already completed, probability-100, or email-less records be skipped without recording a new attempt? | [CRM-BR-455](#crm-br-455) |
+| Should an invalid nonempty email mark enrichment complete? | [CRM-BR-456](#crm-br-456) |
+| Should an address at a listed generic provider complete enrichment without reaching the company service? | [CRM-BR-457](#crm-br-457) |
+| Should an explicit no-match response close the enrichment attempt? | [CRM-BR-458](#crm-br-458) |
+| How should users and the scheduler handle an enrichment credit shortage? | [CRM-BR-459](#crm-br-459) |
+| What notice should a user receive when manual enrichment fails without a response? | [CRM-BR-460](#crm-br-460) |
+| Should selecting a contact change the company context used for CRM defaults, or should it always keep the user’s current company? | [CRM-BR-461](#crm-br-461) |
+| Should the plug-in require the user to select a contact again if their original selection no longer exists? | [CRM-BR-462](#crm-br-462) |
+| Should email-only intake reuse a matching contact without changing it or require the user to confirm that contact? | [CRM-BR-463](#crm-br-463) |
+| Should email-only intake create an unmatched contact automatically or require an existing selection? | [CRM-BR-464](#crm-br-464) |
+| What should be required to correct or reject an invalid sender address before email-only intake creates records? | [CRM-BR-465](#crm-br-465) |
+| Which configured inbound or system addresses must remain ineligible for automatic contact creation? | [CRM-BR-466](#crm-br-466) |
 
 #### Security and Access Owner
 
-- Should Own Documents users retain access to unassigned leads and opportunities? [CRM-BR-097](#crm-br-097)
-- Should All Documents users keep sales records reachable regardless of salesperson? [CRM-BR-098](#crm-br-098)
-- Which enabled-company boundary should apply to all ordinary CRM grants? [CRM-BR-099](#crm-br-099)
-- Which sales teams should ordinary internal users be able to read? [CRM-BR-100](#crm-br-100)
-- What should the Point of Sale role allow on sales teams? [CRM-BR-101](#crm-br-101)
-- Should ordinary read require a grade, and should writes remain limited to the dedicated actions? [CRM-BR-102](#crm-br-102)
-- Which dedicated partner actions should remain available without general lead write access? [CRM-BR-103](#crm-br-103)
-- Should the main Pipeline start with the salesperson’s own opportunities or a broader view? [CRM-BR-104](#crm-br-104)
-- Which duplicate matches should reviewers be able to open from a CRM record? [CRM-BR-741](#crm-br-741)
-- Which contacts should sales users be able to maintain independently of a CRM link? [CRM-BR-106](#crm-br-106)
-- Should a salesperson’s CRM activity analysis exclude other salespeople’s leads even when the viewer authored the activity? [CRM-BR-107](#crm-br-107)
-- Which deployed CRM automations and server actions need equivalent behavior? [CRM-BR-108](#crm-br-108)
-- Should approved CRM cleanup archive, without invoking Mark Lost? [CRM-BR-109](#crm-br-109)
-- Should CRM creation with a live chat origin require the same access as reading the source conversation? [CRM-BR-110](#crm-br-110)
-- Who should be able to inspect archived teams and membership history? [CRM-BR-467](#crm-br-467)
-- Which team editing controls should each role see? [CRM-BR-468](#crm-br-468)
-- Which internal users should be able to inspect membership records? [CRM-BR-469](#crm-br-469)
-- Who should maintain sales-team memberships? [CRM-BR-470](#crm-br-470)
-- Which operations on shared tags should sales users have? [CRM-BR-471](#crm-br-471)
-- Which operations on shared tags should sales administrators have? [CRM-BR-472](#crm-br-472)
-- Which teams should a sales user be able to select in Pipeline? [CRM-BR-473](#crm-br-473)
-- Should teamless records in a shared or team stage appear when that team is selected? [CRM-BR-474](#crm-br-474)
-- Should the team Unassigned shortcut keep returning both record types? [CRM-BR-475](#crm-br-475)
-- Who should be able to prepare a partner forwarding request? [CRM-BR-476](#crm-br-476)
-- Should the survey show all active attributed leads or only readable ones? [CRM-BR-477](#crm-br-477)
-- Who should open survey results and should creation be available there? [CRM-BR-478](#crm-br-478)
-- Who should be allowed to run event prospect backfill? [CRM-BR-479](#crm-br-479)
-- Who should be able to read lead-generation rules? [CRM-BR-480](#crm-br-480)
-- Who should maintain lead-generation rules? [CRM-BR-481](#crm-br-481)
-- Who should have direct access to event generation requests? [CRM-BR-482](#crm-br-482)
-- Which CRM staff should see the source registrations? [CRM-BR-483](#crm-br-483)
-- Should the event count include archived CRM results? [CRM-BR-484](#crm-br-484)
-- Who should open the event’s attributed leads and opportunities? [CRM-BR-485](#crm-br-485)
-- Should the registration count include archived CRM results? [CRM-BR-486](#crm-br-486)
-- Who should open the registration’s attributed leads and opportunities? [CRM-BR-487](#crm-br-487)
-- Should sales users be able to perform event registration changes that can affect CRM? [CRM-BR-488](#crm-br-488)
-- Who should see the composer’s CRM command? [CRM-BR-489](#crm-br-489)
-- Who should see the Create Lead quick action? [CRM-BR-490](#crm-br-490)
-- Which sales roles should be allowed to read the origin conversation? [CRM-BR-491](#crm-br-491)
-- Which sales roles should be allowed to read or create conversation members? [CRM-BR-492](#crm-br-492)
-- Should the script display archived and unreadable results in the total? [CRM-BR-493](#crm-br-493)
-- Who should be allowed to open chatbot-attributed CRM results? [CRM-BR-494](#crm-br-494)
-- Should the CRM Sessions indicator count sessions that have no messages? [CRM-BR-495](#crm-br-495)
-- Should message-free sessions stay outside the Sessions action? [CRM-BR-496](#crm-br-496)
-- Who should be able to manage mining requests? [CRM-BR-497](#crm-br-497)
-- Which generated records should the request total count? [CRM-BR-498](#crm-br-498)
-- Which records should each mining result action expose? [CRM-BR-499](#crm-br-499)
-- Which rules should a Sales Administrator be able to access? [CRM-BR-500](#crm-br-500)
-- Which rules should sales users in the All Documents group be able to access? [CRM-BR-501](#crm-br-501)
-- Which rules should sales users in the Own Documents group be able to access? [CRM-BR-502](#crm-br-502)
-- Which visits should a Sales Administrator be able to access? [CRM-BR-503](#crm-br-503)
-- Which visits should sales users in the All Documents group be able to access? [CRM-BR-504](#crm-br-504)
-- Which visits should sales users in the Own Documents group be able to access? [CRM-BR-505](#crm-br-505)
-- Which result types should count on each reveal rule? [CRM-BR-506](#crm-br-506)
-- Who should drill into reveal results through the rule? [CRM-BR-507](#crm-br-507)
-- Which CRM records should the selected team filter show? [CRM-BR-508](#crm-br-508)
-- Who should be offered team configuration from the board? [CRM-BR-509](#crm-br-509)
-- Which sales roles should reach CRM work and analysis menus? [CRM-BR-510](#crm-br-510)
-- Which configuration menus should each CRM administrator role see? [CRM-BR-511](#crm-br-511)
-- Should Sales Administrators see Contacts Configuration? [CRM-BR-512](#crm-br-512)
-- Who should be able to configure the team’s Leads and Pipeline switches on screen? [CRM-BR-513](#crm-br-513)
-- Which analysis shortcuts should each team show? [CRM-BR-514](#crm-br-514)
-- Which users should be able to split CRM views by type or conversion date? [CRM-BR-515](#crm-br-515)
-- Who should reach Recurring Plans configuration? [CRM-BR-516](#crm-br-516)
-- Who should see the blocked-phone control on CRM forms? [CRM-BR-517](#crm-br-517)
-- Who may open the phone unblocking wizard? [CRM-BR-518](#crm-br-518)
-- Which sales users should have read access to visitor records? [CRM-BR-519](#crm-br-519)
-- Which sales users should have read access to visitor tracking rows? [CRM-BR-520](#crm-br-520)
-- Which website tracks should the CRM indicator open? [CRM-BR-521](#crm-br-521)
-- Who should see the CRM opportunity indicator on a contact form? [CRM-BR-522](#crm-br-522)
-- Which Partnership Analysis rows should Sales / Own Documents users see when the contact is assigned to them, assigned to another salesperson, or unassigned? [CRM-BR-523](#crm-br-523)
-- Should Sales / All Documents users see Partnership Analysis rows regardless of the contact’s salesperson? [CRM-BR-524](#crm-br-524)
-- Which users should be able to read CRM activities? [CRM-BR-525](#crm-br-525)
-- Which users should be able to create CRM activities? [CRM-BR-526](#crm-br-526)
-- Which users should be able to update CRM activities? [CRM-BR-527](#crm-br-527)
-- Which users should be able to delete CRM activities? [CRM-BR-528](#crm-br-528)
-- Which activity plans should be available from CRM configuration? [CRM-BR-529](#crm-br-529)
-- Which activity types should the core CRM configuration menu list, and what should it propose for new types? [CRM-BR-530](#crm-br-530)
-- Which sales-order and product activity types, if any, should the CRM configuration menu add when the Sales integration is installed? [CRM-BR-531](#crm-br-531)
-- Who may open the CRM email unblocking confirmation? [CRM-BR-532](#crm-br-532)
-- Which CRM view should the New Leads digest open? [CRM-BR-533](#crm-br-533)
-- Who should see and configure CRM digest KPI switches? [CRM-BR-534](#crm-br-534)
-- Which sales roles should read templates? [CRM-BR-535](#crm-br-535)
-- Who should maintain CRM and contact SMS templates? [CRM-BR-536](#crm-br-536)
-- Which records and users should the core campaign count include? [CRM-BR-537](#crm-br-537)
-- Which CRM records should the campaign drill-down open? [CRM-BR-538](#crm-br-538)
-- Which mailing-attributed records should the operator be able to open? [CRM-BR-539](#crm-br-539)
-- Who should see the CRM count on the campaign form? [CRM-BR-540](#crm-br-540)
-- Should campaign cards show a zero CRM count? [CRM-BR-541](#crm-br-541)
-- At what mailing state should the CRM analysis shortcut appear? [CRM-BR-542](#crm-br-542)
-- Which sales roles should be able to operate the quotation customer wizard? [CRM-BR-543](#crm-br-543)
-- Should users with Own Documents be limited to their own or unassigned orders? [CRM-BR-544](#crm-br-544)
-- Which order-line operations should Own Documents users have, including deletion? [CRM-BR-545](#crm-br-545)
-- Which users should read or maintain orders across salespeople? [CRM-BR-546](#crm-br-546)
-- Should All Documents users be able to delete other sellers’ order lines? [CRM-BR-547](#crm-br-547)
-- Should order deletion be reserved for Sales Administrators? [CRM-BR-548](#crm-br-548)
-- Which customers’ orders should a portal user be able to read? [CRM-BR-549](#crm-br-549)
-- Should portal order-line visibility follow the parent order’s read access? [CRM-BR-550](#crm-br-550)
-- Should Accounting Read-only users see CRM-linked orders and lines across salespeople? [CRM-BR-551](#crm-br-551)
-- Should Invoicing users be permitted to update CRM-linked orders and their lines? [CRM-BR-552](#crm-br-552)
-- Should POS users be able to read CRM-linked orders and lines regardless of sales owner or order origin? [CRM-BR-553](#crm-br-553)
-- Which active companies should limit access to CRM-linked sales documents? [CRM-BR-554](#crm-br-554)
-- What lookback should the Rotting search use, and which boundary records should be included? [CRM-BR-555](#crm-br-555)
-- Which sales role should be able to delete leads and opportunities? [CRM-BR-556](#crm-br-556)
-- Who should be able to maintain sales teams, and within which companies? [CRM-BR-557](#crm-br-557)
-- Should All Documents include report rows for activities on every salesperson’s lead within enabled companies? [CRM-BR-558](#crm-br-558)
-- Should CRM edits with a live chat origin require the same access as reading the source conversation? [CRM-BR-559](#crm-br-559)
-- Should internal users retain permission to read CRM stages? [CRM-BR-560](#crm-br-560)
-- Should Sales Administrators retain permission to create, read, update and delete CRM stages? [CRM-BR-561](#crm-br-561)
-- Should Own Documents sales users retain permission to create, read and update contact categories used in CRM? [CRM-BR-562](#crm-br-562)
-- Should Sales Administrators retain permission to create, read, update and delete CRM lost reasons? [CRM-BR-563](#crm-br-563)
-- Should internal users retain permission to read CRM lost reasons? [CRM-BR-564](#crm-br-564)
-- Should Sales Administrators retain permission to create, read, update and delete CRM-linked calendar events? [CRM-BR-565](#crm-br-565)
-- Should Own Documents sales users retain permission to create, read and update CRM-linked calendar events? [CRM-BR-566](#crm-br-566)
-- Should Sales Administrators retain permission to create, read and update calendar event types? [CRM-BR-567](#crm-br-567)
-- Should internal users retain permission to read calendar event types? [CRM-BR-568](#crm-br-568)
-- Should Sales Administrators retain permission to create, read, update and delete activity types used by CRM? [CRM-BR-569](#crm-br-569)
-- Should Own Documents sales users retain permission to read CRM scoring frequencies? [CRM-BR-570](#crm-br-570)
-- Should Settings administrators retain permission to read CRM scoring frequencies? [CRM-BR-571](#crm-br-571)
-- Should Own Documents sales users retain permission to read CRM scoring fields? [CRM-BR-572](#crm-br-572)
-- Should Settings administrators retain permission to read CRM scoring fields? [CRM-BR-573](#crm-br-573)
-- Should Own Documents sales users retain permission to create, read and update Mark Lost wizard data? [CRM-BR-574](#crm-br-574)
-- Should Own Documents sales users retain permission to create, read and update mass-conversion wizard data? [CRM-BR-575](#crm-br-575)
-- Should Own Documents sales users retain permission to create, read and update opportunity merge wizard data? [CRM-BR-576](#crm-br-576)
-- Should Sales Administrators retain permission to create, read, update and delete CRM recurring plans? [CRM-BR-577](#crm-br-577)
-- Should Own Documents sales users retain permission to read CRM recurring plans? [CRM-BR-578](#crm-br-578)
-- Should Access Rights administrators retain permission to create, read, update and delete scoring update wizard data? [CRM-BR-579](#crm-br-579)
-- Should Sales Administrators retain permission to read activity plans used by CRM? [CRM-BR-580](#crm-br-580)
-- Should Sales Administrators retain permission to create, update and delete CRM-specific activity plans under this CRM-only domain? [CRM-BR-581](#crm-br-581)
-- Should Sales Administrators retain permission to read activity plan templates used by CRM? [CRM-BR-582](#crm-br-582)
-- Should Sales Administrators retain permission to create, update and delete CRM-specific activity plan templates under this CRM-only domain? [CRM-BR-583](#crm-br-583)
-- Which assigned leads should the partner list show by default? [CRM-BR-584](#crm-br-584)
-- Which assigned opportunities should the partner list show by default? [CRM-BR-585](#crm-br-585)
-- Which activity and status choices should partners have on the opportunity list? [CRM-BR-586](#crm-br-586)
-- Should partner lead and opportunity details remain separated by record type? [CRM-BR-587](#crm-br-587)
-- Should the Opportunities card be shown only to graded portal partners? [CRM-BR-588](#crm-br-588)
-- Should portal users keep read access to CRM stages independently of a picker? [CRM-BR-589](#crm-br-589)
-- Should an assigned portal reader be able to post without general lead write? [CRM-BR-590](#crm-br-590)
-- When should a CRM link open the partner portal rather than the back-office form? [CRM-BR-591](#crm-br-591)
-- Which CRM records should Outlook name lookup list for a read-only user? [CRM-BR-592](#crm-br-592)
-- Should displaying CRM leads in the Outlook contact panel require lead creation rights? [CRM-BR-593](#crm-br-593)
-- Which Outlook operations should independently require CRM model permissions? [CRM-BR-594](#crm-br-594)
-- Which Outlook users should see recurring forecast values? [CRM-BR-595](#crm-br-595)
-- Should My Activities include archived CRM records with eligible activities, and start with work assigned to the viewer? [CRM-BR-596](#crm-br-596)
-- Which dates and CRM record statuses should be included when staff open work from the activity menu? [CRM-BR-597](#crm-br-597)
-- Which opportunities should count as open, ongoing or overdue in the pipeline? [CRM-BR-598](#crm-br-598)
-- Should Forecast begin with the salesperson’s current and future closings, including records with no close date? [CRM-BR-599](#crm-br-599)
-- Should Forecast viewers expand the horizon by one date period at a time? [CRM-BR-600](#crm-br-600)
-- Should salespeople change expected closing dates by moving Forecast cards? [CRM-BR-601](#crm-br-601)
-- Should Pipeline Analysis keep opportunities only as a startup choice rather than a hard restriction? [CRM-BR-602](#crm-br-602)
-- Should Leads Analysis include archived records and opportunities by default, and which creation period should it start with? [CRM-BR-603](#crm-br-603)
-- Should team Pipeline Analysis start with this team’s current-year opportunities? [CRM-BR-604](#crm-br-604)
-- Which creation period should the team Leads Analysis start with, if any? [CRM-BR-605](#crm-br-605)
-- Should global Activities Analysis start with the trailing year of completed work? [CRM-BR-606](#crm-br-606)
-- Should team Pipeline Activities start with all accessible completion dates for the selected team? [CRM-BR-607](#crm-br-607)
-- Should activity-history users be able to open the underlying lead only when they already have ordinary lead access? [CRM-BR-608](#crm-br-608)
-- Which phone formats should users be able to find in CRM searches? [CRM-BR-609](#crm-br-609)
-- What information should a CRM-linked private meeting reveal to calendar viewers who are not participants? [CRM-BR-610](#crm-br-610)
-- Which roles should be able to modify private meetings linked to CRM? [CRM-BR-611](#crm-br-611)
-- Which meeting fields should become read-only on the Calendar form? [CRM-BR-612](#crm-br-612)
-- Which changes to computed CRM fields should trigger automation even without a direct edit? [CRM-BR-613](#crm-br-613)
-- Which actions, if any, should run before a CRM record is deleted? [CRM-BR-614](#crm-br-614)
-- Which CRM form fields may trigger pre-save changes or warnings? [CRM-BR-615](#crm-br-615)
-- Which CRM deadlines, creation ages or update times should trigger automation? [CRM-BR-616](#crm-br-616)
-- Should the job preserve a shortened interval after timed automations are disabled? [CRM-BR-617](#crm-br-617)
-- Which trusted integration callbacks should be able to trigger configured CRM actions? [CRM-BR-618](#crm-br-618)
-- Should configured CRM actions require a caller that matches an effective allowed group? [CRM-BR-619](#crm-br-619)
-- Should configured CRM actions require a caller that has model and target record write access? [CRM-BR-620](#crm-br-620)
-- Should CRM server actions remain blocked until definition warnings are resolved? [CRM-BR-621](#crm-br-621)
-- Which CRM workflows, if any, should retain a configured Create action? [CRM-BR-622](#crm-br-622)
-- Which CRM workflows, if any, should retain a configured Duplicate action? [CRM-BR-623](#crm-br-623)
-- Which CRM workflows, if any, should retain a configured Update action? [CRM-BR-624](#crm-br-624)
-- Which CRM workflows, if any, should retain a configured Execute Code action? [CRM-BR-625](#crm-br-625)
-- Which CRM workflows, if any, should retain a configured Multi action? [CRM-BR-626](#crm-br-626)
-- Who should administer CRM data cleanup rules and the suggestion queue? [CRM-BR-627](#crm-br-627)
-- What CRM records may qualify for recycling, and how old must they be? [CRM-BR-628](#crm-br-628)
-- Which CRM cleanup should wait in a review queue instead of changing records immediately? [CRM-BR-629](#crm-br-629)
-- Which CRM cleanup rules, if any, should validate without manual approval? [CRM-BR-630](#crm-br-630)
-- When, if ever, should the recycle process permanently delete CRM records rather than archive them? [CRM-BR-631](#crm-br-631)
-- Should reviewers be able to exclude a suggested CRM record from active cleanup without changing it? [CRM-BR-632](#crm-br-632)
-- Should a dismissed CRM cleanup suggestion be restorable for further review? [CRM-BR-633](#crm-br-633)
-- Should pending CRM suggestions disappear when their original stops matching? [CRM-BR-634](#crm-br-634)
-- Should disabling a cleanup rule dismiss all its active CRM suggestions? [CRM-BR-635](#crm-br-635)
-- Who should receive reminders about CRM cleanup candidates, and how often? [CRM-BR-636](#crm-br-636)
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Should Own Documents users retain access to unassigned leads and opportunities? | [CRM-BR-097](#crm-br-097) |
+| Should All Documents users keep sales records reachable regardless of salesperson? | [CRM-BR-098](#crm-br-098) |
+| Which enabled-company boundary should apply to all ordinary CRM grants? | [CRM-BR-099](#crm-br-099) |
+| Which sales teams should ordinary internal users be able to read? | [CRM-BR-100](#crm-br-100) |
+| What should the Point of Sale role allow on sales teams? | [CRM-BR-101](#crm-br-101) |
+| Should ordinary read require a grade, and should writes remain limited to the dedicated actions? | [CRM-BR-102](#crm-br-102) |
+| Which dedicated partner actions should remain available without general lead write access? | [CRM-BR-103](#crm-br-103) |
+| Should the main Pipeline start with the salesperson’s own opportunities or a broader view? | [CRM-BR-104](#crm-br-104) |
+| Which duplicate matches should reviewers be able to open from a CRM record? | [CRM-BR-741](#crm-br-741) |
+| Which contacts should sales users be able to maintain independently of a CRM link? | [CRM-BR-106](#crm-br-106) |
+| Should a salesperson’s CRM activity analysis exclude other salespeople’s leads even when the viewer authored the activity? | [CRM-BR-107](#crm-br-107) |
+| Which deployed CRM automations and server actions need equivalent behavior? | [CRM-BR-108](#crm-br-108) |
+| Should approved CRM cleanup archive, without invoking Mark Lost? | [CRM-BR-109](#crm-br-109) |
+| Should CRM creation with a live chat origin require the same access as reading the source conversation? | [CRM-BR-110](#crm-br-110) |
+| Who should be able to inspect archived teams and membership history? | [CRM-BR-467](#crm-br-467) |
+| Which team editing controls should each role see? | [CRM-BR-468](#crm-br-468) |
+| Which internal users should be able to inspect membership records? | [CRM-BR-469](#crm-br-469) |
+| Who should maintain sales-team memberships? | [CRM-BR-470](#crm-br-470) |
+| Which operations on shared tags should sales users have? | [CRM-BR-471](#crm-br-471) |
+| Which operations on shared tags should sales administrators have? | [CRM-BR-472](#crm-br-472) |
+| Which teams should a sales user be able to select in Pipeline? | [CRM-BR-473](#crm-br-473) |
+| Should teamless records in a shared or team stage appear when that team is selected? | [CRM-BR-474](#crm-br-474) |
+| Should the team Unassigned shortcut keep returning both record types? | [CRM-BR-475](#crm-br-475) |
+| Who should be able to prepare a partner forwarding request? | [CRM-BR-476](#crm-br-476) |
+| Should the survey show all active attributed leads or only readable ones? | [CRM-BR-477](#crm-br-477) |
+| Who should open survey results and should creation be available there? | [CRM-BR-478](#crm-br-478) |
+| Who should be allowed to run event prospect backfill? | [CRM-BR-479](#crm-br-479) |
+| Who should be able to read lead-generation rules? | [CRM-BR-480](#crm-br-480) |
+| Who should maintain lead-generation rules? | [CRM-BR-481](#crm-br-481) |
+| Who should have direct access to event generation requests? | [CRM-BR-482](#crm-br-482) |
+| Which CRM staff should see the source registrations? | [CRM-BR-483](#crm-br-483) |
+| Should the event count include archived CRM results? | [CRM-BR-484](#crm-br-484) |
+| Who should open the event’s attributed leads and opportunities? | [CRM-BR-485](#crm-br-485) |
+| Should the registration count include archived CRM results? | [CRM-BR-486](#crm-br-486) |
+| Who should open the registration’s attributed leads and opportunities? | [CRM-BR-487](#crm-br-487) |
+| Should sales users be able to perform event registration changes that can affect CRM? | [CRM-BR-488](#crm-br-488) |
+| Who should see the composer’s CRM command? | [CRM-BR-489](#crm-br-489) |
+| Who should see the Create Lead quick action? | [CRM-BR-490](#crm-br-490) |
+| Which sales roles should be allowed to read the origin conversation? | [CRM-BR-491](#crm-br-491) |
+| Which sales roles should be allowed to read or create conversation members? | [CRM-BR-492](#crm-br-492) |
+| Should the script display archived and unreadable results in the total? | [CRM-BR-493](#crm-br-493) |
+| Who should be allowed to open chatbot-attributed CRM results? | [CRM-BR-494](#crm-br-494) |
+| Should the CRM Sessions indicator count sessions that have no messages? | [CRM-BR-495](#crm-br-495) |
+| Should message-free sessions stay outside the Sessions action? | [CRM-BR-496](#crm-br-496) |
+| Who should be able to manage mining requests? | [CRM-BR-497](#crm-br-497) |
+| Which generated records should the request total count? | [CRM-BR-498](#crm-br-498) |
+| Which records should each mining result action expose? | [CRM-BR-499](#crm-br-499) |
+| Which rules should a Sales Administrator be able to access? | [CRM-BR-500](#crm-br-500) |
+| Which rules should sales users in the All Documents group be able to access? | [CRM-BR-501](#crm-br-501) |
+| Which rules should sales users in the Own Documents group be able to access? | [CRM-BR-502](#crm-br-502) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which visits should a Sales Administrator be able to access? | [CRM-BR-503](#crm-br-503) |
+| Which visits should sales users in the All Documents group be able to access? | [CRM-BR-504](#crm-br-504) |
+| Which visits should sales users in the Own Documents group be able to access? | [CRM-BR-505](#crm-br-505) |
+| Which result types should count on each reveal rule? | [CRM-BR-506](#crm-br-506) |
+| Who should drill into reveal results through the rule? | [CRM-BR-507](#crm-br-507) |
+| Which CRM records should the selected team filter show? | [CRM-BR-508](#crm-br-508) |
+| Who should be offered team configuration from the board? | [CRM-BR-509](#crm-br-509) |
+| Which sales roles should reach CRM work and analysis menus? | [CRM-BR-510](#crm-br-510) |
+| Which configuration menus should each CRM administrator role see? | [CRM-BR-511](#crm-br-511) |
+| Should Sales Administrators see Contacts Configuration? | [CRM-BR-512](#crm-br-512) |
+| Who should be able to configure the team’s Leads and Pipeline switches on screen? | [CRM-BR-513](#crm-br-513) |
+| Which analysis shortcuts should each team show? | [CRM-BR-514](#crm-br-514) |
+| Which users should be able to split CRM views by type or conversion date? | [CRM-BR-515](#crm-br-515) |
+| Who should reach Recurring Plans configuration? | [CRM-BR-516](#crm-br-516) |
+| Who should see the blocked-phone control on CRM forms? | [CRM-BR-517](#crm-br-517) |
+| Who may open the phone unblocking wizard? | [CRM-BR-518](#crm-br-518) |
+| Which sales users should have read access to visitor records? | [CRM-BR-519](#crm-br-519) |
+| Which sales users should have read access to visitor tracking rows? | [CRM-BR-520](#crm-br-520) |
+| Which website tracks should the CRM indicator open? | [CRM-BR-521](#crm-br-521) |
+| Who should see the CRM opportunity indicator on a contact form? | [CRM-BR-522](#crm-br-522) |
+| Which Partnership Analysis rows should Sales / Own Documents users see when the contact is assigned to them, assigned to another salesperson, or unassigned? | [CRM-BR-523](#crm-br-523) |
+| Should Sales / All Documents users see Partnership Analysis rows regardless of the contact’s salesperson? | [CRM-BR-524](#crm-br-524) |
+| Which users should be able to read CRM activities? | [CRM-BR-525](#crm-br-525) |
+| Which users should be able to create CRM activities? | [CRM-BR-526](#crm-br-526) |
+| Which users should be able to update CRM activities? | [CRM-BR-527](#crm-br-527) |
+| Which users should be able to delete CRM activities? | [CRM-BR-528](#crm-br-528) |
+| Which activity plans should be available from CRM configuration? | [CRM-BR-529](#crm-br-529) |
+| Which activity types should the core CRM configuration menu list, and what should it propose for new types? | [CRM-BR-530](#crm-br-530) |
+| Which sales-order and product activity types, if any, should the CRM configuration menu add when the Sales integration is installed? | [CRM-BR-531](#crm-br-531) |
+| Who may open the CRM email unblocking confirmation? | [CRM-BR-532](#crm-br-532) |
+| Which CRM view should the New Leads digest open? | [CRM-BR-533](#crm-br-533) |
+| Who should see and configure CRM digest KPI switches? | [CRM-BR-534](#crm-br-534) |
+| Which sales roles should read templates? | [CRM-BR-535](#crm-br-535) |
+| Who should maintain CRM and contact SMS templates? | [CRM-BR-536](#crm-br-536) |
+| Which records and users should the core campaign count include? | [CRM-BR-537](#crm-br-537) |
+| Which CRM records should the campaign drill-down open? | [CRM-BR-538](#crm-br-538) |
+| Which mailing-attributed records should the operator be able to open? | [CRM-BR-539](#crm-br-539) |
+| Who should see the CRM count on the campaign form? | [CRM-BR-540](#crm-br-540) |
+| Should campaign cards show a zero CRM count? | [CRM-BR-541](#crm-br-541) |
+| At what mailing state should the CRM analysis shortcut appear? | [CRM-BR-542](#crm-br-542) |
+| Which sales roles should be able to operate the quotation customer wizard? | [CRM-BR-543](#crm-br-543) |
+| Should users with Own Documents be limited to their own or unassigned orders? | [CRM-BR-544](#crm-br-544) |
+| Which order-line operations should Own Documents users have, including deletion? | [CRM-BR-545](#crm-br-545) |
+| Which users should read or maintain orders across salespeople? | [CRM-BR-546](#crm-br-546) |
+| Should All Documents users be able to delete other sellers’ order lines? | [CRM-BR-547](#crm-br-547) |
+| Should order deletion be reserved for Sales Administrators? | [CRM-BR-548](#crm-br-548) |
+| Which customers’ orders should a portal user be able to read? | [CRM-BR-549](#crm-br-549) |
+| Should portal order-line visibility follow the parent order’s read access? | [CRM-BR-550](#crm-br-550) |
+| Should Accounting Read-only users see CRM-linked orders and lines across salespeople? | [CRM-BR-551](#crm-br-551) |
+| Should Invoicing users be permitted to update CRM-linked orders and their lines? | [CRM-BR-552](#crm-br-552) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Should POS users be able to read CRM-linked orders and lines regardless of sales owner or order origin? | [CRM-BR-553](#crm-br-553) |
+| Which active companies should limit access to CRM-linked sales documents? | [CRM-BR-554](#crm-br-554) |
+| What lookback should the Rotting search use, and which boundary records should be included? | [CRM-BR-555](#crm-br-555) |
+| Which sales role should be able to delete leads and opportunities? | [CRM-BR-556](#crm-br-556) |
+| Who should be able to maintain sales teams, and within which companies? | [CRM-BR-557](#crm-br-557) |
+| Should All Documents include report rows for activities on every salesperson’s lead within enabled companies? | [CRM-BR-558](#crm-br-558) |
+| Should CRM edits with a live chat origin require the same access as reading the source conversation? | [CRM-BR-559](#crm-br-559) |
+| Should internal users retain permission to read CRM stages? | [CRM-BR-560](#crm-br-560) |
+| Should Sales Administrators retain permission to create, read, update and delete CRM stages? | [CRM-BR-561](#crm-br-561) |
+| Should Own Documents sales users retain permission to create, read and update contact categories used in CRM? | [CRM-BR-562](#crm-br-562) |
+| Should Sales Administrators retain permission to create, read, update and delete CRM lost reasons? | [CRM-BR-563](#crm-br-563) |
+| Should internal users retain permission to read CRM lost reasons? | [CRM-BR-564](#crm-br-564) |
+| Should Sales Administrators retain permission to create, read, update and delete CRM-linked calendar events? | [CRM-BR-565](#crm-br-565) |
+| Should Own Documents sales users retain permission to create, read and update CRM-linked calendar events? | [CRM-BR-566](#crm-br-566) |
+| Should Sales Administrators retain permission to create, read and update calendar event types? | [CRM-BR-567](#crm-br-567) |
+| Should internal users retain permission to read calendar event types? | [CRM-BR-568](#crm-br-568) |
+| Should Sales Administrators retain permission to create, read, update and delete activity types used by CRM? | [CRM-BR-569](#crm-br-569) |
+| Should Own Documents sales users retain permission to read CRM scoring frequencies? | [CRM-BR-570](#crm-br-570) |
+| Should Settings administrators retain permission to read CRM scoring frequencies? | [CRM-BR-571](#crm-br-571) |
+| Should Own Documents sales users retain permission to read CRM scoring fields? | [CRM-BR-572](#crm-br-572) |
+| Should Settings administrators retain permission to read CRM scoring fields? | [CRM-BR-573](#crm-br-573) |
+| Should Own Documents sales users retain permission to create, read and update Mark Lost wizard data? | [CRM-BR-574](#crm-br-574) |
+| Should Own Documents sales users retain permission to create, read and update mass-conversion wizard data? | [CRM-BR-575](#crm-br-575) |
+| Should Own Documents sales users retain permission to create, read and update opportunity merge wizard data? | [CRM-BR-576](#crm-br-576) |
+| Should Sales Administrators retain permission to create, read, update and delete CRM recurring plans? | [CRM-BR-577](#crm-br-577) |
+| Should Own Documents sales users retain permission to read CRM recurring plans? | [CRM-BR-578](#crm-br-578) |
+| Should Access Rights administrators retain permission to create, read, update and delete scoring update wizard data? | [CRM-BR-579](#crm-br-579) |
+| Should Sales Administrators retain permission to read activity plans used by CRM? | [CRM-BR-580](#crm-br-580) |
+| Should Sales Administrators retain permission to create, update and delete CRM-specific activity plans under this CRM-only domain? | [CRM-BR-581](#crm-br-581) |
+| Should Sales Administrators retain permission to read activity plan templates used by CRM? | [CRM-BR-582](#crm-br-582) |
+| Should Sales Administrators retain permission to create, update and delete CRM-specific activity plan templates under this CRM-only domain? | [CRM-BR-583](#crm-br-583) |
+| Which assigned leads should the partner list show by default? | [CRM-BR-584](#crm-br-584) |
+| Which assigned opportunities should the partner list show by default? | [CRM-BR-585](#crm-br-585) |
+| Which activity and status choices should partners have on the opportunity list? | [CRM-BR-586](#crm-br-586) |
+| Should partner lead and opportunity details remain separated by record type? | [CRM-BR-587](#crm-br-587) |
+| Should the Opportunities card be shown only to graded portal partners? | [CRM-BR-588](#crm-br-588) |
+| Should portal users keep read access to CRM stages independently of a picker? | [CRM-BR-589](#crm-br-589) |
+| Should an assigned portal reader be able to post without general lead write? | [CRM-BR-590](#crm-br-590) |
+| When should a CRM link open the partner portal rather than the back-office form? | [CRM-BR-591](#crm-br-591) |
+| Which CRM records should Outlook name lookup list for a read-only user? | [CRM-BR-592](#crm-br-592) |
+| Should displaying CRM leads in the Outlook contact panel require lead creation rights? | [CRM-BR-593](#crm-br-593) |
+| Which Outlook operations should independently require CRM model permissions? | [CRM-BR-594](#crm-br-594) |
+| Which Outlook users should see recurring forecast values? | [CRM-BR-595](#crm-br-595) |
+| Should My Activities include archived CRM records with eligible activities, and start with work assigned to the viewer? | [CRM-BR-596](#crm-br-596) |
+| Which dates and CRM record statuses should be included when staff open work from the activity menu? | [CRM-BR-597](#crm-br-597) |
+| Which opportunities should count as open, ongoing or overdue in the pipeline? | [CRM-BR-598](#crm-br-598) |
+| Should Forecast begin with the salesperson’s current and future closings, including records with no close date? | [CRM-BR-599](#crm-br-599) |
+| Should Forecast viewers expand the horizon by one date period at a time? | [CRM-BR-600](#crm-br-600) |
+| Should salespeople change expected closing dates by moving Forecast cards? | [CRM-BR-601](#crm-br-601) |
+| Should Pipeline Analysis keep opportunities only as a startup choice rather than a hard restriction? | [CRM-BR-602](#crm-br-602) |
+
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Should Leads Analysis include archived records and opportunities by default, and which creation period should it start with? | [CRM-BR-603](#crm-br-603) |
+| Should team Pipeline Analysis start with this team’s current-year opportunities? | [CRM-BR-604](#crm-br-604) |
+| Which creation period should the team Leads Analysis start with, if any? | [CRM-BR-605](#crm-br-605) |
+| Should global Activities Analysis start with the trailing year of completed work? | [CRM-BR-606](#crm-br-606) |
+| Should team Pipeline Activities start with all accessible completion dates for the selected team? | [CRM-BR-607](#crm-br-607) |
+| Should activity-history users be able to open the underlying lead only when they already have ordinary lead access? | [CRM-BR-608](#crm-br-608) |
+| Which phone formats should users be able to find in CRM searches? | [CRM-BR-609](#crm-br-609) |
+| What information should a CRM-linked private meeting reveal to calendar viewers who are not participants? | [CRM-BR-610](#crm-br-610) |
+| Which roles should be able to modify private meetings linked to CRM? | [CRM-BR-611](#crm-br-611) |
+| Which meeting fields should become read-only on the Calendar form? | [CRM-BR-612](#crm-br-612) |
+| Which changes to computed CRM fields should trigger automation even without a direct edit? | [CRM-BR-613](#crm-br-613) |
+| Which actions, if any, should run before a CRM record is deleted? | [CRM-BR-614](#crm-br-614) |
+| Which CRM form fields may trigger pre-save changes or warnings? | [CRM-BR-615](#crm-br-615) |
+| Which CRM deadlines, creation ages or update times should trigger automation? | [CRM-BR-616](#crm-br-616) |
+| Should the job preserve a shortened interval after timed automations are disabled? | [CRM-BR-617](#crm-br-617) |
+| Which trusted integration callbacks should be able to trigger configured CRM actions? | [CRM-BR-618](#crm-br-618) |
+| Should configured CRM actions require a caller that matches an effective allowed group? | [CRM-BR-619](#crm-br-619) |
+| Should configured CRM actions require a caller that has model and target record write access? | [CRM-BR-620](#crm-br-620) |
+| Should CRM server actions remain blocked until definition warnings are resolved? | [CRM-BR-621](#crm-br-621) |
+| Which CRM workflows, if any, should retain a configured Create action? | [CRM-BR-622](#crm-br-622) |
+| Which CRM workflows, if any, should retain a configured Duplicate action? | [CRM-BR-623](#crm-br-623) |
+| Which CRM workflows, if any, should retain a configured Update action? | [CRM-BR-624](#crm-br-624) |
+| Which CRM workflows, if any, should retain a configured Execute Code action? | [CRM-BR-625](#crm-br-625) |
+| Which CRM workflows, if any, should retain a configured Multi action? | [CRM-BR-626](#crm-br-626) |
+| Who should administer CRM data cleanup rules and the suggestion queue? | [CRM-BR-627](#crm-br-627) |
+| What CRM records may qualify for recycling, and how old must they be? | [CRM-BR-628](#crm-br-628) |
+| Which CRM cleanup should wait in a review queue instead of changing records immediately? | [CRM-BR-629](#crm-br-629) |
+| Which CRM cleanup rules, if any, should validate without manual approval? | [CRM-BR-630](#crm-br-630) |
+| When, if ever, should the recycle process permanently delete CRM records rather than archive them? | [CRM-BR-631](#crm-br-631) |
+| Should reviewers be able to exclude a suggested CRM record from active cleanup without changing it? | [CRM-BR-632](#crm-br-632) |
+| Should a dismissed CRM cleanup suggestion be restorable for further review? | [CRM-BR-633](#crm-br-633) |
+| Should pending CRM suggestions disappear when their original stops matching? | [CRM-BR-634](#crm-br-634) |
+| Should disabling a cleanup rule dismiss all its active CRM suggestions? | [CRM-BR-635](#crm-br-635) |
+| Who should receive reminders about CRM cleanup candidates, and how often? | [CRM-BR-636](#crm-br-636) |
 
 #### Sales Order Process Owner
 
-- Which CRM values should prefill new quotations, and should opening a quotation leave the deal unchanged? [CRM-BR-111](#crm-br-111)
-- Which customer choice should the quotation wizard propose when CRM has not linked a customer? [CRM-BR-112](#crm-br-112)
-- Which existing CRM records should the Opportunity picker offer? [CRM-BR-113](#crm-br-113)
-- Which readable quotation states should count on an opportunity? [CRM-BR-114](#crm-br-114)
-- Which orders, taxes and currency basis should the CRM order indicators use? [CRM-BR-115](#crm-br-115)
-- Should confirming a linked order raise expected revenue to the highest qualifying untaxed order amount? [CRM-BR-116](#crm-br-116)
-- Which related project should CRM propose on a quotation? [CRM-BR-117](#crm-br-117)
-- Should creating the first quotation attach it as the reinvoiced order on accessible projects without an order? [CRM-BR-118](#crm-br-118)
-- How should confirmation handle event products with missing event setup? [CRM-BR-637](#crm-br-637)
-- Which CRM record states should offer New Quotation? [CRM-BR-638](#crm-br-638)
-- Should the Quotations shortcut be limited to opportunity forms? [CRM-BR-639](#crm-br-639)
-- Should the Orders shortcut require a nonzero order count? [CRM-BR-640](#crm-br-640)
-- Should a customer selection be mandatory for the Existing choice? [CRM-BR-641](#crm-br-641)
-- Should Create make a new customer despite a match when the CRM record has no current link? [CRM-BR-642](#crm-br-642)
-- Should this wizard choice replace the CRM contact with the selected customer? [CRM-BR-643](#crm-br-643)
-- Should No link preserve an existing CRM customer rather than clear it? [CRM-BR-644](#crm-br-644)
-- Who should own a quotation when CRM did not supply a salesperson? [CRM-BR-645](#crm-br-645)
-- How should Sales choose a team when CRM does not supply one? [CRM-BR-646](#crm-br-646)
-- Should orders and CRM records ever be linked across incompatible companies? [CRM-BR-647](#crm-br-647)
-- Should CRM offer a starting list of the current user’s quotations outside an opportunity? [CRM-BR-648](#crm-br-648)
-- Should users reach cancelled quotations from the CRM Quotations shortcut? [CRM-BR-649](#crm-br-649)
-- How should the CRM Orders shortcut choose its initial view and records? [CRM-BR-650](#crm-br-650)
-- Which quotation states should be eligible for confirmation? [CRM-BR-651](#crm-br-651)
+| Question to resolve | Rule IDs |
+| --- | --- |
+| Which CRM values should prefill new quotations, and should opening a quotation leave the deal unchanged? | [CRM-BR-111](#crm-br-111) |
+| Which customer choice should the quotation wizard propose when CRM has not linked a customer? | [CRM-BR-112](#crm-br-112) |
+| Which existing CRM records should the Opportunity picker offer? | [CRM-BR-113](#crm-br-113) |
+| Which readable quotation states should count on an opportunity? | [CRM-BR-114](#crm-br-114) |
+| Which orders, taxes and currency basis should the CRM order indicators use? | [CRM-BR-115](#crm-br-115) |
+| Should confirming a linked order raise expected revenue to the highest qualifying untaxed order amount? | [CRM-BR-116](#crm-br-116) |
+| Which related project should CRM propose on a quotation? | [CRM-BR-117](#crm-br-117) |
+| Should creating the first quotation attach it as the reinvoiced order on accessible projects without an order? | [CRM-BR-118](#crm-br-118) |
+| How should confirmation handle event products with missing event setup? | [CRM-BR-637](#crm-br-637) |
+| Which CRM record states should offer New Quotation? | [CRM-BR-638](#crm-br-638) |
+| Should the Quotations shortcut be limited to opportunity forms? | [CRM-BR-639](#crm-br-639) |
+| Should the Orders shortcut require a nonzero order count? | [CRM-BR-640](#crm-br-640) |
+| Should a customer selection be mandatory for the Existing choice? | [CRM-BR-641](#crm-br-641) |
+| Should Create make a new customer despite a match when the CRM record has no current link? | [CRM-BR-642](#crm-br-642) |
+| Should this wizard choice replace the CRM contact with the selected customer? | [CRM-BR-643](#crm-br-643) |
+| Should No link preserve an existing CRM customer rather than clear it? | [CRM-BR-644](#crm-br-644) |
+| Who should own a quotation when CRM did not supply a salesperson? | [CRM-BR-645](#crm-br-645) |
+| How should Sales choose a team when CRM does not supply one? | [CRM-BR-646](#crm-br-646) |
+| Should orders and CRM records ever be linked across incompatible companies? | [CRM-BR-647](#crm-br-647) |
+| Should CRM offer a starting list of the current user’s quotations outside an opportunity? | [CRM-BR-648](#crm-br-648) |
+| Should users reach cancelled quotations from the CRM Quotations shortcut? | [CRM-BR-649](#crm-br-649) |
+| How should the CRM Orders shortcut choose its initial view and records? | [CRM-BR-650](#crm-br-650) |
+| Which quotation states should be eligible for confirmation? | [CRM-BR-651](#crm-br-651) |
+
+</div>
+
+<div style="white-space: normal; overflow-wrap: anywhere;">
 
 #### Deployment evidence to request
+
+<link rel="stylesheet" href="data:text/css,
+.crm-deployment-evidence > table :is(th, td):last-child {
+  overflow-wrap: break-word;
+}
+">
+
+<div class="crm-deployment-evidence">
 
 | Evidence to request | What it settles | Role that can supply it |
 | --- | --- | --- |
@@ -957,6 +1030,8 @@ Terms used in the questions:
 | Campaign statistics setup and CRM attribution for the mailings under review | Which leads and opportunities are attributed to each mailing and contribute to its count | Marketing Operations Manager |
 | Actual mailing owner’s CRM read access | Whether the mailing statistics can include the CRM count for that owner | Security and Access Owner |
 
+</div>
+
 ### Coverage
 
 **Install gates.** `depends` lists the add-ons required for installation. The `auto_install` value identifies which dependencies can trigger automatic installation:
@@ -976,7 +1051,38 @@ Pinned evidence: `odoo/modules/module.py::_DEFAULT_MANIFEST::L60-L69`; `odoo/mod
 
 Grouped exclusions name each screened add-on once. Module rule links reflect material evidence cited in the appendix, not transitive dependencies. An excluded add-on can link to rules its tests corroborate without enforcing any of them. Workflow and runtime mechanism links identify the rules reviewed for each item.
 
+<link rel="stylesheet" href="data:text/css,
+.crm-coverage-scroll {
+  max-width: 100%25;
+  overflow-x: auto;
+  scroll-margin-block-start: 5rem;
+}
+.crm-coverage-scroll:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.crm-coverage-scroll > table {
+  width: 100%25;
+  min-width: 45rem;
+  table-layout: fixed;
+}
+.crm-coverage-scroll th { box-sizing: border-box; }
+.crm-coverage-scroll th:nth-child(1) { width: 18.5%25; }
+.crm-coverage-scroll th:nth-child(2) { width: 15.5%25; }
+.crm-coverage-scroll th:nth-child(3) { width: 14.5%25; }
+.crm-coverage-scroll th:nth-child(4) { width: 14%25; }
+.crm-coverage-scroll th:nth-child(5) { width: 17%25; }
+.crm-coverage-scroll th:nth-child(6) { width: 20.5%25; }
+.crm-coverage-scroll td:nth-child(5) a { white-space: nowrap; }
+@media (max-width: 47.5rem) {
+  /* Keep the heading in view when keyboard focus enters a long table. */
+  .crm-coverage-scroll { max-block-size: 65vh; }
+}
+">
+
 #### Workflows
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: Workflows" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -992,13 +1098,21 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | Quotation handoff | Workflow | Not applicable | Covered | [CRM-BR-076](#crm-br-076), [CRM-BR-111](#crm-br-111), [CRM-BR-112](#crm-br-112), [CRM-BR-113](#crm-br-113), [CRM-BR-114](#crm-br-114), [CRM-BR-115](#crm-br-115), [CRM-BR-116](#crm-br-116), [CRM-BR-117](#crm-br-117), [CRM-BR-118](#crm-br-118), [CRM-BR-185](#crm-br-185), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-225](#crm-br-225), [CRM-BR-271](#crm-br-271), [CRM-BR-272](#crm-br-272), [CRM-BR-380](#crm-br-380), [CRM-BR-544](#crm-br-544), [CRM-BR-545](#crm-br-545), [CRM-BR-546](#crm-br-546), [CRM-BR-547](#crm-br-547), [CRM-BR-548](#crm-br-548), [CRM-BR-549](#crm-br-549), [CRM-BR-550](#crm-br-550), [CRM-BR-551](#crm-br-551), [CRM-BR-552](#crm-br-552), [CRM-BR-553](#crm-br-553), [CRM-BR-554](#crm-br-554), [CRM-BR-637](#crm-br-637), [CRM-BR-638](#crm-br-638), [CRM-BR-639](#crm-br-639), [CRM-BR-640](#crm-br-640), [CRM-BR-641](#crm-br-641), [CRM-BR-642](#crm-br-642), [CRM-BR-643](#crm-br-643), [CRM-BR-644](#crm-br-644), [CRM-BR-645](#crm-br-645), [CRM-BR-646](#crm-br-646), [CRM-BR-647](#crm-br-647), [CRM-BR-648](#crm-br-648), [CRM-BR-649](#crm-br-649), [CRM-BR-650](#crm-br-650), [CRM-BR-651](#crm-br-651) | — |
 | Mail, activities and meetings | Workflow | Not applicable | Partially covered | [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-103](#crm-br-103), [CRM-BR-107](#crm-br-107), [CRM-BR-119](#crm-br-119), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-126](#crm-br-126), [CRM-BR-127](#crm-br-127), [CRM-BR-128](#crm-br-128), [CRM-BR-129](#crm-br-129), [CRM-BR-130](#crm-br-130), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-200](#crm-br-200), [CRM-BR-210](#crm-br-210), [CRM-BR-219](#crm-br-219), [CRM-BR-229](#crm-br-229), [CRM-BR-279](#crm-br-279), [CRM-BR-309](#crm-br-309), [CRM-BR-518](#crm-br-518), [CRM-BR-525](#crm-br-525), [CRM-BR-526](#crm-br-526), [CRM-BR-527](#crm-br-527), [CRM-BR-528](#crm-br-528), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-532](#crm-br-532), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-535](#crm-br-535), [CRM-BR-536](#crm-br-536), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-539](#crm-br-539), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-542](#crm-br-542), [CRM-BR-558](#crm-br-558), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-590](#crm-br-590), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-610](#crm-br-610), [CRM-BR-611](#crm-br-611), [CRM-BR-612](#crm-br-612), [CRM-BR-636](#crm-br-636), [CRM-BR-652](#crm-br-652), [CRM-BR-653](#crm-br-653), [CRM-BR-654](#crm-br-654), [CRM-BR-655](#crm-br-655), [CRM-BR-656](#crm-br-656), [CRM-BR-657](#crm-br-657), [CRM-BR-658](#crm-br-658), [CRM-BR-659](#crm-br-659), [CRM-BR-660](#crm-br-660), [CRM-BR-661](#crm-br-661), [CRM-BR-662](#crm-br-662), [CRM-BR-663](#crm-br-663), [CRM-BR-664](#crm-br-664), [CRM-BR-665](#crm-br-665), [CRM-BR-666](#crm-br-666), [CRM-BR-667](#crm-br-667), [CRM-BR-668](#crm-br-668), [CRM-BR-669](#crm-br-669), [CRM-BR-670](#crm-br-670), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-679](#crm-br-679), [CRM-BR-680](#crm-br-680), [CRM-BR-681](#crm-br-681), [CRM-BR-682](#crm-br-682), [CRM-BR-683](#crm-br-683), [CRM-BR-684](#crm-br-684), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-687](#crm-br-687), [CRM-BR-688](#crm-br-688), [CRM-BR-689](#crm-br-689), [CRM-BR-690](#crm-br-690), [CRM-BR-691](#crm-br-691), [CRM-BR-692](#crm-br-692), [CRM-BR-693](#crm-br-693), [CRM-BR-694](#crm-br-694), [CRM-BR-695](#crm-br-695), [CRM-BR-696](#crm-br-696), [CRM-BR-697](#crm-br-697), [CRM-BR-698](#crm-br-698), [CRM-BR-699](#crm-br-699), [CRM-BR-700](#crm-br-700), [CRM-BR-701](#crm-br-701), [CRM-BR-702](#crm-br-702), [CRM-BR-703](#crm-br-703), [CRM-BR-704](#crm-br-704), [CRM-BR-705](#crm-br-705), [CRM-BR-706](#crm-br-706), [CRM-BR-707](#crm-br-707), [CRM-BR-708](#crm-br-708), [CRM-BR-709](#crm-br-709), [CRM-BR-710](#crm-br-710), [CRM-BR-711](#crm-br-711), [CRM-BR-712](#crm-br-712), [CRM-BR-713](#crm-br-713), [CRM-BR-714](#crm-br-714), [CRM-BR-715](#crm-br-715), [CRM-BR-716](#crm-br-716), [CRM-BR-717](#crm-br-717), [CRM-BR-718](#crm-br-718), [CRM-BR-719](#crm-br-719), [CRM-BR-720](#crm-br-720), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-723](#crm-br-723), [CRM-BR-724](#crm-br-724), [CRM-BR-730](#crm-br-730), [CRM-BR-731](#crm-br-731), [CRM-BR-732](#crm-br-732), [CRM-BR-733](#crm-br-733), [CRM-BR-734](#crm-br-734), [CRM-BR-735](#crm-br-735) | The checkout does not establish inbound routing, followers or delivery in the deployment. |
 
+</div>
+
 #### Core CRM
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: Core CRM" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
 | `crm` | Core | `depends`: base_setup, base_install_request, sales_team, mail, calendar, resource, utm, web_tour, contacts, digest, phone_validation; `auto_install`: False | Partially covered | [CRM-BR-001](#crm-br-001), [CRM-BR-002](#crm-br-002), [CRM-BR-003](#crm-br-003), [CRM-BR-004](#crm-br-004), [CRM-BR-005](#crm-br-005), [CRM-BR-006](#crm-br-006), [CRM-BR-007](#crm-br-007), [CRM-BR-010](#crm-br-010), [CRM-BR-021](#crm-br-021), [CRM-BR-023](#crm-br-023), [CRM-BR-024](#crm-br-024), [CRM-BR-025](#crm-br-025), [CRM-BR-026](#crm-br-026), [CRM-BR-027](#crm-br-027), [CRM-BR-028](#crm-br-028), [CRM-BR-029](#crm-br-029), [CRM-BR-030](#crm-br-030), [CRM-BR-031](#crm-br-031), [CRM-BR-032](#crm-br-032), [CRM-BR-033](#crm-br-033), [CRM-BR-034](#crm-br-034), [CRM-BR-035](#crm-br-035), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-038](#crm-br-038), [CRM-BR-039](#crm-br-039), [CRM-BR-040](#crm-br-040), [CRM-BR-041](#crm-br-041), [CRM-BR-042](#crm-br-042), [CRM-BR-043](#crm-br-043), [CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-047](#crm-br-047), [CRM-BR-048](#crm-br-048), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-052](#crm-br-052), [CRM-BR-053](#crm-br-053), [CRM-BR-054](#crm-br-054), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-057](#crm-br-057), [CRM-BR-058](#crm-br-058), [CRM-BR-739](#crm-br-739), [CRM-BR-061](#crm-br-061), [CRM-BR-062](#crm-br-062), [CRM-BR-063](#crm-br-063), [CRM-BR-064](#crm-br-064), [CRM-BR-065](#crm-br-065), [CRM-BR-066](#crm-br-066), [CRM-BR-067](#crm-br-067), [CRM-BR-068](#crm-br-068), [CRM-BR-069](#crm-br-069), [CRM-BR-070](#crm-br-070), [CRM-BR-071](#crm-br-071), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-075](#crm-br-075), [CRM-BR-076](#crm-br-076), [CRM-BR-077](#crm-br-077), [CRM-BR-078](#crm-br-078), [CRM-BR-079](#crm-br-079), [CRM-BR-080](#crm-br-080), [CRM-BR-081](#crm-br-081), [CRM-BR-082](#crm-br-082), [CRM-BR-083](#crm-br-083), [CRM-BR-084](#crm-br-084), [CRM-BR-085](#crm-br-085), [CRM-BR-086](#crm-br-086), [CRM-BR-087](#crm-br-087), [CRM-BR-088](#crm-br-088), [CRM-BR-089](#crm-br-089), [CRM-BR-090](#crm-br-090), [CRM-BR-092](#crm-br-092), [CRM-BR-740](#crm-br-740), [CRM-BR-096](#crm-br-096), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-102](#crm-br-102), [CRM-BR-104](#crm-br-104), [CRM-BR-741](#crm-br-741), [CRM-BR-106](#crm-br-106), [CRM-BR-107](#crm-br-107), [CRM-BR-109](#crm-br-109), [CRM-BR-112](#crm-br-112), [CRM-BR-115](#crm-br-115), [CRM-BR-116](#crm-br-116), [CRM-BR-120](#crm-br-120), [CRM-BR-121](#crm-br-121), [CRM-BR-122](#crm-br-122), [CRM-BR-123](#crm-br-123), [CRM-BR-124](#crm-br-124), [CRM-BR-125](#crm-br-125), [CRM-BR-128](#crm-br-128), [CRM-BR-130](#crm-br-130), [CRM-BR-132](#crm-br-132), [CRM-BR-176](#crm-br-176), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-179](#crm-br-179), [CRM-BR-180](#crm-br-180), [CRM-BR-181](#crm-br-181), [CRM-BR-182](#crm-br-182), [CRM-BR-183](#crm-br-183), [CRM-BR-184](#crm-br-184), [CRM-BR-185](#crm-br-185), [CRM-BR-186](#crm-br-186), [CRM-BR-187](#crm-br-187), [CRM-BR-188](#crm-br-188), [CRM-BR-189](#crm-br-189), [CRM-BR-190](#crm-br-190), [CRM-BR-191](#crm-br-191), [CRM-BR-192](#crm-br-192), [CRM-BR-193](#crm-br-193), [CRM-BR-194](#crm-br-194), [CRM-BR-195](#crm-br-195), [CRM-BR-196](#crm-br-196), [CRM-BR-197](#crm-br-197), [CRM-BR-198](#crm-br-198), [CRM-BR-199](#crm-br-199), [CRM-BR-200](#crm-br-200), [CRM-BR-210](#crm-br-210), [CRM-BR-211](#crm-br-211), [CRM-BR-212](#crm-br-212), [CRM-BR-213](#crm-br-213), [CRM-BR-218](#crm-br-218), [CRM-BR-221](#crm-br-221), [CRM-BR-225](#crm-br-225), [CRM-BR-226](#crm-br-226), [CRM-BR-227](#crm-br-227), [CRM-BR-230](#crm-br-230), [CRM-BR-231](#crm-br-231), [CRM-BR-232](#crm-br-232), [CRM-BR-233](#crm-br-233), [CRM-BR-234](#crm-br-234), [CRM-BR-235](#crm-br-235), [CRM-BR-236](#crm-br-236), [CRM-BR-237](#crm-br-237), [CRM-BR-238](#crm-br-238), [CRM-BR-239](#crm-br-239), [CRM-BR-240](#crm-br-240), [CRM-BR-243](#crm-br-243), [CRM-BR-244](#crm-br-244), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-247](#crm-br-247), [CRM-BR-248](#crm-br-248), [CRM-BR-249](#crm-br-249), [CRM-BR-250](#crm-br-250), [CRM-BR-251](#crm-br-251), [CRM-BR-252](#crm-br-252), [CRM-BR-253](#crm-br-253), [CRM-BR-254](#crm-br-254), [CRM-BR-255](#crm-br-255), [CRM-BR-256](#crm-br-256), [CRM-BR-257](#crm-br-257), [CRM-BR-258](#crm-br-258), [CRM-BR-261](#crm-br-261), [CRM-BR-270](#crm-br-270), [CRM-BR-271](#crm-br-271), [CRM-BR-273](#crm-br-273), [CRM-BR-274](#crm-br-274), [CRM-BR-275](#crm-br-275), [CRM-BR-276](#crm-br-276), [CRM-BR-277](#crm-br-277), [CRM-BR-279](#crm-br-279), [CRM-BR-280](#crm-br-280), [CRM-BR-281](#crm-br-281), [CRM-BR-282](#crm-br-282), [CRM-BR-283](#crm-br-283), [CRM-BR-284](#crm-br-284), [CRM-BR-285](#crm-br-285), [CRM-BR-286](#crm-br-286), [CRM-BR-287](#crm-br-287), [CRM-BR-288](#crm-br-288), [CRM-BR-289](#crm-br-289), [CRM-BR-290](#crm-br-290), [CRM-BR-291](#crm-br-291), [CRM-BR-292](#crm-br-292), [CRM-BR-293](#crm-br-293), [CRM-BR-294](#crm-br-294), [CRM-BR-295](#crm-br-295), [CRM-BR-296](#crm-br-296), [CRM-BR-297](#crm-br-297), [CRM-BR-298](#crm-br-298), [CRM-BR-299](#crm-br-299), [CRM-BR-300](#crm-br-300), [CRM-BR-301](#crm-br-301), [CRM-BR-302](#crm-br-302), [CRM-BR-314](#crm-br-314), [CRM-BR-317](#crm-br-317), [CRM-BR-318](#crm-br-318), [CRM-BR-319](#crm-br-319), [CRM-BR-320](#crm-br-320), [CRM-BR-321](#crm-br-321), [CRM-BR-322](#crm-br-322), [CRM-BR-323](#crm-br-323), [CRM-BR-324](#crm-br-324), [CRM-BR-325](#crm-br-325), [CRM-BR-326](#crm-br-326), [CRM-BR-327](#crm-br-327), [CRM-BR-328](#crm-br-328), [CRM-BR-329](#crm-br-329), [CRM-BR-330](#crm-br-330), [CRM-BR-331](#crm-br-331), [CRM-BR-332](#crm-br-332), [CRM-BR-333](#crm-br-333), [CRM-BR-334](#crm-br-334), [CRM-BR-335](#crm-br-335), [CRM-BR-336](#crm-br-336), [CRM-BR-337](#crm-br-337), [CRM-BR-338](#crm-br-338), [CRM-BR-339](#crm-br-339), [CRM-BR-340](#crm-br-340), [CRM-BR-341](#crm-br-341), [CRM-BR-342](#crm-br-342), [CRM-BR-343](#crm-br-343), [CRM-BR-344](#crm-br-344), [CRM-BR-345](#crm-br-345), [CRM-BR-346](#crm-br-346), [CRM-BR-347](#crm-br-347), [CRM-BR-348](#crm-br-348), [CRM-BR-349](#crm-br-349), [CRM-BR-350](#crm-br-350), [CRM-BR-351](#crm-br-351), [CRM-BR-352](#crm-br-352), [CRM-BR-353](#crm-br-353), [CRM-BR-354](#crm-br-354), [CRM-BR-356](#crm-br-356), [CRM-BR-357](#crm-br-357), [CRM-BR-358](#crm-br-358), [CRM-BR-359](#crm-br-359), [CRM-BR-360](#crm-br-360), [CRM-BR-361](#crm-br-361), [CRM-BR-362](#crm-br-362), [CRM-BR-363](#crm-br-363), [CRM-BR-364](#crm-br-364), [CRM-BR-365](#crm-br-365), [CRM-BR-366](#crm-br-366), [CRM-BR-367](#crm-br-367), [CRM-BR-368](#crm-br-368), [CRM-BR-369](#crm-br-369), [CRM-BR-370](#crm-br-370), [CRM-BR-371](#crm-br-371), [CRM-BR-372](#crm-br-372), [CRM-BR-373](#crm-br-373), [CRM-BR-374](#crm-br-374), [CRM-BR-375](#crm-br-375), [CRM-BR-376](#crm-br-376), [CRM-BR-377](#crm-br-377), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379), [CRM-BR-380](#crm-br-380), [CRM-BR-381](#crm-br-381), [CRM-BR-382](#crm-br-382), [CRM-BR-383](#crm-br-383), [CRM-BR-384](#crm-br-384), [CRM-BR-385](#crm-br-385), [CRM-BR-386](#crm-br-386), [CRM-BR-387](#crm-br-387), [CRM-BR-389](#crm-br-389), [CRM-BR-390](#crm-br-390), [CRM-BR-392](#crm-br-392), [CRM-BR-394](#crm-br-394), [CRM-BR-395](#crm-br-395), [CRM-BR-396](#crm-br-396), [CRM-BR-397](#crm-br-397), [CRM-BR-398](#crm-br-398), [CRM-BR-399](#crm-br-399), [CRM-BR-400](#crm-br-400), [CRM-BR-401](#crm-br-401), [CRM-BR-402](#crm-br-402), [CRM-BR-403](#crm-br-403), [CRM-BR-404](#crm-br-404), [CRM-BR-407](#crm-br-407), [CRM-BR-411](#crm-br-411), [CRM-BR-412](#crm-br-412), [CRM-BR-413](#crm-br-413), [CRM-BR-414](#crm-br-414), [CRM-BR-415](#crm-br-415), [CRM-BR-416](#crm-br-416), [CRM-BR-417](#crm-br-417), [CRM-BR-418](#crm-br-418), [CRM-BR-419](#crm-br-419), [CRM-BR-420](#crm-br-420), [CRM-BR-421](#crm-br-421), [CRM-BR-422](#crm-br-422), [CRM-BR-423](#crm-br-423), [CRM-BR-424](#crm-br-424), [CRM-BR-425](#crm-br-425), [CRM-BR-426](#crm-br-426), [CRM-BR-430](#crm-br-430), [CRM-BR-431](#crm-br-431), [CRM-BR-432](#crm-br-432), [CRM-BR-433](#crm-br-433), [CRM-BR-435](#crm-br-435), [CRM-BR-436](#crm-br-436), [CRM-BR-437](#crm-br-437), [CRM-BR-442](#crm-br-442), [CRM-BR-095](#crm-br-095), [CRM-BR-448](#crm-br-448), [CRM-BR-450](#crm-br-450), [CRM-BR-451](#crm-br-451), [CRM-BR-461](#crm-br-461), [CRM-BR-470](#crm-br-470), [CRM-BR-471](#crm-br-471), [CRM-BR-472](#crm-br-472), [CRM-BR-473](#crm-br-473), [CRM-BR-474](#crm-br-474), [CRM-BR-475](#crm-br-475), [CRM-BR-508](#crm-br-508), [CRM-BR-509](#crm-br-509), [CRM-BR-510](#crm-br-510), [CRM-BR-511](#crm-br-511), [CRM-BR-512](#crm-br-512), [CRM-BR-513](#crm-br-513), [CRM-BR-514](#crm-br-514), [CRM-BR-515](#crm-br-515), [CRM-BR-516](#crm-br-516), [CRM-BR-517](#crm-br-517), [CRM-BR-522](#crm-br-522), [CRM-BR-529](#crm-br-529), [CRM-BR-530](#crm-br-530), [CRM-BR-531](#crm-br-531), [CRM-BR-533](#crm-br-533), [CRM-BR-534](#crm-br-534), [CRM-BR-537](#crm-br-537), [CRM-BR-538](#crm-br-538), [CRM-BR-540](#crm-br-540), [CRM-BR-541](#crm-br-541), [CRM-BR-555](#crm-br-555), [CRM-BR-556](#crm-br-556), [CRM-BR-558](#crm-br-558), [CRM-BR-560](#crm-br-560), [CRM-BR-561](#crm-br-561), [CRM-BR-562](#crm-br-562), [CRM-BR-563](#crm-br-563), [CRM-BR-564](#crm-br-564), [CRM-BR-565](#crm-br-565), [CRM-BR-566](#crm-br-566), [CRM-BR-567](#crm-br-567), [CRM-BR-568](#crm-br-568), [CRM-BR-569](#crm-br-569), [CRM-BR-570](#crm-br-570), [CRM-BR-571](#crm-br-571), [CRM-BR-572](#crm-br-572), [CRM-BR-573](#crm-br-573), [CRM-BR-574](#crm-br-574), [CRM-BR-575](#crm-br-575), [CRM-BR-576](#crm-br-576), [CRM-BR-577](#crm-br-577), [CRM-BR-578](#crm-br-578), [CRM-BR-579](#crm-br-579), [CRM-BR-580](#crm-br-580), [CRM-BR-581](#crm-br-581), [CRM-BR-582](#crm-br-582), [CRM-BR-583](#crm-br-583), [CRM-BR-596](#crm-br-596), [CRM-BR-597](#crm-br-597), [CRM-BR-598](#crm-br-598), [CRM-BR-599](#crm-br-599), [CRM-BR-600](#crm-br-600), [CRM-BR-601](#crm-br-601), [CRM-BR-602](#crm-br-602), [CRM-BR-603](#crm-br-603), [CRM-BR-604](#crm-br-604), [CRM-BR-605](#crm-br-605), [CRM-BR-606](#crm-br-606), [CRM-BR-607](#crm-br-607), [CRM-BR-608](#crm-br-608), [CRM-BR-609](#crm-br-609), [CRM-BR-642](#crm-br-642), [CRM-BR-643](#crm-br-643), [CRM-BR-657](#crm-br-657), [CRM-BR-667](#crm-br-667), [CRM-BR-671](#crm-br-671), [CRM-BR-672](#crm-br-672), [CRM-BR-673](#crm-br-673), [CRM-BR-674](#crm-br-674), [CRM-BR-675](#crm-br-675), [CRM-BR-676](#crm-br-676), [CRM-BR-677](#crm-br-677), [CRM-BR-678](#crm-br-678), [CRM-BR-681](#crm-br-681), [CRM-BR-682](#crm-br-682), [CRM-BR-683](#crm-br-683), [CRM-BR-685](#crm-br-685), [CRM-BR-686](#crm-br-686), [CRM-BR-687](#crm-br-687), [CRM-BR-688](#crm-br-688), [CRM-BR-692](#crm-br-692), [CRM-BR-705](#crm-br-705), [CRM-BR-706](#crm-br-706), [CRM-BR-707](#crm-br-707), [CRM-BR-708](#crm-br-708), [CRM-BR-709](#crm-br-709), [CRM-BR-710](#crm-br-710), [CRM-BR-711](#crm-br-711), [CRM-BR-712](#crm-br-712), [CRM-BR-715](#crm-br-715), [CRM-BR-721](#crm-br-721), [CRM-BR-722](#crm-br-722), [CRM-BR-730](#crm-br-730), [CRM-BR-736](#crm-br-736) | Presentation-only charts, celebratory effects, interface layout, translations, media and demo flows are not rules. Actual settings, jobs and use are unverified. The pinned source declares `crm.lead_mining_in_pipeline`, but no production reader is identified in the repository. The CRM System Administrator or Integration Owner can identify any deployed consumer. |
 
+</div>
+
 #### CRM extensions
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: CRM extensions" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -1031,7 +1145,11 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | `website_event_crm` | CRM extension | `depends`: event_crm, website_event; `auto_install`: True | Covered | [CRM-BR-014](#crm-br-014), [CRM-BR-143](#crm-br-143), [CRM-BR-144](#crm-br-144), [CRM-BR-146](#crm-br-146) | — |
 | `website_partnership` | CRM extension | `depends`: partnership, website_partner; `auto_install`: False | Excluded | — | Publishes partner directory and grades; directory visibility is not CRM record visibility. |
 
+</div>
+
 #### Connected modules
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: Connected modules" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -1067,7 +1185,11 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | `website_slides` | Connected module | `depends`: portal_rating, website, website_mail, website_profile, digest; `auto_install`: False | Partially covered | [CRM-BR-429](#crm-br-429) | Covered the contact-merge refusal when candidates share a course, which prevents relinking CRM records to the surviving contact. Course publication and learning progress are excluded. |
 | `website_sms` | Connected module | `depends`: website, sms; `auto_install`: True | Partially covered | [CRM-BR-128](#crm-br-128), [CRM-BR-717](#crm-br-717), [CRM-BR-718](#crm-br-718) | Covered mobile-button visibility and when the visitor SMS action proposes a matching lead or opportunity. SMS delivery and visitor messaging unrelated to CRM are excluded. |
 
+</div>
+
 #### Add-ons outside the CRM dependency chain
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: Add-ons outside the CRM dependency chain" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -1082,7 +1204,11 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | `spreadsheet_dashboard_sale`, `spreadsheet_dashboard_website_sale` | Outside closure | `spreadsheet_dashboard_sale` — `depends`: spreadsheet_dashboard, sale; `auto_install`: ['sale'] • `spreadsheet_dashboard_website_sale` — `depends`: spreadsheet_dashboard, website_sale; `auto_install`: ['website_sale'] | Excluded | — | Standalone sales or website dashboards; sales groups gate dashboards but do not reach or alter a covered CRM record. |
 | `web` | Outside closure | `web` — `depends`: base; `auto_install`: True | Partially covered | [CRM-BR-104](#crm-br-104), [CRM-BR-128](#crm-br-128), [CRM-BR-177](#crm-br-177), [CRM-BR-178](#crm-br-178), [CRM-BR-211](#crm-br-211), [CRM-BR-213](#crm-br-213), [CRM-BR-223](#crm-br-223), [CRM-BR-224](#crm-br-224), [CRM-BR-230](#crm-br-230), [CRM-BR-233](#crm-br-233), [CRM-BR-247](#crm-br-247), [CRM-BR-596](#crm-br-596), [CRM-BR-601](#crm-br-601) | Covered default CRM filters, stage and forecast groups, form defaults and record creation from shared device files. The CRM System Administrator has not confirmed use of device sharing for CRM intake. |
 
+</div>
+
 #### Runtime mechanisms
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage: Runtime mechanisms" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -1092,6 +1218,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | Contact merge foreign-key updates | Runtime mechanism | Not applicable | Covered | [CRM-BR-094](#crm-br-094), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-429](#crm-br-429), [CRM-BR-430](#crm-br-430), [CRM-BR-444](#crm-br-444) | — |
 | Spreadsheet import | Runtime mechanism | Not applicable | Partially covered | [CRM-BR-005](#crm-br-005), [CRM-BR-182](#crm-br-182), [CRM-BR-201](#crm-br-201), [CRM-BR-202](#crm-br-202), [CRM-BR-203](#crm-br-203), [CRM-BR-204](#crm-br-204), [CRM-BR-205](#crm-br-205), [CRM-BR-206](#crm-br-206), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-210](#crm-br-210) | CRM System Administrator: customer import mappings, defaults and practices. |
 | Custom or licensed add-ons outside the checkout | Runtime mechanism | Not applicable | Unverified | — | CRM System Administrator: installed module names/states and the source or specifications for custom and licensed add-ons. |
+
+</div>
 
 **Retired rule IDs.** These numbers are not assigned again:
 
@@ -20114,16 +20242,24 @@ Each rule record is followed by its evidence table. Use the stable rule ID to fi
 
 ### Static validation results and limitations
 
+<link rel="stylesheet" href="data:text/css,
+.crm-validation-disclosures > table :is(th, td):first-child {
+  overflow-wrap: break-word;
+}
+">
+
+<div class="crm-validation-disclosures">
+
 #### Catalog and register checks
 
 The checks below compare the published Markdown and CSV with the first-run catalog and register. They do not reassess the rules or their source evidence.
 
 | Check | Method and result |
 | --- | --- |
-| Rule records and decisions | Matched all 730 records in catalog order by their unique three-digit IDs. All 11 required labels and any characterization scenario match the first-run record. There are 729 Source-confirmed rules, 1 Unverified rule (`CRM-BR-108`), 31 flags for unresolved policy intent and 730 Pending review decisions. All 677 proposed scenarios and 37 evidence conflict notes were retained. |
+| Rule records and decisions | Matched all 730 records in catalog order by their unique three-digit IDs. All 11 required labels and any characterization scenario match the first-run record. Checked that all 730 records have exactly one of the five allowed owner roles in both Markdown and CSV, with the same role for each ID. There are 729 Source-confirmed rules, 1 Unverified rule (`CRM-BR-108`), 31 flags for unresolved policy intent and 730 Pending review decisions. All 677 proposed scenarios and 37 evidence conflict notes were retained. |
 | Evidence and coverage | Compared all 730 evidence tables line for line: 2,950 locator occurrences, including 14 heading/key references that remain Markdown-only. All 87 coverage rows retain their six columns and rule links, in six tables by kind. Coverage, evidence and record ID sets match. The 11 retired IDs are listed, not reused. |
 | Questions and evidence requests | Compared the 729 open questions and their rule links by owner role, all 27 evidence requests and the six glossary terms with the first-run Markdown. |
-| Structure and links | Verified the executive summary, eleven capability sections and final Evidence appendix. The body has 1,735 visible words including headings, contents and table text; the largest of 751 tables has 31 data rows. Resolved 1,471 explicit anchors, 3,661 internal links and the relative companion CSV link. |
+| Structure and links | Verified the executive summary, eleven capability sections and final Evidence appendix. The body has 1,796 visible words including headings, contents and table text; the largest of 770 tables has 50 data rows. Resolved 1,471 explicit anchors, 3,663 internal links and the relative companion CSV link. |
 | Register format and parity | Parsed strict UTF-8/LF CSV with no byte order mark, the exact 17-column header and 730 unique rows. All 12,410 fields match the Markdown projection, including evidence status, decision and the 2,936 ordered symbol/record references. No discrepancies were found. |
 | Register identity and change scope | Compared the relocated register byte for byte with the first-run CSV. The prior path is absent. Git reports only the Markdown change and a 100% CSV rename. |
 
@@ -20139,6 +20275,8 @@ The results below are from the first-run review of the analyzed Odoo revision. T
 | Evidence status: deployment gaps | Reviewed the gate and evidence supplier separately from the shipped outcome. [Open decisions](#open-decisions) lists 27 requests, each with the evidence item, what it settles and its supplier. In the rule records, 609 questions name missing evidence and a supplier, including 474 configuration-tagged Source-confirmed rules and the one Unverified rule, which also identifies the configured action path. The other five configuration-tagged rules describe record links or a per-action choice, not an unknown deployed gate. The request to the CRM System Administrator for deployed caller settings covers `CRM-BR-121`, `CRM-BR-248`, `CRM-BR-657`, `CRM-BR-677`, and `CRM-BR-678`. |
 | Representative cases | Traced the five cases below using pinned source and existing assertions. No scenario or test was executed. |
 
+</div>
+
 The first run also found existing test evidence cited in 231 of the 677 proposed scenarios and confirmed that serializing the register produced the same bytes.
 
 #### First-run representative static traces
@@ -20151,4 +20289,6 @@ The first run also found existing test evidence cited in 231 of the 677 proposed
 
 #### Evidence limits
 
-The review was static. No Odoo instance, database, integration, job, action or application test was run. Installation, configuration, access changes, job state, customizations, channel use and external responses remain unverified until the [deployment evidence](#deployment-evidence-to-request) is available. Locators apply only at the analyzed revision.
+The review was static. No Odoo instance, database, integration, job, action or application test was run. Installation, configuration, access changes, job state, customizations, channel use and external responses remain unverified until the [deployment evidence](#deployment-evidence-to-request) is available. Locators apply only at the analyzed revision. In the first run, no required static validation check remained incomplete.
+
+</div>
