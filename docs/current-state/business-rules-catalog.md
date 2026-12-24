@@ -30,6 +30,8 @@ Terms used in the questions:
 - **Alias:** A team’s inbound email address.
 - **Rotting:** A flag for a pending opportunity that has spent longer in its stage than the configured time limit.
 - **Chatter:** The activity and message history attached to a record.
+- **Field-change tracking:** Automatic chatter entries that show a field’s old and new values.
+- **All automatic chatter:** This includes automatic creation messages, field-change tracking and automatic subscription of followers.
 
 ### Sales Operations Manager
 
@@ -783,6 +785,7 @@ Terms used in the questions:
 | Live CRM settings and configured field defaults: assignment mode and delay, scoring inputs and start date, enrichment mode, multi-team membership, recurring plans and month counts, and `ir.default` | Which configuration branches, defaults and recurring calculations apply | CRM System Administrator |
 | Actual executing user, active flag, interval and next run of assignment, scoring, enrichment and generation jobs | Which automatic paths run, when, and with what record access | CRM System Administrator |
 | CRM automation rules, custom server actions, recycle rules and import mappings and practices | Which additional workflows can create, edit, archive or remove CRM records | CRM System Administrator |
+| Deployed entry points for creating or assigning leads or opportunities or marking them Lost, and their effective settings: `tracking_disable` (switches off all automatic chatter), `mail_notrack` (switches off only field-change tracking), `mail_create_nolog` (switches off only automatic creation messages), `mail_auto_subscribe_no_notify` (switches off only assignment notices), and `import_file` (allows a separate detail note for qualifying imports) | Whether a closing note can appear with a tracked change, whether the ordinary creation message can appear and trigger a creation notice, whether an import can log a separate detail note, and whether automatic subscription and assignment notices can run | CRM System Administrator |
 | Configured stages, teams, member roster, capacities, team pauses and assignment filters | Actual stage choices, routing and assignment eligibility | Sales Operations Manager |
 | Closed-deal history and the scoring frequency table | Whether the deployed history can support useful automatic scores | Sales Operations Manager |
 | Live Sales groups and Leads feature permissions, user/company and portal partner authorizations, active-company context and changed or added access records | Which users can see or edit CRM records, which company boundaries apply and which opportunities each portal partner can edit | Security and Access Owner |
@@ -824,6 +827,38 @@ These gates describe what Odoo can schedule, not what the customer has installed
 Pinned evidence: `odoo/modules/module.py::_DEFAULT_MANIFEST::L60-L69`; `odoo/modules/module.py::_load_manifest::L480-L493`; `odoo/addons/base/models/ir_module.py::IrModuleModule.button_install::L406-L432`; `odoo/modules/db.py::initialize::L116-L154`.
 
 Grouped exclusions name each screened add-on once. Module rule links reflect material evidence cited in the appendix, not transitive dependencies. An excluded add-on can link to rules its tests corroborate without enforcing any of them. Workflow and runtime mechanism links identify the rules reviewed for each item.
+
+<link rel="stylesheet" href="data:text/css,
+.crm-coverage-scroll {
+  max-width: 100%25;
+  overflow-x: auto;
+}
+.crm-coverage-scroll:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.crm-coverage-scroll > table {
+  width: 100%25;
+  min-width: 60em;
+  table-layout: fixed;
+  overflow-wrap: break-word;
+}
+.crm-coverage-scroll th,
+.crm-coverage-scroll td {
+  vertical-align: top;
+}
+.crm-coverage-scroll th:nth-child(1) { width: 15%25; }
+.crm-coverage-scroll th:nth-child(2) { width: 10%25; }
+.crm-coverage-scroll th:nth-child(3) { width: 17%25; }
+.crm-coverage-scroll th:nth-child(4) { width: 11%25; }
+.crm-coverage-scroll th:nth-child(5) { width: 27%25; }
+.crm-coverage-scroll th:nth-child(6) { width: 20%25; }
+.crm-coverage-scroll td:nth-child(5) a { white-space: nowrap; }
+">
+
+On narrow screens, scroll sideways within the table to see all six columns.
+
+<div class="crm-coverage-scroll" role="region" aria-label="Coverage table" tabindex="0">
 
 | Item | Kind | Install gate | Coverage status | Rule IDs | Gap or exclusion reason |
 | --- | --- | --- | --- | --- | --- |
@@ -914,6 +949,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 | Contact merge foreign-key updates | Runtime mechanism | Not applicable | Covered | [CRM-BR-094](#crm-br-094), [CRM-BR-427](#crm-br-427), [CRM-BR-428](#crm-br-428), [CRM-BR-429](#crm-br-429), [CRM-BR-430](#crm-br-430), [CRM-BR-444](#crm-br-444) | — |
 | Spreadsheet import | Runtime mechanism | Not applicable | Partially covered | [CRM-BR-005](#crm-br-005), [CRM-BR-182](#crm-br-182), [CRM-BR-201](#crm-br-201), [CRM-BR-202](#crm-br-202), [CRM-BR-203](#crm-br-203), [CRM-BR-204](#crm-br-204), [CRM-BR-205](#crm-br-205), [CRM-BR-206](#crm-br-206), [CRM-BR-207](#crm-br-207), [CRM-BR-208](#crm-br-208), [CRM-BR-209](#crm-br-209), [CRM-BR-210](#crm-br-210) | CRM System Administrator: customer import mappings, defaults and practices. |
 | Custom or licensed add-ons outside the checkout | Runtime mechanism | Not applicable | Unverified | — | CRM System Administrator: installed module names/states and the source or specifications for custom and licensed add-ons. |
+
+</div>
 
 **Retired rule IDs.** These numbers are not assigned again:
 
@@ -2723,8 +2760,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-220"></a>
 #### CRM-BR-220 — New Leads goal counts leads and opportunities
 
-- **Rule:** **When** the gamification engine evaluates the New Leads goal, **if** a lead or opportunity is assigned to the goal’s salesperson and was created in that salesperson’s goal period, **then** the record contributes to New Leads whether it is now a lead or opportunity.
-- **Exceptions:** Converting a lead does not remove it from the creation-based count. Archived records, including those marked Lost, do not count while archived.
+- **Rule:** **When** the gamification engine evaluates the New Leads goal, **if** an active lead or opportunity is assigned to the goal’s salesperson and its creation date meets any date limits set for that goal, **then** the record contributes to New Leads whether it is now a lead or opportunity.
+- **Exceptions:** Converting a lead does not remove it from the creation-based count. Start and end dates are optional and inclusive; a blank date sets no limit on that side. The default calculation excludes archived records, including those marked Lost. If no qualifying records remain for the salesperson, for example after their last qualifying record is archived, the refresh keeps the goal’s previous displayed value instead of resetting it to zero.
 - **Actor:** Gamification goal evaluator
 - **Entry point:** gamification.goal.update_goal → definition_crm_nbr_new_leads
 - **Applicability:** Optional or inactive branch; Configuration-dependent: running CRM challenge and goal period; crm.lead.create_date, user_id, type and goal fields; gamification_sale_crm and gamification
@@ -2738,8 +2775,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-221"></a>
 #### CRM-BR-221 — New Opportunities goal counts assigned opportunities
 
-- **Rule:** **When** the gamification engine evaluates the New Opportunities goal, **if** an opportunity is assigned to the goal’s salesperson and its Assignment Date falls in that salesperson’s goal period, **then** the goal counts that opportunity.
-- **Exceptions:** Creation in the goal period does not qualify a record on its own. Archived records, including those marked Lost, do not count while archived.
+- **Rule:** **When** the gamification engine evaluates the New Opportunities goal, **if** an active opportunity is assigned to the goal’s salesperson and its Assignment Date meets any date limits set for that goal, **then** the goal counts that opportunity.
+- **Exceptions:** Creation date is not checked. Start and end dates are optional and inclusive; a blank date sets no limit on that side. The default calculation excludes archived records, including those marked Lost. If no qualifying records remain for the salesperson, for example after their last qualifying record is archived, the refresh keeps the goal’s previous displayed value instead of resetting it to zero.
 - **Actor:** Gamification goal evaluator
 - **Entry point:** gamification.goal.update_goal → definition_crm_nbr_new_opportunities
 - **Applicability:** Optional or inactive branch; Configuration-dependent: running CRM challenge and goal period; crm.lead.date_open, user_id, type and goal fields; gamification_sale_crm and gamification
@@ -3395,8 +3432,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-243"></a>
 #### CRM-BR-243 — Days to Close goal sums assignment-day values
 
-- **Rule:** **When** the gamification engine evaluates the “Days to Close a Deal” goal, **if** a lead or opportunity is assigned to the goal’s salesperson and its Assignment Date falls in that salesperson’s goal period, **then** the goal includes the record’s Days to Assign in the salesperson’s total.
-- **Exceptions:** Creation in the goal period does not qualify a record on its own. The goal sums Days to Assign; it does not average time to close. Archived records, including those marked Lost, do not count while archived.
+- **Rule:** **When** the gamification engine evaluates the “Days to Close a Deal” goal, **if** an active lead or opportunity is assigned to the goal’s salesperson and its Assignment Date meets any date limits set for that goal, **then** the goal includes the record’s Days to Assign in the salesperson’s total.
+- **Exceptions:** Creation date is not checked. The goal sums Days to Assign; it does not average time to close. Start and end dates are optional and inclusive; a blank date sets no limit on that side. The default calculation excludes archived records, including those marked Lost. If no qualifying records remain for the salesperson, for example after their last qualifying record is archived, the refresh keeps the goal’s previous displayed value instead of resetting it to zero.
 - **Actor:** Gamification goal evaluator
 - **Entry point:** gamification.goal.update_goal → definition_crm_lead_delay_close
 - **Applicability:** Optional or inactive branch; Configuration-dependent: running CRM challenge and goal period; crm.lead.date_open, day_open, user_id and goal fields; gamification_sale_crm and gamification; Policy intent unresolved
@@ -3474,18 +3511,18 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-248"></a>
 #### CRM-BR-248 — Lost wizard feedback accompanies tracked changes
 
-- **Rule:** **When** a sales user confirms the Lost wizard, **if** the sanitized closing note is nonempty and a tracking change is logged, **then** the corresponding tracking message uses the submitted Lost Comment as its body.
-- **Exceptions:** Empty HTML is ignored. The stored message body is used for tracking; submitting feedback alone does not guarantee a separate message when no tracked values change.
+- **Rule:** **When** a sales user confirms the Lost wizard, **if** the sanitized closing note is nonempty and a tracked change is logged for the record, **then** the tracking message includes the note under “Lost Comment”.
+- **Exceptions:** An empty closing note adds nothing. Switching off field-change tracking or all automatic chatter prevents the note from appearing in chatter but does not prevent the record from being marked Lost. Switching off automatic creation messages has no effect here. If no tracked change is logged, the wizard does not post the note separately.
 - **Actor:** Sales user
-- **Entry point:** crm.lead.lost.action_lost_reason_apply; mail.thread._track_log
-- **Applicability:** Enforced by default; Configuration-dependent: chatter tracking; crm.lead.lost.lost_feedback; crm.lead tracking; mail.message.body; crm and mail
+- **Entry point:** crm.lead.lost.action_lost_reason_apply → crm.lead.action_set_lost → mail.thread._track_log
+- **Applicability:** Enforced by default; Configuration-dependent: Lost caller flags (`tracking_disable`, `mail_notrack`); crm.lead.lost.lost_feedback; crm.lead tracking; mail.message.body; crm and mail
 - **Effects:** The closing comment can accompany the loss audit trail.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-248)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should loss feedback accompany tracked changes, or should it be recorded even without a tracked change?
-- **Characterization scenario:** Proposed, unexecuted: Given a nonempty closing note and a tracked loss, when the wizard is confirmed, then the tracked message includes the note; a confirmation with no tracked change does not by itself post a standalone note. Batch loss with feedback checks the tracking body; regular wizard loss uses empty HTML. Neither test repeats on an unchanged record with feedback. Corroboration (limits in appendix): addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost_batch_wfeedback::L946-L982; addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost::L914-L943.
+- **Question to resolve:** Should loss feedback accompany tracked changes, or should it be recorded even without a tracked change? Missing evidence: The deployed screens and integrations that mark leads or opportunities Lost through the wizard, and whether each switches off field-change tracking or all automatic chatter (CRM System Administrator).
+- **Characterization scenario:** Proposed, unexecuted: Given a nonempty closing note, when the wizard logs a tracked change, then the tracking message includes the note; if tracking is suppressed or no tracked value changes, the wizard does not post the note separately. The batch test verifies the feedback body; the ordinary wizard test uses empty HTML and verifies the loss tracking message. Neither tests the caller flags or a confirmation with no tracked changes. Corroboration (limits in appendix): addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost_batch_wfeedback::L946-L982; addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost::L914-L943.
 
 <a id="crm-br-249"></a>
 #### CRM-BR-249 — Lost opportunities expose an editable loss reason
@@ -3717,7 +3754,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 #### CRM-BR-049 — Scheduled assignment selects unpaused CRM teams
 
 - **Rule:** **When** the enabled CRM: Lead Assignment job runs, **if** a normally active team uses Leads or Pipeline and is not paused, **then** CRM runs team allocation and member distribution for the selected teams using the scheduled quota and age rules.
-- **Exceptions:** Ships inactive and daily (interval one day), with base.user_root as the executing user. The default seven-day cutoff is strict and applies only to the teamless allocation pool; the member step has no age cutoff. The method itself does not recheck the Settings Boolean. Paused-team exclusion rests on source alone, not the configuration test.
+- **Exceptions:** Ships inactive and daily (interval one day), set to run as the built-in system user. The default seven-day cutoff is strict and applies only to the teamless allocation pool; the member step has no age cutoff. The method itself does not recheck the Settings Boolean. Paused-team exclusion rests on source alone, not the configuration test.
 - **Actor:** CRM scheduled job (shipped as base.user_root)
 - **Entry point:** crm.ir_cron_crm_lead_assign → crm.team._cron_assign_leads
 - **Applicability:** Optional or inactive branch; Configuration-dependent: active assignment job, team mode and team pause; ir.cron.active/user_id/interval_number/interval_type/nextcall; crm.team.use_leads/use_opportunities/assignment_optout; crm, base
@@ -6405,8 +6442,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-388"></a>
 #### CRM-BR-388 — Time to Qualify sums lead close-day values
 
-- **Rule:** **When** the gamification engine evaluates the “Time to Qualify a Lead” goal, **if** a record is still a lead, is assigned to the goal’s salesperson and has its Closed Date in that salesperson’s goal period, **then** the goal includes the record’s Days to Close in the salesperson’s total.
-- **Exceptions:** The goal sums Days to Close; it does not average time to open a case. Archived records, including those marked Lost, do not count while archived.
+- **Rule:** **When** the gamification engine evaluates the “Time to Qualify a Lead” goal, **if** an active lead is assigned to the goal’s salesperson and its Closed Date meets any date limits set for that goal, **then** the goal includes the record’s Days to Close in the salesperson’s total.
+- **Exceptions:** The goal sums Days to Close; it does not average time to open a case. Start and end dates are optional and inclusive; a blank date sets no limit on that side. The default calculation excludes archived records, including those marked Lost. If no qualifying records remain for the salesperson, for example after their last qualifying record is archived, the refresh keeps the goal’s previous displayed value instead of resetting it to zero.
 - **Actor:** Gamification goal evaluator
 - **Entry point:** gamification.goal.update_goal → definition_crm_lead_delay_open
 - **Applicability:** Optional or inactive branch; Configuration-dependent: running CRM challenge and goal period; crm.lead.date_closed, day_close, user_id, type and goal fields; gamification_sale_crm and gamification; Policy intent unresolved
@@ -11196,7 +11233,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 #### CRM-BR-121 — Creation notices use followers of the CRM record
 
 - **Rule:** **When** CRM posts a creation event on a lead or opportunity, **if** an eligible follower of that record subscribes to the creation event, **then** the follower can receive the creation notice.
-- **Exceptions:** The caller can suppress automatic creation logging. The mail gateway omits the automatic post and uses the creation subtype on the incoming message for a new thread. The author and inactive recipients are normally excluded.
+- **Exceptions:** The screen or integration that creates the record can skip the ordinary creation message by switching off automatic creation messages or all automatic chatter. Switching off only field-change tracking does not skip that message. Incoming mail that creates a new record replaces the ordinary creation message and serves as the creation event. The author and inactive recipients are normally excluded.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create → crm.lead._creation_subtype → mail.thread._notify_get_recipients
 - **Applicability:** Enforced by default; Configuration-dependent: creation-event subscriptions and logging context (`tracking_disable`, `mail_create_nolog`); crm.lead (team_id, message_follower_ids), crm.team.message_follower_ids, mail.followers (res_model, res_id, partner_id, subtype_ids), mail.message.subtype_id; crm and mail
@@ -11205,7 +11242,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-121)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Which followers should receive a CRM creation notice? Missing evidence: Live CRM lead and team creation-event subscriptions (CRM System Administrator).
+- **Question to resolve:** Which followers should receive a CRM creation notice? Missing evidence: Live CRM lead and team creation-event subscriptions; the deployed screens and integrations that create CRM records; and whether each switches off automatic creation messages or all automatic chatter (CRM System Administrator).
 
 <a id="crm-br-122"></a>
 #### CRM-BR-122 — A tracked move into a Won stage selects the Won notice
@@ -11308,7 +11345,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 - **Actor:** Website operator
 - **Entry point:** Website visitor form, board or list SMS button → website.visitor.action_send_sms → _prepare_sms_composer_context → sms.composer.default_get
 - **Applicability:** Enforced by default; Not configuration-dependent; website.visitor.mobile, partner_id and lead_ids; crm.lead.phone; sms.composer.res_model, res_id, res_ids, composition_mode and number_field_name; website_crm_sms, website_crm, website_sms, website, crm, web and sms; Policy intent unresolved
-- **Effects:** The SMS button on the visitor form, board or list opens a new window. It keeps the proposed record type (lead or opportunity versus contact) but uses the visitor’s own record number. That can point to a different record or to no record at all. If no current record is supplied when the window opens, it keeps the proposed record; if given a different current record, it uses that record’s number instead. Opening the window sends no SMS.
+- **Effects:** The SMS buttons on the visitor form, board or list open a new window and use the visitor’s own record number, which may point to a different record or to none. When another screen or integration opens the same window with the visitor action’s proposal, the window uses the selected record numbers if there are several, even if a single current record is also supplied. Otherwise, it uses the single current record if there is one, or keeps the proposed record. The proposed record type (lead or opportunity versus contact) stays the same in every case. Opening the window sends no SMS.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-128); The ranking docstring favors the higher ID, but the implemented ordering favors the lower ID when other ranking inputs tie.
 - **Migration decision:** Pending review
@@ -11413,8 +11450,8 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 <a id="crm-br-656"></a>
 #### CRM-BR-656 — Reveal sends one shortage notice until the notification flag resets
 
-- **Rule:** **When** the reveal job reports insufficient credit, **if** the reveal.already_notified flag is not set, **then** it attempts to notify the distinct available email addresses of reveal-rule creators and sets the flag.
-- **Exceptions:** Repeated shortage does not re-send while flagged. A later provider response without credit error resets the flag and allows a future alert. Actual recipients and delivery are unverified.
+- **Rule:** **When** the reveal job reports insufficient credit, **if** no shortage notice is already on record, **then** it tries to send a notice to each unique email address available for the people who created reveal rules and records that a notice was sent.
+- **Exceptions:** A repeated shortage sends no further notice while a notice is on record. A later response from the provider without a credit error clears the record so a future shortage can send a new notice. Actual recipients and delivery are unverified.
 - **Actor:** Website reveal job
 - **Entry point:** crm.reveal.rule._perform_reveal_service → crm.iap.lead.helpers._notify_no_more_credit
 - **Applicability:** Optional or inactive branch; Configuration-dependent: credits and notice flag; reveal.already_notified, crm.reveal.rule.create_uid and user emails; website_crm_iap_reveal and crm_iap_mine
@@ -11430,17 +11467,17 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 #### CRM-BR-657 — Ordinary CRM creation message can include unlinked contact details
 
 - **Rule:** **When** CRM posts its ordinary creation chatter message, **if** the record has no linked customer and has a company name, contact name, job position, website or an address component, **then** CRM renders the detail variant of the creation message.
-- **Exceptions:** When the record has a linked customer or none of those details, the custom body is not rendered. Disabling tracking or automatic creation logging bypasses the ordinary message, and incoming mail takes a separate posting path under CRM-BR-006. This rule describes the message body, not its recipients; see CRM-BR-121. The extra import-only note has its own path.
+- **Exceptions:** When the ordinary creation message is posted, it omits those details if the record has a linked customer or none of those details are present. The screen or integration that creates the record can skip the ordinary creation message by switching off automatic creation messages or all automatic chatter. Switching off only field-change tracking does not skip that message. Incoming mail takes a separate posting path under CRM-BR-006. A qualifying import can log a separate detail note even if the ordinary creation message is skipped. For creation notice recipients, see CRM-BR-121.
 - **Actor:** CRM creation process
 - **Entry point:** mail.thread.create → crm.lead._creation_message → _has_custom_creation_message
-- **Applicability:** Enforced by default; Configuration-dependent: ordinary creation chatter context; crm.lead.partner_id, partner_name, contact_name, function, website, street, street2, city, zip, state_id, country_id; mail.message; crm, mail
+- **Applicability:** Enforced by default; Configuration-dependent: CRM creation caller flags (`tracking_disable`, `mail_create_nolog`, `mail_notrack`, `import_file`); crm.lead.partner_id, partner_name, contact_name, function, website, street, street2, city, zip, state_id, country_id; mail.message; crm, mail
 - **Effects:** The normal creation history can include available contact details on an unlinked record.
 - **Evidence status:** Source-confirmed
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-657)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Which unlinked-record details should appear in ordinary CRM creation history?
-- **Characterization scenario:** Proposed, unexecuted: Given two otherwise equivalent new records with company details, one linked to a customer, when ordinary creation chatter runs for both, then only the unlinked record uses the CRM detail body. No matching existing test was found.
+- **Question to resolve:** Which unlinked-record details should appear in ordinary CRM creation history? Missing evidence: The deployed screens, integrations and imports that create CRM records; whether each switches off automatic creation messages, only field-change tracking, or all automatic chatter; and which run as imports that can log a separate detail note (CRM System Administrator).
+- **Characterization scenario:** Proposed, unexecuted: Given two new records with the same company details, one linked to a customer and one unlinked, when both are created with only field-change tracking switched off (`mail_notrack`), then both get an ordinary creation message and only the unlinked record gets the detail body. No CRM test was found for that combination.
 
 <a id="crm-br-658"></a>
 #### CRM-BR-658 — A CRM call activity prefers a formatted phone number
@@ -11741,7 +11778,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 #### CRM-BR-677 — An active CRM salesperson becomes a follower
 
 - **Rule:** **When** CRM auto-subscription processes a create or write, **if** the processed values include an active salesperson and auto-subscription runs, **then** the salesperson’s contact is added to the CRM record’s followers.
-- **Exceptions:** The caller can suppress the assignment notice without preventing subscription; disabling tracking bypasses automatic subscription. Self-assignment can still subscribe the salesperson, and ordinary writes preserve an existing follower configuration.
+- **Exceptions:** Switching off all automatic chatter also skips automatic subscription; switching off only field-change tracking does not. Switching off assignment notices alone does not prevent automatic subscription. Self-assignment can still subscribe the salesperson, and ordinary writes preserve an existing follower configuration.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create/write → _message_auto_subscribe
 - **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context (`tracking_disable`, `mail_auto_subscribe_no_notify`); crm.lead.user_id and mail.followers; crm and mail
@@ -11750,13 +11787,13 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-677)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** Should the salesperson automatically follow assigned CRM records? Missing evidence: Active CRM notification settings and follower subscriptions (CRM System Administrator).
+- **Question to resolve:** Should the salesperson automatically follow assigned CRM records? Missing evidence: Active CRM notification settings and follower subscriptions; the deployed screens and integrations that create or assign CRM records; and whether each switches off all automatic chatter (CRM System Administrator).
 
 <a id="crm-br-678"></a>
 #### CRM-BR-678 — Assignment can send a separate notice
 
 - **Rule:** **When** CRM auto-subscription processes a create or write, **if** a supplied active salesperson differs from the acting user and assignment notices are not suppressed, **then** CRM sends a separate assignment notice.
-- **Exceptions:** The caller can suppress the assignment notice without preventing subscription; disabling tracking bypasses automatic subscription. Self-assignment does not send a notice; installation and demo mode suppress the notice but do not prevent subscription.
+- **Exceptions:** Switching off all automatic chatter also skips automatic subscription; switching off only field-change tracking does not. Switching off assignment notices alone does not prevent automatic subscription. Self-assignment does not send a notice; installation and demo mode suppress the notice but do not prevent automatic subscription.
 - **Actor:** CRM chatter
 - **Entry point:** mail.thread.create/write → _message_auto_subscribe
 - **Applicability:** Enforced by default; Configuration-dependent: assignment and chatter suppression context (`tracking_disable`, `mail_auto_subscribe_no_notify`); crm.lead.user_id and mail.followers; crm and mail
@@ -11765,7 +11802,7 @@ Grouped exclusions name each screened add-on once. Module rule links reflect mat
 - **Evidence:** [Evidence appendix entry](#evidence-crm-br-678)
 - **Migration decision:** Pending review
 - **Owner role:** Sales Operations Manager
-- **Question to resolve:** When should the assigned salesperson receive a distinct notice? Missing evidence: Active CRM notification settings and follower subscriptions (CRM System Administrator).
+- **Question to resolve:** When should the assigned salesperson receive a distinct notice? Missing evidence: Active CRM notification settings and follower subscriptions; the deployed screens and integrations that create or assign CRM records; and whether each switches off all automatic chatter or switches off assignment notices alone (CRM System Administrator).
 
 <a id="crm-br-679"></a>
 #### CRM-BR-679 — Update-thread composer resolves replies against the records
@@ -13886,7 +13923,8 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Shipped default | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_nbr_new_leads::L19-L31` | “New Leads” counts leads and opportunities using their creation date (`create_date`) and groups them by assigned salesperson (`user_id`). |
-| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Applies the goal period to the creation date and counts matching leads and opportunities by assigned salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Filters creation dates by the start and end dates only when set, including both limits. The batch query counts matching leads and opportunities by salesperson and considers an update only when it returns a group for the goal’s salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L242-L245` | Writes only queued, nonempty goal changes. If no group is returned for the salesperson, nothing is written to that goal, so its previous value remains rather than resetting to zero. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4888-L4897` | With the default `active_test` and no explicit `active` condition, the search behind the goal calculation excludes archived records. |
 
 <a id="evidence-crm-br-221"></a>
@@ -13896,7 +13934,8 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Shipped default | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_nbr_new_opportunities::L64-L75` | “New Opportunities” counts opportunities only and groups them by assigned salesperson (`user_id`). “Based on the opening date” refers to `date_open` (Assignment Date), not creation date. |
-| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Applies the goal period to Assignment Date and counts matching opportunities by assigned salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Filters Assignment Date by the start and end dates only when set, including both limits. The batch query counts matching opportunities by salesperson and considers an update only when it returns a group for the goal’s salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L242-L245` | Writes only queued, nonempty goal changes. If no group is returned for the salesperson, nothing is written to that goal, so its previous value remains rather than resetting to zero. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4888-L4897` | With the default `active_test` and no explicit `active` condition, the search behind the goal calculation excludes archived records. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.date_open::L157-L158` | CRM labels `date_open` “Assignment Date”. |
 
@@ -14401,11 +14440,12 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Shipped default | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_close::L48-L61` | Uses Assignment Date (`date_open`), groups by assigned salesperson (`user_id`) and sums `day_open` with no type filter, so both leads and opportunities can contribute. |
-| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Applies the goal period to Assignment Date and sums Days to Assign by assigned salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Filters Assignment Date by the start and end dates only when set, including both limits. The batch query sums Days to Assign by salesperson and considers an update only when it returns a group for the goal’s salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L242-L245` | Writes only queued, nonempty goal changes. If no group is returned for the salesperson, nothing is written to that goal, so its previous value remains rather than resetting to zero. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4888-L4897` | With the default `active_test` and no explicit `active` condition, the search behind the goal calculation excludes archived records. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.date_open::L157-L158` | CRM labels `date_open` “Assignment Date”. |
 | Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.day_open::L159-L159` | CRM labels `day_open` “Days to Assign”. |
-| Conflicting source | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_close::L49-L50` | “Days to Close a Deal” is described as “The average number of days to close the case (lower than)”; the calculation instead sums Days to Assign for records assigned within the goal period. The Sales Operations Manager should confirm the intended measure. |
+| Conflicting source | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_close::L49-L50` | “Days to Close a Deal” is described as “The average number of days to close the case (lower than)”; the calculation instead sums Days to Assign and applies any date limits to Assignment Date. The Sales Operations Manager should confirm the intended measure. |
 
 <a id="evidence-crm-br-244"></a>
 ### Evidence for CRM-BR-244
@@ -14458,11 +14498,15 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Enforces | symbol/record | `addons/crm/wizard/crm_lead_lost.py::CrmLeadLost.lost_feedback::L15-L17` | Sanitizes closing note HTML. |
-| Enforces | symbol/record | `addons/crm/wizard/crm_lead_lost.py::CrmLeadLost.action_lost_reason_apply::L19-L30` | Queues the tracking body for nonempty feedback. |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._track_log::L643-L675` | Only uses the queued body when there are tracking changes. |
+| Enforces | symbol/record | `addons/crm/wizard/crm_lead_lost.py::CrmLeadLost.action_lost_reason_apply::L19-L30` | Queues nonempty feedback as a tracking body labeled “Lost Comment”, then calls the Lost action. It does not post a separate note. |
+| Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.action_set_lost::L1051-L1055` | Archives the record and writes the probabilities and any caller-supplied fields regardless of the chatter flags. |
+| Enforces | symbol/record | `addons/mail/models/mail_track_mixin.py::MailTrackMixin.write::L29-L32` | Prepares tracking only when enabled, then performs the write either way. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._compute_field_value::L503-L507` | Uses the same gate to prepare tracking for recomputed stored fields. |
+| Enforces | symbol/record | `addons/mail/models/mail_track_mixin.py::MailTrackMixin._track_disabled::L73-L74` | `tracking_disable` or `mail_notrack` suppresses field tracking; `mail_create_nolog` is not a write-tracking gate. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._track_log::L650-L689` | Skips records with no tracked changes. When a tracking message is posted or logged, the queued body takes precedence. |
 | Supporting context | symbol/record | `addons/crm/wizard/crm_lead_lost_views.xml::crm_lead_lost_view_form::L9-L15` | Collects the optional closing note. |
-| Corroborating test | symbol/record | `addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost_batch_wfeedback::L946-L982` | Checks the tracking note and tracked values on a batch loss; no-tracked-change case is source-only. |
-| Corroborating test | symbol/record | `addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost::L914-L943` | Uses empty HTML and verifies the normal loss tracking message. |
+| Corroborating test | symbol/record | `addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost_batch_wfeedback::L946-L982` | Asserts the feedback body and tracked active, reason and status changes on each batch record. Tracking-suppressed and unchanged confirmations rest on source alone. |
+| Corroborating test | symbol/record | `addons/crm/tests/test_crm_pls.py::TestLeadLost.test_lead_lost::L914-L943` | Uses empty HTML and verifies one new loss tracking message, not a separate feedback note. |
 
 <a id="evidence-crm-br-249"></a>
 ### Evidence for CRM-BR-249
@@ -16567,9 +16611,10 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Shipped default | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_open::L33-L46` | Uses Closed Date (`date_closed`), groups by assigned salesperson (`user_id`) and sums `day_close` for records still typed as leads. |
-| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Applies the goal period to Closed Date and sums Days to Close for matching leads by assigned salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L177-L212` | Filters Closed Date by the start and end dates only when set, including both limits. The batch query sums Days to Close for matching leads by salesperson and considers an update only when it returns a group for the goal’s salesperson. |
+| Enforces | symbol/record | `addons/gamification/models/gamification_goal.py::GamificationGoal.update_goal::L242-L245` | Writes only queued, nonempty goal changes. If no group is returned for the salesperson, nothing is written to that goal, so its previous value remains rather than resetting to zero. |
 | Enforces | symbol/record | `odoo/orm/models.py::BaseModel._search::L4888-L4897` | With the default `active_test` and no explicit `active` condition, the search behind the goal calculation excludes archived records. |
-| Conflicting source | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_open::L35-L35` | “Time to Qualify a Lead” is described as “The average number of days to open the case (lower than)”; the calculation instead sums Days to Close for leads with a Closed Date in their salesperson’s goal period. The Sales Operations Manager should confirm the intended measure. |
+| Conflicting source | symbol/record | `addons/gamification_sale_crm/data/gamification_sale_crm_data.xml::definition_crm_lead_delay_open::L35-L35` | “Time to Qualify a Lead” is described as “The average number of days to open the case (lower than)”; the calculation instead sums Days to Close for leads and applies any date limits to Closed Date. The Sales Operations Manager should confirm the intended measure. |
 
 <a id="evidence-crm-br-389"></a>
 ### Evidence for CRM-BR-389
@@ -19701,7 +19746,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Processes auto-subscription before the automatic creation message unless tracking or auto logging is suppressed. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Auto-subscription normally runs first, making copied followers available as recipients. `tracking_disable` returns before auto-subscription and the ordinary creation message; `mail_create_nolog` skips only the ordinary creation message. |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._creation_subtype::L2049-L2050` | Returns the CRM creation event. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._notify_get_recipients::L4279-L4409` | Uses the CRM thread’s notification candidates and applies recipient exclusions. |
 | Enforces | symbol/record | `addons/mail/models/mail_followers.py::MailFollowers._get_recipient_data::L91-L209` | Merges explicit recipients with matching followers of the record. |
@@ -19888,14 +19933,14 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._creation_message::L2052-L2059` | Chooses the custom body only for qualifying records without a customer. |
+| Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._creation_subtype::L2049-L2050` | Selects the CRM creation event (`crm.mt_lead_create`) even when there is no custom body. |
+| Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._creation_message::L2052-L2059` | Renders the custom body only for qualifying records without a customer; otherwise the CRM creation event has no detail body. |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead._has_custom_creation_message::L2061-L2066` | Defines the eligible company, contact, job, website and address fields. |
 | Supporting context | symbol/record | `addons/crm/views/crm_lead_templates.xml::crm_lead_creation_message::L3-L35` | Formats the selected contact and company details; adds a heading in import context. |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L382-L399` | Calls the creation-message hook during ordinary chatter logging and posting. |
-| Supporting context | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L354-L362` | Disabling tracking skips the ordinary path. |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Processes auto-subscription before the automatic creation message unless tracking or auto logging is suppressed. |
-| Supporting context | symbol/record | `addons/crm/views/crm_lead_templates.xml::crm_lead_creation_message::L3-L7` | Template for the creation details. |
-| Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.create::L746-L756` | This separate import-mode branch manually logs detail notes on eligible new unlinked CRM records. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L357-L360` | `tracking_disable` returns after creating the record and discarding tracking, before ordinary logging. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L382-L412` | `mail_create_nolog` gates the ordinary creation message, which calls the CRM body hook. The separate tracking check runs afterward. |
+| Enforces | symbol/record | `addons/mail/models/mail_track_mixin.py::MailTrackMixin._track_disabled::L73-L74` | `mail_notrack` alone suppresses the later tracking branch, not the ordinary creation message. |
+| Supporting context | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.create::L746-L756` | The `import_file` branch explicitly logs detail notes for qualifying unlinked records, separately from ordinary logging. |
 
 <a id="evidence-crm-br-658"></a>
 ### Evidence for CRM-BR-658
@@ -20032,7 +20077,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Processes auto-subscription before the automatic creation message unless tracking or auto logging is suppressed. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | `tracking_disable` returns before auto-subscription can copy team subscriptions and before the ordinary creation message. `mail_create_nolog` skips only the ordinary creation message. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.write::L415-L422` | Runs write tracking and auto-subscription unless disabled. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._message_auto_subscribe::L5006-L5073` | Copies applicable parent subscriptions and inserts followers; existing followers are normally preserved on write. |
 | Shipped default | symbol/record | `addons/crm/data/mail_message_subtype_data.xml::mt_salesteam_lead::L37-L44` | Connects team creation and CRM creation. |
@@ -20114,7 +20159,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.user_id::L107-L110` | Declares the tracked salesperson. |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Processes auto-subscription before the automatic creation message unless tracking or auto logging is suppressed. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | `tracking_disable` returns before auto-subscription can add the salesperson as a follower and before the ordinary creation message. `mail_create_nolog` skips only the ordinary creation message. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.write::L415-L422` | Runs write tracking and auto-subscription unless disabled. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._message_auto_subscribe_followers::L4933-L4968` | Recognizes a tracked active salesperson and distinguishes self-assignment. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._message_auto_subscribe::L5006-L5073` | Copies applicable parent subscriptions and inserts followers; existing followers are normally preserved on write. |
@@ -20128,7 +20173,7 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 | Role | Kind | Locator | Interpretation |
 | --- | --- | --- | --- |
 | Enforces | symbol/record | `addons/crm/models/crm_lead.py::CrmLead.user_id::L107-L110` | Declares the tracked salesperson. |
-| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | Processes auto-subscription before the automatic creation message unless tracking or auto logging is suppressed. |
+| Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.create::L346-L399` | `tracking_disable` returns before auto-subscription can send an assignment notice and before the ordinary creation message. `mail_create_nolog` skips only the ordinary creation message. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread.write::L415-L422` | Runs write tracking and auto-subscription unless disabled. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._message_auto_subscribe_followers::L4933-L4968` | Recognizes a tracked active salesperson and distinguishes self-assignment. |
 | Enforces | symbol/record | `addons/mail/models/mail_thread.py::MailThread._message_auto_subscribe::L5006-L5073` | Copies applicable parent subscriptions and inserts followers; existing followers are normally preserved on write. |
@@ -20640,22 +20685,27 @@ Locators are repository-relative and pinned to the analyzed revision. In an evid
 
 | Check | Method and result |
 | --- | --- |
-| Rule IDs and record completeness | Parsed 730 unique rule IDs and the fixed record labels: 729 Source-confirmed, 1 Unverified and 0 Inferred. Section 3 lists all 11 unused numbers from `CRM-BR-001` to `CRM-BR-741` as retired; none is reused. Every rule has one allowed owner and a Pending review decision. Of 677 proposed scenarios, 231 cite existing evidence; the rest state that no matching test was found. |
-| Coverage | Recomputed the pinned inventory using 657 top-level add-on manifests (excluding three nested test-fixture manifests). The 87 rows cover all 11 capabilities, core CRM, 28 CRM dependents (five test-only), 75 outside reference matches (19 with `crm.`), other connected modules and six runtime items. Each of the 120 named add-ons appears once. Non-Covered rows name a gap or exclusion, and module rule links are backed by appendix evidence. Excluded items enforce no rules; one test-only add-on links to the three rules its tests corroborate. The rule, coverage and appendix ID sets match. The appendix cites all 34 access records in `addons/crm/security/ir.access.csv`. |
-| Links | Resolved 1,460 explicit anchors and 4,268 internal links, including the same-ID rule/appendix cross-links and the coverage and decision links. The relative CSV link resolves. The 26 deployment evidence requests each name an evidence item, what it settles and its supplier. |
-| Pinned evidence | Resolved 2,942 appendix locator occurrences (2,928 symbol/record and 14 heading/key) in 401 pinned source files. Each Source-confirmed rule has non-test enforcement evidence. Confirmed that enforcement sources are set to load by checking 156 Python files against package imports, 105 XML and CSV data files against manifest `data` lists, and 39 client scripts and templates against manifest asset bundles. The Unverified rule names the configured action path, required deployment evidence and its supplier. |
-| CSV structure and parity | The two files use one rule set. Strict UTF-8/LF parsing confirmed the exact 17-column header, 730 unique rows in catalog order and no byte order mark. All 12,410 data fields matched, including 2,928 ordered symbol/record references and full evidence and decision maps. Re-serialization was byte-identical. |
+| Rule IDs | Parsed 730 rule headings. Every ID has the three-digit format and occurs in exactly one heading. Section 3 lists all 11 unused numbers from `CRM-BR-001` to `CRM-BR-741` as retired; none is reused. |
+| Record completeness | Checked the fixed labels and allowed values in all 730 records: 729 Source-confirmed, 1 Unverified and 0 Inferred. Every rule has one allowed owner and a Pending review decision. Of 677 proposed scenarios, 231 cite existing evidence; the rest state that no matching test was found. |
+| Coverage | Recomputed the pinned inventory using 657 top-level add-on manifests (excluding three nested test-fixture manifests). The 87 rows cover all 11 capabilities, core CRM, 28 CRM dependents (five test-only), 75 outside reference matches (19 with `crm.`), other connected modules and six runtime items. Each of the 120 named add-ons appears once. Non-Covered rows name a gap or exclusion, and module rule links are backed by appendix evidence. Excluded items enforce no rules; one test-only add-on links to the three rules its tests corroborate. The appendix cites all 34 access records in `addons/crm/security/ir.access.csv`. |
+| ID sets | Extracted IDs from the 730 headings, all coverage row links (730 distinct IDs), and the 730 appendix entries. The three sets are equal. Counting occurrences confirms one heading and one appendix entry per ID; an ID can appear on multiple coverage rows. |
+| Links | Resolved 1,460 explicit anchors and 4,268 internal links, including same-ID rule/appendix links in both directions and all coverage and decision links. The relative CSV link resolves. |
+| Pinned evidence locators and roles | Checked the names and line bounds for 2,950 appendix locator occurrences (2,936 symbol/record and 14 heading/key) in 401 files at the pin. All 729 Source-confirmed records have non-test enforcement evidence. Load-path review covered 156 add-on Python files against package imports, 105 XML and CSV data files against manifest `data` lists, and 39 client scripts and templates against manifest asset bundles. |
+| Evidence status: source outcomes | Compared each Source-confirmed rule’s entry point and outcome with its cited implementation when documenting the rule, separately from checking locators and roles. Comparing the finished files with the pinned source confirmed that goal dates are optional and a goal keeps its previous value when no records qualify for its salesperson (`CRM-BR-220`, `CRM-BR-221`, `CRM-BR-243`, `CRM-BR-388`). For chatter (`CRM-BR-121`, `CRM-BR-248`, `CRM-BR-657`, `CRM-BR-677`, `CRM-BR-678`), `tracking_disable` suppresses field tracking, ordinary creation messages and automatic subscription; `mail_notrack` alone suppresses field tracking, including the tracked Lost note, but does not suppress ordinary creation messages or subscription. `mail_create_nolog` skips the ordinary creation message and any resulting notice; `mail_auto_subscribe_no_notify` skips the assignment notice without preventing subscription; `import_file` enables a separate detail note for qualifying imports. For one eligible visitor, the SMS action proposes the linked contact or the highest-ranked exact phone match; the composer uses multiple selected IDs first, otherwise a single current ID, then the proposed ID as a fallback (`CRM-BR-128`). The scheduled assignment job selects active, unpaused teams that use Leads or Pipeline and applies the strict seven-day cutoff only to team allocation by default (`CRM-BR-049`). Reveal suppresses repeat shortage notices until a provider response without a credit error resets the flag (`CRM-BR-656`). |
+| Evidence status: deployment gaps | Reviewed the gate and evidence supplier separately from the shipped outcome. Section 2 lists 27 requests, each with the evidence item, what it settles and its supplier. In the rule records, 609 questions name missing evidence and a supplier, including 474 configuration-tagged Source-confirmed rules and the one Unverified rule, which also identifies the configured action path. The other five configuration-tagged rules describe record links or a per-action choice, not an unknown deployed gate. The request to the CRM System Administrator for deployed caller settings covers `CRM-BR-121`, `CRM-BR-248`, `CRM-BR-657`, `CRM-BR-677`, and `CRM-BR-678`. |
+| CSV structure | Strict UTF-8/LF parsing confirmed the exact 17-column header, 730 unique rows in catalog order and no byte order mark. Re-serialization was byte-identical. |
+| CSV parity | Compared the full ID, evidence status and migration decision maps, including the Unverified rule, and matched all 12,410 fields, including 2,936 ordered symbol/record references. Both files use one rule set. |
 | Representative cases | Traced the five cases below using pinned source and existing assertions. No scenario or test was executed. |
-| Changed files | Compared tracked and staged diffs, untracked names and untracked content hashes with the baseline recorded before the work began. The two catalog files are the only additions relative to the analyzed revision; nothing else changed. |
+| Changed files | Compared the tracked and staged diffs, untracked names and untracked content hashes with the saved baseline. The two catalog files are the only additions relative to the analyzed revision; no other files changed. |
 
 ### Representative static traces
 
 - **Won transition** ([CRM-BR-030](#crm-br-030), [CRM-BR-031](#crm-br-031), [CRM-BR-032](#crm-br-032), [CRM-BR-034](#crm-br-034), [CRM-BR-035](#crm-br-035), [CRM-BR-069](#crm-br-069)). The form offers Won only for an active, not-yet-Won opportunity and calls `action_set_won_rainbowman`, then `action_set_won`. `_stage_find` searches readable shared Won stages and Won stages of any team on the selected records. The action selects the first Won stage with a higher sequence, else the last one at or below the current sequence. Moving into Won makes the record active, sets both probabilities to 100 and stamps the close date; moves between Won stages preserve the date. With no eligible Won stage, the action clears the stage and writes a displayed probability of 100, which stamps the close date even though the active record remains Pending. A displayed probability of 100 in a non-Won stage is also Pending. `TestCRMLead.test_crm_lead_stages` corroborates selection of the first higher-sequence Won stage; `TestCrmPlsSides.test_won_lost_validity` corroborates status and the Won-stage guard; `TestCRMLead.test_crm_lead_date_closed` corroborates stamping when entering Won and preserving the date between Won stages. The lower-stage fallback, empty-stage result and its close-date stamp rest on source. The test comment about team selection is recorded in the appendix; it does not change the source’s shared-or-selected-team search.
-- **Lost transition** ([CRM-BR-034](#crm-br-034), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-248](#crm-br-248)). The form offers Lost only for active Pending records. The list action opens the wizard without that per-record check. On confirmation the wizard calls the Lost action, which archives active records and sets both probabilities to zero. The optional reason replaces the previous one or clears it when blank. A nonempty closing note supplies the body of a tracking message if a tracked change is logged. The Won-stage probability guard refuses zero; the form hides Lost for Won records but the list action can offer it. `TestLeadLost.test_lead_lost` corroborates archive, both zero probabilities and a supplied reason; `TestLeadLost.test_lead_lost_batch_wfeedback` corroborates the tracked closing note. `TestCrmPlsSides.test_won_lost_validity` corroborates the server rejection and a bare Lost action without a reason. The form and list availability, and the wizard’s optional reason and clearing behavior, follow from the views and wizard code.
+- **Lost transition** ([CRM-BR-034](#crm-br-034), [CRM-BR-036](#crm-br-036), [CRM-BR-037](#crm-br-037), [CRM-BR-245](#crm-br-245), [CRM-BR-246](#crm-br-246), [CRM-BR-248](#crm-br-248)). The form offers Lost only for active Pending records. The list action opens the wizard without that per-record check. On confirmation the wizard calls the Lost action, which archives active records and sets both probabilities to zero. The optional reason replaces the previous one or clears it when blank. A nonempty closing note supplies the body of a tracking message if a tracked change is logged. The Won-stage probability guard refuses zero; the form hides Lost for Won records but the list action can offer it. `TestLeadLost.test_lead_lost` corroborates archive, both zero probabilities and a supplied reason; `TestLeadLost.test_lead_lost_batch_wfeedback` corroborates the tracked closing note. `TestCrmPlsSides.test_won_lost_validity` corroborates the server rejection and a bare Lost action without a reason. The form and list availability and the wizard’s optional reason and clearing behavior follow from the views and wizard code. The absence of a standalone note when no field change is tracked, including when `tracking_disable` or `mail_notrack` suppresses tracking, follows from source alone. The deployed Lost caller flags are unverified.
 - **Assignment opt-out** ([CRM-BR-044](#crm-br-044), [CRM-BR-045](#crm-br-045), [CRM-BR-046](#crm-br-046), [CRM-BR-049](#crm-br-049), [CRM-BR-050](#crm-br-050), [CRM-BR-051](#crm-br-051), [CRM-BR-055](#crm-br-055), [CRM-BR-056](#crm-br-056), [CRM-BR-280](#crm-br-280), [CRM-BR-294](#crm-br-294)). Selecting Out of rotation (`assignment_rules='opt-out'`) in the member form proposes zero capacity. Once saved, the zero capacity excludes the member from the scheduled, Settings and direct team-form runs. Daily quota is capacity divided by 30, rounded half-up, so capacities of 1–14 also yield zero before any deduction. Both manual runs force the full daily quota; the scheduled default deducts records whose assignment date is on or after the 24-hour cutoff and that still belong to the same salesperson and team. The scheduled and Settings selectors skip paused teams; the direct team action has no pause filter. Manually setting a new salesperson stamps the assignment date without using capacity or pause; the internal-user picker and the server’s company check still apply. `TestLeadAssign.test_assign_count` corroborates exclusion at zero stored capacity, and `TestLeadAssign.test_assign_quota` corroborates full and reduced quotas. The form preset, pause distinction, 1–14 boundary and separate manual write path rest on source; the pinned test search found no uses of `assignment_optout`.
 - **Merge** ([CRM-BR-053](#crm-br-053), [CRM-BR-072](#crm-br-072), [CRM-BR-073](#crm-br-073), [CRM-BR-074](#crm-br-074), [CRM-BR-361](#crm-br-361), [CRM-BR-378](#crm-br-378), [CRM-BR-379](#crm-br-379)). The wizard drops Won records from the default selection, then delegates the selection as confirmed. The ordinary non-superuser merge requires two to five records; the generic method does not drop Won records merely for their status. It keeps the highest-ranked record and deletes the others with elevated rights by default. The lower ID wins a full tie, contrary to the ranking comment. Superuser mode can exceed five. Automatic team allocation merges qualifying duplicates without the upper limit or immediate deletion, then deletes the collected non-survivors in the allocation run’s access context. `TestLeadMerge.test_lead_merge_internals` corroborates the wizard filter, survivor and deletion. `TestLeadMerge.test_merge_method` corroborates ranking but disables both the limit and deletion. The size guard and exceptions and the allocator’s later deletion follow from the implementation, not those assertions.
 - **Record visibility** ([CRM-BR-070](#crm-br-070), [CRM-BR-097](#crm-br-097), [CRM-BR-098](#crm-br-098), [CRM-BR-099](#crm-br-099), [CRM-BR-741](#crm-br-741), [CRM-BR-556](#crm-br-556)). Own Documents grants access to own and unassigned leads and opportunities. All Documents and Sales Administrator grant access irrespective of salesperson; the Sales Administrator grant also permits deletion. The ordinary grants are restricted to records in the enabled companies or without a company. The Similar Leads count uses elevated rights and can include records that the user cannot open through the ordinary-access results action. `TestLeadLost.test_lead_lost_crm_rights` corroborates refusal when trying to use the wizard on someone else’s lead, and `TestCRMLeadMultiCompany.test_lead_mc_company_form` corroborates the cross-company read restriction. The full grant matrix, company-less branch and elevated count distinction follow from the access records and code, not those assertions.
 
-The review was static. No Odoo instance, database, integration, job, action or application test was run. Installation, configuration, access changes, job state, customizations, channel use and external responses remain unverified until the deployment evidence in §2 is available. Locators apply only at the analyzed revision.
+The review was static. No Odoo instance, database, integration, job, action or application test was run. Installation, configuration, access changes, job state, customizations, channel use and external responses remain unverified until the deployment evidence in §2 is available. Locators apply only at the analyzed revision. No required static validation check remains incomplete.
 
 </div>
