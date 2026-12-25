@@ -15,26 +15,74 @@ import {
     registerLocalOwnerEnd,
     registerOnlineOwner,
     retainOfflineMenuScope,
+    sameIdentity,
     serializeOfflineMenuKey,
+    shellIdentity,
 } from "@web/core/offline/offline_scope";
 import { OverlayPlugin } from "@web/core/overlay/overlay_plugin";
 import { registry } from "@web/core/registry";
 
+function parseMenuReplyOwner(proof) {
+    try {
+        const owner = proof && JSON.parse(proof);
+        const [db, uid] = Array.isArray(owner) && owner.length === 2 ? owner : [];
+        return typeof db === "string" && db && Number.isSafeInteger(uid) && uid > 0 ? { db, uid } : null;
+    } catch {
+        return null;
+    }
+}
+
+function readMenuReplyOwner(response) {
+    const header = response?.ok && response.type !== "cors" && response.headers.get("X-Odoo-Menu-Owner");
+    return parseMenuReplyOwner(header);
+}
+
 export const menuService = {
     dependencies: ["action"],
     async start(env, { action }) {
+        const shellOwner = shellIdentity();
+
+        function readTimingOwner(cutoff) {
+            // Updating only CRM leaves the old bootstrap template in the database.
+            const entries = window.performance.getEntriesByType("resource").filter(({ name }) => {
+                const { origin, pathname } = new URL(name);
+                return origin === window.location.origin && pathname === loadMenusUrl;
+            });
+            const [entry] = entries;
+            if (entries.length !== 1 || entry.startTime > cutoff) {
+                return null;
+            }
+            return parseMenuReplyOwner(entry.serverTiming?.find(({ name }) => name === "menu-owner")?.description);
+        }
+
+        function checkReplyOwner(replyOwner) {
+            if (replyOwner && !sameIdentity(shellOwner, replyOwner)) {
+                throw new Error("Menu reply belongs to a different owner");
+            }
+        }
+
         /**
          * @param {boolean} [reload=false]
          */
         async function fetchMenus(reload) {
-            if (!reload && odoo.loadMenusPromise) {
-                return odoo.loadMenusPromise;
+            const eager = !reload && odoo.loadMenusPromise;
+            if (eager) {
+                const timingCutoff = eager.response ? undefined : window.performance.now();
+                const [menus, response] = await Promise.all([eager, eager.response]);
+                const replyOwner = menus && timingCutoff !== undefined
+                    ? readTimingOwner(timingCutoff)
+                    : readMenuReplyOwner(response);
+                checkReplyOwner(replyOwner);
+                return { menus, replyOwner, timingCutoff };
             }
-            const res = await fetch(loadMenusUrl, { cache: "no-store" });
-            if (!res.ok) {
+            const response = await fetch(loadMenusUrl, { cache: "no-store" });
+            if (!response.ok) {
                 throw new Error("Error while fetching menus");
             }
-            return res.json();
+            const menus = await response.json();
+            const replyOwner = readMenuReplyOwner(response);
+            checkReplyOwner(replyOwner);
+            return { menus, replyOwner };
         }
 
         /**
@@ -157,7 +205,7 @@ export const menuService = {
             return done;
         }
 
-        async function saveMenus(captured) {
+        async function saveMenus(captured, afterMount = false) {
             const entry = pending;
             if (!entry || ended || !version) {
                 return;
@@ -167,17 +215,23 @@ export const menuService = {
             if (ended || pending !== entry) {
                 return;
             }
+            const replyOwner = entry.timingCutoff === undefined
+                ? entry.replyOwner
+                : readTimingOwner(entry.timingCutoff);
+            if (!replyOwner && !afterMount) {
+                return;
+            }
             pending = undefined;
-            if (cache?.menus && cache.payload === entry) {
+            if (!replyOwner || (cache?.menus && cache.payload === entry.payload)) {
                 return;
             }
             await scope.run(captured, () => {
-                if (!ended) {
+                if (!ended && sameIdentity(captured, replyOwner)) {
                     const menuDB = new OfflineMenuDB(version, {
                         previousVersion,
                         epoch: captured.epoch,
                     });
-                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), entry);
+                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), entry.payload);
                 }
             });
         }
@@ -194,7 +248,7 @@ export const menuService = {
                     await getScope();
                     if (!ended && (!active || active.epoch === bound.epoch)) {
                         active = bound;
-                        await saveMenus(bound);
+                        await saveMenus(bound, true);
                     } else if (!ended) {
                         withholdMenus();
                     }
@@ -209,13 +263,18 @@ export const menuService = {
             }
         }
 
-        function publishNetwork(menus, notify, captured) {
+        function publishNetwork({ menus, replyOwner, timingCutoff }, notify, captured) {
             const payload = menus && JSON.stringify(menus);
             return publish(() => {
+                if (payload && timingCutoff !== undefined && !replyOwner) {
+                    checkReplyOwner(readTimingOwner(timingCutoff));
+                }
+                if (payload && (replyOwner || timingCutoff !== undefined)) {
+                    pending = { payload, replyOwner, timingCutoff };
+                }
                 if (payload && payload !== publishedPayload) {
                     menusData.set(menus);
                     publishedPayload = payload;
-                    pending = payload;
                     if (notify) {
                         env.bus.trigger("MENUS:APP-CHANGED");
                     }
@@ -245,7 +304,7 @@ export const menuService = {
                 once: true,
                 signal: readyListener.signal,
             });
-            const network = fetchMenus().then((menus) => ({ menus }), (error) => ({ error }));
+            const network = fetchMenus().catch((error) => ({ error }));
             const first = await Promise.race([
                 saved.then((cache) => cache?.menus ? { cache } : network),
                 network.then((result) => result.error ? saved.then((cache) => cache?.menus ? { cache } : result) : result),
@@ -253,9 +312,9 @@ export const menuService = {
             if (first.cache) {
                 const captured = active;
                 await publishSaved(first.cache, captured);
-                void network.then(async ({ menus }) => {
-                    if (menus && !ended) {
-                        await publishNetwork(menus, true, captured);
+                void network.then(async (reply) => {
+                    if (reply.menus && !ended) {
+                        await publishNetwork(reply, true, captured);
                         await saveMenus(captured);
                     }
                 }).catch(() => null);
@@ -264,7 +323,7 @@ export const menuService = {
                     throw first.error;
                 }
                 const captured = await capturePublishedOwner();
-                await publishNetwork(first.menus, false, captured);
+                await publishNetwork(first, false, captured);
                 if (captured) {
                     void saveMenus(captured).catch(() => null);
                 }
@@ -288,7 +347,7 @@ export const menuService = {
                     withholdMenus();
                     return;
                 }
-                const menus = await fetchMenus(true);
+                const { menus } = await fetchMenus(true);
                 const published = await publish(() => {
                     menusData.set(menus);
                     publishedPayload = JSON.stringify(menus);

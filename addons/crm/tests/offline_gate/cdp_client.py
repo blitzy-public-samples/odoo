@@ -38,7 +38,7 @@ from threading import Event, Lock, Thread
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from tcp_proxy import _reset
-from werkzeug.wsgi import get_current_url
+from werkzeug.wsgi import get_current_url, get_host
 
 __all__ = ['DEPLOY_BUNDLE', 'ChromeSession', 'ChromeStartupError', 'DevToolsError', 'TrustedInputError', 'Viewport', 'equality_token']
 
@@ -423,7 +423,7 @@ def _safe_body(text, *, encoded=False, form=False, multipart=None, media_type=''
 
 
 def observe_parity_responses(path, application_type):
-    """Capture responses Chrome cannot return once a redirect or sandboxed frame has loaded."""
+    """Record normalized response bodies for DevTools fallback."""
     application = application_type.__call__
     path = Path(path)
     sequence = itertools.count(1)
@@ -433,11 +433,13 @@ def observe_parity_responses(path, application_type):
         request_path = urlsplit(get_current_url(environ)).path
         watched_document = (request_path == '/web/login'
                             or re.fullmatch(r'/mail/attachment/render_text/\d+', request_path))
+        watched_menu = (request_path == '/web/webclient/load_menus' and environ['REQUEST_METHOD'] == 'GET'
+                        and get_host(environ) == get_host(environ | {'HTTP_HOST': None}))
 
         def start(value, fields, exc_info=None):
             nonlocal observation
             status = int(value.split()[0])
-            if status in (301, 302, 303, 307, 308) or (watched_document and status == 200):
+            if status in (301, 302, 303, 307, 308) or (status == 200 and (watched_document or watched_menu)):
                 observation = next(sequence)
                 fields = [*fields, ('X-CRM-Gate-Response', str(observation))]
             return start_response(value, fields, exc_info)
@@ -448,10 +450,13 @@ def observe_parity_responses(path, application_type):
             body = bytearray()
             try:
                 for chunk in response:
-                    if observation is not None and len(body) <= 65536:
-                        body.extend(chunk)
+                    if observation is not None and body is not None:
+                        if len(body) + len(chunk) <= 65536:
+                            body.extend(chunk)
+                        else:
+                            body = None
                     yield chunk
-                if observation is not None and len(body) <= 65536:
+                if observation is not None and body is not None:
                     try:
                         normalized = _safe_body(body.decode('utf-8'), parity=True)
                     except UnicodeDecodeError:

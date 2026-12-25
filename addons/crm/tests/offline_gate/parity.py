@@ -99,9 +99,15 @@ _PROBE = r'''(() => {
     const journalTransactions = new WeakMap();
     const crmTransactions = new WeakMap();
     const rpcTransactions = new WeakMap();
+    const menuTransactions = new WeakMap();
+    const menuStore = 'menu';
+    const menuVersions = '__DBVersion__';
+    const menuVersionKey = '__version__';
+    let menuResponse;
     let crmSequence = 0;
     let journalSequence = 0;
     let rpcSequence = 0;
+    let menuSequence = 0;
     wrap(IDBDatabase.prototype, 'transaction', function (native, args) {
         const tx = native.apply(this, args);
         if (this.name === 'offline_queue' && tx.mode === 'readwrite') {
@@ -121,7 +127,26 @@ _PROBE = r'''(() => {
                 if (event.isTrusted) emit('crm-commit', {crm_tx});
             }, {once: true});
         }
+        if (this.name === 'webclient_menu' && tx.mode === 'readwrite' && tx.objectStoreNames.length === 2 &&
+                tx.objectStoreNames.contains(menuStore) && tx.objectStoreNames.contains(menuVersions)) {
+            const menu_tx = ++menuSequence;
+            menuTransactions.set(tx, {menu_tx, versionChanged: false});
+            tx.addEventListener('complete', event => {
+                if (event.isTrusted) emit('menu-commit', {menu_tx});
+            }, {once: true});
+        }
         return tx;
+    });
+    wrap(IDBObjectStore.prototype, 'get', function (native, args) {
+        const request = native.apply(this, args);
+        const menu = menuTransactions.get(this.transaction);
+        if (menu && this.name === menuVersions && args[0] === menuVersionKey) {
+            request.addEventListener('success', event => {
+                const version = globalThis.odoo?.loader?.modules.get('@web/session')?.session.registry_hash;
+                if (event.isTrusted && version) menu.versionChanged = request.result !== version;
+            }, {once: true});
+        }
+        return request;
     });
     const journalKeySlots = JOURNAL_KEY_SLOTS;
     const logoutOwners = new WeakMap();
@@ -187,6 +212,28 @@ _PROBE = r'''(() => {
             if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
             return null;
         }
+    }
+    function menuWrite(menu, store, op, key, value) {
+        const modules = globalThis.odoo?.loader?.modules;
+        const session = modules?.get('@web/session')?.session;
+        if (op === 'clear') return menu.versionChanged ? {menuKind: 'reset'} : {};
+        if (op !== 'put') return {};
+        if (store === menuVersions && key === menuVersionKey) {
+            return menu.versionChanged && value === session?.registry_hash ? {menuKind: 'version'} : {};
+        }
+        const uid = modules?.get('@web/core/user')?.user.userId;
+        const owner = modules?.get('@web/core/offline/offline_scope')?.getBoundOfflineOwner();
+        if (!session?.registry_hash || owner?.state !== 'active' || owner.db !== session.db || owner.uid !== uid) return {};
+        const scopedKey = debug => JSON.stringify({debug, db: session.db, uid});
+        const menuDebug = key === scopedKey(true);
+        if (key !== scopedKey(menuDebug)) return {};
+        if (store === menuStore && typeof value === 'string' && value === menuResponse?.payload) {
+            return {menuKind: 'payload', menuDebug};
+        }
+        if (store === menuVersions && value?.epoch === owner.epoch && value.registryHash === session.registry_hash) {
+            return {menuKind: 'stamp', menuDebug};
+        }
+        return {};
     }
     for (const op of ['add', 'put', 'delete', 'clear']) {
         wrap(IDBObjectStore.prototype, op, function (native, args) {
@@ -287,9 +334,11 @@ _PROBE = r'''(() => {
                 }
                 rpc_tx = rpcTransactions.get(tx);
             }
+            const menu = menuTransactions.get(this.transaction);
             emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...logoutHandoff, offlineAddress,
                          crm_tx, journal_tx, rpc_tx, ownerBoot, historyEpoch, historyScope, historyWindow, historyRange,
-                         rpcReference, boot: performance.timeOrigin});
+                         rpcReference, menu_tx: menu?.menu_tx, ...(menu ? menuWrite(menu, store, op, key, args[0]) : {}),
+                         boot: performance.timeOrigin});
             if (db === 'offline_queue' && store === 'queue' && op === 'add') {
                 const tx = this.transaction;
                 tx.addEventListener('complete', () => emit('intake', {
@@ -382,9 +431,31 @@ _PROBE = r'''(() => {
         return;
     }
     watchCacheStorage();
+    wrap(globalThis.Response?.prototype, 'json', function (native, args) {
+        const body = native.apply(this, args);
+        const menu = menuResponse;
+        if (menu?.response === this) {
+            body.then(value => {
+                if (menu === menuResponse) menu.payload = JSON.stringify(value);
+            }).catch(() => null);
+        }
+        return body;
+    });
     wrap(globalThis, 'fetch', function (native, args) {
         const [path, options] = args;
-        if (options?.method !== 'POST' || typeof path !== 'string' || path.split('?')[0] !== '/web/session/logout') {
+        const route = typeof path === 'string' ? path.split('?')[0] : undefined;
+        if (route === MENU_ROUTE && (options?.method ?? 'GET') === 'GET') {
+            const url = new URL(path, location.href).href;
+            const menu = menuResponse = {};
+            const request = native.apply(this, args);
+            request.then(response => {
+                if (menu === menuResponse && response.status === 200 && !response.redirected && response.url === url) {
+                    menu.response = response;
+                }
+            }).catch(() => null);
+            return request;
+        }
+        if (options?.method !== 'POST' || route !== '/web/session/logout') {
             return native.apply(this, args);
         }
         const start = clock();
@@ -530,7 +601,9 @@ _PROBE = r'''(() => {
         }
         return native.apply(this, args);
     });
-})()'''.replace('MARKERS', json.dumps(_MARKERS)).replace('JOURNAL_KEY_SLOTS', json.dumps(_JOURNAL_KEY_SLOTS))
+})()'''.replace('MARKERS', json.dumps(_MARKERS)).replace('JOURNAL_KEY_SLOTS', json.dumps(_JOURNAL_KEY_SLOTS)).replace(
+    'MENU_ROUTE', json.dumps(_MENU_ROUTE),
+)
 
 
 class EvidenceError(RuntimeError):
@@ -816,6 +889,10 @@ def _sql_identity(row):
     return tuple(None if kind == 'literal' else value for kind, value in row)
 
 
+def _unpaired_count_delta(pin, control, branch):
+    return {'missing': max(0, min(pin, control) - branch), 'extra': max(0, branch - max(pin, control))}
+
+
 def _compare_sql_groups(pin, control, branch, *, differences=None):
     groups = defaultdict(lambda: ([], [], []))
     for index, rows in enumerate((pin, control, branch)):
@@ -828,7 +905,7 @@ def _compare_sql_groups(pin, control, branch, *, differences=None):
         if masks is None:
             counts = [len(left), len(right), len(actual)]
             unpaired.append({'statement': statement, **dict(zip(('pin', 'aa', 'branch'), counts))})
-            changes = {'missing': max(0, min(counts[:2]) - counts[2]), 'extra': max(0, counts[2] - max(counts[:2]))}
+            changes = _unpaired_count_delta(*counts)
         else:
             changes = _bag_delta(masks, actual, _sql_identity)
             lineage.extend([list(path) for path in fields] for slots in masks.values() for _, fields in slots)
@@ -970,13 +1047,15 @@ def _compare_page_groups(pin, control, branch):
 
         masks = _bag_masks(left, right, _page_identity, maskable, atomic=_mail_snapshot_xips)
         if masks is None:
-            unpaired.append(route | {'pin': len(left), 'aa': len(right), 'branch': len(actual)})
-            continue
-        changes = _bag_delta(masks, actual, _page_identity)
+            counts = [len(left), len(right), len(actual)]
+            unpaired.append(route | dict(zip(('pin', 'aa', 'branch'), counts)))
+            changes = _unpaired_count_delta(*counts)
+        else:
+            changes = _bag_delta(masks, actual, _page_identity)
+            lineage.extend([list(path) for path in fields] for slots in masks.values() for _, fields in slots)
         delta.update(changes)
         if any(changes.values()):
             routes.append(route | changes)
-        lineage.extend([list(path) for path in fields] for slots in masks.values() for _, fields in slots)
     return dict(delta), routes, unpaired, lineage
 
 
@@ -1656,6 +1735,7 @@ def _observe(target, configuration, arm, *, capture, dark, language):
     page = [row for row in network if row['target_type'] == 'page']
     background = {'unexpected_page_requests': sum(map(_forbidden, page))}
     if capture:
+        target.chrome.observed_response_bodies([row for row in page if not _body_observed(row)], completed_requests=())
         events = target.chrome.storage_events()
         tail = [event | {'step': driver.current} for event in target.chrome.parity_events[len(driver.activity_events):]]
         background.update(feature_assets=target.feature_assets, page=page,
@@ -2105,6 +2185,40 @@ def _history_window_writes(activity, commits):
     return proven
 
 
+def _menu_writes(run):
+    responses = defaultdict(list)
+    for row in run['page']:
+        if (_path(row) == _MENU_ROUTE and row['method'] == 'GET' and row['state'] == 'finished'
+                and row.get('status') == 200 and row.get('body', {}).get('kind') == 'json' and _body_observed(row)
+                and (document := _page_document(row))):
+            responses[document].append(_finished_at(row))
+    writes, commits = defaultdict(list), defaultdict(list)
+    for index, row in enumerate(run['activity']):
+        if not (document := _page_document(row)) or not (transaction := row.get('menu_tx')):
+            continue
+        key = document, transaction
+        if row['type'] == 'menu-commit':
+            commits[key].append(row['at'])
+        elif row['type'] == 'idb' and row.get('db') == 'webclient_menu':
+            writes[key].append((index, row))
+    entries = (('menu', 'put', 'payload'), ('__DBVersion__', 'put', 'stamp'))
+    reset = (('menu', 'clear', 'reset'), ('__DBVersion__', 'clear', 'reset'), ('__DBVersion__', 'put', 'version'))
+    matched = defaultdict(list)
+    for key, items in writes.items():
+        document, _ = key
+        operations = tuple((row['store'], row['op'], row.get('menuKind')) for _, row in items)
+        if operations not in (entries, reset + entries) or len(responses[document]) != 1 or len(commits[key]) != 1:
+            continue
+        debug = items[-2][1].get('menuDebug')
+        if debug is None or debug is not items[-1][1].get('menuDebug'):
+            continue
+        start, = responses[document]
+        end, = commits[key]
+        if all(start <= row['at'] <= end for _, row in items):
+            matched[document].append(items)
+    return {index for transactions in matched.values() if len(transactions) == 1 for index, _ in transactions[0]}
+
+
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
         fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls',
@@ -2117,6 +2231,7 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
     types = ('idb', 'cache', 'cache-delete')
     baseline = Counter(signature(row) for row in pin['activity'] if row['type'] in types and not _shared_cache_event(row))
     paired = _paired_shared_cache_events(pin, branch)
+    menu_writes = _menu_writes(branch)
     captures = defaultdict(list)
     crm_roots = defaultdict(list)
     crm_writes = defaultdict(Counter)
@@ -2224,6 +2339,14 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                 accepted['rpc'] += 1
                 accepted['crm_disk_captures'] += 1
             continue
+        if row['type'] == 'idb' and row.get('db') == 'webclient_menu':
+            if index not in menu_writes:
+                disallowed.append(row)
+            elif baseline[sign]:
+                baseline[sign] -= 1
+            else:
+                accepted['webclient_menu'] += 1
+            continue
         if baseline[sign]:
             baseline[sign] -= 1
             continue
@@ -2243,7 +2366,6 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                         if (download := precache.get(url)) and download[0] == request:
                             limit, scope, sign = 1, request, ('retired asset', url)
         elif row['type'] == 'idb' and (document := _page_document(row)):
-            document_requests = requests_by_document[step, document]
             owner_boot = owner_boots.get((document, row.get('journal_tx')))
             if op == 'put' and (db, store, kind) in (('offline_queue', 'scope', 'boot'),
                                                        ('crm_offline', 'records', 'readiness')):
@@ -2280,8 +2402,6 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                 or (store in ('keys', 'scope') and kind in _JOURNAL_KEY_SLOTS and kind != 'revision')
             ):
                 limit = 1
-            elif db == 'webclient_menu' and store in ('menu', '__DBVersion__') and op == 'put':
-                limit = 1 if any(_path(req) == _MENU_ROUTE and _successful(req) for req in document_requests) else 0
             elif db == 'crm_offline' and store == 'records' and (transaction := row.get('crm_tx')):
                 key = document, transaction
                 if crm_commits.get(key, 0) >= row['at']:
@@ -2483,7 +2603,6 @@ def _compare_step(pin, control, branch, evidence_dir, feature_assets):
     bad |= any(changes['page'].values())
     if unpaired:
         unknown['page'] = unpaired
-        bad |= any(row['pin'] == row['aa'] and row['branch'] != row['pin'] for row in unpaired)
 
     left, right, actual = pin.sql, control.sql, branch.sql
     changes['sql_counts'] = dict(zip(arms, map(len, (left, right, actual))))
@@ -2525,14 +2644,28 @@ def _schedule(seed, count, configuration, round_number):
     return [randomizer.sample(('pin', 'aa', 'branch'), 3) for _ in range(count)]
 
 
-def _timings(runs, seed):
+def _complete_timing_sample(sample):
+    return set(sample) == {'pin', 'aa', 'branch'} and not any(run.problem or run.failed for run in sample.values())
+
+
+def _timings(runs, seed, *, count):
+    if len(runs) != count or not all(map(_complete_timing_sample, runs)):
+        raise EvidenceError(f'Timing requires {count} complete interleaved samples.')
     names = tuple(runs[0]['pin'].timings)
-    if not names or any(set(run[arm].timings) != set(names) for run in runs for arm in ('pin', 'aa', 'branch')):
-        message = 'Timing runs did not exercise the same steps.'
-        raise EvidenceError(message)
-    return {name: {metric: timing_verdict(
-        *([run[arm].timings[name][metric] for run in runs] for arm in ('pin', 'aa', 'branch')), seed=seed)
-        for metric in ('elapsed_ms', 'long_task_ms')} for name in names}
+    metrics = ('elapsed_ms', 'long_task_ms')
+    for sample in runs:
+        for run in sample.values():
+            if not names or run.timings.keys() != set(names) or any(
+                step.keys() != set(metrics) for step in run.timings.values()
+            ):
+                message = 'Timing runs did not record both measures for the same steps.'
+                raise EvidenceError(message)
+    try:
+        return {name: {metric: timing_verdict(
+            *([run[arm].timings[name][metric] for run in runs] for arm in ('pin', 'aa', 'branch')), seed=seed)
+            for metric in metrics} for name in names}
+    except ValueError as error:
+        raise EvidenceError(str(error)) from error
 
 
 def _timing_verdict(metrics):
@@ -2650,28 +2783,35 @@ def _configuration(directory, open_target, configuration, plan, seed):
     first, capture = _execute_round(directory, open_target, configuration, plan['initial'], round_number=0)
     capture = capture | {'evidence_round': evidence, 'verdict': _verdict([capture['verdict'], evidence['verdict']])}
     comparison = _load_comparison(directory)
-    result = {'capture': capture, 'comparison': comparison, 'sample_count': len(first)}
-    if len(first) != SAMPLES or any(run.problem for run in first[-1].values()):
-        return result | {'verdict': _verdict([capture['verdict'], comparison['verdict']]),
-                         'speed': {'verdict': 'unverified'}}
-    measured = _timings(first, seed)
+    verdicts = [capture['verdict'], comparison['verdict']]
+    result = {'capture': capture, 'comparison': comparison, 'sample_count': sum(map(_complete_timing_sample, first))}
+    try:
+        measured = _timings(first, seed, count=SAMPLES)
+    except EvidenceError as error:
+        return result | {'verdict': _verdict([*verdicts, 'unverified']),
+                         'speed': {'verdict': 'unverified', 'problem': str(error)}}
     result['speed'] = {'initial': measured}
     speed = _timing_verdict(measured)
     if any(entry['verdict'] == 'unverified' for step in measured.values() for entry in step.values()):
         rerun, repeated_capture = _execute_round(directory, open_target, configuration, plan['rerun'], round_number=1)
-        result['rerun_count'] = len(rerun)
+        result['rerun_count'] = sum(map(_complete_timing_sample, rerun))
         result['speed']['rerun_capture'] = repeated_capture
-        if len(rerun) == SAMPLES * 2 and not any(run.problem for run in rerun[-1].values()):
+        verdicts.append(repeated_capture['verdict'])
+        try:
+            repeated = _timings(rerun, seed, count=SAMPLES * 2)
+        except EvidenceError as error:
+            result['speed']['rerun_problem'] = str(error)
+        else:
             if _environment_key(first[0]['pin'].facts) != _environment_key(rerun[0]['pin'].facts):
                 result['speed']['rerun_problem'] = 'The timing rerun used a different environment.'
+            elif measured.keys() != repeated.keys():
+                result['speed']['rerun_problem'] = 'The timing rerun used different steps.'
             else:
-                repeated = _timings(rerun, seed)
                 result['speed']['rerun'] = repeated
                 speed = _verdict([repeated[name][metric]['verdict'] if value['verdict'] == 'unverified'
                                   else value['verdict'] for name, step in measured.items() for metric, value in step.items()])
-        speed = _verdict([speed, repeated_capture['verdict']])
     result['speed']['verdict'] = speed
-    return result | {'verdict': _verdict([capture['verdict'], comparison['verdict'], speed])}
+    return result | {'verdict': _verdict([*verdicts, speed])}
 
 
 _GUARD_TABLE_LITERALS = {"'crm_offline_journal'", "'crm_offline_operation'"}
@@ -2903,7 +3043,12 @@ def capture_theme_rendering(target, dark, language, *, clock):
     driver = _ThemeDesktop(target, capture=False, dark=dark, language=language)
     driver.palette = {}
     target.chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {
-        'source': f'Date.now = () => {int(clock.timestamp() * 1000)};',
+        'source': f'''Date.now = () => {int(clock.timestamp() * 1000)};
+            document.addEventListener('DOMContentLoaded', () => {{
+                const {{ AnimatedNumber }} = window.odoo?.loader?.modules
+                    .get('@web/views/view_components/animated_number') ?? {{}};
+                if (AnimatedNumber) AnimatedNumber.enableAnimations = false;
+            }}, {{ once: true }});''',
     })
     target.chrome._page_call('Network.setCookie', {'url': target.chrome.origin, 'name': 'color_scheme',
                                                    'value': 'dark' if dark else 'light', 'path': '/'})

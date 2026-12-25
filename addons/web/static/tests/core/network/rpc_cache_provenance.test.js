@@ -1,4 +1,4 @@
-import { after, advanceTime, beforeEach, describe, expect, freezeTime, globals, test, tick } from "@odoo/hoot";
+import { after, advanceTime, beforeEach, describe, expect, freezeTime, getFixture, globals, test, tick } from "@odoo/hoot";
 import { mockFetch } from "@odoo/hoot-mock";
 import { patchWithCleanup } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
@@ -46,9 +46,8 @@ const MAX_AGE = 1000;
 const SAVED = { lead: { id: 1, name: "Saved" } };
 const UPDATED = { lead: { id: 1, name: "Updated" } };
 
-function makeCache({ nativeDisk = false, version = 1 } = {}) {
+function makeCache({ nativeDisk = false, version = 1, name = "rpc-cache-provenance" } = {}) {
     freezeTime();
-    const name = "rpc-cache-provenance";
     const cache = new RPCCache(name, version, "00".repeat(32));
     if (nativeDisk) {
         cache.indexedDB = new IndexedDB(name, version + CRYPTO_ALGO);
@@ -772,6 +771,83 @@ test("Access revocation forwards one local clear and a peer notice does not clea
     expect(cache.accessGeneration).toBe(1);
     expect.verifySteps(["clear"]);
 });
+
+for (const [capabilities, sharedStorage, locks] of [
+    ["shared storage and locks", true, true],
+    ["shared storage only", true, false],
+    ["locks only", false, true],
+]) {
+    test(`Access revocation without randomUUID with ${capabilities}`, async () => {
+        const frame = document.createElement("iframe");
+        frame.hidden = true;
+        getFixture().appendChild(frame);
+        after(() => frame.remove());
+        const peerWindow = frame.contentWindow;
+        const nativeCrypto = peerWindow.crypto;
+        const name = `rpc-cache-revocation-${nativeCrypto.randomUUID()}`;
+        const key = `rpc-cache-access:${name}`;
+        const storage = Reflect.get(globals, "localStorage", window);
+        after(() => storage.removeItem(key));
+        patchWithCleanup(browser, {
+            crypto: {
+                getRandomValues: nativeCrypto.getRandomValues.bind(nativeCrypto),
+                subtle: nativeCrypto.subtle,
+            },
+            get localStorage() {
+                if (!sharedStorage) {
+                    throw new DOMException("Unavailable", "SecurityError");
+                }
+                return storage;
+            },
+        });
+        const origin = makeCache({ nativeDisk: true, name });
+        const peer = makeCache({ nativeDisk: true, name });
+        const db = peer.cache.indexedDB;
+        setRPCCache(origin.cache);
+        after(() => setRPCCache(null));
+        await seedDisk(origin);
+        const readSaved = () => peer.cache.readDiskOnly(TABLE, KEY, { type: "disk" });
+        if (sharedStorage && locks) {
+            expect(await readSaved()).toEqual(SAVED);
+        }
+        if (!locks) {
+            patchWithCleanup(browser.navigator, { locks: undefined });
+        }
+
+        const storageChanged = Promise.withResolvers();
+        peerWindow.addEventListener("storage", (event) => {
+            if (event.key === key) {
+                storageChanged.resolve(event);
+            }
+        });
+        const channel = new peerWindow.BroadcastChannel("rpc-cache-access-revoked");
+        after(() => channel.close());
+        const message = new Promise((resolve) => {
+            channel.addEventListener("message", resolve, { once: true });
+        });
+
+        expect(browser.crypto.randomUUID).toBe(undefined);
+        await revokeRPCCache();
+        expect(await peer.readRecord()).toBe(undefined);
+        await expect(readSaved()).rejects.toThrow(ConnectionLostError);
+        const notice = await message;
+        const { token } = notice.data;
+        expect(notice.isTrusted).toBe(true);
+        expect(typeof token).toBe("string");
+        expect(token).not.toBe("");
+        expect(notice.data).toEqual({ database: name, sender: token, token, announced: sharedStorage });
+        if (sharedStorage) {
+            const event = await storageChanged.promise;
+            expect(event.isTrusted).toBe(true);
+            expect(event.oldValue).toBe(null);
+            expect(event.newValue).toBe(token);
+            expect(peerWindow.localStorage.getItem(key)).toBe(token);
+        } else {
+            expect(peerWindow.localStorage.getItem(key)).toBe(null);
+        }
+        expect(await db.read(VERSION_TABLE, RPC_ACCESS_STAMP)).toBe(locks ? token : undefined);
+    });
+}
 
 for (const [name, invalidate, revokes, eventCount] of [
     ["access revocation", revokeRPCCache, true, 1],

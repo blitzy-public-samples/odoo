@@ -279,6 +279,9 @@ export class OfflinePlugin extends Plugin {
                 this._legacyExcludedModels.add(model);
             }
         }
+        if (this._legacyExcludedModels.size) {
+            this._guardStockFormSaves();
+        }
         const unregisterPurge = registerPurge(
             (owner, reason) => {
                 if (reason === "versionchange") {
@@ -705,13 +708,43 @@ export class OfflinePlugin extends Plugin {
     // ORM Offline
     // -------------------------------------------------------------------------
 
+    _guardStockFormSaves() {
+        const plugin = this;
+        const orm = this.orm.unscoped;
+        const { webSave } = orm;
+        orm.webSave = function (model, ...args) {
+            const stock = this.rpc === orm.rpc || this.rpc === plugin.env.services?.orm?.rpc;
+            const claimed = stock && plugin._legacyExcludedModels.has(model);
+            if (claimed && plugin.isOffline()) {
+                return Promise.reject(plugin._legacyWriteRefusal());
+            }
+            const request = webSave.call(this, model, ...args);
+            if (!claimed) {
+                return request;
+            }
+            const result = request.catch((error) => {
+                if (error instanceof ConnectionLostError) {
+                    throw plugin._legacyWriteRefusal(_t(
+                        "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online."
+                    ));
+                }
+                throw error;
+            });
+            result.abort = request.abort;
+            return result;
+        };
+    }
+
+    _legacyWriteRefusal(message = _t("This change needs a connection. It was not saved.")) {
+        const error = new OfflineUnavailableError(message);
+        this.notification.add(message, { type: "warning" });
+        notifiedRefusals.add(error);
+        return error;
+    }
+
     scheduleORM(model, method, args, kwargs, options) {
         if (this._legacyExcludedModels.has(model)) {
-            const message = _t("This change needs a connection. It was not saved.");
-            const error = new OfflineUnavailableError(message);
-            this.notification.add(message, { type: "warning" });
-            notifiedRefusals.add(error);
-            throw error;
+            throw this._legacyWriteRefusal();
         }
         if (!window.isSecureContext) {
             throw new NonSecureContextError(

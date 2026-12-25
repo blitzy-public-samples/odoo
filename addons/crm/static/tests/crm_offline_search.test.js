@@ -1371,25 +1371,19 @@ for (const [mismatch, flat] of [
             search.facets.some(({ values }) => values.includes("Quotes")), "The Quotes filter was not saved"
         );
         await waitFor(".o_kanban_record:contains(Quote E)");
-        if (flat) {
-            await pagerNext();
-        } else {
-            await h.loadMoreInFirstColumn();
-        }
-        const saved = await waitUntil(() => {
-            const shell = crm.pipelineShell;
-            const pipeline = shell?.pipeline;
-            return pipeline?.teamId === filtered.teamId && pipeline.search.key === filtered.search.key &&
-                crm.savedPipelineScope() === scope && crm.isLoadCurrent(shell.token) &&
-                (flat ? pipeline.extent.offset === 2 : pipeline.extent.columns[0]?.loadedCount === 4) &&
-                pipeline;
-        }, { message: "The filtered kanban extent was not saved" });
+        const saved = await h.capture(
+            () => flat ? pagerNext() : h.loadMoreInFirstColumn(3),
+            ({ teamId, search, extent }) => teamId === filtered.teamId && search.key === filtered.search.key &&
+                crm.savedPipelineScope() === scope && (flat ? extent.offset === 2 : extent.columns[0]?.loadedCount === 4),
+            "The filtered kanban extent was not saved"
+        );
         await h.waitForSavedDiskData(saved.bootData);
         expect(saved.groupBy).toEqual(flat ? [] : ["stage_id"]);
         const card = `.o_kanban_record:contains(${flat ? "Quote C" : "Quote E"})`;
         await waitFor(card);
         const cards = getKanbanRecordTexts();
         await contains(card).click();
+        await waitForMountedPipelineAction({ actionId: saved.actionId, viewType: "form" });
         await waitFor(".o_form_view .o_field_widget[name='name']");
         const action = getService("action");
         const form = action.currentController;
@@ -1407,21 +1401,27 @@ for (const [mismatch, flat] of [
             }[mismatch];
             expect(await h.store.savePipeline({ ...saved, ...patch }, { savedAt: saved.savedAt + 1 })).toBe(true);
         };
+        let replacementDuringRestore;
         if (mismatch === "during restore") {
-            patchWithCleanup(h.crm, {
+            patchWithCleanup(crm, {
                 async loadPipelineViews() {
-                    await replace();
-                    return super.loadPipelineViews(...arguments);
+                    const views = await super.loadPipelineViews(...arguments);
+                    await (replacementDuringRestore ??= replace());
+                    return views;
                 },
             });
         } else if (mismatch) {
             await replace();
         }
-        await h.crm.refreshSavedFacts(h.store, h.crm.generation);
+        await crm.refreshSavedFacts(h.store, crm.generation);
+        await h.useDiskOnlyCache();
         h.goOffline();
+        crm.offline.setOffline(true);
 
         await contains(".o_control_panel li.o_back_button > a:text('Pipeline')").click();
         if (mismatch === "during restore") {
+            await waitUntil(() => replacementDuringRestore, { message: "The breadcrumb did not load the saved pipeline views" });
+            await waitForMountedPipelineAction(saved);
             await waitFor(".o_crm_offline_helper");
             expect(h.search().getSavedPipeline()).toBe(undefined);
             expect(".o_kanban_record").toHaveCount(0);
@@ -2114,7 +2114,7 @@ test("CRM helper recovery: Back opens the saved List when Kanban data was evicte
     const records = queryAllTexts(".o_data_row td[name='name']");
     expect(records).toHaveLength(2);
     const readKey = await getReadKey();
-    await waitUntil(() => readRPCDiskEntries(list.bootData, session.registry_hash, readKey));
+    await h.waitForSavedDiskData(list.bootData);
     await h.disk.delete(GROUPED_READ, groupedRead);
     expect(await h.store.getPipeline(board)).toEqual(board);
     expect(await readRPCDiskEntries(board.bootData, session.registry_hash, readKey)).toBe(undefined);
@@ -2167,8 +2167,7 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
     await h.capture(() => switchView("list"));
     expect(".o_cp_team_switcher").toHaveText("North");
     const saved = await h.capture(() => pagerNext(), ({ extent }) => extent.offset === 2);
-    const readKey = await getReadKey();
-    await waitUntil(() => readRPCDiskEntries(saved.bootData, session.registry_hash, readKey));
+    await h.waitForSavedDiskData(saved.bootData);
     await animationFrame();
     const names = queryAllTexts(".o_data_row td[name='name']");
     expect(saved).toMatchObject({
@@ -2910,14 +2909,38 @@ for (const viewType of ["kanban", "list"]) {
 test("Cold boot restores a committed column expansion before shell proof republication", async () => {
     browser.localStorage.setItem(LEGACY_TEAM, "1");
     patchWithCleanup(Lead._views, { kanban: Lead._views.kanban.replace('limit="2"', 'limit="80"') });
+    await resize({ width: 375, height: 667 });
     const h = await setupPipeline({ withDisk: true });
     MockServer.env["crm.lead"].create(Array.from({ length: 114 }, (_, index) => ({
         name: `Stage card ${index + 1}`, stage_id: 1, team_id: 1,
     })));
-    const first = await h.capture(() => h.open("kanban", {}, "crm"));
+    const { crm } = h;
+    const { owner, companySelection: companies } = crm;
+    const registryHash = session.registry_hash;
+    const action = getService("action");
+    patchWithCleanup(crm, { isPhoneOrApp: () => getService("ui").isSmall });
+    onRpc("/web/session/get_session_info", () => ({
+        db: owner.db, uid: owner.uid, is_internal_user: true, registry_hash: registryHash,
+        user_companies: {
+            current_company: companies[0],
+            allowed_companies: Object.fromEntries(companies.map((id) => [id, { id }])),
+        },
+    }));
+    mockGuardReadiness({ owner, registryHash }, "a7".repeat(32));
+    for (const model of ["crm.stage", "crm.lost.reason", "res.users"]) {
+        onRpc(model, "search_read", () => []);
+    }
+    router.replaceState(router.urlToState(new URL(PATH, browser.location.origin)), { replace: true, sync: true });
+    after(crm.deferInitialPipelineRoute());
+    const first = await h.capture(async () => {
+        const loaded = action.loadState();
+        await crm.offline.revalidateKeyed(CRM_OFFLINE_HANDLER, { onlineBoot: true });
+        expect(await loaded).toBe(true);
+    });
     const { context, inputs } = await h.saveBootReadiness();
     expect(first.extent.columns[0]).toMatchObject({ loadedCount: 80, count: 120 });
     const expanded = await h.capture(() => h.loadMoreInFirstColumn(), ({ extent }) => extent.columns[0].loadedCount === 120);
+    await waitUntil(() => getKanbanRecordTexts().length === 120);
     const cards = getKanbanRecordTexts();
     expect(cards).toHaveLength(120);
     expect((await h.store.getPipeline()).bootData).toEqual(expanded.bootData);
@@ -2925,12 +2948,12 @@ test("Cold boot restores a committed column expansion before shell proof republi
     const page = expanded.bootData.find(({ key }) => !inputs.data.some((entry) => entry.key === key));
     expect(page.table).toBe(PAGE_READ);
     expect(JSON.parse(page.key).params.kwargs.limit).toBe(160);
-    const readKey = await getReadKey();
-    await waitUntil(() => readRPCDiskEntries(expanded.bootData, context.registryHash, readKey));
+    await h.waitForSavedDiskData(expanded.bootData);
+    expect(await readRPCDiskEntries(expanded.bootData, context.registryHash, await getReadKey()))
+        .toHaveLength(expanded.bootData.length);
 
     const history = Reflect.get(globals, "history", window);
     const original = { state: history.state, url: Reflect.get(globals, "location", window).href };
-    const action = getService("action");
     const warmedModel = h.kanban();
     const probe = registry.category("offline_boot_checks").get("crm");
     await action.doAction(useTestClientAction());
@@ -3082,9 +3105,9 @@ for (const recoveryKind of ["offline mount", "legacy action", "legacy breadcrumb
 
 for (const scenario of ["online startup", "offline startup", "unscoped", "mixed stack", "different database", "stale CRM"]) {
     test(`Tab recovery cleans only stale shortcuts after CRM reconnects (${scenario})`, async () => {
-        const setOffline = mockOffline();
         const h = await setupPipeline();
-        const { db, uid } = h.crm.owner;
+        const { offline, owner } = h.crm;
+        const { db, uid } = owner;
         const registryHash = session.registry_hash;
         const companyIds = user.context.allowed_company_ids;
         onRpc("/web/session/get_session_info", () => ({
@@ -3094,16 +3117,30 @@ for (const scenario of ["online startup", "offline startup", "unscoped", "mixed 
                 allowed_companies: Object.fromEntries(companyIds.map((id) => [id, { id }])),
             },
         }));
-        mockGuardReadiness({ owner: h.crm.owner, registryHash }, "f6".repeat(32));
+        mockGuardReadiness({ owner, registryHash }, "f6".repeat(32));
         await h.open("kanban", {}, "crm");
         const storage = browser.sessionStorage;
         const marker = "crm.offline.action_recovery_owner";
         const identity = JSON.stringify([session.db, user.userId]);
         expect(storage.getItem(marker)).toBe(identity);
-        await setOffline(true);
+        const ping = "/web/webclient/version_info";
+        onRpc(ping, () => new Response("", { status: 502 }));
+        await offline.checkConnection();
+        await animationFrame();
         expect(storage.getItem(marker)).toBe(`offline:${identity}`);
-        await setOffline(false);
-        await waitUntil(() => !h.crm.isDegraded() && !h.crm.state.savedScopeBlocked);
+
+        const { bus } = h.crm.env;
+        const revalidated = Promise.withResolvers();
+        const onRevalidated = ({ detail }) => {
+            if (detail?.onlineBoot === false && !h.crm.isDegraded() && !h.crm.state.savedScopeBlocked) {
+                revalidated.resolve();
+            }
+        };
+        bus.addEventListener("CRM_OFFLINE:REVALIDATED", onRevalidated);
+        after(() => bus.removeEventListener("CRM_OFFLINE:REVALIDATED", onRevalidated));
+        onRpc(ping, () => ({}));
+        await offline.checkConnection();
+        await revalidated.promise;
         const mixed = scenario === "mixed stack";
         const staleCrm = scenario === "stale CRM";
         if (!staleCrm) {
@@ -3903,7 +3940,9 @@ test("Restore the live team menu without replacing the saved selection", async (
     await h.open("kanban");
     await contains("[data-crm-pipeline-team='2']").click();
     await waitFor("[data-crm-pipeline-team='2'][aria-current='true']");
-    expect(h.search().state.switcherTeams.map(({ id }) => id)).toEqual([2]);
+    const search = h.search();
+    expect(".o_cp_team_switcher").toHaveCount(0);
+    expect(search.state.switcherTeams.map(({ id }) => id)).toEqual([2]);
     expect(browser.localStorage.getItem(LEGACY_TEAM)).toBe("1");
 
     const reply = Promise.withResolvers();
@@ -3938,9 +3977,11 @@ test("Restore the live team menu without replacing the saved selection", async (
     const menu = ".crm_team_switcher_dropdown .overflow-auto .dropdown-item";
     await waitFor(".o_cp_team_switcher:text('South')");
     await contains(".o_cp_team_switcher").click();
+    expect(h.search()).toBe(search);
+    expect("[data-crm-pipeline-team]").toHaveCount(0);
     expect(queryAllTexts(menu)).toEqual(["All Teams", "North", "South", "East", "West"]);
     expect(`${menu}.selected`).toHaveText("South");
-    expect(h.search().context.default_team_id).toBe(2);
+    expect(search.context.default_team_id).toBe(2);
     expect(browser.localStorage.getItem(LEGACY_TEAM)).toBe("1");
     expect(teamRequests).toBe(1);
 });
@@ -4243,16 +4284,21 @@ for (const {
         const bootReads = h.crm.pipelineBootReferences(pipeline, null, action);
         bootReads.actions.unshift(actionReference);
         const readKey = await getReadKey();
-        const proof = await waitUntil(async () => {
-            const proof = await readBootProof(h.crm, pipeline, pipeline.bootData, bootReads, registryHash, readKey);
-            return proof?.inputs.action.key === actionReference.key && proof;
-        });
+        const [viewReference] = bootReads.views;
+        if (!viewReference) {
+            throw new Error("The captured pipeline has no matching boot view reference");
+        }
+        await h.waitForSavedDiskData([actionReference, viewReference, ...pipeline.bootData]);
+        const proof = await readBootProof(h.crm, pipeline, pipeline.bootData, bootReads, registryHash, readKey);
+        if (proof?.inputs.action.key !== actionReference.key || proof.inputs.view.key !== viewReference.key) {
+            throw new Error("The captured pipeline has no exact committed boot proof for the warmed action and view");
+        }
         const { inputs } = proof;
         const references = [inputs.action, inputs.view, ...inputs.data];
         const canonical = team && getRPCDiskReference(PIPELINE_ACTION_URL, actionLoadParams("crm"));
         if (canonical) {
             await rpc(PIPELINE_ACTION_URL, actionLoadParams("crm"), { cache: { type: "disk" } });
-            await waitUntil(() => readRPCDiskEntries([canonical], registryHash, readKey));
+            await h.waitForSavedDiskData([canonical]);
         }
         if (bothViewports && !form) {
             await checkDiskCommit(h.crm, pipeline, bootReads, disk, registryHash, readKey, proof);
@@ -4996,6 +5042,48 @@ for (const outcome of ["route changes", "owner disappears", "connection drops", 
     });
 }
 
+function mockShellResourceTiming() {
+    const entries = [];
+    patchWithCleanup(browser.performance, {
+        getEntriesByType(type) {
+            return type === "resource" ? entries : super.getEntriesByType(type);
+        },
+    });
+    const { loader } = odoo;
+    const scopeModule = "@web/core/offline/offline_scope";
+    const scope = loader.require(scopeModule);
+    const isolatedRegistry = new Registry();
+    const mocks = new Map([
+        ["@web/core/browser/browser", {
+            browser: new Proxy(browser, {
+                get(target, key) {
+                    if (key === "PerformanceObserver") {
+                        return undefined;
+                    }
+                    const value = Reflect.get(target, key, target);
+                    return ["addEventListener", "removeEventListener"].includes(key) ? value.bind(target) : value;
+                },
+            }),
+        }],
+        ["@web/core/registry", { registry: isolatedRegistry }],
+        ["@web/core/services", { services: new Resource() }],
+        ["@web/webclient/webclient", { WebClient: class {} }],
+        [scopeModule, {
+            ...scope,
+            offlineHandlers: isolatedRegistry.category("offline_handlers"),
+            registerPurge(...args) {
+                const unregister = scope.registerPurge(...args);
+                after(unregister);
+                return unregister;
+            },
+        }],
+    ]);
+    const factory = loader.factories.get("@crm/offline/crm_offline_service");
+    const { crmOfflineService } = factory.fn((name) => mocks.get(name) ?? loader.require(name));
+    mockService("crm_offline", crmOfflineService.start);
+    return entries;
+}
+
 for (const [last, delayedTable, uncontrolled] of [
     ["worker controller", PIPELINE_ACTION_URL],
     ["action cache write", PIPELINE_ACTION_URL],
@@ -5005,6 +5093,7 @@ for (const [last, delayedTable, uncontrolled] of [
 ]) {
     const state = uncontrolled ? " without a controller" : "";
     test(`An ordinary pipeline prepares its shell when the ${last} arrives last${state}`, async () => {
+        const timing = mockShellResourceTiming();
         const scope = "/odoo";
         const ready = Promise.withResolvers();
         const workers = Object.assign(new EventTarget(), {
@@ -5049,12 +5138,6 @@ for (const [last, delayedTable, uncontrolled] of [
             },
         });
         const asset = { url: `${browser.location.origin}/scripts/pipeline-boot.js`, kind: "script" };
-        let timing = [];
-        patchWithCleanup(browser.performance, {
-            getEntriesByType(type) {
-                return type === "resource" ? timing : super.getEntriesByType(type);
-            },
-        });
         const generation = browser.crypto.randomUUID();
         const messages = [];
         const worker = {
@@ -5094,7 +5177,7 @@ for (const [last, delayedTable, uncontrolled] of [
         expect(messages).toEqual([]);
         expect(crm.bootAssets).toBe(undefined);
 
-        timing = [{ name: asset.url, initiatorType: "script" }];
+        timing.push({ name: asset.url, initiatorType: "script" });
         if (last === "worker controller") {
             connect();
         } else {

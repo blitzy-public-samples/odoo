@@ -1061,7 +1061,8 @@ def _p1_collect(fixtures, preset, kind, collect):
 
 def _p1_install_menu_probe(chrome):
     chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': '''(() => {
-        const record = window.__crmGateMenu = { reads: [], versionReads: [], writes: [], fetches: [] };
+        const record = window.__crmGateMenu = { reads: [], versionReads: [], writes: [], fetches: [],
+            timeOrigin: performance.timeOrigin };
         const get = IDBObjectStore.prototype.get;
         IDBObjectStore.prototype.get = function (...args) {
             const start = performance.now();
@@ -1157,14 +1158,16 @@ def _p1_menu_costs(ui):
     _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
     version_reads = [row for row in record['versionReads'] if row['end'] <= record['pipelineRendered']]
     _require(len(timing) == len(record['fetches']) == len(version_reads) == 1 and timing[0]['status'] == 200
-             and version_reads[0]['present'] and not version_reads[0]['matches'] and not record['reads'],
+             and version_reads[0]['present'] and not version_reads[0]['matches']
+             and not any(row['end'] <= record['pipelineRendered'] for row in record['reads']),
              'The upgraded boot did not bypass the stale menu cache and decode one network response.')
     version, decoded = version_reads[0], record['fetches'][0]
     _require(timing[0]['start'] <= decoded <= record['pipelineRendered'],
              'Menus did not finish loading before the pipeline rendered.')
     saved = ui.wait('window.__crmGateMenu?.writes[0]')
     ui.pipeline()
-    hit = ui.wait('window.__crmGateMenu?.reads.find(read => read.hit)')
+    hit = ui.wait(f"window.__crmGateMenu?.timeOrigin !== {record['timeOrigin']} && "
+                  'window.__crmGateMenu?.reads.find(read => read.hit)')
     return {'changed_menu_fence_ms': version['end'] - version['start'],
             'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
             'upgrade_menu': record | {'network': timing[0], 'write_committed_ms': saved,
@@ -1290,24 +1293,41 @@ def _p1_watch_phone(ui):
     })()''')
 
 
+_P1_OPERATION_LOOKUP = re.compile(r"select .* from crm_offline_operation where key\s*=\s*'([\da-f-]+)'\s*;?")
+_P1_OPERATION_RESERVATION = re.compile(
+    r"with reserved as\s*\(\s*insert into crm_offline_operation\s*\(\s*key\s*,.*?\)\s*"
+    r"values\s*\(\s*'([\da-f-]+)'\s*,.*\)\s*on conflict\s*\(key\) do nothing returning id\s*\)\s*"
+    r"select id\s*,\s*pg_try_advisory_xact_lock\s*\(\s*hashtextextended\s*"
+    r"\(\s*'crm\.offline:([\da-f-]+)'\s*,\s*0\s*\)\s*\)\s*from reserved\s*;?",
+)
+
+
+def _p1_normalize_sql(sql):
+    return ' '.join(sql.lower().replace('"', '').split())
+
+
 def _p1_tag_sql(sql, *, duplicate):
-    statement = ' '.join(sql.lower().replace('"', '').split())
-    if 'pg_advisory_xact_lock' in statement:
-        return 'operation_key_lock'
+    statement = _p1_normalize_sql(sql)
+    if _P1_OPERATION_LOOKUP.fullmatch(statement):
+        return 'operation_lookup'
+    if _P1_OPERATION_RESERVATION.fullmatch(statement):
+        return 'operation_reservation'
     if statement.startswith('insert into crm_offline_journal '):
-        return 'journal_upsert'
+        if 'on conflict (journal) do update' in statement:
+            return 'journal_upsert'
+        if 'on conflict (journal) do nothing' in statement:
+            return 'journal_insert'
     if statement.startswith('insert into crm_offline_operation '):
         return 'operation_insert'
-    if 'for update' in statement:
-        return 'journal_fence' if 'from crm_offline_journal ' in statement else 'record_lock'
-    if statement.startswith('update crm_offline_journal '):
-        return 'journal_watermark'
+    if statement.startswith('select user_id, settled_through from crm_offline_journal where journal ='):
+        if re.search(r'\bfor no key update\s*;?$', statement):
+            return 'journal_fence'
+    if re.fullmatch(r'select id from (?:crm_lead|res_partner) where .* for update\s*;?', statement):
+        return 'record_lock'
     if statement.startswith('update crm_offline_operation set '):
         return {'confirmed_date': 'confirmation_update', 'duplicate_count': 'duplicate_update',
                 'outcome': 'operation_result'}.get(statement.split()[3])
-    if statement.startswith('select ') and 'from crm_offline_operation where key =' in statement:
-        return 'operation_lookup'
-    if duplicate and statement.startswith('select ') and re.search(r'\bfrom crm_lead\b', statement):
+    if duplicate and re.match(r'select (?:crm_lead\.)?id from crm_lead\b.*\bwhere\b.*\bid\s*(?:=|in\b)', statement):
         return 'receipt_access_query'
     return None
 
@@ -1322,12 +1342,15 @@ def _p1_keyed_sql(rows, keys):
         if pid not in active:
             continue
         active[pid].append(statement)
-        if re.fullmatch(r'(?:commit|rollback)\s*;?\s*', statement, re.I):
+        if re.fullmatch(r'(?:commit|rollback)\s*;?', statement.strip(), re.I):
             transaction = active.pop(pid)
+            found = set()
             for query in transaction:
-                match = re.search(r"pg_advisory_xact_lock\(hashtextextended\('crm\.offline:([\da-f-]+)'", query)
-                if match and match[1] in by_key:
-                    by_key[match[1]].append({'backend': pid, 'transaction_end': verb, 'statements': transaction})
+                normalized = _p1_normalize_sql(query)
+                if match := _P1_OPERATION_LOOKUP.fullmatch(normalized) or _P1_OPERATION_RESERVATION.fullmatch(normalized):
+                    found.update(match.groups())
+            if len(found) == 1 and (key := found.pop()) in by_key:
+                by_key[key].append({'backend': pid, 'transaction_end': verb, 'statements': transaction})
     return by_key
 
 
@@ -1399,13 +1422,21 @@ def _p1_guard_costs(ui):
     measured = []
     for index, attempt in enumerate(attempts):
         for turn, tx in enumerate(transactions[attempt['key']]):
-            counts = Counter(tag for sql in tx['statements'] if (tag := _p1_tag_sql(sql, duplicate=bool(turn))))
-            required = {'journal_upsert', 'journal_fence', 'operation_key_lock', 'operation_lookup'}
-            required |= {'duplicate_update', 'receipt_access_query'} if turn else {'operation_insert', 'operation_result'}
-            if index and not turn:
-                required |= {'record_lock', 'journal_watermark', 'confirmation_update'}
-            _require(required <= counts.keys(), 'A keyed SQL transaction was missing an expected guard statement.')
-            measured.append({'key': attempt['key'], 'route': attempt['route'], 'duplicate': bool(turn),
+            duplicate = bool(turn)
+            counts = Counter(tag for sql in tx['statements'] if (tag := _p1_tag_sql(sql, duplicate=duplicate)))
+            required = {'journal_fence', 'operation_lookup'}
+            forbidden = {'operation_insert'}
+            if duplicate:
+                required |= {'duplicate_update', 'receipt_access_query'}
+                forbidden |= {'operation_reservation', 'journal_insert', 'operation_result'}
+            else:
+                required.add('operation_reservation')
+                required |= {'record_lock', 'journal_upsert', 'confirmation_update'} if index else {'journal_insert'}
+                forbidden.add('duplicate_update')
+            missing, unexpected = sorted(required - counts.keys()), sorted(forbidden & counts.keys())
+            _require(not missing and not unexpected,
+                     f'Phone SQL for {attempt["route"]} (duplicate={duplicate}): missing {missing}; unexpected {unexpected}.')
+            measured.append({'key': attempt['key'], 'route': attempt['route'], 'duplicate': duplicate,
                              'backend': tx['backend'], 'guard_statements': dict(counts),
                              'transaction_statements': len(tx['statements'])})
     intake = [{'key': a['key'], 'route': a['route'], 'transaction_ms': a['commit']['end'] - a['commit']['start'],

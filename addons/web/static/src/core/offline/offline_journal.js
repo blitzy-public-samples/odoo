@@ -1313,7 +1313,7 @@
                     yield scope.delete(prefix("intake", owner.epoch));
                 } else {
                     const safe = { registryHash };
-                    for (const key of ["ready", "registry_hash", "v", "unsafe_paths", "onchange_fields", "lost_action_id"]) {
+                    for (const key of ["ready", "registry_hash", "v", "unsafe_paths", "onchange_fields"]) {
                         if (Object.hasOwn(readiness, key)) {
                             safe[key] = readiness[key];
                         }

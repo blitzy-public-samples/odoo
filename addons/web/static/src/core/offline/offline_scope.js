@@ -91,7 +91,7 @@ export function getOfflineBootGeneration() {
     return document.documentElement.getAttribute("data-odoo-offline-generation");
 }
 
-function shellIdentity() {
+export function shellIdentity() {
     const { db } = session;
     const { userId: uid, isInternalUser } = user;
     return isInternalUser && typeof db === "string" && db && Number.isSafeInteger(uid) && uid > 0
@@ -99,7 +99,7 @@ function shellIdentity() {
         : null;
 }
 
-function sameIdentity(left, right) {
+export function sameIdentity(left, right) {
     return left?.db === right.db && left?.uid === right.uid;
 }
 
@@ -1156,7 +1156,11 @@ export class OfflineMenuDB extends IndexedDB {
                 for (const entry of entries) {
                     const stamp = versions.get(entry.key);
                     stamp.onsuccess = () => {
-                        if (stamp.result?.epoch === this.epoch && stamp.result.registryHash === this.registryHash) {
+                        if (
+                            stamp.result?.ownerVerified === true &&
+                            stamp.result.epoch === this.epoch &&
+                            stamp.result.registryHash === this.registryHash
+                        ) {
                             const row = store.get(entry.key);
                             row.onsuccess = () => (entry.value = row.result);
                         }
@@ -1185,7 +1189,7 @@ export class OfflineMenuDB extends IndexedDB {
                 }
                 for (const { key, value } of items) {
                     store.put(value, key);
-                    versions.put({ epoch: this.epoch, registryHash: this.registryHash }, key);
+                    versions.put({ epoch: this.epoch, registryHash: this.registryHash, ownerVerified: true }, key);
                 }
             };
         });

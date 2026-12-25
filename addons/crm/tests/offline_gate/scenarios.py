@@ -4707,9 +4707,16 @@ async def measure_s4_profile(target, *, profile, options, viewport, leads, entri
 
 
 def s4_parameters():
-    return {name: {'options': options.copy(), 'drain_window_seconds': drain_window(options['duration']),
-                   'batch_setup_seconds': S4_BATCH_SETUP_SECONDS, 'late_observation_seconds': S4_LATE_OBSERVATION_SECONDS}
-            for name, options in S4_PROFILES.items()}
+    return {
+        name: {
+            'options': options.copy(),
+            'drain_window_seconds': drain_window(options['duration']),
+            'batch_setup_seconds': S4_BATCH_SETUP_SECONDS,
+            'late_observation_seconds': S4_LATE_OBSERVATION_SECONDS,
+            **({'serial_rtt_floor_seconds': S4_ENTRIES * options['rtt_ms'] / 1000} if 'rtt_ms' in options else {}),
+        }
+        for name, options in S4_PROFILES.items()
+    }
 
 
 def _s4_metrics(evidence, window):

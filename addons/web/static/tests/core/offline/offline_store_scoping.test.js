@@ -702,16 +702,26 @@ async function checkRootChoices({ owner, offline, storage }) {
     }
 }
 
+const MENU_URL = "/web/webclient/load_menus";
+
 function holdMenuFetch() {
     const requested = Promise.withResolvers();
     const response = Promise.withResolvers();
-    onRpc("/web/webclient/load_menus", () => {
+    const currentOwner = JSON.stringify([session.db, user.userId]);
+    onRpc(MENU_URL, () => {
         expect.step("fetch menus");
         requested.resolve();
         return response.promise;
     });
-    after(() => response.resolve(menus("Online")));
-    return { requested: requested.promise, reply: response.resolve };
+    function reply(value, proof = currentOwner) {
+        const headers = { "Content-Type": "application/json" };
+        if (proof !== null) {
+            headers["X-Odoo-Menu-Owner"] = proof;
+        }
+        response.resolve(new Response(JSON.stringify(value), { headers }));
+    }
+    after(() => reply(menus("Online")));
+    return { requested: requested.promise, reply };
 }
 
 function watchMenuWrites(OfflineMenuDB) {
@@ -752,7 +762,7 @@ function menuKey({ db, uid }, debug = false) {
 }
 
 function menuStamp({ epoch }, registryHash = session.registry_hash) {
-    return { epoch, registryHash };
+    return { epoch, registryHash, ownerVerified: true };
 }
 
 async function storeMenus(store, key, owner, value, registryHash) {
@@ -1033,9 +1043,132 @@ test("Menu purge uses the ended owner's keys and leaves other epochs alone", asy
     await expectStoredMenus(store, foreign, owner, payload);
 });
 
+const [menuOwner, otherMenuUser, otherMenuDb] = OWNERS;
+const matchingMenuProof = JSON.stringify([menuOwner.db, menuOwner.uid]);
+const otherUserMenuProof = JSON.stringify([otherMenuUser.db, otherMenuUser.uid]);
+for (const mode of ["Ordinary", "Eager", "Eager timing"]) {
+    const eager = mode !== "Ordinary";
+    const fromTiming = mode === "Eager timing";
+    const cases = [
+        ["matching owner", matchingMenuProof, "saved"],
+        ["missing proof", null, "online"],
+        ["invalid JSON", "[", "online"],
+        ["invalid owner fields", JSON.stringify([menuOwner.db, String(menuOwner.uid)]), "online"],
+        ["another user", otherUserMenuProof, "rejected"],
+        ["another database", JSON.stringify([otherMenuDb.db, otherMenuDb.uid]), "rejected"],
+    ];
+    if (fromTiming) {
+        cases.push(
+            ["two menu entries", matchingMenuProof, "online", "ambiguous"],
+            ["late matching proof", matchingMenuProof, "saved", "late"],
+            ["late mismatched proof", otherUserMenuProof, "online", "late"],
+            ["only a later request", matchingMenuProof, "online", "later request"],
+        );
+    }
+    for (const [label, proof, outcome, timing] of cases) {
+        test(`${mode} menu boot with ${label}`, async () => {
+            await setupMenuStores(menuOwner);
+            const entry = {
+                name: new URL(`${MENU_URL}?lang=en_US`, window.location.origin).href,
+                startTime: window.performance.now(),
+                serverTiming: proof === null ? undefined : [{ name: "menu-owner", description: proof }],
+            };
+            let entries = timing === "late" || timing === "later request" ? [] : [entry];
+            if (timing === "ambiguous") {
+                entries.push({ ...entry, name: new URL(MENU_URL, window.location.origin).href });
+            }
+            const deferredLookup = Promise.withResolvers();
+            let clientReady = false;
+            if (fromTiming) {
+                patchWithCleanup(window.performance, {
+                    getEntriesByType(type) {
+                        if (type === "resource") {
+                            if (clientReady) {
+                                deferredLookup.resolve();
+                            }
+                            return entries;
+                        }
+                        return super.getEntriesByType(type);
+                    },
+                });
+            }
+            const scope = menuPage((start) => async (...args) => {
+                if (eager) {
+                    const response = fetch(MENU_URL, { cache: "no-store" });
+                    const json = response.then((res) => res.json());
+                    if (!fromTiming) {
+                        Object.assign(json, { response });
+                    }
+                    patchWithCleanup(odoo, { loadMenusPromise: json });
+                }
+                if (outcome === "rejected") {
+                    await expect(start(...args)).rejects.toThrow("Menu reply belongs to a different owner");
+                    return {};
+                }
+                return start(...args);
+            });
+            await openJournal(scope);
+            const owner = await scope.registerOnlineOwner();
+            const store = menuStore();
+            const key = menuKey(owner);
+            const legacy = menus("Pre-proof menu");
+            const legacyStamp = { epoch: owner.epoch, registryHash: session.registry_hash };
+            await store.write(TABLE, key, JSON.stringify(legacy));
+            await store.write(VERSION_TABLE, key, legacyStamp);
+            const check = scope.offlineBootChecks.get("web.menus");
+            expect(await check()).toBe(false);
+
+            const network = holdMenuFetch();
+            const written = watchMenuWrites(scope.OfflineMenuDB);
+            let mounted = false;
+            const mounting = makeTestApp().then((app) => {
+                mounted = true;
+                return app;
+            });
+            await network.requested;
+            await animationFrame();
+            expect(mounted).toBe(false);
+
+            const fresh = outcome === "saved" ? legacy : menus("Network menu");
+            network.reply(fresh, fromTiming ? null : proof);
+            const app = await mounting;
+            if (eager) {
+                expect(await odoo.loadMenusPromise).toEqual(fresh);
+            }
+            if (outcome !== "rejected") {
+                expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+            }
+            if (timing === "late" || timing === "later request") {
+                expect(await check()).toBe(false);
+                if (timing === "later request") {
+                    entry.startTime = window.performance.now() + 1;
+                }
+                entries = [entry];
+            }
+            if (fromTiming && outcome !== "rejected") {
+                clientReady = true;
+                app.env.bus.trigger("WEB_CLIENT_READY");
+                if (outcome !== "saved" || timing === "late") {
+                    await deferredLookup.promise;
+                    await animationFrame();
+                }
+            }
+            if (outcome === "saved") {
+                await written;
+                await expectStoredMenus(store, key, owner, fresh);
+            } else {
+                expect(await store.read(TABLE, key)).toBe(JSON.stringify(legacy));
+                expect(await store.read(VERSION_TABLE, key)).toEqual(legacyStamp);
+            }
+            expect(await check()).toBe(outcome === "saved");
+            expect.verifySteps(outcome === "saved" ? ["fetch menus", "store menus"] : ["fetch menus"]);
+        });
+    }
+}
+
 test("Fresh authorized menus mount without opening the owner journal", async () => {
     const databaseName = setupStores(OWNERS[0]);
-    menuPage();
+    const scope = menuPage();
     let journalOpens = 0;
     patchWithCleanup(browser.indexedDB, {
         open(name, ...args) {
@@ -1045,13 +1178,56 @@ test("Fresh authorized menus mount without opening the owner journal", async () 
     });
     const fresh = menus("Authorized network menu");
     const fetch = holdMenuFetch();
+    const stored = watchMenuWrites(scope.OfflineMenuDB);
     const mounting = makeTestApp();
     await fetch.requested;
     fetch.reply(fresh);
-    await mounting;
+    const app = await mounting;
     expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
     expect(journalOpens).toBe(0);
-    expect.verifySteps(["fetch menus"]);
+    app.env.bus.trigger("WEB_CLIENT_READY");
+    await stored;
+    const owner = scope.getBoundOfflineOwner();
+    await expectStoredMenus(menuStore(), menuKey(owner), owner, fresh);
+    expect.verifySteps(["fetch menus", "store menus"]);
+});
+
+test("A mismatched reply preserves proven menus during refresh and explicit reload", async () => {
+    await setupMenuStores(menuOwner);
+    const scope = menuPage();
+    await openJournal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const store = menuStore();
+    const key = menuKey(owner);
+    const cached = menus("Proven menu");
+    const foreign = menus("Other menu");
+    const proof = JSON.stringify([otherMenuUser.db, otherMenuUser.uid]);
+    await storeMenus(store, key, owner, cached);
+    const refresh = holdMenuFetch();
+    const app = await makeTestApp();
+    const menu = getService("menu");
+    app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
+    refresh.reply(foreign, proof);
+    await animationFrame();
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
+
+    const next = holdMenuFetch();
+    const reloading = menu.reload();
+    await next.requested;
+    next.reply(foreign, proof);
+    await expect(reloading).rejects.toThrow("Menu reply belongs to a different owner");
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
+
+    const accepted = holdMenuFetch();
+    const reloadingFresh = menu.reload();
+    await accepted.requested;
+    const fresh = menus("Reloaded menu");
+    accepted.reply(fresh);
+    expect(await reloadingFresh).toBe(undefined);
+    expect(menu.getApps()).toEqual([fresh[RECORD]]);
+    await expectStoredMenus(store, key, owner, cached);
+    expect.verifySteps(["fetch menus", "fetch menus", "fetch menus", "menus changed"]);
 });
 
 test("A prebound menu is withheld before its pending refresh answers", async () => {

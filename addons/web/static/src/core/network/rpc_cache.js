@@ -2,6 +2,7 @@ import { IDBQuotaExceededError, IndexedDB, VERSION_KEY, VERSION_TABLE } from "@w
 import { browser, getSharedLocalStorage } from "../browser/browser";
 import { router } from "../browser/router";
 import { deepCopy } from "../utils/objects";
+import { uuid } from "../utils/strings";
 import { Crypto, CRYPTO_ALGO } from "../crypto";
 import { ConnectionLostError, rpc, rpcBus } from "./rpc";
 
@@ -154,7 +155,7 @@ function clearRPCDisk(database, token, recovery) {
 }
 
 function revokeDisk(db) {
-    const token = (accessSender = browser.crypto.randomUUID?.());
+    const token = (accessSender = browser.crypto.randomUUID?.() ?? uuid());
     let announced = false;
     if (token && getRPCReadToken(db.name) !== undefined) {
         try {

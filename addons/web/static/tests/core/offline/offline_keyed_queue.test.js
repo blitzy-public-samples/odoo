@@ -19,6 +19,8 @@ import {
     endOfflineOwner,
     getOfflineJournal,
     prepareQueueKey,
+    registerOnlineOwner,
+    retainOfflineMenuScope,
 } from "@web/core/offline/offline_scope";
 import { Registry, registry } from "@web/core/registry";
 import { user } from "@web/core/user";
@@ -511,6 +513,69 @@ test("Saving a generic form offline warns once and keeps the claimed model draft
     expect(plugin._ormToSync()).toEqual({});
     expect(await plugin._idb.getAllKeys(LEGACY_TABLE)).toEqual([]);
     expect.verifySteps([]);
+});
+
+test("A lost reply to a generic form save warns without queuing or committing the draft", async () => {
+    class CrmLead extends models.Model {
+        _name = MODEL;
+        name = fields.Char({ required: true });
+        _records = [{ id: 1, name: "Original opportunity" }];
+    }
+    defineModels([CrmLead]);
+    const { namespace } = nativeStorage(["offline_queue"]);
+    const locks = scopedLocks(namespace);
+    patchWithCleanup(session, { browser_cache_secret: "31".repeat(32) });
+    registerHandler();
+    freezeTime();
+    const baseline = `${BASELINE}/${MODEL}/web_save`;
+    const wire = setupWire([baseline, GUARD]);
+    after(retainOfflineMenuScope());
+    let reachable = false;
+    onRpc(PING, () => reachable || new Response("", { status: 502 }));
+    await mountView({ resModel: MODEL, resId: 1, type: "form", arch: `<form><field name="name"/></form>` });
+    const owner = await registerOnlineOwner();
+    const journal = await getOfflineJournal();
+    const plugin = getService(OfflinePlugin);
+    const name = ".o_field_widget[name=name] input";
+    const save = ".o_form_button_save";
+    const draft = "Edited opportunity";
+    const unconfirmed = "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online.";
+    const unsent = "This change needs a connection. It was not saved.";
+
+    await contains(name).edit(draft);
+    expect(plugin.isOffline()).toBe(false);
+    expect.errors(2);
+    await contains(save).click();
+    const request = await wire.take(baseline, GUARD);
+    expect(request.url).toBe(baseline);
+    expect(request.body.params.args).toEqual([[1], { name: draft }]);
+    expect(Object.hasOwn(request.body.params, "offline")).toBe(false);
+
+    await plugin.checkConnection();
+    expect(plugin.isOffline()).toBe(true);
+    request.disconnect();
+    await animationFrame();
+    expect(wire.received.get(request.body.id)?.error).toBeInstanceOf(ConnectionLostError);
+    expect(".o_notification_content").toHaveText(unconfirmed);
+    expect(name).toHaveValue(draft);
+    expect(save).toBeEnabled();
+
+    await contains(save).click();
+    await animationFrame();
+    expect.verifyErrors([`Error: ${unconfirmed}`, `Error: ${unsent}`]);
+    expect(".o_notification_content").toHaveCount(2);
+    expect(".o_dialog").toHaveCount(0);
+    expect(name).toHaveValue(draft);
+    reachable = true;
+    await plugin.checkConnection();
+    expect(plugin.isOffline()).toBe(false);
+    await locks.request("db-sync", () => {});
+    expect(wire.requests.map(({ url }) => url)).toEqual([baseline]);
+    expect(plugin._ormToSync()).toEqual({});
+    expect(await plugin._idb.getAllKeys(LEGACY_TABLE)).toEqual([]);
+    expect(await journal.list(owner)).toEqual([]);
+    await contains(".o_form_button_cancel").click();
+    expect(name).toHaveValue("Original opportunity");
 });
 
 test("An unavailable legacy queue read rejects without publishing a list", async () => {

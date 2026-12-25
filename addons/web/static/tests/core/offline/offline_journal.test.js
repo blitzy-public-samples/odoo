@@ -346,7 +346,11 @@ test("Expiry pauses the owner journal and only the returning owner can resume in
     const journal = await fixture.open();
     const owner = await activate(journal);
     const readiness = { ready: true, registryHash: "current" };
-    await journal.setIntakeReadiness(owner, [3, 8], "current", readiness);
+    await journal.setIntakeReadiness(owner, [3, 8], "current", {
+        ...readiness,
+        lost_action_id: 42,
+        wrap_key: WRAP_SECRET,
+    });
     expect(await journal.getIntakeReadiness(owner, [3, 8], "current")).toEqual(readiness);
     expect(await journal.getIntakeReadiness(owner, [8, 3], "current")).toBe(undefined);
     expect(await journal.getIntakeReadiness(owner, [3, 8], "different")).toBe(undefined);
