@@ -650,7 +650,36 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         return outcome;
     }
 
-    function discardSnapshot(kind, id, snapshot, { isCurrent }, remove) {
+    function matchesSnapshot(current, snapshot) {
+        return current && !indexedDB.cmp(current.iv, snapshot.iv) &&
+            !indexedDB.cmp(current.ciphertext, snapshot.ciphertext);
+    }
+
+    function hasAuthorizedReplacement(row, accessVersion) {
+        return Boolean(row?.data) && accessVersion !== undefined && row.accessVersion === accessVersion;
+    }
+
+    async function removeDeniedFields(records, codec, row, deniedFields) {
+        const retained = await decode(codec, row);
+        if (!retained) {
+            return false;
+        }
+        let changed = false;
+        for (const record of retained.data.records) {
+            for (const field of deniedFields) {
+                if (Object.hasOwn(record, field)) {
+                    delete record[field];
+                    changed = true;
+                }
+            }
+        }
+        if (changed) {
+            await resultOf(records.put({ ...row, data: await codec.encrypt(retained) }));
+        }
+        return true;
+    }
+
+    function discardSnapshot(kind, id, snapshot, { isCurrent, requireRemoval = kind === "history" }, remove) {
         return invalidate({ isCurrent }, async (records, _codec, scope) => {
             const target = await scope.leadKey(id);
             const current = (await resultOf(records.get(scope.keyFor(kind, target))))?.data;
@@ -658,8 +687,8 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
             if (!current) {
                 return { changed: false, previousAccessVersion };
             }
-            if (indexedDB.cmp(current.iv, snapshot.iv) || indexedDB.cmp(current.ciphertext, snapshot.ciphertext)) {
-                return kind === "lead" ? { changed: false, previousAccessVersion } : undefined;
+            if (!matchesSnapshot(current, snapshot)) {
+                return requireRemoval ? undefined : { changed: false, previousAccessVersion };
             }
             await remove(records, scope, target);
             return { changed: true, previousAccessVersion };
@@ -825,15 +854,20 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 return choices.filter(Boolean);
             }, { allowEmptyScope: true });
         },
-        saveLead(id, data, { savedAt = Date.now(), ...options } = {}) {
+        saveLead(id, data, { savedAt = Date.now(), snapshot, deniedFields, ...options } = {}) {
             return write(options, async (records, codec, scope) => {
                 const target = await scope.leadKey(id);
                 const key = scope.keyFor("lead", target);
                 const previous = await resultOf(records.get(key));
+                const { accessVersion } = options;
+                if (snapshot && !matchesSnapshot(previous?.data, snapshot)) {
+                    return hasAuthorizedReplacement(previous, accessVersion) &&
+                        (!deniedFields?.length || await removeDeniedFields(records, codec, previous, deniedFields));
+                }
                 if (previous?.savedAt > savedAt) {
                     return false;
                 }
-                await put(records, key, await codec.encrypt({ data, savedAt }), { savedAt });
+                await put(records, key, await codec.encrypt({ data, savedAt }), { savedAt, accessVersion });
                 await indexSnapshot(records, codec, scope, target, id, savedAt);
                 return true;
             });
@@ -894,13 +928,17 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 ? readIdPage(records.index("retainedLead").openCursor(idPageRange(scope.prefix, after), "nextunique"), codec, count)
                 : { ids: [], next: null }, { allowEmptyScope: true });
         },
-        saveHistory(id, patch, { savedAt = Date.now(), ...options } = {}) {
+        saveHistory(id, patch, { savedAt = Date.now(), snapshot, ...options } = {}) {
             const patches = Array.isArray(patch) ? patch : [patch];
             return write(options, async (records, codec, scope) => {
                 const target = await scope.leadKey(id);
-                const history = await readHistoryPart(records, codec, scope, target) ?? {
-                    windows: [], requestList: [],
-                };
+                const key = scope.keyFor("history", target);
+                const previous = await resultOf(records.get(key));
+                const { accessVersion } = options;
+                if (snapshot && !matchesSnapshot(previous?.data, snapshot)) {
+                    return hasAuthorizedReplacement(previous, accessVersion);
+                }
+                const history = await decode(codec, previous) ?? { windows: [], requestList: [] };
                 let changed = false;
                 let metadata;
                 for (const patch of patches) {
@@ -926,7 +964,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                     }
                     await put(records, scope.keyFor("historyMeta", target), await codec.encrypt(metadata));
                 }
-                await put(records, scope.keyFor("history", target), await codec.encrypt(history));
+                await put(records, key, await codec.encrypt(history), { accessVersion });
                 await indexSnapshot(records, codec, scope, target, id, savedAt);
                 return true;
             });

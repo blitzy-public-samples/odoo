@@ -6099,6 +6099,15 @@ async def _s3_revocation(target, case):
     _require(control != lead and facts['control_visible'], 'The independent fixture lead was not readable.')
     await _s3_read_control(ui, control, {'name': {}})
     await asyncio.to_thread(_s3_open, ui, lead)
+    if case in ('group', 'partner'):
+        # Retire the form's read without starting another boot refresh.
+        await asyncio.to_thread(_s3_eval, ui, '''
+            await env.services.action.doAction('crm.crm_lead_action_pipeline',
+                {clearBreadcrumbs: true, forceLeave: true});
+            return true;
+        ''')
+        await asyncio.to_thread(ui.visible, _PIPELINE)
+        await asyncio.to_thread(ui.ready)
     if case == 'group':
         rows = await _s3_read_control(ui, lead, {'name': {}, 'partner_id': {'fields': {'opportunity_count': {}}}})
         expected_count = rows[0]['partner_id']['opportunity_count']
@@ -6108,9 +6117,6 @@ async def _s3_revocation(target, case):
         ''', lead=lead)
         _require(expected_count > 0 and actual == expected_count, 'The snapshot did not keep the authorized field value.')
     elif case == 'partner':
-        # Keep the form's reconnect read from replacing the snapshot under test.
-        await asyncio.to_thread(ui.pipeline)
-        await asyncio.to_thread(ui.ready)
         rows = await _s3_read_control(ui, lead, {'name': {}, 'partner_id': {'fields': {'ref': {}}}})
         _require(rows[0]['partner_id']['ref'] == facts['partner_ref'], 'The lead read did not include the authorized partner value.')
     else:

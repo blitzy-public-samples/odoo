@@ -215,11 +215,14 @@ export function setRPCCache(cache, { diskOnly = false } = {}) {
     );
 }
 
-export function revokeRPCCache(registryHash) {
+export function revokeRPCCache(registryHash, { scopedReadsOnly = false } = {}) {
     const db = rpcCache?.indexedDB ?? (registryHash && new IndexedDB(RPC_DATABASE, registryHash + CRYPTO_ALGO));
     const purge = db && revokeDisk(db);
     if (rpcCache) {
         rpcCache.accessGeneration++;
+        if (!scopedReadsOnly) {
+            rpcCache.unscopedReadGeneration = rpcCache.accessGeneration;
+        }
         rpcCache.invalidateRAM();
     }
     forwardingAccessClear = true;
@@ -355,6 +358,7 @@ class RPCReadCache {
         this.ramCache = new RamCache();
         this.pendingRequests = {};
         this.accessGeneration = 0;
+        this.unscopedReadGeneration = 0;
     }
 
     async checkSize() {
@@ -558,16 +562,18 @@ class RPCReadCache {
         }
         const generation = access?.generation ?? this.accessGeneration;
         const isCurrent = () => this.isReadable(generation, access);
+        const canDeliverUnscoped = () => !access && !this.retired && generation >= this.unscopedReadGeneration;
         const canPreview = (request) => !request.denial && !request.previewInvalidated &&
             !(request.invalidated && request.ignoreInvalidatedHit);
         const copyResult = (result, request) => {
-            if (!isCurrent()) {
+            const current = isCurrent();
+            if (!current && !canDeliverUnscoped()) {
                 throw this.readError(table);
             }
             if (request?.denial) {
                 throw request.denial;
             }
-            if (request && !canPreview(request)) {
+            if (request && (!current || !canPreview(request))) {
                 return request.network.then((value) => copyResult(value), (error) => {
                     throw this.readError(table, error);
                 });
@@ -692,7 +698,11 @@ class RPCReadCache {
                 const onFullfilled = (result) => {
                     if (!isCurrent()) {
                         discardRequest();
-                        reject(this.readError(table));
+                        if (canDeliverUnscoped()) {
+                            resolve(result);
+                        } else {
+                            reject(this.readError(table));
+                        }
                         return;
                     }
                     resolve(result);

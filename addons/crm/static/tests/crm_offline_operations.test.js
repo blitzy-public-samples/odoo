@@ -276,7 +276,7 @@ async function startReadyCrm({
         rpcCache.indexedDB = new IndexedDB("rpc", rpcCache.diskVersion);
         setRPCCache(rpcCache);
     }
-    await (mount ? mount() : makeTestApp());
+    await (mount ? mount({ report }) : makeTestApp());
     const crm = getService("crm_offline");
     await crm.initialization;
     if (!mount) {
@@ -298,6 +298,72 @@ async function startReadyCrm({
     pageStorage.journal ??= await scope.getOfflineJournal();
     return { crm, journal: pageStorage.journal, report, scope, database: pageStorage.databases.get("offline_queue") };
 }
+
+test.tags("mobile");
+test("Phone boot revalidation keeps a pending non-CRM navigation", async () => {
+    class Quotation extends models.Model {
+        _name = "sale.order";
+        name = fields.Char();
+        _views = { list: '<list><field name="name"/></list>' };
+        _records = [{ id: 1, name: "Quotation from the server" }];
+    }
+    class Product extends models.Model {
+        _name = "product.template";
+        name = fields.Char();
+        _views = { list: '<list><field name="name"/></list>' };
+        _records = [{ id: 1, name: "Product from the server" }];
+    }
+    defineModels([Quotation, Product]);
+    defineActions([
+        { id: 17, name: "Quotations", res_model: "sale.order", views: [[false, "list"]] },
+        { id: 18, name: "Products", res_model: "product.template", views: [[false, "list"]] },
+    ]);
+    const readinessRequested = Promise.withResolvers();
+    const productViewsRequested = Promise.withResolvers();
+    const readiness = Promise.withResolvers();
+    const productViews = Promise.withResolvers();
+    after(readiness.resolve);
+    after(productViews.resolve);
+
+    await startReadyCrm({ phone: null, nativeRpcCache: true, async mount({ report }) {
+        onRpc("/crm/offline/ready", async () => {
+            readinessRequested.resolve();
+            await readiness.promise;
+            return report;
+        });
+        onRpc("sale.order", "get_views", () => expect.step("quotation views"));
+        onRpc("product.template", "get_views", async () => {
+            expect.step("product views");
+            productViewsRequested.resolve();
+            await productViews.promise;
+        });
+        await mountWebClient();
+        const crm = getService("crm_offline");
+        const action = getService("action");
+        await action.doAction(17);
+        await waitFor(".o_data_row:text('Quotation from the server')");
+        await readinessRequested.promise;
+        expect(crm.isPhoneOrApp()).toBe(true);
+        expect(crm.isDegraded()).toBe(false);
+        expect(crm.isCrmAction()).toBe(false);
+
+        const opening = action.doAction(18).catch((error) => error);
+        await productViewsRequested.promise;
+        let cacheCleared = false;
+        const onClear = () => { cacheCleared = true; };
+        rpcBus.addEventListener("CLEAR-CACHES", onClear, { once: true });
+        after(() => rpcBus.removeEventListener("CLEAR-CACHES", onClear));
+        readiness.resolve();
+        await crm.initialization;
+        const store = await crm.getStore();
+        expect(await store.getAccessSignature()).toBe(report.access_signature);
+        expect(cacheCleared).toBe(true);
+        productViews.resolve();
+        expect(await opening).not.toBeInstanceOf(Error);
+        expect(".o_data_row:text('Product from the server')").toHaveCount(1);
+        expect.verifySteps(["quotation views", "product views"]);
+    } });
+});
 
 for (const pending of [false, true]) {
     test(`Desktop boot ${pending ? "revalidates pending work" : "does not check guard readiness while idle"}`, async () => {

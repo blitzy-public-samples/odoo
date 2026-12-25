@@ -2253,7 +2253,7 @@ class CrmOfflineCoordinator {
         if (forward) {
             this.internalClear = true;
             try {
-                void revokeRPCCache(session.registry_hash);
+                void revokeRPCCache(session.registry_hash, { scopedReadsOnly: true });
             } finally {
                 this.internalClear = false;
             }
@@ -2416,23 +2416,28 @@ class CrmOfflineCoordinator {
         let stopped = false;
         let superseded = false;
         let reload = false;
-        const discard = async (id, part, method) => {
+        const discard = async (id, part, method, requireRemoval) => {
             const { snapshot } = snapshots.get(id)[part];
-            const outcome = await this.discardRefreshedRead(scope, id, method, snapshot, checked, isCurrent);
+            const outcome = await this.discardRefreshedRead(scope, id, method, snapshot, checked, {
+                isCurrent, requireRemoval,
+            });
             if (outcome) {
                 superseded ||= !outcome.accessCurrent;
                 reload ||= outcome.changed && selected;
             }
             return Boolean(outcome);
         };
-        const saveDetails = async (id, specification, record) => {
+        const saveDetails = async (id, specification, record, deniedFields) => {
             if (stopped || !isCurrent()) {
                 return false;
             }
-            if (!superseded && await store.saveLead(id, { specification, records: [record] }, options())) {
+            const { snapshot } = snapshots.get(id).detail;
+            if (!superseded && await store.saveLead(id, { specification, records: [record] }, {
+                ...options(), snapshot, deniedFields,
+            })) {
                 return true;
             }
-            stopped = !(await discard(id, "detail", "discardLeadDetails"));
+            stopped = !(await discard(id, "detail", "discardLeadDetails", Boolean(deniedFields?.length)));
             return false;
         };
         for (const { specification, ids } of groups.values()) {
@@ -2446,7 +2451,8 @@ class CrmOfflineCoordinator {
                         const id = batch[0];
                         const record = await this.readAuthorizedFields(orm, id, specification, context, canAcceptRefresh);
                         if (record) {
-                            const saved = await saveDetails(id, specification, record);
+                            const deniedFields = Object.keys(specification).filter((field) => !Object.hasOwn(record, field));
+                            const saved = await saveDetails(id, specification, record, deniedFields);
                             partial ||= saved;
                         } else if (canAcceptRefresh()) {
                             missing.push(id);
@@ -2518,19 +2524,21 @@ class CrmOfflineCoordinator {
             if (denied && !(await discard(id, "history", "discardHistory"))) {
                 return false;
             }
-            if (values.length && (superseded || !(await store.saveHistory(id, values, options()))) && !denied &&
-                !(await discard(id, "history", "discardHistory"))) {
+            const snapshot = denied ? undefined : snapshots.get(id).history.snapshot;
+            if (values.length && (superseded || !(await store.saveHistory(id, values, { ...options(), snapshot }))) &&
+                !denied && !(await discard(id, "history", "discardHistory"))) {
                 return false;
             }
         }
         return finish();
     }
 
-    async discardRefreshedRead({ store, selected }, id, method, snapshot, checked, isCurrent) {
+    async discardRefreshedRead({ store, selected }, id, method, snapshot, checked, options) {
+        const { isCurrent } = options;
         if (!isCurrent()) {
             return false;
         }
-        const outcome = await store[method](id, snapshot, { isCurrent });
+        const outcome = await store[method](id, snapshot, options);
         if (!isCurrent()) {
             return false;
         }

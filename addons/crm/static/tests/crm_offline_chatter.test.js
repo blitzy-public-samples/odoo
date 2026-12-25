@@ -1827,6 +1827,120 @@ test("Committed CRM revocations retire peer reads without echoing record data", 
     expect.verifySteps([]);
 });
 
+for (const outcome of ["authorized", "field denied", "lead missing"]) {
+    test(`A held detail refresh preserves newer authorized data when ${outcome}`, async () => {
+        const { lead, other, crm, store } = await setupChatter();
+        const fieldDenied = outcome === "field denied";
+        const leadMissing = outcome === "lead missing";
+        const specification = fieldDenied ? { name: {}, partner_id: { fields: { ref: {} } } } : { name: {} };
+        await store.saveLead(lead, { specification, records: [{ id: lead, name: "Saved lead" }] },
+            { savedAt: Date.parse(MORNING) });
+        await store.saveLead(other, { specification: { name: {}, email_from: {} },
+            records: [{ id: other, name: "Saved other lead" }] }, { savedAt: Date.parse(MORNING) });
+        const started = Promise.withResolvers();
+        const reply = Promise.withResolvers();
+        after(reply.resolve);
+        patchWithCleanup(crm.orm, {
+            async webRead(_model, [id], { specification }) {
+                if (id === other) {
+                    return [{ id, name: "Refreshed other lead" }];
+                }
+                started.resolve();
+                await reply.promise;
+                if (leadMissing) {
+                    return [];
+                }
+                if (fieldDenied && specification.partner_id) {
+                    throw Object.assign(new Error("Partner is not readable"), {
+                        exceptionName: "odoo.exceptions.AccessError",
+                    });
+                }
+                return [specification.name ? { id, name: "Old reply" } : { id }];
+            },
+        });
+        const { version } = await store.getAccessVersion();
+        const scope = { store, selected: true, context: user.context };
+        const generation = crm.generation;
+        const refresh = crm.refreshLeadBatch(scope, [lead, other], { accessVersion: version },
+            () => crm.isCurrent(generation));
+        await started.promise;
+        const savedAt = Date.parse(AFTERNOON);
+        const record = { id: lead, name: "Edited lead", phone: "5550100" };
+        const captured = { specification: { ...specification, phone: {} }, records: [
+            fieldDenied ? { ...record, partner_id: { id: 7, ref: "Private" } } : record,
+        ] };
+        expect(await crm.capture("saveLead", [lead, captured], crm.beginLoad(), savedAt)).toBe(true);
+        mockDate("2026-02-03T15:00:00Z");
+        reply.resolve();
+        expect(await refresh).toBe(true);
+        crm.state.crmLost = true;
+        expect(crm.isLeadRevoked(lead)).toBe(leadMissing);
+        const token = crm.beginLoad();
+        expect(await crm.readSaved("getLead", [lead], token)).toEqual(leadMissing ? undefined : {
+            savedAt, data: { specification: captured.specification, records: [record] },
+        });
+        expect(crm.state.leadIds.has(lead)).toBe(!leadMissing);
+        expect(await crm.readSaved("getLead", [other])).toMatchObject({
+            data: { records: [{ id: other, name: "Refreshed other lead" }] },
+        });
+    });
+}
+
+for (const accessChanged of [false, true]) {
+    test(`A held history refresh ${accessChanged ? "withholds a replacement from an older access version" :
+        "preserves newer chatter and its saved time"}`, async () => {
+        const { lead, other, crm, store } = await setupChatter();
+        await store.saveHistory(lead, captureChatterMetadata({
+            [THREAD]: [threadRow(lead, { defaultSubject: "Saved subject" })],
+        }, lead, ["defaultSubject"]), { savedAt: Date.parse(MORNING) });
+        const started = Promise.withResolvers();
+        const reply = Promise.withResolvers();
+        after(reply.resolve);
+        const ids = [lead];
+        if (accessChanged) {
+            ids.push(other);
+            await store.saveLead(other, { specification: { name: {} }, records: [{ id: other, name: "Other" }] });
+            patchWithCleanup(crm.orm, {
+                async webRead() {
+                    started.resolve();
+                    await reply.promise;
+                    return [];
+                },
+            });
+        }
+        captureReply([], async () => {
+            if (!accessChanged) {
+                started.resolve();
+                await reply.promise;
+            }
+            return { [THREAD]: [threadRow(lead, { defaultSubject: "Old reply" })] };
+        });
+        const { version } = await store.getAccessVersion();
+        const scope = { store, selected: true, context: user.context };
+        const generation = crm.generation;
+        const checked = { accessVersion: version };
+        const refresh = crm.refreshLeadBatch(scope, ids, checked, () => crm.isCurrent(generation));
+        await started.promise;
+        const savedAt = Date.parse(AFTERNOON);
+        const captured = captureChatterMetadata({ [THREAD]: [threadRow(lead, {
+            defaultSubject: "New subject", followersCount: 2,
+        })] }, lead, ["defaultSubject", "followers"]);
+        const token = crm.beginHistoryLoad(lead);
+        token.readRevision = crm.state.readRevision;
+        expect(await crm.capture("saveHistory", [lead, captured], token, savedAt)).toBe(true);
+        mockDate("2026-02-03T15:00:00Z");
+        reply.resolve();
+        expect(await refresh).toBe(!accessChanged);
+        expect(checked.accessVersion !== version).toBe(accessChanged);
+        expect(await store.getHistoryMetadata(lead)).toMatchObject({ fields: {
+            defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt },
+            followers: { value: { values: { followersCount: 2 } }, savedAt },
+        } });
+        crm.state.crmLost = true;
+        expect(Boolean(await crm.readSaved("getHistoryMetadata", [lead]))).toBe(!accessChanged);
+    });
+}
+
 for (const failure of ["details", "history", "changed version", "unavailable cleanup", "details during a recut"]) {
     test(`Authorized CRM refresh with ${failure} leaves no obsolete snapshot displayable`, async () => {
         const { lead, crm, store } = await setupChatter();
