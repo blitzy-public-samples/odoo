@@ -193,6 +193,16 @@ These issues were present in the first-run catalog. The Markdown and CSV agree o
 | [CRM-BR-003](#crm-br-003), [CRM-BR-301](#crm-br-301) | Sales Operations Manager | Use business terms for configured field defaults in the question and for the assignment checkpoint batch-size setting in the exceptions, rather than internal setting names. |
 | [CRM-BR-555](#crm-br-555), [CRM-BR-581](#crm-br-581), [CRM-BR-583](#crm-br-583), [CRM-BR-594](#crm-br-594), [CRM-BR-597](#crm-br-597) | Security and Access Owner | Explain the Rotting search lookback setting in the exceptions and question. Use business terms for CRM records in the rule text and one term for the Outlook add-in’s list of record types allowed for an operation. |
 
+<link rel="stylesheet" href="data:text/css,
+.crm-owner-questions > table :is(th, td):last-child {
+  /* Let the longest unbroken token set the minimum column width. */
+  width: 1%25;
+}
+.crm-owner-questions > table td:last-child a { white-space: nowrap; }
+">
+
+<div class="crm-owner-questions">
+
 #### Sales Operations Manager
 
 | Question to resolve | Rule IDs |
@@ -985,6 +995,8 @@ These issues were present in the first-run catalog. The Markdown and CSV agree o
 | Should users reach cancelled quotations from the CRM Quotations shortcut? | [CRM-BR-649](#crm-br-649) |
 | How should the CRM Orders shortcut choose its initial view and records? | [CRM-BR-650](#crm-br-650) |
 | Which quotation states should be eligible for confirmation? | [CRM-BR-651](#crm-br-651) |
+
+</div>
 
 </div>
 
