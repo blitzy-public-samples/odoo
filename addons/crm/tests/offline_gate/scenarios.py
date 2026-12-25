@@ -449,7 +449,7 @@ class _Ui:
             if self.evaluate(f'Boolean({self._find(compact)})'):
                 toggle = compact
             self.choose(toggle)
-            # The phone sheet translates its rows while opening; wait for its gesture-ready state before tapping.
+            # A tap can miss its target while the phone sheet is still moving.
             menu = ('.o_bottom_sheet_ready.o_bottom_sheet_snapping:not(.o_bottom_sheet_dismissing) .dropdown-item, '
                     '.o-dropdown--menu:not(.o_bottom_sheet_body) .dropdown-item')
             self.choose(menu, name)
@@ -3341,7 +3341,7 @@ env.cr.commit()
 
         async def verify():
             if kind == 'card-menu':
-                # Reopen the actual overlay on the settled saved card if its online anchor was replaced.
+                # The saved card can replace the original menu anchor.
                 await asyncio.to_thread(_f2_mount_card_menu, ui, selector, text)
             native = kind == 'share-target'
             overlay = {
@@ -4764,7 +4764,7 @@ async def _s4(probes):
 
 
 async def run_secondary(open_target=None, *, primary=None, probes=None, progress=None):
-    """Run the concurrent edit, interruption, isolation and large-pipeline checks in order."""
+    """Secondary checks require a primary run with at least one observed case."""
     probes = probes or {}
     if primary is None or not any(case['verdict'] in (PASS, FAIL) for case in primary.get('matrix', {}).values()):
         return _aggregate({name: _result(NOT_RUN, 'Run the committed-state matrix first.') for name in SECONDARY})
@@ -5488,7 +5488,7 @@ def _f10_mirroring(control, arabic):
 
 async def run_further(open_target, *, checkpoint_c=None, probes=None, fixtures=None, observability_options=None,
                       checkpoint_d=None, progress=None, installed_target=None, installed_unavailable=None):
-    """Collect the browser, device, compatibility and observability checks separately."""
+    """Return one verdict per check, including checks that lacked prerequisites."""
     probes = probes or {}
     checks = {}
     for name in FURTHER:

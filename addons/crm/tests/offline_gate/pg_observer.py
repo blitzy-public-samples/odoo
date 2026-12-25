@@ -402,7 +402,6 @@ class PgObserver:
             return checksums
 
     def metadata_snapshot(self, *, limit=100000):
-        """Read registry metadata together so the caller can compare exact rows."""
         with self._cursor() as cursor:
             return {table: _rows(cursor, table, sql.SQL('TRUE'), (), ('id',), limit) for table in _METADATA}
 
@@ -487,7 +486,6 @@ class PgObserver:
         return cursor.fetchone()['orphans']
 
     def user_partner(self, user_id):
-        """Return the committed partner ID for a fixture user."""
         with self._cursor() as cursor:
             cursor.execute('SELECT partner_id FROM public.res_users WHERE id = %s', (user_id,))
             row = cursor.fetchone()
@@ -559,7 +557,7 @@ class PgObserver:
 
     @contextmanager
     def lock_lead(self, lead_id):
-        """Hold a fixture lead lock until context exit, whether or not the caller samples rollback."""
+        """The fixture lead stays locked until context exit."""
         with self._cursor(readonly=False) as cursor:
             cursor.execute('SELECT id FROM public.crm_lead WHERE id = %s FOR UPDATE NOWAIT', (lead_id,))
             if not cursor.fetchone():

@@ -744,7 +744,7 @@ self.addEventListener("fetch", (event) => {
         event.respondWith(network);
     } else if (
         (event.request.mode === "navigate" && event.request.destination === "document") ||
-        // Some browsers do not report navigation mode, so also check Accept.
+        // request.mode = navigate isn't supported in all browsers => check for http header accept:text/html
         event.request.headers.get("accept")?.includes("text/html")
     ) {
         const network = fetch(event.request);

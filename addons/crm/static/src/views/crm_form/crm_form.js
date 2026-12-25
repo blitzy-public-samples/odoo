@@ -439,7 +439,7 @@ class CrmFormModel extends formView.Model {
         });
         useListener(this.env.bus, "CRM_OFFLINE:LEADS_SETTLED", ({ detail }) => this.onCrmLeadSettlement(detail));
         onWillDestroy(observe(() => {
-            // Revisit deferred reads when replay rejects or pauses a remaining edit.
+            // A rejection or pause can unblock a read even without a successful settlement.
             const { queueRevision, guardUnavailable, pauseReason } = crmOffline.state;
             const load = this.crmFormLoad;
             if (load?.coalesceSettlementRead) {

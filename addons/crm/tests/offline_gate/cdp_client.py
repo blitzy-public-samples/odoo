@@ -687,7 +687,7 @@ def _fixture_relay(listener, host, port):
 
 
 class ChromeSession:
-    """Drive a local fixture through a persistent Chrome profile. Browser evidence does not prove commits."""
+    """Keep the fixture profile across launches. Browser evidence does not prove database commits."""
 
     def __init__(self, origin, run_dir, *, profile=None, chrome=None, viewport=None, timeout=30):
         self.origin = _fixture_origin(origin)
@@ -1069,14 +1069,16 @@ class ChromeSession:
                 or target == blocker or self._session(target) in self._migration_boundaries):
             message = 'Choose one storage boundary per tab, with its retirement keys or deletion blocker if needed.'
             raise ValueError(message)
-        if blocker is not None and not self._storage_probe('''
-            const db = await openExisting('offline');
-            if (!db) return false;
-            window.__crmGateLegacyBlocker = db;
-            return true;
-        ''', target=blocker):
-            message = 'The same-origin blocker could not open the existing legacy database.'
-            raise LookupError(message)
+        if blocker is not None:
+            opened = self._storage_probe('''
+                const db = await openExisting('offline');
+                if (!db) return false;
+                window.__crmGateLegacyBlocker = db;
+                return true;
+            ''', target=blocker)
+            if not opened:
+                message = 'The same-origin blocker could not open the existing legacy database.'
+                raise LookupError(message)
         self._page_call('Runtime.addBinding', {'name': _MIGRATION_BINDING}, target)
         self._page_call('Debugger.enable', target=target)
         session = self._session(target)
@@ -1438,7 +1440,7 @@ class ChromeSession:
             raise
 
     def evaluate(self, expression, *, target=None):
-        """Evaluate a fixture probe in the owned page. The result is not a redacted artifact."""
+        """The probe result is private and is not redacted for publication."""
         return self._evaluate(expression, self._session(target))
 
     def _evaluate(self, expression, session, *, deadline=None):
@@ -1960,7 +1962,7 @@ class ChromeSession:
         return self.evaluate(f'(async (params) => {{ {_IDB_HELPERS} {script} }})({json.dumps(params)})', target=target)
 
     def storage_snapshot(self, *, target=None, markers=None):
-        """Observe physical inventory and, optionally, a separate tab visibility probe."""
+        """Report stored inventory separately from what the selected tab can read."""
         snapshot = self._storage_probe(_STORAGE_SNAPSHOT, target=target, journal_version=JOURNAL_VERSION,
                                        journal_stores=JOURNAL_STORES)
         for entries in snapshot['caches'].get('entries', {}).values():

@@ -538,7 +538,7 @@ class EvidenceError(RuntimeError):
 
 
 class ParitySetupFailure(RuntimeError):
-    """The parity fixture failed an explicit setup check."""
+    """A fixture contradicted a setup assertion, rather than leaving it unobserved."""
 
 
 _UNAVAILABLE = (CalledProcessError, TimeoutExpired, DevToolsError, EvidenceError, TimeoutError)

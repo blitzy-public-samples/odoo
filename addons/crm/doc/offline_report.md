@@ -66,7 +66,7 @@ The worker serves the neutral offline page when it cannot prove the current owne
 
 ## What changed outside CRM
 
-This table covers the 17 planned Web paths in the feature delta, not the inherited differences from the pin. Marked cold boot uses the pinned view service without editing it. No Mail or CRM-dependent add-on file, manifest, dependency, migration script or deployment changed in the feature delta. The stock CRM progress template is unchanged. The CRM offline template extension links degraded progress controls to a focusable reason.
+The feature changes 20 Web files: 17 planned paths and three shared files outside the plan. The table excludes inherited differences from the pin. Marked cold boot uses the pinned view service as is. No Mail or CRM-dependent add-on file, manifest, dependency, migration script or deployment changed. The CRM offline extension links degraded progress controls to a focusable reason without changing the stock progress template.
 
 | Web path | Mode and requirement | Integration point or test scope |
 | --- | --- | --- |
@@ -74,8 +74,11 @@ This table covers the 17 planned Web paths in the feature delta, not the inherit
 | `addons/web/static/src/core/offline/offline_journal.js` | Created · REQ-3, INV-1/2/6, D1/D6/D9/D10 | Owns `offline_queue`, strict transactions, sequence, placeholder settlement, format changes and client attempt traces. The generic IndexedDB wrapper stays in place. |
 | `addons/web/static/src/core/offline/offline_scope.js` | Created · REQ-1/4, INV-4, D2–D4/D16/D19 | Owns the device epoch, boot checks, keys, scoped menus, logout broadcast and worker messages. |
 | `addons/web/static/src/core/crypto.js` | Updated · REQ-1/4, D3 | Accepts a native key and adds queue-key wrap and unwrap. Retains the online hex read-key codec. |
-| `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Opens the saved read key and uses the started services to check the route before root mount. Captures the online shell for menu binding. Checks the owner before returning memoized autocomplete choices. Hides the page while checking an end notice, then tears down the old client if the end is confirmed. |
-| `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1/5, D18 | Reports saved time and source to opt-in readers. CRM lists and boards can keep a saved result on a failed refresh. A healthy desktop CRM board ignores a cache hit that arrives after invalidation and uses the same in-flight server request. Marked startup and the saved-lead round trip use existing disk keys without writing an alias. `rpc.js` is unchanged. |
+| `addons/web/static/src/core/autocomplete/autocomplete.js` | Updated outside the plan · REQ-4, INV-4, D3 | Clears displayed saved options and keyboard selection when the client invalidates their owner-scoped result. The options can already be on screen when that happens. |
+| `addons/web/static/src/core/browser/browser.js` | Updated outside the plan · REQ-4, INV-4 | Exposes native local storage so the RPC cache can check the same access stamp across tabs. The in-memory fallback cannot share that stamp. |
+| `addons/web/static/src/views/fields/relational_utils.js` | Updated outside the plan · REQ-4, INV-4, D3 | Retires memoized many2x results, passes their lifetime to autocomplete, and checks access again when the rep selects a saved option. |
+| `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Opens the saved read key and checks the route before mounting the root. Captures the online shell for menu binding. Hides the page while checking an owner-end notice, then tears down the old client when the end is confirmed. |
+| `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1/4/5, D18 | Reports saved time and source to opt-in readers and discards stale reads after access invalidation. Cold boot and saved-lead navigation check existing disk keys without writing aliases. `rpc.js` is unchanged. |
 | `addons/web/static/src/webclient/actions/action_plugin.js` | Updated · REQ-3, D17 | The only change is the optional `call_button` transport. For cold startup, CRM's boot check passes the verified action description to the native action manager. |
 | `addons/web/static/src/service_worker.js` | Updated · REQ-1/4/5, D15/D16 | Uses the same script for both scopes. Binds the saved shell and assets to the active epoch and handles logout; retains `/odoo/offline` and the root cache name. |
 | `addons/web/static/src/webclient/menus/menu_service.js` | Updated · REQ-4, INV-4, D4 | Keeps raw menu JSON under `{debug, db, uid}` in a cache versioned by registry hash. Reads require the active epoch stamp. Ends deferred menu work when the client is destroyed. |
@@ -194,7 +197,7 @@ The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Br
 | --- | --- | --- |
 | P1 · Desktop online parity | **failed** | In one English light desktop sample, 15 of 42 steps matched the pin and 28 of 42 matched the merge base. No forbidden page requests occurred. Timing did not complete. |
 | P2 · Clean upgrade | **failed** | CRM-only and demo dependents both passed upgrade, data, relationships, filestore, schema and browser smoke. Only metadata failed: the order of `res.partner.tz` values differed, and two runs of the pin also ordered them differently. |
-| P3 · Existing suite | **blocked** | The branch and pin diverged at `ee8c13ea`, 36 commits before the pin. Against the pin, 27 existing test files differ and one is absent, apart from the allowed CRM test initializer change. Against the merge base, only `addons/crm/tests/__init__.py` changed among existing test paths. The planned-update audit found no formatting churn. |
+| P3 · Existing suite | **blocked** | The branch and pin diverged at `ee8c13ea`, 36 commits before the pin. Against the pin, 27 existing test files differ and one is absent, apart from the allowed CRM test initializer change. Against the merge base, only `addons/crm/tests/__init__.py` changed among existing test paths. The earlier planned-update audit found no formatting churn; the [delivered trace](offline_pull_request.md#delivered-hunk-trace) reports the current count. |
 
 **P1 comparison.** Six upstream commits absent from the branch changed bundles or response bodies compared with the pin: `87a1773bda6`, `c7f7429776e`, `fa509aa8d90`, `7a9448a472f`, `9b1a92e38db` and `ee5e95bff65`. Against the merge base, the remaining differences were SQL for the two required administrator grants and generated asset rows, JSON-RPC IDs, isolated pixels one color-channel level apart, gaps where the two controls disagreed, and 56 attributed or unmatched background storage writes. The sample does not establish speed parity. The protocol calls for 30 interleaved pairs per configuration, a 95% interval and one 60-pair rerun for inconclusive measures.
 
@@ -299,7 +302,7 @@ For V7 the mounted model and the online control sent two different stage values 
 
 ### F1 supporting run: Wave 1 cold boot
 
-The independent run used local Odoo 20.0 in normal server mode on `crm_c41` with CRM demo data (50 installed modules). Chrome reached Odoo through the project's [FixtureProxy](../tests/offline_gate/tcp_proxy.py), which cut real connections. The [Wave 1 trace](offline_pull_request.md#wave-1-cold-boot-hunk-trace) identifies the working-tree source and its checkpoint base, `23308584f89`.
+The independent run used local Odoo 20.0 in normal server mode on `crm_c41` with CRM demo data (50 installed modules). Chrome reached Odoo through the project's [FixtureProxy](../tests/offline_gate/tcp_proxy.py), which cut real connections. The run used the Wave 1 checkpoint from `23308584f89` through `f8d2c5cd1dc`. The [delivered hunk trace](offline_pull_request.md#delivered-hunk-trace) covers the integrated files, not that historical test tree.
 
 | Check | Observed result |
 | --- | --- |

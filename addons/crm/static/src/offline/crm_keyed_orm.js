@@ -250,8 +250,7 @@ async function readSavedBoardPage(url, params, cache, isCurrent) {
 }
 
 /**
- * Live writes return the server result. After durable acceptance of a queued write,
- * CrmQueuedError signals a save to the model, while delete returns true and archive or unarchive returns false.
+ * Queued saves raise CrmQueuedError. Queued deletes return true, while archives and unarchives return false.
  */
 export function makeCrmKeyedOrm(
     orm,

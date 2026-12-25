@@ -354,8 +354,7 @@ registerPurge(async (previous, reason) => {
     }
 });
 
-/** `getCompanyIds` reads live, ordered company IDs. The opener resolves to the scoped store or `null`.
- * Pass `isCurrent` to individual delayed load operations, not to the opener. */
+/** `getCompanyIds` must return the live, ordered selection. An unavailable scope resolves to `null`. */
 export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction } = {}) {
     const companies = serializeCompanies(getCompanyIds?.());
     owner ??= await getActiveOwner();

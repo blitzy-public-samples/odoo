@@ -362,6 +362,7 @@ export class CrmSearchModel extends SearchModel {
     _getContext() {
         const context = {
             ...super._getContext(),
+            // for view rendering
             team_switcher_enabled: this.showTeamSwitcher && this.crmReadTeamContextEnabled(),
         };
         if (!this.state.switcherTeamId) {
@@ -641,9 +642,11 @@ export class CrmSearchModel extends SearchModel {
             return search ? this._selectSavedPipeline(A.SAVED_STATE, search.teamId, search) :
                 this._refuseOfflineSearch(A.SAVED_STATE);
         }
-        this.blockNotification = true;
+        // Restore the search (without the team)
+        this.blockNotification = true; // Prevent notify
         super.applySearch({ ...search, facets: search.facets.filter((f) => !f.isTeamFacet) });
         this.blockNotification = false;
+        // Restore the team
         if (search.teamId !== this.state.switcherTeamId) {
             this._updateSwitcherSelection(search.teamId);
             return;

@@ -1388,6 +1388,7 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
         const result = await super.moveRecords(...arguments);
 
         if (result !== false && targetGroup && movedLeads.length && hasStageGroup(this)) {
+            // a single message, even when several leads were moved at once
             const recordId = result?.crmStageRecordId ?? movedLeads[0].resId;
             if (recordId && !this.model.crmOffline?.isDegraded()) {
                 await checkRainbowmanMessage(this.model.orm, this.model.effect, recordId);
@@ -1428,10 +1429,8 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
 
     _checkCrmDrop(records, target, placeholder) {
         if (
-            this !== this.model.root ||
-            !hasStageGroup(this) ||
-            !target?.value ||
-            !records.length ||
+            this !== this.model.root || !hasStageGroup(this) ||
+            !target?.value || !records.length ||
             records.some((record) => !record) ||
             new Set(records).size !== records.length ||
             (placeholder && records.length !== 1)

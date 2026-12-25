@@ -1542,9 +1542,10 @@ _UPDATES = {
 }
 _INTEGRATION_LINES = {
     'addons/web/static/src/core/offline/offline_plugin.js': (
-        ((1, 22), (56, 64), (77, 78), (93, 108), (201, 265), (271, 282), (297, 330), (376, 401), (475, 482)),
-        ((0, 22), (42, 44), (55, 64), (74, 81), (93, 108), (116, 118), (200, 265), (270, 282),
-         (296, 330), (375, 401), (473, 482)),
+        ((1, 22), (56, 64), (77, 78), (93, 108), (118, 118), (201, 265), (271, 282), (297, 330),
+         (345, 349), (351, 351), (354, 354), (357, 359), (376, 401), (475, 482)),
+        ((0, 22), (24, 24), (42, 44), (50, 50), (55, 64), (74, 81), (93, 108), (116, 118), (200, 266),
+         (270, 282), (296, 330), (375, 401), (473, 482)),
     ),
     'addons/web/static/src/core/crypto.js': (((7, 20),), ((5, 6), (7, 20), (50, 50))),
     'addons/web/static/src/start.js': (((1, 9), (36, 41)), ((0, 9), (35, 41), (65, 65))),
@@ -1553,11 +1554,11 @@ _INTEGRATION_LINES = {
     ),
     'addons/web/static/src/webclient/actions/action_plugin.js': (((1627, 1627),), ()),
     'addons/web/static/src/service_worker.js': (
-        ((4, 24), (43, 70), (78, 105), (131, 138), (215, 217), (231, 234)),
-        ((3, 24), (42, 70), (77, 105), (130, 138), (213, 217), (230, 234)),
+        ((4, 24), (26, 41), (43, 70), (78, 105), (131, 138), (215, 217), (231, 234)),
+        ((3, 24), (42, 70), (77, 105), (130, 138), (139, 139), (213, 217), (230, 234)),
     ),
     'addons/web/static/src/webclient/menus/menu_service.js': (
-        ((1, 1), (4, 4), (48, 48), (50, 51), (54, 55), (57, 60), (64, 64), (70, 71)),
+        ((1, 1), (4, 5), (48, 48), (50, 51), (54, 55), (57, 60), (64, 64), (70, 71)),
         ((0, 5), (47, 60), (63, 64), (70, 71)),
     ),
     'addons/web/static/src/webclient/user_menu/user_menu_items.js': (((123, 127),), ((0, 12), (122, 126))),
@@ -1570,7 +1571,7 @@ _INTEGRATION_LINES = {
         ((1, 3), (5, 55), (57, 65), (67, 70)), ((0, 5), (6, 55), (56, 70)),
     ),
     'addons/crm/static/src/views/crm_kanban/crm_kanban_model.js': (
-        ((1, 2), (4, 11), (18, 31), (33, 35)), ((0, 2), (3, 11), (17, 35)),
+        ((1, 2), (4, 17), (18, 31), (33, 35)), ((0, 2), (3, 11), (17, 35)),
     ),
     'addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js': (
         ((1, 3), (12, 17)), ((0, 4), (11, 17)),
@@ -1583,11 +1584,25 @@ _INTEGRATION_LINES = {
         ((1, 5), (9, 14)), ((0, 6), (8, 14)),
     ),
     'addons/crm/static/src/views/crm_search_model.js': (
-        ((1, 6), (15, 38), (40, 75), (125, 177), (192, 250)),
-        ((0, 7), (14, 38), (39, 75), (124, 177), (191, 250)),
+        ((1, 6), (15, 75), (87, 87), (99, 104), (115, 177), (192, 250)),
+        ((0, 7), (10, 10), (14, 38), (39, 76), (105, 105), (124, 177), (191, 250)),
     ),
     'addons/crm/static/src/views/crm_control_panel.js': (((1, 2), (4, 9)), ((0, 4), (6, 9))),
     _INIT: ((), ((21, 21),)),
+}
+_TRACE_CANDIDATE_RANGES = {
+    'addons/web/static/src/core/autocomplete/autocomplete.js': (
+        'Autocomplete options lifetime', ('REQ-4', 'INV-4', 'D3'),
+        (((6, 6),), ((8, 8), (55, 55), (194, 194), (208, 208), (221, 221))),
+    ),
+    'addons/web/static/src/views/fields/relational_utils.js': (
+        'Saved many2x search invalidation and selection', ('REQ-4', 'INV-4', 'D3'),
+        (((12, 12), (383, 383), (439, 439)), ((2, 2), (5, 5), (239, 239), (393, 393), (399, 399), (436, 436))),
+    ),
+    'addons/web/static/src/core/browser/browser.js': (
+        'Shared browser storage for the offline access fence', ('REQ-4', 'INV-4'),
+        ((), ((52, 52),)),
+    ),
 }
 _NEW = _ADD_TESTS | frozenset({
     'addons/web/static/src/core/offline/offline_journal.js',
@@ -1653,6 +1668,12 @@ _CODE_LIKE = {
     '.scss': re.compile(r'[a-z-]+\s*:\s*\S.+'),
 }
 _AMBIGUOUS_CODE = 'Comment resembles disabled code; review its purpose.'
+_NOQA_PREFIX = re.compile(r'(?i:noqa)\b')
+_NOQA_RULES = re.compile(r'(?:[ \t]*:[ \t]*[A-Z]+[0-9]+(?:[ \t]*,[ \t]*[A-Z]+[0-9]+)*)?')
+_ESLINT_PREFIX = re.compile(r'(?:eslint-(?:disable(?:-next-line|-line)?|enable)|globals?)\b')
+_ESLINT_NAME = r'\w(?:[\w.-]*\w)?'
+_ESLINT_RULE = rf'(?:@{_ESLINT_NAME}/)?{_ESLINT_NAME}(?:/{_ESLINT_NAME})?'
+_ESLINT_RULES = re.compile(rf'(?:[ \t]+{_ESLINT_RULE}(?:[ \t]*,[ \t]*{_ESLINT_RULE})*)?')
 _FIELDS = re.compile(r':(?P<rest>param|type|returns?|rtype|raises?)(?P<name>\s+[^:]*)?:(?P<description>.*)|'
                      r'@(?P<tag>param|arg|argument|returns?|throws?|raises?|exception)(?:\s+(?P<payload>.*))?')
 _DOC_GROUP = {'Args': 'param', 'Arguments': 'param', 'Parameters': 'param',
@@ -1660,9 +1681,13 @@ _DOC_GROUP = {'Args': 'param', 'Arguments': 'param', 'Parameters': 'param',
 _DOC_SECTION = re.compile(r'(?:Args|Arguments|Parameters|Return|Returns|Raises|Yields|Notes?|'
                           r'Examples?|See Also|Attributes|References|Warnings|Todo):(?:\s.*)?')
 _DOC_IDENTIFIER = r'(?:[^\W\d]|\$)[\w$]*'
+_ESLINT_GLOBAL = rf'{_DOC_IDENTIFIER}(?:[ \t]*:[ \t]*(?:readonly|readable|writable|writeable|off|true|false))?'
+_ESLINT_GLOBALS = re.compile(rf'[ \t]+{_ESLINT_GLOBAL}(?:[ \t]*,[ \t]*{_ESLINT_GLOBAL})*')
 _DOC_NAME = rf'\*{{0,2}}{_DOC_IDENTIFIER}(?:\.{_DOC_IDENTIFIER})*'
 _DOC_TAG_NAME = re.compile(rf'(?:{_DOC_NAME}|\[{_DOC_NAME}(?:=.+?)?\])(?:\s+(?P<description>.*))?')
-_DOC_TYPE_TOKEN = re.compile(r'''[{}]|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.X)
+_DOC_TYPE_TOKEN = re.compile(r'''[{}]|//|/\*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*' ''', re.X)
+_JS_TYPE_TAG = re.compile(r'@(typedef|type|property|callback|template|override)(?:\s+(.*))?', re.S)
+_JS_TEMPLATE_NAMES = re.compile(rf'{_DOC_IDENTIFIER}(?:\s*,\s*{_DOC_IDENTIFIER})*')
 _DOC_ENTRY = re.compile(rf'{_DOC_NAME}(?:\s*,\s*{_DOC_NAME})*(?:\s*\([^\n]+\))?\s*:\s*(?P<value>.*)')
 _NUMPY_RETURN = re.compile(rf'{_DOC_NAME}(?:(?:\s+(?:of|or)\s+|\s*\|\s*){_DOC_NAME})*')
 _SCSS = re.compile(r'''url\(\s*[^"'\s][^)]*\)|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|/\*.*?\*/|//[^\n]*''', re.S)
@@ -1733,6 +1758,13 @@ def _introduced_hunk(repo, hunk, defect):
     )
 
 
+def _in_integration(old, editable, insert_after):
+    first, count = old
+    if count:
+        return all(any(start <= line <= end for start, end in editable) for line in range(first, first + count))
+    return any(start <= first <= end for start, end in insert_after)
+
+
 def _hunk_audit(hunks, review, *, repo=None):
     review = review if isinstance(review, dict) else {}
     for hunk in hunks:
@@ -1741,14 +1773,10 @@ def _hunk_audit(hunks, review, *, repo=None):
         key = f'{path}:{old[0]},{old[1]}:{new[0]},{new[1]}'
         record = review.get(key)
         record = record if isinstance(record, dict) else {}
-        editable, insert_after = _INTEGRATION_LINES.get(path, ((), ()))
         first, count = old
         planned = _UPDATES.get(path, path if path in _NEW else None)
-        if count:
-            in_point = all(any(start <= line <= end for start, end in editable)
-                           for line in range(first, first + count))
-        else:
-            in_point = (path in _NEW and first == 0) or any(start <= first <= end for start, end in insert_after)
+        in_point = ((not count and first == 0 and path in _NEW)
+                    or _in_integration(old, *_INTEGRATION_LINES.get(path, ((), ()))))
 
         approved = record.get('approved') is True
         label = record.get('integration_point')
@@ -1762,10 +1790,18 @@ def _hunk_audit(hunks, review, *, repo=None):
                   and ((in_point and label == planned) or (valid_defect and label == 'Introduced defect')))
         added = {''.join(line.split()) for line in hunk['added_lines']}
         churn = [first + i for i, line in enumerate(hunk['removed_lines']) if ''.join(line.split()) in added]
-        yield {field: hunk[field] for field in ('path', 'old', 'new')} | {
+        row = {field: hunk[field] for field in ('path', 'old', 'new')} | {
             'id': key, 'churn_lines': churn, 'planned_integration': planned, 'outside_integration': not justified,
             'review': record, 'traced': traced,
         }
+        if candidate := _TRACE_CANDIDATE_RANGES.get(path):
+            integration, requirements, lines = candidate
+            if _in_integration(old, *lines):
+                row['trace_candidate'] = {
+                    'status': 'unverified', 'candidate_integration': integration,
+                    'suggested_requirements': list(requirements),
+                }
+        yield row
 
 
 def _read_blobs(repo, refs):
@@ -1792,6 +1828,18 @@ def _item(line, end, text, kind='comment', standalone=False):
     return {'line': line, 'end': end, 'text': text, 'kind': kind, 'standalone': standalone}
 
 
+def _linter_directive(text, suffix, *, block):
+    if suffix == '.py' and (match := _NOQA_PREFIX.match(text)):
+        return bool(_NOQA_RULES.fullmatch(text[match.end():].rstrip()))
+    if suffix == '.js' and (match := _ESLINT_PREFIX.match(text)):
+        directive = match[0]
+        if block or directive.endswith('-line'):
+            payload = text[match.end():].rstrip()
+            grammar = _ESLINT_GLOBALS if directive in ('global', 'globals') else _ESLINT_RULES
+            return bool(grammar.fullmatch(payload))
+    return None
+
+
 def _exempt_comment(item, suffix):
     text = item['text']
     if not item['standalone'] or '\n' in text:
@@ -1814,7 +1862,10 @@ def _exempt_comment(item, suffix):
 def _blocks(items, suffix):
     groups = []
     for item in sorted(items, key=lambda row: row['line']):
-        if _exempt_comment(item, suffix):
+        block = item.pop('js_block', False)
+        directive = (_linter_directive(item['text'], suffix, block=block)
+                     if item['kind'] == 'comment' and item['line'] == item['end'] else None)
+        if directive or _exempt_comment(item, suffix):
             continue
         if (groups and item['line'] <= groups[-1]['end'] + 1 and item['standalone']
                 and groups[-1]['standalone'] and item['kind'] == groups[-1]['kind'] == 'comment'):
@@ -1822,6 +1873,8 @@ def _blocks(items, suffix):
             groups[-1]['text'] += '\n' + item['text']
         else:
             groups.append(item)
+        if directive is False:
+            groups[-1]['invalid_directive'] = True
     return groups
 
 
@@ -1910,7 +1963,8 @@ const tool = path.dirname(fs.realpathSync(process.argv[1]));
 const parser = require(require.resolve("espree", {paths: [tool]}));
 const sources = JSON.parse(fs.readFileSync(0, "utf8"));
 const result = Object.fromEntries(Object.entries(sources).map(([ref, source]) => {
-    const options = {ecmaVersion: "latest", comment: true, loc: true, tokens: typeof sourceSymbols === "function"};
+    const symbols = typeof sourceSymbols === "function";
+    const options = {ecmaVersion: "latest", comment: true, loc: true, tokens: symbols, range: symbols};
     try {
         let parsed;
         try {
@@ -1956,10 +2010,11 @@ def _javascript_blocks(raw, comments):
     for comment in comments:
         start, end = comment['loc']['start'], comment['loc']['end']
         value = comment['value']
-        doc = comment['type'] == 'Block' and value.startswith('*') and not value.startswith('**')
-        text = _block_comment_text(value) if comment['type'] == 'Block' else value.strip()
-        spans.append((_item(start['line'], end['line'], text, 'docstring' if doc else 'comment'),
-                      column(start), column(end)))
+        block = comment['type'] == 'Block'
+        doc = block and value.startswith('*') and not value.startswith('**')
+        text = _block_comment_text(value) if block else value.strip()
+        item = _item(start['line'], end['line'], text, 'docstring' if doc else 'comment')
+        spans.append((item | {'js_block': block}, column(start), column(end)))
     return _source_blocks(lines, spans, '.js')
 
 
@@ -1988,19 +2043,47 @@ def _doc_continues(line, indent, *, allow_aligned=False):
     return bool(line.strip()) and _doc_indent(line) >= indent + (not allow_aligned)
 
 
+def _js_doc_type_end(payload, *, allow_comments=True):
+    depth = 0
+    for token in _DOC_TYPE_TOKEN.finditer(payload):
+        if not allow_comments and token[0] in ('//', '/*'):
+            break
+        depth += (token[0] == '{') - (token[0] == '}')
+        if not depth:
+            return token.end() if payload[1:token.start()].strip() else None
+    return None
+
+
+def _js_type_tag(entry):
+    match = _JS_TYPE_TAG.fullmatch(entry.strip())
+    if not match:
+        return False
+    tag, payload = match[1], match[2] or ''
+    if tag == 'override':
+        return not payload
+    if tag == 'callback':
+        return bool(re.fullmatch(_DOC_NAME, payload))
+    typed = payload.startswith('{')
+    if typed:
+        end = _js_doc_type_end(payload, allow_comments=False)
+        if end is None:
+            return False
+        payload = payload[end:].strip()
+    if tag == 'type':
+        return typed and not payload
+    if tag == 'template' and _JS_TEMPLATE_NAMES.fullmatch(payload):
+        return True
+    name = _DOC_TAG_NAME.fullmatch(payload)
+    return bool(name and not name['description'])
+
+
 def _js_doc_entry(tag, payload):
     typed = payload.startswith('{')
     if typed:
-        depth = 0
-        for token in _DOC_TYPE_TOKEN.finditer(payload):
-            depth += (token[0] == '{') - (token[0] == '}')
-            if not depth:
-                if not payload[1:token.start()].strip():
-                    return False
-                payload = payload[token.end():].strip()
-                break
-        else:
+        end = _js_doc_type_end(payload)
+        if end is None:
             return False
+        payload = payload[end:].strip()
     if tag in ('param', 'arg', 'argument'):
         name = _DOC_TAG_NAME.fullmatch(payload)
         return bool(name and (typed or (name['description'] or '').strip('- ')))
@@ -2126,7 +2209,9 @@ def _disabled_code(lines, suffix):
 
 def _comment_flags(item, suffix=None):
     text = item['text']
-    flags = _doc_flags(text) if item['kind'] == 'docstring' else []
+    docstring = item['kind'] == 'docstring'
+    type_only = docstring and suffix == '.js' and all(_js_type_tag(entry) for entry in re.split(r'\n(?=[ \t]*@)', text))
+    flags = _doc_flags(text) if docstring and not type_only else []
     if item['kind'] == 'comment' and item['end'] - item['line'] >= 2:
         flags.append('Comment spans more than two lines.')
     process = _PROCESS_LITERALS.search(text) or _PROCESS.search(text)
@@ -2140,6 +2225,8 @@ def _comment_flags(item, suffix=None):
     if any(_BANNER.fullmatch(line.strip()) and not (item['kind'] == 'docstring' and index
             and _numpy_heading(lines, index - 1)) for index, line in enumerate(lines)):
         flags.append('Comment contains a section divider.')
+    if item.get('invalid_directive'):
+        flags.append('Linter directive has extra text or an invalid argument.')
     if item['kind'] == 'comment' and suffix and (code := _disabled_code(lines, suffix)):
         flags.append(code)
     if re.search(r'[\u2010-\u201f\u2026]', text):
@@ -2199,11 +2286,14 @@ def _comment_rows(repo, status, review, eslint):
         for reference, item in _comment_references(path, new):
             matches = remaining.get(identity(item, after))
             baseline = matches.pop()[1] if matches else None
+            flags = _comment_flags(item, suffix)
+            item.pop('invalid_directive', None)
             comments.append(item | {'path': path, 'id': reference, 'inherited': baseline is not None,
                                     'baseline_line': baseline['line'] if baseline else None,
-                                    'flags': _comment_flags(item, suffix), 'review': _comment_review(review, reference)})
+                                    'flags': flags, 'review': _comment_review(review, reference)})
         for matches in remaining.values():
             for reference, item in reversed(matches):
+                item.pop('invalid_directive', None)
                 removals.append(item | {'path': path, 'id': reference})
     return comments, removals, errors
 
@@ -3269,7 +3359,7 @@ def _review_input(review, digest, retained):
     return current, True, sorted(errors)
 
 
-def _retained_changes(repo, status):
+def _staged_audit_selection(repo, status):
     index = _git(repo, 'ls-files', '--stage', '-z').decode('utf-8', errors='surrogateescape')
     regular = set()
     for entry in index.split('\0'):
@@ -3277,8 +3367,11 @@ def _retained_changes(repo, status):
         if metadata.endswith(' 0') and metadata.startswith(('100644 ', '100755 ')):
             regular.add(path)
     approved = {'A': _NEW, 'M': _UPDATES}
-    return [(code, names) for code, names in status if code in approved
-            and names[0] in approved[code] and names[0] in regular]
+    retained = [(code, names) for code, names in status if code in approved
+                and names[0] in approved[code] and names[0] in regular]
+    candidate_paths = {names[0] for code, names in status if code == 'M'
+                       and names[0] in _TRACE_CANDIDATE_RANGES and names[0] in regular}
+    return retained, candidate_paths
 
 
 _REQUIRED_GUARDS = {'addons/crm/controllers/offline.py': {'_validate_envelope', '_validate_intent'}}
@@ -3288,31 +3381,84 @@ function sourceSymbols(parsed) {
     const standalone = new Set();
     const span = ({loc}) => [loc.start.line, loc.end.line];
     const functionTypes = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
-    function bindingNames(node) {
-        if (node?.type === "Identifier") return [node.name];
-        if (node?.type === "AssignmentPattern") return bindingNames(node.left);
-        if (node?.type === "RestElement") return bindingNames(node.argument);
-        if (node?.type === "ArrayPattern") return node.elements.flatMap(bindingNames);
-        if (node?.type === "ObjectPattern") return node.properties.flatMap((field) => bindingNames(field.value ?? field));
-        return [];
+    const { analyze } = require(require.resolve("eslint-scope", {paths: [tool]}));
+    const manager = analyze(parsed, {ecmaVersion: 2022, sourceType: parsed.sourceType});
+    const bindings = new Map(manager.scopes.flatMap(({references}) => references
+        .filter(({resolved, from}) => resolved?.scope.variableScope === from.variableScope)
+        .map(({identifier, resolved}) => [identifier, resolved])));
+    const INPUT = 1, STATE = 2;
+    function origin(node, inInitializer = false) {
+        if (!node?.type || functionTypes.has(node.type)) return 0;
+        if (node.type === "ThisExpression" || (node.type === "Identifier" && node.name === "self")) return STATE;
+        if (node.type === "Identifier") {
+            const binding = bindings.get(node);
+            const [definition] = binding?.defs ?? [];
+            if (definition?.type === "Parameter") return node.name === "env" ? STATE : INPUT;
+            if (definition?.type === "Variable" && definition.node.end <= node.start) {
+                const value = origin(definition.node.init, true);
+                return binding.references.some((ref) => ref.isWrite() && !ref.init) ? value & INPUT : value;
+            }
+            return 0;
+        }
+        const read = (child) => origin(child, inInitializer);
+        const combine = (value, child) => value | read(child);
+        if (node.type === "MemberExpression") {
+            return read(node.object) | (node.computed ? read(node.property) : 0);
+        }
+        if (node.type === "Property") return read(node.value) | (node.computed ? read(node.key) : 0);
+        if (node.type === "AwaitExpression") {
+            const arg = node.argument.type === "ChainExpression" ? node.argument.expression : node.argument;
+            const receiver = arg.type === "CallExpression" ? arg.callee.object : arg;
+            return read(receiver) === INPUT ? read(arg) : STATE;
+        }
+        if (node.type === "CallExpression" || node.type === "NewExpression") {
+            const {callee, arguments: args} = node;
+            const receiver = read(callee) & (node.type === "CallExpression" && callee.type === "Identifier"
+                ? STATE : INPUT | STATE);
+            const value = args.reduce(combine, receiver);
+            const parsesInput = callee.type === "MemberExpression" && !callee.computed && (
+                callee.property.name === "json" || (callee.object.name === "JSON" && callee.property.name === "parse")
+            );
+            return !inInitializer || parsesInput ? value : value & STATE;
+        }
+        return Object.values(node).reduce((value, child) => Array.isArray(child)
+            ? child.reduce(combine, value) : combine(value, child), 0);
     }
-    function readsInput(node, inputs) {
-        if (!node?.type || functionTypes.has(node.type)) return false;
-        if (node.type === "Identifier") return inputs.has(node.name);
-        return Object.values(node).some((child) => Array.isArray(child)
-            ? child.some((item) => readsInput(item, inputs)) : readsInput(child, inputs));
+    function readsInput(node) {
+        if (node.type === "LogicalExpression" && node.operator === "||") {
+            return readsInput(node.left) || readsInput(node.right);
+        }
+        return origin(node) === INPUT;
     }
     function rejects(branch) {
-        const tail = branch.type === "BlockStatement" ? branch.body.at(-1) : branch;
-        return tail?.type === "ThrowStatement" || (tail?.type === "ReturnStatement" && (
-            !tail.argument || (tail.argument.type === "Literal" && [null, false].includes(tail.argument.value))
-        ));
+        const body = branch.type === "BlockStatement" ? branch.body : [branch];
+        const tail = body.at(-1);
+        if (body.length === 1) {
+            return tail.type === "ThrowStatement" || (tail.type === "ReturnStatement" && (
+                !tail.argument || (tail.argument.type === "Literal" && [null, false].includes(tail.argument.value))
+            ));
+        }
+        if (body.length !== 2) {
+            return false;
+        }
+        const [first] = body;
+        if (first.type === "ExpressionStatement" && first.expression.type === "CallExpression" &&
+            tail.type === "ReturnStatement" && tail.argument?.type === "Literal" && tail.argument.value === false) {
+            return true;
+        }
+        if (tail.type !== "ThrowStatement" || first.type !== "VariableDeclaration") {
+            return false;
+        }
+        const { declarations, kind } = first;
+        const error = tail.argument;
+        return kind === "const" && declarations.length === 1 && declarations[0].id.type === "Identifier" &&
+            ["CallExpression", "NewExpression"].includes(error.type) &&
+            error.arguments.some((arg) => arg.type === "Identifier" && arg.name === declarations[0].id.name);
     }
     function visit(node, scope = "", parent, boundary) {
         if (!node?.type) {
             return;
         }
-        node.range = [node.start, node.end];
         if (node.type === "ExpressionStatement") {
             standalone.add(node.expression);
         }
@@ -3329,26 +3475,26 @@ function sourceSymbols(parsed) {
             const symbol = scope + (name || `@${line}:${column + 1}`);
             const body = node.body.type === "BlockStatement" ? node.body.body : [node.body];
             const spans = [];
-            boundary = {inputs: new Set(node.params.flatMap(bindingNames)), spans};
+            boundary = spans;
             functions.push([symbol, line, body.map(span)]);
             guards.push([symbol, line, spans]);
             if (name) {
                 definitions.push([symbol, line]);
             }
             scope = `${symbol}.`;
-        } else if (boundary && node.type === "IfStatement" && readsInput(node.test, boundary.inputs)) {
+        } else if (boundary && node.type === "IfStatement" && readsInput(node.test)) {
             if (rejects(node.consequent)) {
-                boundary.spans.push([line, node.consequent.loc.end.line]);
+                boundary.push([line, node.consequent.loc.end.line]);
             }
             if (node.alternate && rejects(node.alternate)) {
                 if (!rejects(node.consequent)) {
                     const close = parsed.tokens.findLast(({value, end}) =>
                         value === ")" && end > node.test.end && end <= node.consequent.start);
-                    boundary.spans.push([line, close.loc.end.line]);
+                    boundary.push([line, close.loc.end.line]);
                 }
                 const otherwise = parsed.tokens.find(({value, start, end}) =>
                     value === "else" && start >= node.consequent.end && end <= node.alternate.start);
-                boundary.spans.push([otherwise.loc.start.line, node.alternate.loc.end.line]);
+                boundary.push([otherwise.loc.start.line, node.alternate.loc.end.line]);
             }
         }
         if (node.type === "VariableDeclarator" && node.id.type === "Identifier") {
@@ -3364,8 +3510,6 @@ function sourceSymbols(parsed) {
     }
     visit(parsed);
     if (parsed.sourceType === "module" && parsed.body.some((node) => node.type === "ImportDeclaration")) {
-        const { analyze } = require(require.resolve("eslint-scope", {paths: [tool]}));
-        const manager = analyze(parsed, {ecmaVersion: 2022, sourceType: "module"});
         for (const variable of manager.acquire(parsed, true).variables) {
             const [binding] = variable.defs;
             if (variable.defs.length !== 1 || binding.type !== "ImportBinding"
@@ -3420,24 +3564,92 @@ def _python_import_references(tree):
     return [(*verified[name], line) for name, line in loads if name in verified]
 
 
-def _python_rejects(tail):
-    return isinstance(tail, ast.Raise) or (isinstance(tail, ast.Return) and (tail.value is None or (
-        isinstance(tail.value, ast.Constant) and (tail.value.value is None or tail.value.value is False)
-    )))
+def _python_rejects(body):
+    if len(body) == 1:
+        tail = body[0]
+        return isinstance(tail, ast.Raise) or (isinstance(tail, ast.Return) and (tail.value is None or (
+            isinstance(tail.value, ast.Constant) and (tail.value.value is None or tail.value.value is False)
+        )))
+    if len(body) != 2:
+        return False
+    first, tail = body
+    if isinstance(first, ast.Expr) and isinstance(first.value, ast.Call):
+        return isinstance(tail, ast.Return) and isinstance(tail.value, ast.Constant) and tail.value.value is False
+    return (isinstance(first, ast.Assign) and len(first.targets) == 1
+            and isinstance(first.targets[0], ast.Name) and isinstance(tail, ast.Raise) and isinstance(tail.exc, ast.Call)
+            and any(isinstance(arg, ast.Name) and arg.id == first.targets[0].id
+                    for arg in [*tail.exc.args, *(item.value for item in tail.exc.keywords)]))
 
 
-def _python_guard_spans(node, inputs, clauses):
-    if not isinstance(node, (ast.If, ast.Assert)) or not any(
-        isinstance(item, ast.Name) and isinstance(item.ctx, ast.Load) and item.id in inputs for item in ast.walk(node.test)
-    ):
+def _python_guard_input_reader(inputs, body):
+    input_value, state = 1, 2
+    carriers = {'self', 'cls', 'env'} & inputs
+    pending, writes, values = list(body), {}, {}
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            continue
+        pending.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+            writes.setdefault(node.id, []).append(node)
+        if isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                values.update((name, node.value) for name in ast.walk(target)
+                              if isinstance(name, ast.Name) and isinstance(name.ctx, ast.Store))
+
+    def origin(node, in_initializer=False):
+        if node is None or isinstance(node, ast.Lambda):
+            return 0
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+            if node.id in carriers:
+                return state
+            if node.id in inputs:
+                return input_value
+            stores = writes.get(node.id, ())
+            value = 0
+            for store in stores:
+                source = values.get(store)
+                if source is not None and (source.end_lineno, source.end_col_offset) <= (node.lineno, node.col_offset):
+                    value |= origin(source, in_initializer=True)
+            return value if len(stores) == 1 else value & input_value
+        if isinstance(node, ast.Await):
+            arg = node.value
+            receiver = arg
+            if isinstance(arg, ast.Call):
+                receiver = arg.func.value if isinstance(arg.func, ast.Attribute) else None
+            return origin(arg, in_initializer) if origin(receiver, in_initializer) == input_value else state
+        value = 0
+        for child in ast.iter_child_nodes(node):
+            value |= origin(child, in_initializer)
+        if in_initializer and isinstance(node, ast.comprehension):
+            return value & state
+        if in_initializer and isinstance(node, ast.Call):
+            func = node.func
+            parses_input = isinstance(func, ast.Attribute) and (func.attr == 'json' or (
+                func.attr == 'loads' and isinstance(func.value, ast.Name) and func.value.id == 'json'
+            ))
+            return value if parses_input else value & state
+        return value
+
+    def reads_input(test):
+        if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.Or):
+            return any(map(reads_input, test.values))
+        return origin(test) == input_value
+
+    return reads_input
+
+
+def _python_guard_spans(node, reads_input, clauses):
+    if not reads_input(node.test):
         return
     if isinstance(node, ast.Assert):
         yield node.lineno, node.end_lineno
         return
-    rejects = _python_rejects(node.body[-1])
+    rejects = _python_rejects(node.body)
     if rejects:
         yield node.lineno, node.body[-1].end_lineno
-    if node.orelse and _python_rejects(node.orelse[-1]):
+    if _python_rejects(node.orelse):
         if not rejects:
             yield node.lineno, max(node.test.end_lineno, node.body[0].lineno - 1)
         start = next(line for line in range(node.body[-1].end_lineno + 1, node.orelse[0].lineno + 1)
@@ -3451,26 +3663,26 @@ def _python_source_symbols(raw):
     clauses = {token.start for token in tokenize.tokenize(io.BytesIO(raw).readline)
                if token.type == tokenize.NAME and token.string == 'else'}
 
-    def visit(node, scope='', inputs=frozenset(), spans=None):
+    def visit(node, scope='', reads_input=None, spans=None):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             symbol = scope + node.name
             definitions.append((symbol, node.lineno))
             if isinstance(node, ast.ClassDef):
-                inputs, spans = frozenset(), None
+                reads_input, spans = None, None
             else:
                 args = node.args
                 inputs = {arg.arg for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg) if arg}
                 body = node.body[1:] if ast.get_docstring(node) is not None else node.body
                 functions.append((symbol, node.lineno, [(item.lineno, item.end_lineno) for item in body]))
-                spans = []
+                reads_input, spans = _python_guard_input_reader(inputs, body), []
                 guards.append((symbol, node.lineno, spans))
             scope = f'{symbol}.'
         elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             definitions.append((scope + node.id, node.lineno))
         elif spans is not None and isinstance(node, (ast.If, ast.Assert)):
-            spans.extend(_python_guard_spans(node, inputs, clauses))
+            spans.extend(_python_guard_spans(node, reads_input, clauses))
         for child in ast.iter_child_nodes(node):
-            visit(child, scope, inputs, spans)
+            visit(child, scope, reads_input, spans)
 
     visit(tree)
     return {'functions': functions, 'definitions': definitions, 'references': _python_import_references(tree),
@@ -3683,7 +3895,7 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
     paths = set(path_data.decode('utf-8', errors='surrogateescape').split('\0')) - {''}
     approved = _NEW | _UPDATES.keys()
     status, diagnostics = _detect_changes(repo, '--cached', PIN, exhaustive=len(paths) <= len(approved))
-    retained_status = _retained_changes(repo, status)
+    retained_status, candidate_paths = _staged_audit_selection(repo, status)
     retained_rows = set(retained_status)
     retained = {names[0] for _, names in retained_status}
     scope = [dict(status=code, paths=names) for code, names in status if (code, names) not in retained_rows]
@@ -3696,9 +3908,10 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
         except SyntaxError:
             init_imports_only = False
     current_review, review_matches, review_errors = _review_input(review, digest, retained)
+    hunk_paths = retained | candidate_paths
     patch = _git(repo, '--literal-pathspecs', '-c', 'core.quotePath=false', 'diff', '--cached', '--no-prefix',
                  '--no-color', '--no-renames', '--no-ext-diff', '--no-textconv', '--unified=0',
-                 '--diff-algorithm=minimal', PIN, '--', *sorted(retained)) if retained else b''
+                 '--diff-algorithm=minimal', PIN, '--', *sorted(hunk_paths)) if hunk_paths else b''
     hunks = list(_hunk_audit(_hunks(patch), current_review.get('hunks', {}), repo=repo))
     comments, removals, parse_errors = _comment_rows(repo, retained_status, current_review.get('comments', {}), eslint)
     prose_pending, prose_inventory = _prose_audit(repo, retained_status, hunks, current_review.get('prose', {}), eslint)

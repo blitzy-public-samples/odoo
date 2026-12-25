@@ -2186,7 +2186,7 @@ class CrmOfflineCoordinator {
                 browser.localStorage.setItem(READ_INVALIDATION_CHANNEL, notice);
                 browser.localStorage.removeItem(READ_INVALIDATION_CHANNEL);
             } catch {
-                // Storage can be disabled independently of IndexedDB.
+                // localStorage can be disabled even when IndexedDB is available.
             }
         }
     }

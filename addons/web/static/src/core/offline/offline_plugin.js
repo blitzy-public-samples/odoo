@@ -131,10 +131,10 @@ function choiceLabel(displayName) {
 function addSearchVisit(visits, search) {
     const updated = { ...visits };
     const previous = updated[search.key];
-    delete updated[search.key]; // Move this search to the end for recency ordering.
+    delete updated[search.key]; // delete and re-add to mark it as "last visited"
     updated[search.key] = {
         count: (previous?.count || 0) + 1,
-        search: previous?.search || search,
+        search: previous?.search || search, // keep original search (no "Custom Filter")
     };
     return updated;
 }
@@ -255,7 +255,7 @@ export class OfflinePlugin extends Plugin {
     keyedSending = signal(null);
     keyedStorageUnavailable = signal(false);
 
-    _timeout = null;
+    _timeout = null; // used to repeatedly ping the server when offline
     _observer = null; // used to detect DOM mutations and disable the UI when offline
 
     /** whether the connection to the server is currently lost */
@@ -410,6 +410,21 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
+    /**
+     * Sets the offline status.
+     *
+     * If we're going offline, we must get the information about actions, views, records that
+     * are available offline before toggling the status, such that the rest of the UI can
+     * synchronously access the information when rendering offline. As reading from indexeddb
+     * is async, we read everything once, and store it in an plain object. We also ensure that
+     * buttons and inputs in the UI that haven't been tagged as "available-offline" are
+     * disabled while being offline. Finally, we repeatedly try to ping the server to detect if
+     * connection is back.
+     *
+     * If we're going online, we re-enable the UI and update the offline status.
+     *
+     * @param {boolean} offline
+     */
     setOffline(offline) {
         if (offline === this.isOffline()) {
             return;
@@ -431,6 +446,7 @@ export class OfflinePlugin extends Plugin {
                 attributeFilter: ["data-available-offline"], // listen for specific attribute change
             });
 
+            // Repeatedly check if connection is back.
             this._startConnectionChecks();
 
             // Retrieve the information about visited items from indexeddb.
@@ -460,6 +476,7 @@ export class OfflinePlugin extends Plugin {
             }
             await this.checkConnection();
             if (timer === this._timeout && this.isOffline()) {
+                // exponential backoff, with some jitter
                 delay = delay * 1.5 + 500 * Math.random();
                 this._timeout = browser.setTimeout(tick, delay);
             }
@@ -525,7 +542,7 @@ export class OfflinePlugin extends Plugin {
             return [];
         }
         return Object.values(searches || {})
-            .reverse()
+            .reverse() // last visited first
             .sort(({ count: c1 }, { count: c2 }) => c2 - c1)
             .map(({ search }) => search);
     }
@@ -1208,6 +1225,11 @@ export class OfflinePlugin extends Plugin {
         return key ? new Crypto(key) : null;
     }
 
+    /**
+     * Populates the `_visited` structure with the information read from indexeddb.
+     *
+     * @private
+     */
     async _populateVisited() {
         if (!this._ownerBackedReads) {
             return;

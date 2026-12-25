@@ -2481,7 +2481,7 @@ def _execution(args, directory):
 
 
 def main(argv=None):
-    """Run the fixture gate or audit the staged index. Return a nonzero status without complete proof."""
+    """Return a nonzero status when the requested proof is incomplete."""
     args = _arguments(argv)
     staged = args.staged_review is not None
     os.umask(0o077)

@@ -311,7 +311,7 @@ function stop(event) {
     event.stopImmediatePropagation();
 }
 
-/** Call the returned disposer whenever this gate instance is no longer active. */
+/** The disposer releases this gate's document listeners and restores annotated controls. */
 export function installCrmOfflineGate({ isActive, decide, announceReason, onAllowedActivation, markNativeControls = false }) {
     const shareDialog = '.o_dialog:has(.modal-body .o_image[data-mimetype]):has(.modal-footer button[data-hotkey="s" i])';
     const shareFooter = `${shareDialog} .modal-footer`;

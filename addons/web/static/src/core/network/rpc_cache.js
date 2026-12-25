@@ -265,10 +265,10 @@ export function isRPCCacheDisabled() {
 /** @typedef {{ table: string, key: string, committed: () => Promise<number> | undefined }} RPCCacheDiskReference */
 /** @typedef {{ discard: (error: Error) => boolean, onDiscard?: (error: Error) => void }} RPCCacheErrorPolicy */
 /** @typedef {{ type?: "ram" | "disk", update?: "once" | "always", maxAge?: number, noCache?: boolean, callback?: function,
- * onRefreshError?: (error: Error) => boolean, onSource?: (info: RPCCacheSource) => void, onDiskRead?: (reference: RPCCacheDiskReference) => void, ignoreConnectionLostOnHit?: boolean, ignoreInvalidatedHit?: boolean, errorPolicy?: RPCCacheErrorPolicy, readScope?: RPCReadScope }} RPCCacheSettings */
-/** @typedef {{ isCurrent: () => boolean, hasCurrent?: () => boolean }} RPCReadScope */
+ * onRefreshError?: (error: Error) => boolean, onSource?: (info: RPCCacheSource) => void, onDiskRead?: (reference: RPCCacheDiskReference) => void, ignoreConnectionLostOnHit?: boolean, ignoreInvalidatedHit?: boolean, errorPolicy?: RPCCacheErrorPolicy }} RPCCacheSettings */
 
-/** @typedef {{ source: "ram" | "disk" | "network", savedAt: number }} RPCCacheSource (epoch milliseconds). */
+// Provenance timestamps use Unix epoch milliseconds.
+/** @typedef {{ source: "ram" | "disk" | "network", savedAt: number }} RPCCacheSource */
 
 let callbackCopyObservers;
 
@@ -935,7 +935,7 @@ class RPCReadCache {
 export class RPCCache extends RPCReadCache {
     constructor(name, version, secret) {
         super(name, version, secret);
-        this.checkSize();
+        this.checkSize(); // we want to control the disk space used by Odoo
     }
 
     static forOfflineBoot(name, version, readKey) {
