@@ -1,17 +1,198 @@
-import { IDBQuotaExceededError, IndexedDB } from "@web/core/utils/indexed_db";
+import { IDBQuotaExceededError, IndexedDB, VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import { browser, getSharedLocalStorage } from "../browser/browser";
 import { router } from "../browser/router";
 import { deepCopy } from "../utils/objects";
 import { Crypto, CRYPTO_ALGO } from "../crypto";
-import { ConnectionLostError, rpc } from "./rpc";
+import { ConnectionLostError, rpc, rpcBus } from "./rpc";
+
+const rpcReadScopes = new WeakMap();
+
+export function rpcWithReadScope(send, url, params, settings, isCurrent) {
+    // Stock RPC events keep params by reference, even when callers reuse their input object.
+    const requestParams = { ...params };
+    const readScope = { isCurrent };
+    rpcReadScopes.set(requestParams, readScope);
+    const requestSettings = settings?.cache
+        ? { ...settings, cache: { ...settings.cache, readScope } }
+        : settings;
+    return send(url, requestParams, requestSettings);
+}
+
+export function isRetiredRPCRead({ data }) {
+    const scope = rpcReadScopes.get(data?.params);
+    return (scope?.hasCurrent ?? scope?.isCurrent)?.() === false;
+}
 
 let rpcCache;
 let diskViewRead;
+let forwardingAccessClear = false;
+const accessScopes = new Set();
+const RPC_DATABASE = "rpc";
+const ACCESS_CHANNEL = "rpc-cache-access-revoked";
+let accessSender;
+export const RPC_ACCESS_STAMP = "__rpcAccessStamp__";
 
-export function setRPCDiskViewRead(readView) {
-    diskViewRead = readView;
+const accessKey = (database) => `rpc-cache-access:${database}`;
+
+export function getRPCReadToken(database) {
+    try {
+        return getSharedLocalStorage()?.getItem(accessKey(database));
+    } catch (error) {
+        if (!(error instanceof DOMException)) {
+            throw error;
+        }
+    }
+}
+
+export async function withRPCDiskAccess(database, work, mode = "shared") {
+    const { locks } = browser.navigator;
+    if (!locks) {
+        return;
+    }
+    const { promise, resolve, reject } = Promise.withResolvers();
+    try {
+        locks.request(accessKey(database), { mode }, async () => {
+            try {
+                resolve(await work());
+            } catch (error) {
+                reject(error);
+            }
+        }).catch(reject);
+        return await promise;
+    } catch (error) {
+        if (!(error instanceof DOMException)) {
+            throw error;
+        }
+    }
+}
+
+export function isRPCDiskCurrent(database, token, purged) {
+    return token !== undefined && token === (purged ?? null) && token === getRPCReadToken(database);
+}
+
+export function registerRPCReadAccess(matches, onRevoke) {
+    accessScopes.add(matches);
+    const database = () => rpcCache?.indexedDB.name ?? RPC_DATABASE;
+    const channel = browser.BroadcastChannel && new browser.BroadcastChannel(ACCESS_CHANNEL);
+    let notified;
+    const notify = (token, announced = true) => {
+        const current = getRPCReadToken(database());
+        if (token !== notified && (!announced || current === undefined || token === current)) {
+            notified = token;
+            onRevoke();
+        }
+    };
+    const onStorage = ({ key, newValue }) => {
+        if (key === accessKey(database()) && newValue !== accessSender) {
+            notify(newValue);
+        }
+    };
+    browser.addEventListener("storage", onStorage);
+    channel?.addEventListener("message", ({ data }) => {
+        if (data?.sender && data.sender !== accessSender && data.database === database()) {
+            notify(data.token, data.announced);
+        }
+    });
     return () => {
-        if (diskViewRead === readView) {
-            diskViewRead = undefined;
+        accessScopes.delete(matches);
+        browser.removeEventListener("storage", onStorage);
+        channel?.close();
+    };
+}
+
+function clearRPCDisk(database, token, recovery) {
+    return new Promise((resolve, reject) => {
+        const open = browser.indexedDB.open(database);
+        open.onerror = () => resolve(false);
+        open.onsuccess = () => {
+            const db = open.result;
+            try {
+                const tables = [...db.objectStoreNames];
+                if (!tables.includes(VERSION_TABLE)) {
+                    return resolve(false);
+                }
+                const tx = db.transaction(tables, "readwrite");
+                const versions = tx.objectStore(VERSION_TABLE);
+                let complete = false;
+                tx.oncomplete = () => resolve(complete);
+                tx.onabort = () => resolve(false);
+                const clear = () => {
+                    for (const table of tables) {
+                        if (table !== VERSION_TABLE) {
+                            tx.objectStore(table).clear();
+                        }
+                    }
+                    versions.put(token, RPC_ACCESS_STAMP);
+                };
+                if (recovery) {
+                    const version = versions.get(VERSION_KEY);
+                    const stamp = versions.get(RPC_ACCESS_STAMP);
+                    stamp.onsuccess = () => {
+                        const missingVersion = version.result === undefined;
+                        if (!recovery.isCurrent() || (!missingVersion && version.result !== recovery.version)) {
+                            return;
+                        }
+                        if (missingVersion) {
+                            versions.put(recovery.version, VERSION_KEY);
+                        }
+                        if (missingVersion || (stamp.result ?? null) !== token) {
+                            clear();
+                        }
+                        complete = true;
+                    };
+                } else {
+                    clear();
+                    complete = true;
+                }
+            } catch (error) {
+                reject(error);
+            } finally {
+                db.close();
+            }
+        };
+    });
+}
+
+function revokeDisk(db) {
+    const token = (accessSender = browser.crypto.randomUUID?.());
+    let announced = false;
+    if (token && getRPCReadToken(db.name) !== undefined) {
+        try {
+            browser.localStorage.setItem(accessKey(db.name), token);
+            announced = true;
+        } catch (error) {
+            if (!(error instanceof DOMException)) {
+                throw error;
+            }
+        }
+    }
+    if (token && browser.BroadcastChannel) {
+        const channel = new browser.BroadcastChannel(ACCESS_CHANNEL);
+        channel.postMessage({ database: db.name, sender: token, token, announced });
+        channel.close();
+    }
+    if (!token || !browser.navigator.locks) {
+        return db.invalidate();
+    }
+    return withRPCDiskAccess(db.name, async () => {
+        if (announced && getRPCReadToken(db.name) !== token) {
+            return;
+        }
+        await db.read(VERSION_TABLE, VERSION_KEY);
+        return clearRPCDisk(db.name, token);
+    }, "exclusive");
+}
+
+export function setRPCDiskViewRead(readView, { allowRam = false } = {}) {
+    if (allowRam && !rpcCache) {
+        throw new ConnectionLostError("get_views");
+    }
+    const previous = diskViewRead;
+    const selection = { readView, allowRam };
+    diskViewRead = selection;
+    return () => {
+        if (diskViewRead === selection) {
+            diskViewRead = previous;
         }
     };
 }
@@ -33,13 +214,36 @@ export function setRPCCache(cache, { diskOnly = false } = {}) {
     );
 }
 
+export function revokeRPCCache(registryHash) {
+    const db = rpcCache?.indexedDB ?? (registryHash && new IndexedDB(RPC_DATABASE, registryHash + CRYPTO_ALGO));
+    const purge = db && revokeDisk(db);
+    if (rpcCache) {
+        rpcCache.accessGeneration++;
+        rpcCache.invalidateRAM();
+    }
+    forwardingAccessClear = true;
+    try {
+        rpcBus.trigger("CLEAR-CACHES");
+    } finally {
+        forwardingAccessClear = false;
+    }
+    return purge;
+}
+
 export async function readCachedRPC(url, params = {}, onSource) {
     const cache = rpcCache;
+    if (!cache) {
+        return;
+    }
+    const access = cache.beginAccess();
     const { table, key } = getRPCDiskReference(url, params);
-    const entry = await cache?.readDisk(table, key, Date.now(), (data, savedAt) => ({ data, savedAt }));
-    if (entry && cache === rpcCache && !cache.retired) {
-        onSource?.({ source: "disk", savedAt: entry.savedAt });
-        return entry.data;
+    const entry = await cache._readDiskEntry(table, key, Date.now(), access);
+    const isCurrent = () => cache === rpcCache && cache.isReadable(access.generation, access);
+    if (entry && isCurrent()) {
+        onSource?.({ source: "disk", savedAt: entry.timestamp });
+        if (isCurrent()) {
+            return entry.data;
+        }
     }
 }
 
@@ -58,27 +262,18 @@ export function isRPCCacheDisabled() {
     return [0, "", "false"].includes(router.current.cache);
 }
 
-/**
- * @typedef {{
- * callback?: function;
- * onSource?: (info: RPCCacheSource) => void;
- * onDiskRead?: (reference: { table: string; key: string; committed: () => Promise<number> | undefined }) => void;
- * type?: "ram" | "disk";
- * update?: "once" | "always";
- * maxAge?: number; // Max age in milliseconds.
- *                  // Defines the validity of a new entry created by this call.
- *                  // On read, the entry is checked against last stored expiry time; if expired, it is ignored.
- * noCache?: boolean;
- * ignoreConnectionLostOnHit?: boolean;
- * }} RPCCacheSettings
- */
+/** @typedef {{ table: string, key: string, committed: () => Promise<number> | undefined }} RPCCacheDiskReference */
+/** @typedef {{ discard: (error: Error) => boolean, onDiscard?: (error: Error) => void }} RPCCacheErrorPolicy */
+/** @typedef {{ type?: "ram" | "disk", update?: "once" | "always", maxAge?: number, noCache?: boolean, callback?: function,
+ * onRefreshError?: (error: Error) => boolean, onSource?: (info: RPCCacheSource) => void, onDiskRead?: (reference: RPCCacheDiskReference) => void, ignoreConnectionLostOnHit?: boolean, ignoreInvalidatedHit?: boolean, errorPolicy?: RPCCacheErrorPolicy, readScope?: RPCReadScope }} RPCCacheSettings */
+/** @typedef {{ isCurrent: () => boolean, hasCurrent?: () => boolean }} RPCReadScope */
 
 /** @typedef {{ source: "ram" | "disk" | "network", savedAt: number }} RPCCacheSource (epoch milliseconds). */
 
-const callbackCopyObservers = new WeakMap();
+let callbackCopyObservers;
 
 export function observeRPCCacheCallbackCopy(networkResult, observer) {
-    callbackCopyObservers.set(networkResult, observer);
+    (callbackCopyObservers ??= new WeakMap()).set(networkResult, observer);
 }
 
 function jsonEqual(v1, v2) {
@@ -98,11 +293,17 @@ const ONE_YEAR = luxon.Duration.fromObject({ years: 1 }).toMillis();
 const MAX_STORAGE_SIZE = 2 * 1024 * 1024 * 1024; // 2Gb
 const diskObservers = new Map();
 
-export function observeRPCDiskReads(table, callback) {
-    const observers = diskObservers.get(table) ?? new Set();
+export function observeRPCDiskReads(table, matches, callback) {
+    const observers = diskObservers.get(table) ?? new Map();
     diskObservers.set(table, observers);
-    observers.add(callback);
-    return () => observers.delete(callback);
+    observers.set(callback, matches);
+    return () => {
+        const removed = observers.delete(callback);
+        if (removed && !observers.size) {
+            diskObservers.delete(table);
+        }
+        return removed;
+    };
 }
 
 class RamCache {
@@ -139,12 +340,20 @@ class RamCache {
     }
 }
 
+class EndedOwnerReadError extends ConnectionLostError {
+    name = "AbortError";
+}
+
+const MISSING_DISK_RECEIPT = Symbol("missing RPC disk receipt");
+
 class RPCReadCache {
     constructor(name, version, secret) {
         this.crypto = new Crypto(secret);
-        this.indexedDB = new IndexedDB(name, version + CRYPTO_ALGO);
+        this.diskVersion = version + CRYPTO_ALGO;
+        this.indexedDB = new IndexedDB(name, this.diskVersion);
         this.ramCache = new RamCache();
         this.pendingRequests = {};
+        this.accessGeneration = 0;
     }
 
     async checkSize() {
@@ -155,28 +364,154 @@ class RPCReadCache {
         }
     }
 
-    async readDisk(table, key, now = Date.now(), onRead = (data) => data) {
-        if (this.retired) {
-            return;
-        }
-        const entry = await this.indexedDB.read(table, key);
-        if (this.retired || !entry || entry.expires < now) {
-            return;
-        }
-        let data;
+    diskOperations = new Map();
+
+    async withDiskEntry(table, key, operation) {
+        const id = `${table}/${key}`;
+        const fence = this.diskOperations.get(id) ?? { revision: 0, users: 0 };
+        this.diskOperations.set(id, fence);
+        fence.users++;
         try {
-            data = await this.crypto.decrypt(entry.data);
-        } catch {
-            return;
-        }
-        if (!this.retired) {
-            return onRead(data, entry.savedAt ?? entry.timestamp);
+            return await operation(fence);
+        } finally {
+            if (!--fence.users && !fence.withheld) {
+                this.diskOperations.delete(id);
+            }
         }
     }
 
-    notifySource(callback, source, savedAt) {
+    discardDiskEntry(table, key, access) {
+        return this.withDiskEntry(table, key, async (fence) => {
+            const revision = ++fence.revision;
+            fence.withheld = true;
+            const remove = () => this.indexedDB.delete(table, key);
+            const deletion = access ? this.withCurrentDisk(access, remove, undefined, "exclusive") : remove();
+            const deletionComplete = await deletion?.catch(() => false);
+            if (deletionComplete && revision === fence.revision) {
+                fence.withheld = false;
+            }
+        });
+    }
+
+    isReadable(generation, access) {
+        return !this.retired && generation === this.accessGeneration &&
+            (access?.token === undefined || access.token === getRPCReadToken(this.indexedDB.name));
+    }
+
+    readError(table, error = new ConnectionLostError(table)) {
+        return this.retired && this.isClientDestroyed?.() ? new EndedOwnerReadError(table) : error;
+    }
+
+    beginAccess() {
+        return { token: getRPCReadToken(this.indexedDB.name), generation: this.accessGeneration };
+    }
+
+    withCurrentDisk(access, work, missingReceipt, mode) {
+        const { token, generation } = access;
+        if (token === undefined) {
+            return;
+        }
+        const db = this.indexedDB;
+        return withRPCDiskAccess(db.name, async () => {
+            if (!this.isReadable(generation, access)) {
+                return;
+            }
+            const metadata = await db.read(VERSION_TABLE, [VERSION_KEY, RPC_ACCESS_STAMP]);
+            if (metadata && this.isReadable(generation, access)) {
+                const version = metadata[0]?.value;
+                if (version === this.diskVersion && token === (metadata[1]?.value ?? null)) {
+                    return work();
+                }
+                if (version === undefined || version === this.diskVersion) {
+                    return missingReceipt;
+                }
+            }
+        }, mode);
+    }
+
+    async _writeDiskResult(table, key, { data, now, maxAge }, fence, canPersist) {
+        if (!canPersist()) {
+            return;
+        }
+        const completed = await this.indexedDB.write(table, key, {
+            data, timestamp: now, expires: now + maxAge,
+        });
+        if (canPersist() && (!fence.withheld || completed)) {
+            fence.withheld = false;
+            return now;
+        }
+    }
+
+    async writeCurrentDisk(access, write, isCurrent) {
+        const savedAt = await this.withCurrentDisk(access, write, MISSING_DISK_RECEIPT);
+        if (savedAt !== MISSING_DISK_RECEIPT) {
+            return savedAt;
+        }
+        return withRPCDiskAccess(this.indexedDB.name, async () => {
+            if (isCurrent() &&
+                await clearRPCDisk(this.indexedDB.name, access.token, { version: this.diskVersion, isCurrent })) {
+                return write();
+            }
+        }, "exclusive");
+    }
+
+    _isScopedRead(table, key) {
+        for (const matches of accessScopes) {
+            if (matches(table, key)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    _getReadAccess(table, key) {
+        if (this._isScopedRead(table, key)) {
+            return this.beginAccess();
+        }
+    }
+
+    async readDisk(table, key, now = Date.now(), onRead = (data) => data, requestAccess) {
+        if (requestAccess) {
+            const { access, generation } = requestAccess;
+            const entry = await this._readDiskEntry(table, key, now, access, generation);
+            return entry && onRead(entry.data, entry.timestamp);
+        }
+        const access = this._getReadAccess(table, key);
+        return this._readDiskEntry(table, key, now, access, this.accessGeneration, onRead);
+    }
+
+    async _readDiskEntry(table, key, now, access, generation = access?.generation ?? this.accessGeneration, onRead) {
+        if (this.retired) {
+            return;
+        }
+        return this.withDiskEntry(table, key, async (fence) => {
+            const { revision } = fence;
+            const isCurrent = () => revision === fence.revision && this.isReadable(generation, access);
+            if (fence.withheld) {
+                return;
+            }
+            const read = () => this.indexedDB.read(table, key);
+            const entry = await (access ? this.withCurrentDisk(access, read) : read());
+            if (!isCurrent() || !entry || entry.expires < now) {
+                return;
+            }
+            let data;
+            try {
+                data = await this.crypto.decrypt(entry.data);
+            } catch {
+                return;
+            }
+            if (isCurrent()) {
+                return onRead === undefined
+                    ? { data, timestamp: entry.timestamp }
+                    : onRead(data, entry.savedAt ?? entry.timestamp);
+            }
+        });
+    }
+
+    notifySource(callback, source, savedAt, generation, access, canReport = () => true) {
         queueMicrotask(() => {
-            if (!this.retired) {
+            if (this.isReadable(generation, access) && canReport()) {
                 callback({ source, savedAt });
             }
         });
@@ -188,7 +523,16 @@ class RPCReadCache {
      * @param {function} fallback
      * @param {RPCCacheSettings} settings
      */
-    read(
+    read(table, key, fallback, settings = {}) {
+        if (diskViewRead && table === "get_views") {
+            return this.readDiskOnly(table, key, settings);
+        }
+        const { type = "ram", update = "once" } = settings;
+        validateSettings({ type, update });
+        return this.readWithCache(table, key, fallback, settings, this._getReadAccess(table, key));
+    }
+
+    readWithCache(
         table,
         key,
         fallback,
@@ -196,148 +540,290 @@ class RPCReadCache {
             callback = () => {},
             onSource,
             onDiskRead,
+            onRefreshError,
+            errorPolicy,
+            readScope,
             type = "ram",
             update = "once",
             maxAge = ONE_YEAR,
             noCache = false,
             ignoreConnectionLostOnHit = false,
-        } = {}
+            ignoreInvalidatedHit = false,
+        },
+        access
     ) {
-        validateSettings({ type, update });
         if (this.retired) {
             return Promise.reject(new ConnectionLostError(table));
         }
-        if (diskViewRead && table === "get_views") {
-            return this.readDiskOnly(table, key, { type, update, noCache, onSource });
-        }
-        const copyResult = (result) => {
-            if (this.retired) {
-                throw new ConnectionLostError(table);
+        const generation = access?.generation ?? this.accessGeneration;
+        const isCurrent = () => this.isReadable(generation, access);
+        const canPreview = (request) => !request.denial && !request.previewInvalidated &&
+            !(request.invalidated && request.ignoreInvalidatedHit);
+        const copyResult = (result, request) => {
+            if (!isCurrent()) {
+                throw this.readError(table);
+            }
+            if (request?.denial) {
+                throw request.denial;
+            }
+            if (request && !canPreview(request)) {
+                return request.network.then((value) => copyResult(value), (error) => {
+                    throw this.readError(table, error);
+                });
+            }
+            if (request && request.savedAt === undefined) {
+                request.previewDelivered = true;
             }
             return deepCopy(result);
         };
 
-        const ramEntry = !noCache ? this.ramCache.read(table, key) : null;
+        const useCache = !access || (access.token !== undefined && browser.navigator.locks);
+        const cachedEntry = useCache && !noCache ? this.ramCache.read(table, key) : null;
+        const ramEntry = access && cachedEntry?.accessToken !== access.token ? null : cachedEntry;
         const isExpired = ramEntry?.expires && ramEntry?.expires < Date.now();
         let ramValue = !isExpired ? ramEntry?.data : null;
 
-        const notifyDiskRead = (entry) => {
-            const observers = diskObservers.get(table);
-            if (type === "disk" && (onDiskRead || observers?.size)) {
-                const reference = { table, key, committed: () => entry?.diskCommit };
-                onDiskRead?.(reference);
-                observers?.forEach((observer) => observer(reference));
+        const observers = type === "disk" && diskObservers.size ? diskObservers.get(table) : undefined;
+        let matchingObservers;
+        if (observers) {
+            for (const [observer, matches] of observers) {
+                if (matches(key)) {
+                    (matchingObservers ??= []).push(observer);
+                }
             }
-        };
+        }
+        const notifyDiskRead = useCache && type === "disk" && (onDiskRead || matchingObservers)
+            ? (entry) => {
+                  if (isCurrent()) {
+                      entry.trackDiskCommit = true;
+                      const reference = {
+                          table,
+                          key,
+                          committed: () => {
+                              if (!isCurrent()) {
+                                  return Promise.reject(new ConnectionLostError(table));
+                              }
+                              return entry.diskCommit;
+                          },
+                      };
+                      onDiskRead?.(reference);
+                      matchingObservers?.forEach((observer) => {
+                          if (isCurrent()) {
+                              observer(reference);
+                          }
+                      });
+                  }
+              }
+            : undefined;
+        const handleRefreshError = ignoreConnectionLostOnHit
+            ? (error) => onRefreshError?.(error) || error instanceof ConnectionLostError
+            : onRefreshError;
+        const isCurrentRead = readScope?.isCurrent;
         const requestKey = `${table}/${key}`;
         const pendingRequest = this.pendingRequests[requestKey];
         if (pendingRequest) {
-            if (!noCache) {
+            const pendingEntry = pendingRequest.withdrawnEntry ?? ramEntry;
+            const pendingValue = pendingRequest.withdrawnEntry?.data ?? ramValue;
+            if (!noCache && (!access || (pendingValue && pendingRequest.accessToken === access.token))) {
                 // never do the same call multiple times in parallel => return the same value for all
                 // those calls, but store their callback to call them when/if the real value is obtained
-                pendingRequest.callbacks.push(callback);
-                pendingRequest.ignoreConnectionLostOnHit &&= ignoreConnectionLostOnHit;
-                if (onSource && ramValue) {
+                pendingRequest.consumers.push({ callback, handleRefreshError, isCurrentRead, errorPolicy });
+                pendingRequest.ignoreInvalidatedHit ||= ignoreInvalidatedHit;
+                if (onSource && pendingValue) {
                     const { savedAt: networkSavedAt } = pendingRequest;
-                    const savedAt = ramEntry.savedAt ?? networkSavedAt;
-                    if (savedAt !== undefined) {
-                        this.notifySource(onSource, "ram", savedAt);
+                    if (pendingEntry.savedAt !== undefined && canPreview(pendingRequest)) {
+                        this.notifySource(onSource, "ram", pendingEntry.savedAt, generation, access, () =>
+                            canPreview(pendingRequest)
+                        );
                     }
                     if (networkSavedAt === undefined) {
                         (pendingRequest.sourceCallbacks ??= []).push(onSource);
-                    } else if (ramEntry.savedAt !== undefined) {
-                        this.notifySource(onSource, "network", networkSavedAt);
+                    } else {
+                        this.notifySource(onSource, "network", networkSavedAt, generation, access);
                     }
                 }
-                notifyDiskRead(ramEntry);
-                return ramValue.then(copyResult);
+                notifyDiskRead?.(pendingEntry);
+                return pendingValue.then((value) => copyResult(value, pendingRequest));
             } else {
                 pendingRequest.invalidated = true;
             }
         }
 
+        let request;
         if (!ramValue || update === "always") {
-            const request = { callbacks: [callback], invalidated: false, ignoreConnectionLostOnHit };
+            request = {
+                consumers: [{ callback, handleRefreshError, isCurrentRead, errorPolicy }],
+                invalidated: false,
+                ignoreInvalidatedHit,
+            };
             if (onSource) {
                 request.sourceCallbacks = [onSource];
             }
             this.pendingRequests[requestKey] = request;
             const now = Date.now();
             const entry = { timestamp: now, expires: now + maxAge };
+            if (access) {
+                request.accessToken = entry.accessToken = access.token;
+            }
 
             // execute the fallback and write the result in the caches
             entry.data = new Promise((resolve, reject) => {
                 const fromCache = Promise.withResolvers();
                 let fromCacheValue;
-                const resolveCached = (value, source, savedAt) => {
-                    resolve(value);
-                    fromCacheValue = value;
-                    if (!this.retired && request.savedAt === undefined) {
-                        entry.savedAt = savedAt;
-                        request.sourceCallbacks?.forEach((cb) => this.notifySource(cb, source, savedAt));
+                const discardRequest = () => {
+                    if (this.pendingRequests[requestKey] === request) {
+                        delete this.pendingRequests[requestKey];
+                        this.ramCache.delete(table, key);
                     }
                 };
-                const onFullfilled = (result) => {
-                    resolve(result);
-                    if (this.retired) {
+                const previewCurrent = () => canPreview(request);
+                const resolveCached = (value, source, savedAt) => {
+                    if (!isCurrent() || !previewCurrent() || request.savedAt !== undefined) {
                         return;
                     }
+                    resolve(value);
+                    fromCacheValue = value;
+                    entry.savedAt = savedAt;
+                    request.sourceCallbacks?.forEach((cb) =>
+                        this.notifySource(cb, source, savedAt, generation, access, previewCurrent)
+                    );
+                };
+                const onFullfilled = (result) => {
+                    if (!isCurrent()) {
+                        discardRequest();
+                        reject(this.readError(table));
+                        return;
+                    }
+                    resolve(result);
                     const savedAt = (request.savedAt = Date.now());
-                    request.sourceCallbacks?.forEach((cb) => this.notifySource(cb, "network", savedAt));
+                    request.sourceCallbacks?.forEach((cb) =>
+                        this.notifySource(cb, "network", savedAt, generation, access)
+                    );
                     // call the pending request callbacks with the result
                     const hasChanged = !!fromCacheValue && !jsonEqual(fromCacheValue, result);
-                    const observeCopy = request.invalidated ? undefined : callbackCopyObservers.get(result);
-                    request.callbacks.forEach((cb) => {
-                        const copy = deepCopy(result);
-                        observeCopy?.(copy);
-                        cb(copy, hasChanged);
+                    const observeCopy = request.invalidated ? undefined : callbackCopyObservers?.get(result);
+                    request.consumers.forEach(({ callback }) => {
+                        if (isCurrent()) {
+                            const copy = deepCopy(result);
+                            observeCopy?.(copy);
+                            if (!observeCopy || isCurrent()) {
+                                callback(copy, hasChanged);
+                            }
+                        }
                     });
-                    if (request.invalidated) {
+                    if (request.invalidated || !isCurrent()) {
+                        discardRequest();
                         return result;
                     }
                     delete this.pendingRequests[requestKey];
+                    if (!useCache) {
+                        return result;
+                    }
                     // update the ram and optionally the disk caches with the latest data
-                    const timestamps = { timestamp: now, expires: now + maxAge, savedAt };
+                    const ramResult = {
+                        data: Promise.resolve(result),
+                        timestamp: now,
+                        expires: now + maxAge,
+                        savedAt,
+                    };
+                    if (access) {
+                        ramResult.accessToken = access.token;
+                    }
+                    this.ramCache.write(table, key, ramResult);
                     if (type === "disk") {
-                        entry.diskCommit = this.crypto.encrypt(result).then(async (data) => {
-                            if (this.retired) {
-                                throw new ConnectionLostError(table);
+                        void this.withDiskEntry(table, key, (fence) => {
+                            const { revision } = fence;
+                            const canPersist = () => revision === fence.revision && isCurrent();
+                            const persist = this.crypto.encrypt(result).then((data) => {
+                                if (canPersist()) {
+                                    const write = () => this._writeDiskResult(
+                                        table, key, { data, now, maxAge }, fence, canPersist
+                                    );
+                                    return access ? this.writeCurrentDisk(access, write, canPersist) : write();
+                                }
+                            });
+                            if (entry.trackDiskCommit) {
+                                entry.diskCommit = ramResult.diskCommit = persist.then((time) => {
+                                    if (time === undefined || !canPersist()) {
+                                        throw new ConnectionLostError(table);
+                                    }
+                                    return time;
+                                });
+                                entry.diskCommit.catch(() => {});
                             }
-                            await this.indexedDB.write(table, key, { data, ...timestamps });
-                            return now;
-                        });
-                        entry.diskCommit.catch((error) => {
-                            if (error instanceof IDBQuotaExceededError) {
-                                this.indexedDB.deleteDatabase();
-                            } else if (!(error instanceof ConnectionLostError)) {
-                                throw error;
-                            }
+                            return persist.catch((error) => {
+                                if (error instanceof IDBQuotaExceededError) {
+                                    if (access) {
+                                        const { name } = this.indexedDB;
+                                        return withRPCDiskAccess(name, () => {
+                                            if (canPersist()) {
+                                                return clearRPCDisk(name, access.token);
+                                            }
+                                        }, "exclusive");
+                                    }
+                                    if (canPersist()) {
+                                        return this.indexedDB.deleteDatabase();
+                                    }
+                                } else if (!access || !(error instanceof DOMException)) {
+                                    throw error;
+                                }
+                            });
                         });
                     }
-                    this.ramCache.write(table, key, {
-                        data: Promise.resolve(result), ...timestamps, diskCommit: entry.diskCommit,
-                    });
                     return result;
                 };
-                const onRejected = async (error) => {
-                    await fromCache.promise;
-                    if (this.retired) {
+                const finishRejection = (error) => {
+                    const deliveredPreview = canPreview(request) ? fromCacheValue : request.previewDelivered;
+                    if (!deliveredPreview) {
                         reject(error);
-                        return;
-                    }
-                    if (!request.invalidated) {
-                        delete this.pendingRequests[requestKey];
-                        if (!fromCacheValue) {
-                            this.ramCache.delete(table, key); // remove rejected prom from ram cache
-                        }
-                    }
-                    if (!fromCacheValue) {
-                        reject(error);
-                    } else if (!(request.ignoreConnectionLostOnHit && error instanceof ConnectionLostError)) {
+                    } else if (!request.consumers.map(({ handleRefreshError }) => handleRefreshError?.(error)).every(Boolean)) {
                         throw error;
                     }
                 };
-                fallback().then(onFullfilled, onRejected);
+                const discardDenied = (error) => {
+                    const denied = isCurrent() &&
+                        request.consumers.some(({ errorPolicy }) => errorPolicy?.discard(error)) && isCurrent();
+                    if (!denied) {
+                        return false;
+                    }
+                    request.denial = error;
+                    if (this.pendingRequests[requestKey] === request) {
+                        delete this.pendingRequests[requestKey];
+                    }
+                    const next = this.pendingRequests[requestKey];
+                    if (next) {
+                        next.previewInvalidated = true;
+                        next.withdrawnEntry ??= this.ramCache.read(table, key);
+                    }
+                    this.ramCache.delete(table, key);
+                    void this.discardDiskEntry(table, key, access);
+                    request.consumers.forEach(({ errorPolicy }) => errorPolicy?.onDiscard?.(error));
+                    return true;
+                };
+                const onRejected = async (error) => {
+                    if (discardDenied(error)) {
+                        return finishRejection(error);
+                    }
+                    await fromCache.promise;
+                    if (!isCurrent()) {
+                        discardRequest();
+                        reject(this.readError(table, error));
+                        return;
+                    }
+                    if (!request.invalidated) {
+                        if (!fromCacheValue || request.previewInvalidated) {
+                            discardRequest();
+                            return finishRejection(error);
+                        }
+                        delete this.pendingRequests[requestKey];
+                    }
+                    finishRejection(error);
+                };
+                if (readScope) {
+                    readScope.hasCurrent = () => request.consumers.some(({ isCurrentRead }) => isCurrentRead?.() !== false);
+                }
+                request.network = fallback();
+                request.network.then(onFullfilled, onRejected);
 
                 // speed up the request by using the caches
                 if (ramValue) {
@@ -349,55 +835,89 @@ class RPCReadCache {
                         resolveCached(value, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
                         fromCache.resolve();
                     });
-                } else if (type === "disk" && !noCache) {
+                } else if (useCache && type === "disk" && !noCache) {
                     this.readDisk(table, key, now, (data, savedAt) =>
-                        resolveCached(data, "disk", savedAt)
+                        resolveCached(data, "disk", savedAt), { access, generation }
                     ).finally(() => fromCache.resolve());
                 } else {
                     fromCache.resolve(); // fromCacheValue will remain undefined
                 }
             });
-            this.ramCache.write(table, key, entry);
-            notifyDiskRead(entry);
+            if (useCache && isCurrent()) {
+                this.ramCache.write(table, key, entry);
+                notifyDiskRead?.(entry);
+            }
             ramValue = entry.data;
         } else {
-            notifyDiskRead(ramEntry);
+            notifyDiskRead?.(ramEntry);
             if (onSource) {
-                this.notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp);
+                this.notifySource(onSource, "ram", ramEntry.savedAt ?? ramEntry.timestamp, generation, access);
             }
         }
 
-        return ramValue.then(copyResult);
+        return ramValue.then((value) => copyResult(value, request));
     }
 
-    readDiskOnly(table, key, settings) {
-        if (table === "get_views" && diskViewRead) {
-            return diskViewRead(key, (selected) => this._readDiskOnly(table, selected, settings));
-        }
-        return this._readDiskOnly(table, key, settings);
-    }
-
-    async _readDiskOnly(table, key, { type = "ram", update = "once", noCache, onSource } = {}) {
+    async readDiskOnly(table, key, { type = "ram", update = "once", noCache, onSource } = {}) {
         validateSettings({ type, update });
-        const entry =
-            type === "disk" &&
-            !noCache &&
-            (await this.readDisk(table, key, Date.now(), (data, savedAt) => ({ data, savedAt })));
-        if (!entry || this.retired) {
+        if (noCache) {
             throw new ConnectionLostError(table);
         }
-        if (onSource) {
-            this.notifySource(onSource, "disk", entry.savedAt);
+        const { readView, allowRam } = (table === "get_views" && diskViewRead) || {};
+        const access = this.beginAccess();
+        const isCurrent = () => this.isReadable(access.generation, access);
+        const read = async (selected) => {
+            if (allowRam && isCurrent()) {
+                const entry = this.ramCache.read(table, selected);
+                if (entry?.savedAt !== undefined && entry.expires >= Date.now()) {
+                    const scoped = entry.accessToken !== undefined || this._isScopedRead(table, selected) ||
+                        (selected !== key && this._isScopedRead(table, key));
+                    if (!scoped || (access.token !== undefined && browser.navigator.locks && entry.accessToken === access.token)) {
+                        const result = await entry.data;
+                        if (!isCurrent() || this.ramCache.read(table, selected) !== entry) {
+                            throw new ConnectionLostError(table);
+                        }
+                        if (onSource) {
+                            this.notifySource(onSource, "ram", entry.savedAt, access.generation, access);
+                        }
+                        return deepCopy(result);
+                    }
+                }
+            }
+            if (type !== "disk") {
+                throw new ConnectionLostError(table);
+            }
+            const entry = await this._readDiskEntry(table, selected, Date.now(), access);
+            if (!entry || !isCurrent()) {
+                throw new ConnectionLostError(table);
+            }
+            if (onSource) {
+                this.notifySource(onSource, "disk", entry.timestamp, access.generation, access);
+            }
+            return entry.data;
+        };
+        try {
+            const data = await (readView ? readView(key, read) : read(key));
+            if (!isCurrent()) {
+                throw new ConnectionLostError(table);
+            }
+            return data;
+        } catch (error) {
+            throw this.readError(table, error);
         }
-        return entry.data;
     }
 
-    retire() {
+    retire(isClientDestroyed) {
         this.retired = true;
+        this.isClientDestroyed = isClientDestroyed ?? this.isClientDestroyed;
+        this.diskOperations.clear();
         this.invalidateRAM();
     }
 
     invalidate(tables) {
+        if (forwardingAccessClear && !tables && this === rpcCache) {
+            return;
+        }
         this.indexedDB.invalidate(tables);
         this.invalidateRAM(tables);
     }

@@ -39,7 +39,7 @@ if __name__ == '__main__':
         sys.exit('The CRM offline gate needs Linux with /proc mounted.')
     sys.dont_write_bytecode = True
 
-from cdp_client import ChromeSession, Viewport
+from cdp_client import _COMPARISON_KEY, ChromeSession, Viewport
 from fixtures import PIN, FixtureSpec, GateFixtures
 from observability_check import (
     _GRAFANA,
@@ -158,6 +158,35 @@ _STAGE_ROUTE = '/web/dataset/call_kw/crm.lead/web_save'
 _OFFLINE_UI = ('.o_crm_offline_status, [data-crm-offline-status], .o_crm_offline_review, '
                '.o_crm_offline_helper, .o_crm_offline_card_status, [data-menu=crm_install]')
 _HEALTH = '/web/health?db_server_status=1'
+_FIXTURE_BUSINESS_CLOCK = '''
+import os
+import sys
+from datetime import datetime
+from pathlib import Path
+
+entry, stamp, *options = sys.argv[1:]
+sys.path.insert(0, str(Path(entry).parent))
+sys.argv = [entry, *options]
+
+from odoo import fields
+from odoo.cli import main
+from odoo.sql_db import Cursor
+
+clock = datetime.fromisoformat(stamp).replace(tzinfo=None)
+Cursor.now = lambda self: clock
+fields.Datetime.now = staticmethod(lambda *args: clock)
+fields.Date.today = staticmethod(lambda *args: clock.date())
+if key := os.environ.pop('ODOO_P1_COMPARISON_KEY', None):
+    sys.path.append(os.environ.pop('ODOO_P1_HARNESS'))
+    import cdp_client
+    from odoo.addons.base.models.assetsbundle import AssetsBundle
+    from odoo.http.router import Application
+
+    cdp_client._COMPARISON_KEY = bytes.fromhex(key)
+    cdp_client.observe_parity_responses('http-responses.jsonl', Application)
+    cdp_client.observe_parity_bundles('bundle-inputs.jsonl', AssetsBundle)
+main()
+'''
 
 
 def _write(path, value):
@@ -362,23 +391,26 @@ class _Runtime:
                 config.read_file(source)
             options = config['options']
             _require(options['db_host'] == '127.0.0.1', 'Set db_host to 127.0.0.1 in the Odoo configuration.')
-            return {'host': options['db_host'], 'port': options.getint('db_port'), 'user': options['db_user'],
+            port = int(options['db_port'])
+            _require(1 <= port <= 65535, 'Set db_port to a number from 1 to 65535 in the Odoo configuration.')
+            return {'host': options['db_host'], 'port': port, 'user': options['db_user'],
                     'password': options['db_password']}
         except (OSError, KeyError, ValueError, configparser.Error):
             message = 'Provide a readable Odoo configuration with db_host, db_port, db_user and db_password.'
             raise EvidenceFailure(message) from None
 
     @contextmanager
-    def fixtures(self, label, *, webhook=False):
+    def fixtures(self, label, *, webhook=False, environment=None):
         env = {'ODOO_BROWSER_BIN': str(self.tools.chrome_native), 'CI': 'true', 'HOME': str(self.directory),
-               'PATH': self.path, 'NODE_PATH': str(self.tools.js_bin.parent), 'GIT_OPTIONAL_LOCKS': '0'}
+               'PATH': self.path, 'NODE_PATH': str(self.tools.js_bin.parent), 'GIT_OPTIONAL_LOCKS': '0'} | (environment or {})
         with tempfile.TemporaryDirectory(dir=self.directory, prefix='.tmp-') as tmp:
             fd = os.open(tmp, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 # Chrome's Unix socket must fit even when the scratch path is long.
                 env['TMPDIR'] = f'/proc/{os.getpid()}/fd/{fd}'
                 with GateFixtures(self.directory / label, _REPOSITORY, http_port=self.port, pg_command=self.pg,
-                                  environment=env, webhook_port=self.port + 8 if webhook else None,
+                                  pg_port=self.database_options['port'], environment=env,
+                                  webhook_port=self.port + 8 if webhook else None,
                                   odoo_options=('-c', str(self.tools.odoo_config), '--no-database-list',
                                                 f'--gevent-port={self.port + 1}')) as fixtures:
                     yield fixtures
@@ -545,20 +577,48 @@ class _Runtime:
                 await _owned_thread(self.release, fixtures, database, sys.exception())
         return open_target
 
-    async def primary_factory(self, fixtures, dump):
-        database = await _restore_fixture(self.restore, fixtures, dump)
+    @contextmanager
+    def _comparison_seed(self, fixtures, dump, label, *, branch, upgrade, cancelled):
+        directory = self.target_directory(fixtures, label)
+        database = self.restore(fixtures, dump, label=f'target_{self.count}', cancelled=cancelled)
         try:
-            target = self.target(fixtures, database, 'primary-seed')
-            await _owned_thread(self.upgrade, fixtures, database, target.directory)
-            snapshot = await _owned_thread(fixtures.snapshot, database, source=target.source)
-            if database.spec.skip_auto_install:
-                _require(snapshot['modules']['installed'] == database.evidence['modules']['installed'],
-                         'The deployed fixture did not retain its pinned module inventory.')
-            deployed = replace(database, evidence=database.evidence | {'revision': self.revision, 'snapshot': snapshot})
-            deployed_dump = await _owned_thread(fixtures.dump, deployed)
+            if upgrade:
+                target = self.target(fixtures, database, label, branch=branch, directory=directory)
+                self.upgrade(fixtures, database, directory, source=target.source)
+                snapshot = fixtures.snapshot(database, source=target.source)
+                if database.spec.skip_auto_install:
+                    _require(snapshot['modules']['installed'] == database.evidence['modules']['installed'],
+                             'The deployed fixture did not retain its pinned module inventory.')
+                revision = self.revision if branch else PIN
+                database = replace(database, evidence=database.evidence | {'revision': revision, 'snapshot': snapshot})
+            yield database, directory if upgrade else None
         finally:
-            await _owned_thread(self.release, fixtures, database, sys.exception())
-        return self.scenario_factory(fixtures, deployed_dump, upgrade=False)
+            self.release(fixtures, database)
+
+    def _comparison_dumps(self, fixtures, dump, label, *, upgrade_pin, prepare=None, cancelled=None):
+        with (self._comparison_seed(fixtures, dump, f'{label}-seed', branch=True, upgrade=True,
+                                    cancelled=cancelled) as (branch, branch_dir),
+              self._comparison_seed(fixtures, dump, f'{label}-pin-seed', branch=False, upgrade=upgrade_pin,
+                                    cancelled=cancelled) as (pin, pin_dir)):
+            if prepare is not None:
+                prepare(branch)
+                prepare(pin)
+            fixtures.align_sequences(branch, pin)
+            return {True: (fixtures.dump(branch), branch_dir), False: (fixtures.dump(pin), pin_dir)}
+
+    async def primary_factory(self, fixtures, dump):
+        cancelled = Event()
+        dumps = await _owned_thread(self._comparison_dumps, fixtures, dump, 'primary', upgrade_pin=True,
+                                    prepare=fixtures.clear_fixture_stage_starts,
+                                    cancelled=cancelled, cancel=cancelled)
+        open_branch = self.scenario_factory(fixtures, dumps[True][0], upgrade=False)
+        open_reference = self.scenario_factory(fixtures, dumps[False][0], upgrade=False)
+
+        def open_target(label, *, arm, viewport, prepare_bundle=False):
+            open_arm = open_branch if arm == 'branch' else open_reference
+            return open_arm(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
+
+        return open_target
 
     @staticmethod
     def _swap_fixture_databases(fixtures, active, staged):
@@ -604,13 +664,62 @@ class _Runtime:
             finally:
                 await target.start_server()
 
+    @staticmethod
+    def _parity_fixture(fixtures, label, spec):
+        seed = fixtures.build(label, spec)
+        records = seed.records
+        manager = records['users'][records['action_owners']['delete']]
+        owner = records['users'][records['action_owners']['default']]
+        domain = [('team_id', '=', records['teams'][0]), ('user_id', '=', owner),
+                  ('id', 'not in', list(records['leads'].values()))]
+        move = records['leads']['move']
+        script = ('from collections import Counter\n'
+                  'from datetime import timedelta\n'
+                  'model_records = env["ir.model"].with_context(lang="en_US").search([])\n'
+                  'model_names = Counter(model_records.mapped("name"))\n'
+                  'for model in model_records:\n'
+                  '    if model_names[model.name] > 1:\n'
+                  '        model.name = f"{model.name} ({model.model})"\n'
+                  'leads = env["crm.lead"].with_context(tracking_disable=True)\n'
+                  f'cards = leads.search({domain!r}, order="id", limit=60)\n'
+                  'assert len(cards) == 60, "The desktop manager needs 60 real opportunities."\n'
+                  f'cards.write({{"user_id": {manager}}})\n'
+                  f'lead = leads.browse({move})\n'
+                  'lead.stage_id.rotting_threshold_days = 1\n'
+                  'lead.date_last_stage_update = env.cr.now() - timedelta(days=3, hours=12)\n'
+                  'assert lead.is_rotting, "The desktop fixture needs a stale opportunity."\n'
+                  f'user = env["res.users"].browse({manager})\n'
+                  'for member in user | env.ref("base.user_admin"):\n'
+                  '    env["mail.presence"]._update_presence(member)\n'
+                  'chat = user.with_user(user)._init_odoobot()\n'
+                  'chat.self_member_id._mark_as_read(chat.message_ids[:1].id)\n'
+                  'env.cr.commit()\n')
+        command = fixtures.odoo_command(seed.name, shell=True)
+        log_path = fixtures.run_dir / f'{label}-pipeline.log'
+        with log_path.open('x', encoding='utf-8') as log:
+            subprocess.run(command, cwd=fixtures.pinned_root, env=fixtures.environment, input=script,
+                           text=True, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=90)
+        evidence = seed.evidence | {'snapshot': fixtures.snapshot(seed),
+                                    'desktop_pipeline': {'argv': command, 'log': log_path.name}}
+        _write(fixtures.run_dir / f'{label}.json', evidence)
+        return replace(seed, evidence=evidence)
+
     def parity(self):
-        with self.fixtures('parity') as fixtures:
-            dumps, desktop_costs = {}, {}
+        base = _git('merge-base', PIN, self.revision)
+        feature_assets = set(_git('diff', '--name-only', base, '--').splitlines())
+        upstream = set(_git('diff', '--name-only', base, PIN, '--').splitlines())
+        for path in feature_assets & upstream:
+            patch = subprocess.check_output(['git', 'diff', '--binary', base, PIN, '--', path], cwd=_REPOSITORY)
+            contains_upstream = subprocess.run(['git', 'apply', '--reverse', '--check', '-'], cwd=_REPOSITORY,
+                                               input=patch, capture_output=True, check=False)
+            if contains_upstream.returncode:
+                feature_assets.remove(path)
+        with self.fixtures('parity', environment={'PYTHONHASHSEED': str(SEED)}) as fixtures:
+            dumps, comparison_dumps, desktop_costs, clocks = {}, {}, {}, {}
 
             def fixture_dump(preset, spec):
                 if preset not in dumps:
-                    seed = fixtures.build(f'{preset}_seed', spec)
+                    seed = self._parity_fixture(fixtures, f'{preset}_seed', spec)
                     dumps[preset] = fixtures.dump(seed)
                 return dumps[preset]
 
@@ -632,13 +741,12 @@ class _Runtime:
                              'browser': 'browser.json', 'network': 'network.json', 'restore_record': 'restore.json',
                              'restore_log': 'restore.log', 'logging': 'logging.json', 'server_events': 'events.jsonl',
                              'server_sql_errors': 'sql-errors.jsonl'}
-                if branch:
-                    artifacts.update(upgrade='upgrade.json', upgrade_log='upgrade.log')
                 if language != 'en':
                     artifacts.update(language='language.json', language_log='language.log')
                 records = {name: str(directory / path) for name, path in artifacts.items()}
                 records.update(seed=str(fixtures.run_dir / f'{preset}_seed.json'),
-                               seed_log=str(fixtures.run_dir / f'{preset}_seed-install.log'))
+                               seed_log=str(fixtures.run_dir / f'{preset}_seed-install.log'),
+                               seed_pipeline_log=str(fixtures.run_dir / f'{preset}_seed-pipeline.log'))
                 attempt.update(pin=PIN, revision=revision, source=str(source), label=label, machine=self.directory.name,
                                viewport=[viewport.width, viewport.height], touch=viewport.touch, fixture_spec=asdict(spec),
                                commands=records)
@@ -649,26 +757,45 @@ class _Runtime:
 
                 stage('fixture')
                 dump = fixture_dump(preset, spec)
+                if preset not in comparison_dumps:
+                    comparison_dumps[preset] = self._comparison_dumps(fixtures, dump, f'{preset}-parity', upgrade_pin=True)
+                deployed_dump, upgrade_dir = comparison_dumps[preset][branch]
+                if upgrade_dir is not None:
+                    records.update(upgrade=str(upgrade_dir / 'upgrade.json'), upgrade_log=str(upgrade_dir / 'upgrade.log'))
                 costs = desktop_probe(preset, dump) if branch and not viewport.touch else None
-                attempt.update(fixture=dump.name, database=f'{fixtures.namespace}_{label_db}')
+                attempt.update(fixture=dump.name, deployed_fixture=deployed_dump.name, database=f'{fixtures.namespace}_{label_db}')
                 stage('restore')
-                database = self.restore(fixtures, dump, label=label_db, restore_record=directory / 'restore.json')
+                database = self.restore(fixtures, deployed_dump, label=label_db, restore_record=directory / 'restore.json')
                 try:
                     stage('target')
                     target = self.target(fixtures, database, label, branch=branch, sql=sql, directory=directory)
                     options = (*fixtures._odoo_options, '--workers=0', '--max-cron-threads=0', target.env['PGOPTIONS'])
                     attempt.update(server_options=options, modules=database.evidence['modules']['installed'])
-                    if branch:
-                        stage('upgrade')
-                        self.upgrade(fixtures, database, directory)
                     if language != 'en':
                         stage('language')
                         self.install_language(target, language)
+                    clock = None
+                    if sql and not viewport.touch:
+                        clock = clocks.setdefault(preset, datetime.now(UTC).replace(microsecond=0))
+                    if clock is not None:
+                        python, no_bytecode, entry, *arguments = target.command
+                        target.command = [python, no_bytecode, '-c', _FIXTURE_BUSINESS_CLOCK, entry, clock.isoformat(), *arguments]
+                        target.env.update(ODOO_P1_COMPARISON_KEY=_COMPARISON_KEY.hex(),
+                                          ODOO_P1_HARNESS=str(Path(__file__).resolve().parent))
+                        attempt['business_clock'] = clock.isoformat()
                     with self.direct_browser(target, viewport, stage=stage) as chrome:
+                        if clock is not None:
+                            offset = int((clock - datetime.now(UTC)).total_seconds() * 1000)
+                            stage_clock = int(clock.timestamp() * 1000)
+                            chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {
+                                'source': f'Date.now = ((now) => () => now() + ({offset}))(Date.now.bind(Date));'
+                                          f'globalThis.__crmGateStageClock = {stage_clock};',
+                            })
                         stage('runtime')
                         yield ParityTarget(fixtures, database, chrome, target.observer, target.sql_statements,
                                            revision, dump.name, options, self.directory.name, label,
-                                           command_records=records, cost_probe=(lambda: costs) if costs is not None else None)
+                                           command_records=records, cost_probe=(lambda: costs) if costs is not None else None,
+                                           feature_assets=frozenset(feature_assets) if branch else frozenset())
                 finally:
                     self.release(fixtures, database)
 
@@ -731,7 +858,7 @@ class _Runtime:
             archive = Path(export)
             await _owned_thread(self._f10_archive, fixtures.run_dir, archive)
             pin = await _owned_thread(fixtures.export_pin)
-            seed = await _owned_thread(fixtures.build, 'theme_seed', FixtureSpec(size='focused', seed=SEED))
+            seed = await _owned_thread(fixtures.build, 'theme_seed', FixtureSpec(preset='crm_only', size='focused', seed=SEED))
             dump = await _owned_thread(fixtures.dump, seed)
             await _owned_thread(self._f10_export, fixtures, seed, pin, 'pin')
             database = await _restore_fixture(self.restore, fixtures, dump)
@@ -776,13 +903,20 @@ class _Runtime:
                     if viewport.dark:
                         themes = [check.get('theme', {}) for check in (checks[name.removesuffix('-dark') + '-light'], arabic)]
                         colours = [(theme.get('bodyColour'), theme.get('bodyBackground')) for theme in themes]
-                        distinct = all(all(pair) for pair in colours) and colours[0] != colours[1]
-                        checks[name + '-palette'] = {'verdict': 'passed' if distinct else 'failed', 'colours': colours}
+                        verdict, reason = 'failed', 'The computed light and dark body colours were not distinct.'
+                        if not all(all(pair) for pair in colours):
+                            reason = 'The browser did not report both computed palettes.'
+                        elif themes[1]['scheme'] != 'dark':
+                            verdict, reason = 'unverified', 'The native dark bundle still renders a bright palette.'
+                        elif colours[0] != colours[1]:
+                            verdict, reason = 'passed', None
+                        checks[name + '-palette'] = {'verdict': verdict, 'reason': reason, 'colours': colours}
                     _write(fixtures.run_dir / 'results.json', _group(checks))
             finally:
                 overlay.unlink()
             for preset in CONFIGURATIONS:
-                seed = await _owned_thread(fixtures.build, f'{preset}_render_seed', FixtureSpec(preset=preset, seed=SEED))
+                seed = await _owned_thread(fixtures.build, f'{preset}_render_seed', FixtureSpec(preset=preset, seed=SEED),
+                                           render_seed=True)
                 parity_dump = await _owned_thread(fixtures.dump, seed)
                 for dark, language in parity_modes:
                     name = f'{preset}-{language}-{"dark" if dark else "light"}'
@@ -793,6 +927,7 @@ class _Runtime:
 
     def _f10_parity(self, fixtures, dump, archive, name, dark, language):
         captures = {}
+        clock = datetime.now(UTC).replace(microsecond=0)
         for arm in ('pin', 'aa', 'branch'):
             database = self.restore(fixtures, dump)
             try:
@@ -801,16 +936,20 @@ class _Runtime:
                 if branch:
                     self.upgrade(fixtures, database, target.directory, source=archive)
                 self.install_language(target, language, load=True, theme_fixture=True)
+                python, no_bytecode, entry, *options = target.command
+                target.command = [python, no_bytecode, '-c', _FIXTURE_BUSINESS_CLOCK, entry, clock.isoformat(), *options]
+                # Web translation fallbacks depend on module set iteration order.
+                target.env['PYTHONHASHSEED'] = str(SEED)
                 with self.direct_browser(target, replace(DESKTOP, dark=dark)) as chrome:
                     captures[arm] = capture_theme_rendering(ParityTarget(
                         fixtures, database, chrome, target.observer, target.sql_statements,
                         self.revision if branch else PIN, dump.name, tuple(fixtures._odoo_options),
-                        self.directory.name, name), dark, language)
+                        self.directory.name, name), dark, language, clock=clock)
             finally:
                 self.release(fixtures, database)
         comparisons = fixtures.run_dir / name
         comparisons.mkdir(mode=0o700)
-        return compare_theme_rendering(comparisons, captures)
+        return compare_theme_rendering(comparisons, captures) | {'clock': clock.isoformat()}
 
     def parity_desktop_costs(self, fixtures, dump, preset):
         database = self.restore(fixtures, dump)
@@ -922,26 +1061,33 @@ def _p1_collect(fixtures, preset, kind, collect):
 
 def _p1_install_menu_probe(chrome):
     chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': '''(() => {
-        const record = window.__crmGateMenu = { opens: [], reads: [], fetches: [], deletes: [] };
-        for (const name of ["open", "deleteDatabase"]) {
-            const original = IDBFactory.prototype[name];
-            IDBFactory.prototype[name] = function (db, ...args) {
-                const request = original.call(this, db, ...args);
-                if (db === "webclient_menu") {
-                    const entry = { start: performance.now() };
-                    (name === "open" ? record.opens : record.deletes).push(entry);
-                    request.addEventListener("success", () => entry.end = performance.now(), { once: true });
-                }
-                return request;
-            };
-        }
+        const record = window.__crmGateMenu = { reads: [], versionReads: [], writes: [], fetches: [] };
         const get = IDBObjectStore.prototype.get;
         IDBObjectStore.prototype.get = function (...args) {
+            const start = performance.now();
             const request = get.apply(this, args);
+            const tx = this.transaction;
+            if (tx.db.name === "webclient_menu" && tx.mode === "readonly") {
+                if (this.name === "menu") {
+                    tx.addEventListener("complete", () => {
+                        record.reads.push({ end: performance.now(), hit: request.result !== undefined });
+                    }, { once: true });
+                } else if (this.name === "__DBVersion__" && args[0] === "__version__") {
+                    tx.addEventListener("complete", () => {
+                        const expected = odoo.loader.modules.get("@web/session").session.registry_hash;
+                        record.versionReads.push({ start, end: performance.now(), present: request.result !== undefined,
+                            matches: request.result === expected });
+                    }, { once: true });
+                }
+            }
+            return request;
+        };
+        const put = IDBObjectStore.prototype.put;
+        IDBObjectStore.prototype.put = function (...args) {
+            const request = put.apply(this, args);
             if (this.name === "menu" && this.transaction.db.name === "webclient_menu") {
-                this.transaction.addEventListener("complete", () => {
-                    record.reads.push({ end: performance.now(), hit: request.result !== undefined });
-                }, { once: true });
+                this.transaction.addEventListener("complete", () => record.writes.push(performance.now()),
+                    { once: true });
             }
             return request;
         };
@@ -1009,14 +1155,20 @@ def _p1_menu_costs(ui):
         .filter(entry => new URL(entry.name).pathname === "/web/webclient/load_menus")
         .map(entry => ({ start: entry.startTime, end: entry.responseEnd, status: entry.responseStatus }))''')
     _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
-    _require(len(timing) == len(record['fetches']) == 1 and timing[0]['status'] == 200 and record['deletes']
-             and record['reads'] and not record['reads'][0]['hit'],
-             'The upgraded boot did not show a version reset, a menu cache miss and a network response.')
-    miss, decoded = record['reads'][0]['end'], record['fetches'][0]
-    _require(max(miss, decoded) <= record['pipelineRendered'], 'Menus did not finish loading before the pipeline rendered.')
-    return {'changed_menu_fence_ms': miss - record['opens'][0]['start'],
-            'first_upgrade_menu_ms': decoded - timing[0]['start'],
-            'upgrade_menu': record | {'network': timing[0], 'wait_after_cache_miss_ms': max(0, decoded - miss)}}
+    version_reads = [row for row in record['versionReads'] if row['end'] <= record['pipelineRendered']]
+    _require(len(timing) == len(record['fetches']) == len(version_reads) == 1 and timing[0]['status'] == 200
+             and version_reads[0]['present'] and not version_reads[0]['matches'] and not record['reads'],
+             'The upgraded boot did not bypass the stale menu cache and decode one network response.')
+    version, decoded = version_reads[0], record['fetches'][0]
+    _require(timing[0]['start'] <= decoded <= record['pipelineRendered'],
+             'Menus did not finish loading before the pipeline rendered.')
+    saved = ui.wait('window.__crmGateMenu?.writes[0]')
+    ui.pipeline()
+    hit = ui.wait('window.__crmGateMenu?.reads.find(read => read.hit)')
+    return {'changed_menu_fence_ms': version['end'] - version['start'],
+            'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
+            'upgrade_menu': record | {'network': timing[0], 'write_committed_ms': saved,
+                                      'wait_after_version_check_ms': max(0, decoded - version['end'])}}
 
 
 def _p1_action(ui, action, selector):
@@ -1032,17 +1184,27 @@ def _p1_form(ui, model, res_id):
 def _p1_marker_costs(ui):
     _require(ui.evaluate('odoo.__WOWL_DEBUG__.root.env.crmOffline.isDegraded() === false'),
              'The desktop marker probe did not start on a healthy tab.')
-    ui.evaluate('''(() => {
+    ui.evaluate(r'''(() => {
         const service = odoo.__WOWL_DEBUG__.root.env.crmOffline;
         const reads = window.__crmGateMarkerReads = {};
-        const methods = ["viewButtonMarker", "stageMarker", "quickAddMarker", "noteMarker",
+        const methods = ["isDegraded", "viewButtonMarker", "stageMarker", "quickAddMarker", "noteMarker",
                          "activityDoneMarker", "isDegradedCrmAction"];
         for (const method of methods) {
             const original = service[method];
             reads[method] = 0;
-            Object.defineProperty(service, method, { get() { reads[method]++; return original; } });
+            Object.defineProperty(service, method, { get() {
+                if (method !== 'isDegraded' || /\btemplate(?:_\w+)?\b/.test(new Error().stack.split('\n')[2])) {
+                    reads[method]++;
+                }
+                return original;
+            } });
         }
     })()''')
+
+    def reads():
+        return ui.evaluate('window.__crmGateMarkerReads')
+
+    surfaces = {}
     _p1_form(ui, 'crm.lead', ui.records['leads']['activity'])
     ui.visible('.o-mail-ActivityList')
     collapsed = '.o-mail-ActivityList [data-icon=arrow_right]'
@@ -1050,16 +1212,22 @@ def _p1_marker_costs(ui):
         ui.click(collapsed)
     ui.click('.o-mail-Activity-markDone')
     ui.visible('.o-mail-ActivityMarkAsDone')
+    surfaces['lead_and_activity'] = reads()['isDegraded']
     ui.key('Escape')
     ui.click('.o-mail-Chatter-logNote')
     ui.visible('.o-mail-Composer')
+    surfaces['composer'] = reads()['isDegraded'] - sum(surfaces.values())
     _p1_form(ui, 'res.partner', ui.records['partners']['sync'])
     ui.visible('.o-mail-Chatter-logNote')
+    surfaces['contact'] = reads()['isDegraded'] - sum(surfaces.values())
     _p1_action(ui, 'crm.crm_lead_action_pipeline', '.o_kanban_renderer')
-    reads = ui.evaluate('window.__crmGateMarkerReads')
-    _require(all(reads[name] > 0 for name in ('viewButtonMarker', 'stageMarker', 'quickAddMarker', 'noteMarker',
-                                              'activityDoneMarker')), 'The render probe did not reach the CRM marker controls.')
-    return {'marker_property_reads': sum(reads.values()), 'marker_reads_by_method': reads}
+    counts = reads()
+    surfaces['pipeline'] = counts['isDegraded'] - sum(surfaces.values())
+    _write(ui.target.directory / 'desktop-marker-events.json', {'reads': counts, 'surfaces': surfaces})
+    _require(all(count > 0 for count in surfaces.values()), 'The render probe missed a desktop marker surface.')
+    _require(not any(count for name, count in counts.items() if name != 'isDegraded'),
+             'A healthy desktop render reached an offline marker classifier.')
+    return {'marker_property_reads': counts['isDegraded'], 'marker_reads_by_surface': surfaces}
 
 
 def _p1_watch_phone(ui):
@@ -1306,7 +1474,7 @@ def _test_guard(target, expected):
 
     stage = _stage_id(target)
     _require(stage != target.database.records['stages']['qualified'], 'The fixture lead is already in the target stage.')
-    ready_status, readiness = rpc('/crm/offline/ready', {})
+    ready_status, readiness = rpc('/crm/offline/ready', {'owner': f'{target.database.name}:{uid}'})
     ready = readiness.get('result', {})
     command = {'model': 'crm.lead', 'method': 'web_save',
                'args': [[target.database.records['leads']['stage']],
@@ -1350,53 +1518,40 @@ def _test_guard(target, expected):
 def _test_sms_refusals(target):
     opener, uid = _authenticated(target)
     records = target.database.records
-    status, report = _json_rpc(opener, target.origin, '/crm/offline/ready', {})
+    owner = f'{target.database.name}:{uid}'
+    status, report = _json_rpc(opener, target.origin, '/crm/offline/ready', {'owner': owner})
     ready = report.get('result', {})
     _require(status == 200 and ready.get('ready') is True and target.observer.readiness()['ready']
              and 'sms' in target.database.evidence['modules']['installed']
-             and {'crm.lead.message_post', 'mail.activity.action_feedback'} <= set(ready['unsafe_paths']),
-             'The mixed registry did not report the installed SMS hook and unsafe chatter paths.')
+             and not {'crm.lead.web_save:field:stage_id', 'crm.lead.message_post', 'mail.activity.action_feedback'}
+             .intersection(ready['unsafe_paths']), 'The mixed registry blocked proven non-SMS operations.')
     leads = records['leads']
-    activity = records['activities']['activity']
     context = {'allowed_company_ids': records['companies'][:2]}
-    cases = {
-        'stage': (_STAGE.route, {'model': 'crm.lead', 'method': 'web_save',
-                                 'args': [[leads['stage']], {'stage_id': records['stages']['qualified']}],
-                                 'kwargs': {'context': context, 'specification': {}}}),
-        'note': ('/crm/offline/message_post', {'thread_model': 'crm.lead', 'thread_id': leads['note'], 'context': context,
-                                              'post_data': {'subtype_xmlid': 'mail.mt_note', 'body': 'Offline SMS refusal note'}}),
-        'feedback': ('/crm/offline/call_kw/mail.activity/action_feedback', {
-            'model': 'mail.activity', 'method': 'action_feedback', 'args': [[activity]],
-            'kwargs': {'context': context, 'feedback': 'Offline SMS refusal feedback'},
-        }),
-    }
-    sample = partial(target.observer.business_snapshot, [leads[name] for name in ('stage', 'note', 'activity')],
-                     activity_ids=[activity], attachment_ids=[records['attachments']['activity']],
-                     cron_ids=[records['enrichment_cron']])
+    note = {'thread_model': 'crm.lead', 'thread_id': leads['note'], 'context': context,
+            'post_data': {'subtype_xmlid': 'mail.mt_note', 'body': 'Offline SMS boundary note'}}
+    envelope = _guard_envelope(target, uid, ready['registry_hash'])
+    key = envelope['op']
+    sample = partial(target.observer.business_snapshot, [leads['note']])
     before = sample()
-    _require(any(row['id'] == activity and row['active'] for row in before['rows']['mail_activity'])
-             and _stage_id(target) != records['stages']['qualified'], 'The SMS refusal targets are not actionable.')
     deliveries = target.fixtures.webhook.count
-    results = {}
-    for case, (route, params) in cases.items():
-        envelope = _guard_envelope(target, uid, ready['registry_hash'])
-        key = envelope['op']
-        status, reply = _json_rpc(opener, target.origin, route, params | {'offline': envelope})
-        error = reply.get('error', {}).get('data', {})
-        proof = error.get('context', {}).get('offline_refusal')
-        _require(status == 200 and error.get('name') == 'odoo.addons.crm.controllers.offline.OfflineOperationRefused'
-                 and error.get('message') == 'unsafe' and proof == {'key': key, 'code': 'unsafe', 'replay': False},
-                 f'The mixed registry did not return a durable unsafe refusal for {case}.')
-        rows = target.observer.ledger(keys=[key])
-        _require(len(rows) == 1 and rows[0]['user_id'] == uid and rows[0]['journal'] == envelope['journal']
-                 and rows[0]['sequence'] == envelope['seq'] and rows[0]['outcome'] == 'rejected'
-                 and rows[0]['rejection_code'] == 'OfflineOperationRefused:unsafe',
-                 f'The {case} refusal did not commit a rejection for the submitted journal position.')
-        _require(sample() == before and target.fixtures.webhook.count == deliveries,
-                 f'The {case} refusal changed committed business state or triggered a webhook.')
-        results[case] = {'route': route, 'status': status, 'outcome': rows[0]['outcome'], 'proof': proof,
-                         'business_unchanged': True}
-    return {'verdict': 'passed', 'unsafe_paths': ready['unsafe_paths'], 'cases': results}
+    status, reply = _json_rpc(opener, target.origin, '/crm/offline/message_post', {
+        **note, 'post_data': dict(note['post_data'], message_type='sms'), 'offline': envelope,
+    })
+    error = reply.get('error', {}).get('data', {})
+    proof = error.get('context', {}).get('offline_refusal')
+    _require(status == 200 and error.get('name') == 'odoo.addons.crm.controllers.offline.OfflineOperationRefused'
+             and error.get('message') == 'unsupported' and proof == {'key': key, 'code': 'unsupported', 'replay': False},
+             'The text-note guard did not refuse the SMS variant.')
+    rows = target.observer.ledger(keys=[key])
+    _require(len(rows) == 1 and rows[0]['user_id'] == uid and rows[0]['journal'] == envelope['journal']
+             and rows[0]['sequence'] == envelope['seq'] and rows[0]['outcome'] == 'rejected'
+             and rows[0]['rejection_code'] == 'OfflineOperationRefused:unsupported',
+             'The guard did not commit the refusal for the submitted journal position.')
+    _require(sample() == before and target.fixtures.webhook.count == deliveries,
+             'The SMS refusal changed committed business state or triggered a webhook.')
+    return {'verdict': 'passed', 'unsafe_paths': ready['unsafe_paths'], 'cases': {
+        'sms_note': {'status': status, 'outcome': rows[0]['outcome'], 'proof': proof, 'business_unchanged': True},
+    }}
 
 
 def _checkpoint_guard(runtime, fixtures, dump, label, check, *, branch=True, upgrade=False):
@@ -1689,8 +1844,8 @@ async def _observe(runtime, label='observability'):
 
 
 def _registry_hash(target):
-    opener, _uid = _authenticated(target)
-    status, body = _json_rpc(opener, target.origin, '/crm/offline/ready', {})
+    opener, uid = _authenticated(target)
+    status, body = _json_rpc(opener, target.origin, '/crm/offline/ready', {'owner': f'{target.database.name}:{uid}'})
     value = body.get('result', {})
     _require(status == 200 and value.get('registry_hash'), 'The fixture did not report its registry hash.')
     return value['registry_hash'], value['ready']
@@ -1779,7 +1934,7 @@ async def _mixed_batch(*, target, variants, controls):
                 proxy.restore()
                 await asyncio.to_thread(_prepare, ui, variant, batch=True)
                 await asyncio.to_thread(_ready_for_primary, ui)
-                offline = variant.offline_only or name == 'V8'
+                offline = variant.offline_only or name in ('V8', 'V9')
                 if name in ('V8', 'V9'):
                     await asyncio.to_thread(_prime_create_pipeline, ui)
                 previous = _keys((await asyncio.to_thread(_journal, chrome))['queue'])
@@ -1819,7 +1974,8 @@ async def _mixed_batch(*, target, variants, controls):
                                           before, high, deliveries, controls, create_boundary)
         return {'one_effect_per_action': True, 'automatic_progress': True, 'retired_all_entries': True}, effects
 
-    return {'variants': order, 'entries': entries, 'create_move': entries_by_variant['V9'], 'verify': verify}
+    return {'variants': order, 'entries': entries, 'create_move': entries_by_variant['V9'],
+            'webhook_offset': deliveries, 'verify': verify}
 
 
 async def _s2_mid_send_provider(runtime, fixtures, *, seed):
@@ -1939,16 +2095,20 @@ async def _offline(runtime, details):
                 isolated = await runtime.primary_factory(fixtures, isolated_dump)
                 enrichment = await runtime.primary_factory(fixtures, enrichment_dump)
 
+            def mixed_case(label, *, arm, viewport):
+                prepare_bundle = label.partition('-')[0] in ('V18', 'V19', 'I9')
+                return mixed(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
+
             def isolated_case(label, *, arm, viewport):
                 prepare_bundle = label.partition('-')[0] in ('V18', 'V19', 'G5')
                 return isolated(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
 
             def enrichment_case(label, *, arm, viewport):
-                prepare_bundle = label.startswith(('G5-', 'G6-', 'I9-'))
+                prepare_bundle = label.startswith(('G5-', 'G6-'))
                 return enrichment(label, arm=arm, viewport=viewport, prepare_bundle=prepare_bundle)
 
             return _matrix(await run_primary(
-                mixed, isolated_target=isolated_case, enrichment_target=enrichment_case if enrichment else None,
+                mixed_case, isolated_target=isolated_case, enrichment_target=enrichment_case if enrichment else None,
                 checkpoint_b=checks['B'], checkpoint_c=checks['C'], probes=primary_probes, progress=primary_progress))
 
         async def concurrent_case(*, seed, **_context):
@@ -2215,6 +2375,7 @@ def _arguments(argv):
         epilog='Requirements: Linux with /proc, Git with the pinned baseline, and Odoo Python dependencies.\n'
                'The live gate uses loopback PostgreSQL with matching clients in a Docker container.\n'
                'Native tours use Chrome for Testing 152 by default. CDP checks need websocket-client.\n'
+               'Standalone Chrome uses private Linux namespaces and needs unshare, pidfds, and iproute2.\n'
                'Checkpoint C needs Chrome with DevTools PWA.install and PWA.launch support, such as Chrome 159.\n'
                'Suite lint needs Pylint and ESLint 8. Dashboard checks need Prometheus and Grafana.\n'
                'Missing optional tools skip their checks.\n\n'

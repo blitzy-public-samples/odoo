@@ -2,16 +2,18 @@ import {
     asyncComputed,
     Component,
     computed,
+    onPatched,
     onWillDestroy,
+    onWillPatch,
     shallowEqual,
     signal,
     t,
-    useEffect,
     useOnChange,
     useProps,
 } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
 import { formatList } from "@web/core/l10n/utils/format_list";
+import { useLayoutEffect } from "@web/owl2/utils";
 import { canRetryCrmOperation as canRetry } from "./crm_offline_operations";
 import {
     crmOfflineReasons,
@@ -52,6 +54,49 @@ function actionLabel(entry) {
     return crmOfflineReviewActions[entry?.action];
 }
 
+function isolateCoveredContent(modal) {
+    const branches = [];
+    const overlay = modal.closest(".o-overlay-container");
+    const isolated = new Set();
+    for (let branch = modal; branch.parentElement && branch !== modal.ownerDocument.body; branch = branch.parentElement) {
+        branches.push([branch, branch.parentElement]);
+    }
+    const update = () => {
+        const covered = new Set();
+        for (const [branch, parent] of branches) {
+            const end = parent === overlay ? branch : null;
+            for (let sibling = parent.firstElementChild; sibling && sibling !== end; sibling = sibling.nextElementSibling) {
+                if (sibling !== branch) {
+                    covered.add(sibling);
+                }
+            }
+        }
+        for (const element of isolated) {
+            if (!covered.has(element)) {
+                element.removeAttribute("inert");
+                isolated.delete(element);
+            }
+        }
+        for (const element of covered) {
+            if (!element.hasAttribute("inert")) {
+                element.setAttribute("inert", "");
+                isolated.add(element);
+            }
+        }
+    };
+    update();
+    const observer = new MutationObserver(update);
+    for (const [, parent] of branches) {
+        observer.observe(parent, { childList: true });
+    }
+    return () => {
+        observer.disconnect();
+        for (const element of isolated) {
+            element.removeAttribute("inert");
+        }
+    };
+}
+
 export class CrmOfflineReview extends Component {
     static template = "crm.OfflineReview";
     static components = { Dialog };
@@ -61,7 +106,11 @@ export class CrmOfflineReview extends Component {
         close: t.function(),
     });
     modalRef = signal.ref();
+    pageHeading = signal.ref();
+    guidanceRef = signal.ref();
     cursors = signal([0]);
+    requestedPage = signal(null);
+    actionFocus = null;
     rowActions = signal(new Map());
     labels = crmOfflineReasons;
 
@@ -70,11 +119,14 @@ export class CrmOfflineReview extends Component {
         this.pageRequest = computed(() => ({
             after: this.cursors().at(-1),
             scope: offline.reviewLeadScope(),
+            owner: offline.ownerActive && offline.owner.epoch,
+            paused: offline.state.pauseReason,
             revision: offline.state.queueRevision,
             localEntries: offline.queueProjection ? null : offline.state.entries.map(({ key, state }) => `${key}:${state}`),
         }));
         this.page = asyncComputed(async () => {
             const request = this.pageRequest();
+            this.requestedPage.set(request);
             return { request, ...await offline.getReviewPage(request.after) };
         });
         this.snapshot = computed(() => {
@@ -82,12 +134,16 @@ export class CrmOfflineReview extends Component {
             if (!status.ownerActive || status.paused) {
                 return { guidance: formatQueueStatus(status)[0], entries: [] };
             }
+            const request = this.pageRequest();
             const page = this.page();
-            const current = page?.request === this.pageRequest();
+            const loading = this.requestedPage() !== request || this.page.loading();
+            const failed = !loading && (Boolean(this.page.error()) || page?.request !== request);
+            const current = !loading && !failed;
             return {
                 entries: current ? page.entries.filter(({ state }) => state !== "paused") : [],
-                loading: !current,
-                previous: this.cursors().length > 1,
+                loading,
+                failed,
+                previous: !loading && request.after !== 0,
                 next: current && page.next,
                 persistence: status.persistence,
                 evicted: status.evicted,
@@ -102,7 +158,10 @@ export class CrmOfflineReview extends Component {
         );
         const clearActions = () => this.rowActions.set(new Map());
         useOnChange(() => [this.actionScope()], clearActions, { initialRun: false });
-        onWillDestroy(clearActions);
+        onWillDestroy(() => {
+            clearActions();
+            this.clearActionFocus();
+        });
         this.leadTargets = computed(
             () => ({
                 scope: offline.reviewLeadScope(),
@@ -121,7 +180,68 @@ export class CrmOfflineReview extends Component {
             }
             return { targets, labels: await offline.readReviewLeads(targets.ids, targets.scope) };
         });
-        useEffect(() => this.modalRef()?.setAttribute("aria-label", String(this.labels.review)));
+        if (this.props.dialog) {
+            useLayoutEffect(
+                (modal) => {
+                    if (modal) {
+                        modal.setAttribute("aria-label", String(this.labels.review));
+                        return isolateCoveredContent(modal);
+                    }
+                },
+                () => [this.modalRef()]
+            );
+            useLayoutEffect(
+                (modal, active) => {
+                    if (active) {
+                        modal?.setAttribute("aria-modal", "true");
+                    } else {
+                        modal?.removeAttribute("aria-modal");
+                    }
+                },
+                () => [this.modalRef(), this.env.dialogData.isActive]
+            );
+        }
+        let focusedInPage;
+        onWillPatch(() => {
+            const target = this.pageHeading() ?? this.guidanceRef();
+            focusedInPage = target?.parentElement.contains(target.ownerDocument.activeElement);
+        });
+        onPatched(() => {
+            const target = this.pageHeading() ?? this.guidanceRef();
+            const doc = target.ownerDocument;
+            if (focusedInPage && doc.activeElement === doc.body) {
+                if (target === this.pageHeading()) {
+                    this.focusPageHeading();
+                } else {
+                    target.focus();
+                }
+            }
+            const parked = this.actionFocus;
+            if (!parked) {
+                return;
+            }
+            const request = this.pageRequest();
+            if (doc.activeElement !== this.pageHeading() || parked.scope !== this.actionScope() ||
+                parked.leadScope !== request.scope || parked.cursor !== request.after) {
+                this.clearActionFocus();
+                return;
+            }
+            const { entries, loading, failed } = this.snapshot();
+            if (loading || failed) {
+                return;
+            }
+            const rowIndex = entries.findIndex(({ key }) => key === parked.key);
+            if (rowIndex < 0) {
+                this.clearActionFocus();
+                return;
+            }
+            const rows = target.parentElement.querySelector(".o_crm_offline_review_entries")?.children;
+            const button = rows?.[rowIndex]?.querySelector(`[data-review-action="${parked.action}"]`);
+            if (button && !button.disabled) {
+                this.clearActionFocus();
+                button.focus();
+            }
+        });
     }
 
     review = computed(() => {
@@ -142,7 +262,7 @@ export class CrmOfflineReview extends Component {
                     } else if (targets && labels) {
                         leadLabel = formatList(targets.map(({ id }) => labels.get(id)).filter(Boolean));
                     } else {
-                        leadLabel = labels?.get(leadId);
+                        leadLabel = labels?.get(leadId) ?? entry.pendingCreateName;
                     }
                 }
                 const actionState = actions.get(key);
@@ -170,15 +290,30 @@ export class CrmOfflineReview extends Component {
         };
     });
 
+    focusPageHeading() {
+        const heading = this.pageHeading();
+        heading.setAttribute("data-review-parking-focus", "");
+        heading.focus();
+        heading.removeAttribute("data-review-parking-focus");
+    }
+
     previousPage() {
-        this.cursors.set(this.cursors().slice(0, -1));
+        if (this.snapshot().previous) {
+            this.focusPageHeading();
+            this.cursors.set(this.cursors().slice(0, -1));
+        }
     }
 
     nextPage() {
         const next = this.snapshot().next;
         if (next) {
+            this.focusPageHeading();
             this.cursors.set([...this.cursors(), next]);
         }
+    }
+
+    clearActionFocus() {
+        this.actionFocus = null;
     }
 
     _setRowAction(key, action) {
@@ -191,7 +326,7 @@ export class CrmOfflineReview extends Component {
         this.rowActions.set(actions);
     }
 
-    async _runAction(key, permission, execute, error, closeOnSuccess = false) {
+    async _runAction(key, button, permission, execute, error, closeOnSuccess = false) {
         const scope = this.actionScope();
         const current = this.rowActions().get(key);
         const allowed = () => {
@@ -200,6 +335,11 @@ export class CrmOfflineReview extends Component {
         };
         if (!scope.length || (current?.scope === scope && current.busy) || !allowed()) {
             return;
+        }
+        if (button.ownerDocument.activeElement === button) {
+            const { scope: leadScope, after: cursor } = this.pageRequest();
+            this.focusPageHeading();
+            this.actionFocus = { key, action: button.dataset.reviewAction, scope, leadScope, cursor };
         }
         const action = { scope, busy: true };
         this._setRowAction(key, action);
@@ -218,9 +358,10 @@ export class CrmOfflineReview extends Component {
         }
     }
 
-    open(key) {
+    open(key, button) {
         return this._runAction(
             key,
+            button,
             (entry) => entry.state === "pending" && this.review().entries.some(
                 (row) => row.key === entry.key && row.canOpen
             ),
@@ -230,18 +371,20 @@ export class CrmOfflineReview extends Component {
         );
     }
 
-    tryAgain(key) {
+    tryAgain(key, button) {
         return this._runAction(
             key,
+            button,
             canRetry,
             async () => !(await this.env.crmOffline.tryAgain(key)).refused,
             this.labels.retry_failed
         );
     }
 
-    discard(key) {
+    discard(key, button) {
         return this._runAction(
             key,
+            button,
             canDiscard,
             () => this.env.crmOffline.discard(key),
             this.labels.discard_failed

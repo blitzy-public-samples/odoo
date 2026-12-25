@@ -1,6 +1,7 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
 import ast
+import asyncio
 import csv
 import hashlib
 import html
@@ -11,17 +12,21 @@ import re
 import secrets
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 import tokenize
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
+from functools import partial
 from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
-from itertools import pairwise
+from itertools import islice, pairwise, product
 from pathlib import Path
+from string import Formatter
 from threading import Event
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, build_opener
@@ -462,7 +467,10 @@ def _blank_socket(port):
     raise RuntimeError(message)
 
 
-def _launch_chrome(directory, chrome, origin, argv):
+def _launch_chrome(directory, chrome, origin, argv, host_network):
+    if os.stat('/proc/self/ns/net').st_ino == host_network:
+        message = 'Run native Chrome in a private network namespace.'
+        raise RuntimeError(message)
     option = '--user-data-dir='
     [profile] = [Path(arg.removeprefix(option)) for arg in argv if arg.startswith(option)]
     scratch = profile / 'p3-tmp'
@@ -504,9 +512,11 @@ def _launch_chrome(directory, chrome, origin, argv):
 def _observer_launcher(directory, chrome, *, origin):
     launcher = directory / 'chrome-launcher'
     location = str(Path(__file__).resolve().parent)
+    host_network = os.stat('/proc/self/ns/net').st_ino
     entry = (f'import sys\nsys.path.insert(0, {location!r})\nfrom pathlib import Path\n'
              'from suite_report import _launch_chrome\n'
-             f'raise SystemExit(_launch_chrome(Path({str(directory)!r}), {chrome!r}, {origin!r}, sys.argv[1:]))\n')
+             f'raise SystemExit(_launch_chrome(Path({str(directory)!r}), {chrome!r}, {origin!r}, '
+             f'sys.argv[1:], {host_network}))\n')
     launcher.write_text(f'#!{sys.executable}\n{entry}', encoding='utf-8')
     launcher.chmod(0o700)
     return str(launcher)
@@ -1037,14 +1047,20 @@ def _inventory_diff(pin, branch, selected):
 
 
 _NATIVE_BUDGET = 90 * 60
+_NATIVE_LOOPBACK = '127.0.0.1'
+_NATIVE_TMPDIR = '/mnt'
 
 
-def _run_owned(command, *, cwd, env, output, cancel, budget, stdin=None, error=subprocess.STDOUT):
+def _run_owned(command, *, cwd, env, output, cancel, budget, stdin=None, error=subprocess.STDOUT,
+               namespace_channel=None, record_launch=None):
     if cancel.is_set():
         return None, 'cancelled'
+    descriptors = () if namespace_channel is None else (namespace_channel,)
+    if record_launch is not None:
+        record_launch(command)
     deadline = time.monotonic() + budget
     with subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL if stdin is None else stdin,
-                          stdout=output, stderr=error, start_new_session=True) as child:
+                          stdout=output, stderr=error, start_new_session=True, pass_fds=descriptors) as child:
         try:
             while child.poll() is None:
                 remaining = deadline - time.monotonic()
@@ -1054,14 +1070,112 @@ def _run_owned(command, *, cwd, env, output, cancel, budget, stdin=None, error=s
                     return None, 'cancelled'
             return child.returncode, 'exited'
         finally:
-            if child.returncode is None:
+            if namespace_channel is not None:
+                child.kill()
+            else:
+                if child.returncode is None:
+                    with suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGTERM)
+                    with suppress(subprocess.TimeoutExpired):
+                        child.wait(3)
                 with suppress(ProcessLookupError):
-                    os.killpg(child.pid, signal.SIGTERM)
-                with suppress(subprocess.TimeoutExpired):
-                    child.wait(3)
-            with suppress(ProcessLookupError):
-                os.killpg(child.pid, signal.SIGKILL)
+                    os.killpg(child.pid, signal.SIGKILL)
             child.wait()
+
+
+def _enter_native_network(channel, port, scratch, command):
+    ip = shutil.which('ip', path=os.environ.get('PATH', os.defpath) + ':/usr/sbin:/sbin') or 'ip'
+    subprocess.run([ip, 'link', 'set', 'lo', 'up'], check=True)
+    subprocess.run(['mount', '--bind', '--', scratch, _NATIVE_TMPDIR], check=True)
+    with socket.socket(fileno=channel) as pipe, socket.socket() as listener:
+        listener.bind((_NATIVE_LOOPBACK, port))
+        listener.listen()
+        socket.send_fds(pipe, [b'P'], [listener.fileno()])
+    with subprocess.Popen(command, env=os.environ | {'TMPDIR': _NATIVE_TMPDIR}) as driver:
+        while True:
+            pid, status = os.wait()
+            if pid == driver.pid:
+                driver.returncode = os.waitstatus_to_exitcode(status)
+                return driver.returncode if driver.returncode >= 0 else 128 - driver.returncode
+
+
+_NATIVE_NETWORK_ENTRY = (
+    'import sys\n'
+    'sys.path.insert(0, sys.argv[1])\n'
+    'from suite_report import _enter_native_network\n'
+    'raise SystemExit(_enter_native_network(int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5:]))\n'
+)
+_NATIVE_ISOLATION = ('unshare', '--user', '--map-current-user', '--net', '--pid', '--mount-proc', '--fork', '--kill-child')
+
+
+async def _relay_stream(reader, writer):
+    while chunk := await reader.read(65536):
+        writer.write(chunk)
+        await writer.drain()
+    writer.write_eof()
+
+
+async def _relay_native_postgres(reader, writer, port):
+    upstream = None
+    try:
+        remote, upstream = await asyncio.open_connection(_NATIVE_LOOPBACK, port)
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(_relay_stream(reader, upstream))
+            tasks.create_task(_relay_stream(remote, writer))
+    except* OSError:
+        pass
+    finally:
+        writer.close()
+        if upstream is not None:
+            upstream.close()
+
+
+async def _serve_native_postgres(pipe, port, stopped):
+    _, descriptors, _, _ = socket.recv_fds(pipe, 1, 1, flags=socket.MSG_CMSG_CLOEXEC)
+    if not descriptors:
+        return False
+    with socket.socket(fileno=descriptors[0]) as listener:
+        async with await asyncio.start_server(partial(_relay_native_postgres, port=port), sock=listener):
+            await stopped.wait()
+    return True
+
+
+def _run_native(command, scratch, *, pg_port, env, **options):
+    temporary = Path(env.get('TMPDIR') or scratch).resolve(strict=True)
+    parent, child = socket.socketpair()
+    with parent, child, asyncio.Runner() as runner, ThreadPoolExecutor(max_workers=1) as worker:
+        loop = runner.get_loop()
+        stopped = asyncio.Event()
+        relay = worker.submit(runner.run, _serve_native_postgres(parent, pg_port, stopped))
+        entry = [*_NATIVE_ISOLATION, sys.executable, '-B', '-c', _NATIVE_NETWORK_ENTRY,
+                 str(Path(__file__).resolve().parent), str(child.fileno()), str(pg_port), str(temporary), *command]
+        try:
+            code, status = _run_owned(entry, env=env, namespace_channel=child.fileno(), **options)
+        finally:
+            child.close()
+            loop.call_soon_threadsafe(stopped.set)
+            ready = relay.result()
+        if status == 'exited' and not ready:
+            return code, 'could not start its private network'
+        return code, status
+
+
+def _native_evidence_argv(command):
+    args = iter(map(os.fsdecode, command))
+    for arg in args:
+        flag, separator, _ = arg.partition('=')
+        if flag.startswith('-w') and flag != '-w':
+            yield '-w<redacted>'
+        elif flag == '-w' or (flag.startswith('--') and len(flag) > 2
+                              and any(option.startswith(flag) for option in ('--db_password', '--smtp-password'))):
+            if separator:
+                yield f'{flag}=<redacted>'
+            else:
+                yield flag
+                if next(args, None) is not None:
+                    yield '<redacted>'
+        else:
+            yield arg
 
 
 def _run_command(directory, fixtures, label, source, database, args, *, statement=None, cancel=None, observe=False,
@@ -1091,9 +1205,16 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
         browser_dir.mkdir(mode=0o700)
         env['ODOO_BROWSER_BIN'] = _observer_launcher(browser_dir, chrome, origin=origin if observe else None)
     log = directory / f'{label}.log'
-    facts = {'command': command, 'log': str(log), 'budget_seconds': budget, 'test_environment': test_env,
+    facts = {'command': list(_native_evidence_argv(command)), 'effective_command': None,
+             'cwd': str(source), 'log': str(log), 'budget_seconds': budget,
+             'test_environment': test_env, 'isolation': _NATIVE_ISOLATION,
+             'postgres_relay': {'host': _NATIVE_LOOPBACK, 'port': fixtures.pg_port}, 'namespace_tmpdir': _NATIVE_TMPDIR,
              'browser_evidence': str(browser_dir) if observe and browser_dir else None}
-    _write(directory, f'{label}-command.json', facts)
+
+    def record_launch(argv):
+        facts['effective_command'] = list(_native_evidence_argv(argv))
+        _write(directory, f'{label}-command.json', facts)
+
     with tempfile.TemporaryFile(dir=directory) as raw:
         stdin = None
         if statement is not None:
@@ -1101,8 +1222,9 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
             statement_path.write_text(statement, encoding='utf-8')
             stdin = statement_path.open('rb')
         try:
-            code, status = _run_owned(command, cwd=source, env=env, output=raw, cancel=cancel or Event(),
-                                      budget=budget, stdin=stdin)
+            code, status = _run_native(command, directory, pg_port=fixtures.pg_port, cwd=source, env=env,
+                                       output=raw, cancel=cancel or Event(), budget=budget, stdin=stdin,
+                                       record_launch=record_launch)
         except OSError as error:
             raw.write(json.dumps({'name': 'harness', 'message': f'Cannot start Odoo: {type(error).__name__} ({error.errno}).'}).encode() + b'\n')
             code, status = None, 'launch failed'
@@ -1111,7 +1233,11 @@ def _run_command(directory, fixtures, label, source, database, args, *, statemen
                 stdin.close()
             rows, errors = _records(raw, log, inventory=statement is not None, origin=origin if observe else None,
                                     source=source)
-    if status != 'exited':
+    if facts['effective_command'] is None:
+        _write(directory, f'{label}-command.json', facts)
+    if status == 'could not start its private network':
+        errors.append(f'{label}: Odoo could not start its private network.')
+    elif status != 'exited':
         errors.append(f'{label}: Odoo {status}.')
     outcome = facts | {'exit': code, 'status': status, 'errors': errors}
     _write(directory, f'{label}-outcome.json', outcome)
@@ -1312,7 +1438,7 @@ def run_p3(run_dir, fixtures, *, browser=None, lint=None, cancel=None):
     :param browser: Non-pass browser prerequisite verdict, if supplied by the launcher.
     :param lint: Launcher prerequisite verdicts keyed by lint tool name.
     :param cancel: Event that stops the active native process group.
-    :return: The comparison and paths to the native evidence.
+    :return: The verdict and any native comparisons and evidence paths collected.
     """
     cancel = cancel or Event()
     directory = _private_dir(run_dir, fixtures.repository)
@@ -2110,7 +2236,7 @@ def _comment_findings(comments):
 def _prose_pass(pass_record, text_class):
     severity = ('pass', 'soft', 'hard')
     principles = {'V2', 'V3', 'V6'} if text_class == 'short-form' else {
-        *(f'V{i}' for i in range(1, 9)), *(f'A{i}' for i in range(1, 11)),
+        *(f'V{i}' for i in range(1, 13)), *(f'A{i}' for i in range(1, 11)),
     }
     scores = pass_record.get('scorecard', {})
     if not principles <= scores.keys() or any(scores[key].get('severity') not in severity for key in principles):
@@ -2394,7 +2520,7 @@ _PYTHON_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _PYTHON_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 
 
-def _python_prose_nodes(tree):
+def _python_prose_nodes(tree, *, values=False):
     def visit(node, scopes, *, class_body=False, assigned=None):
         bindings = scopes[0]
 
@@ -2411,7 +2537,7 @@ def _python_prose_nodes(tree):
             for item in node.names:
                 bind(item.asname or item.name, f'{node.module}.{item.name}' if not node.level else None)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)):
-            bind(node.name)
+            bind(node.name, node if values and isinstance(node, ast.ExceptHandler) else None)
         elif isinstance(node, ast.MatchMapping):
             bind(node.rest)
         elif isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
@@ -2424,7 +2550,7 @@ def _python_prose_nodes(tree):
                 for argument in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
                                  node.args.vararg, node.args.kwarg):
                     if argument:
-                        enclosed[0][argument.arg] = [None]
+                        enclosed[0][argument.arg] = [argument if values else None]
             for field, value in ast.iter_fields(node):
                 for child in value if isinstance(value, list) else (value,):
                     if isinstance(child, ast.AST):
@@ -2444,11 +2570,25 @@ def _python_prose_nodes(tree):
             for child in ast.iter_child_nodes(node):
                 if not isinstance(child, ast.comprehension):
                     yield from visit(child, enclosed)
+        elif values and isinstance(node, ast.For) and isinstance(node.iter, (ast.Tuple, ast.List)):
+            yield from visit(node.iter, scopes, class_body=class_body)
+            targets = node.target.elts if isinstance(node.target, (ast.Tuple, ast.List)) else [node.target]
+            rows = ([item.elts for item in node.iter.elts if isinstance(item, (ast.Tuple, ast.List))]
+                    if isinstance(node.target, (ast.Tuple, ast.List)) else [[item] for item in node.iter.elts])
+            for index, target in enumerate(targets):
+                if isinstance(target, ast.Name) and len(rows) == len(node.iter.elts):
+                    for row in rows:
+                        bind(target.id, row[index] if len(row) == len(targets) else None)
+                else:
+                    yield from visit(target, scopes, class_body=class_body)
+            for child in (*node.body, *node.orelse):
+                yield from visit(child, scopes, class_body=class_body)
         else:
             for child in ast.iter_child_nodes(node):
-                value = node.value if (isinstance(node, (ast.Assign, ast.AnnAssign))
+                value = node.value if ((isinstance(node, (ast.Assign, ast.AnnAssign))
+                                        or (values and isinstance(node, ast.NamedExpr)))
                                        and isinstance(child, ast.Name) and isinstance(child.ctx, ast.Store)
-                                       and isinstance(node.value, ast.Call)) else None
+                                       and (values or isinstance(node.value, ast.Call))) else None
                 yield from visit(child, scopes, class_body=class_body, assigned=value)
 
     return list(visit(tree, ({},)))
@@ -2464,9 +2604,9 @@ def _python_import_candidates(node, scopes, *, resolve_lazy=True):
         if node.id in scope:
             names = set()
             for source in scope[node.id]:
-                if not isinstance(source, ast.Call):
+                if isinstance(source, str):
                     names.add(source)
-                elif resolve_lazy:
+                elif isinstance(source, ast.Call) and resolve_lazy:
                     factories = _python_import_candidates(source.func, scopes[index:], resolve_lazy=False)
                     names.update('odoo._lt' if factory in _PYTHON_LAZY_FACTORIES else None for factory in factories)
                 else:
@@ -2531,6 +2671,296 @@ def _python_prose(raw):
                 labels.extend(node.args[1:2])
     return {(f'{node.lineno}:{node.col_offset + 1}', node.value) for node in labels
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value.strip()}
+
+
+_GATE_ARGPARSE = {
+    'ArgumentParser': {'description', 'epilog', 'usage'},
+    'add_parser': {'description', 'epilog', 'help', 'usage'},
+    'add_argument': {'help'},
+    'add_argument_group': {'title', 'description'},
+    'add_mutually_exclusive_group': set(),
+    'add_subparsers': {'title', 'description', 'help'},
+}
+_GATE_DIAGNOSTICS = {'reason', 'diagnostic', 'message', 'error'}
+_GATE_LOG_METHODS = {'debug', 'info', 'warning', 'error', 'critical', 'exception', 'log'}
+_GATE_PRINTF = re.compile(r'%%|%(?:\([^)]+\))?[#0 +\-]*(?:\d+|\*)?(?:\.(?:\d+|\*))?[hlL]?[diouxXeEfFgGcrsa]')
+_GATE_MACHINE_TEXT = re.compile(r'(?:[-\w.]+/)+[-\w./]+|(?:/|\./|\.\./|~/)[^\s]+|[A-Z][A-Z0-9_]*[_=:][A-Z0-9_]*|'
+                                r'[-\w]+\.(?:py|js|json|log|csv|txt)|(?:[\w.-]+=(?:%\w+|\{\d+\})\s*)+')
+_GATE_DIAGNOSTIC_TOKEN = re.compile(r'[-_.\da-z]+')
+_GATE_USAGE_COMMAND = re.compile(r'[ \t]+python(?:\d+(?:\.\d+)?)?[ \t]+(?:\S+/)?run_gate\.py(?:\s|$)')
+
+
+def _gate_bindings(node, scopes):
+    if isinstance(node, ast.Name):
+        for index, scope in enumerate(scopes):
+            if node.id in scope:
+                return scope[node.id], scopes[index:]
+    return (), scopes
+
+
+def _gate_factory(node, scopes, factory, methods=(), seen=frozenset()):
+    if node in seen:
+        return False
+    if isinstance(node, ast.Call):
+        func = node.func
+        return (factory in _python_import_candidates(func, scopes, resolve_lazy=False)
+                or (isinstance(func, ast.Attribute) and func.attr in methods
+                    and _gate_factory(func.value, scopes, factory, methods, seen | {node})))
+    bindings, parents = _gate_bindings(node, scopes)
+    return any(_gate_factory(binding, parents, factory, methods, seen | {node}) for binding in bindings)
+
+
+def _gate_printf(text):
+    start = 0
+    for match in _GATE_PRINTF.finditer(text):
+        yield text[start:match.start()]
+        yield '%' if match[0] == '%%' else None
+        start = match.end()
+    yield text[start:]
+
+
+def _gate_templates(node, scopes, seen=frozenset()):
+    slot = ((None,),)
+    if node in seen:
+        return slot
+
+    def parts(child):
+        return _gate_templates(child, scopes, seen | {node})
+
+    def combine(children):
+        rows = tuple(islice(product(*(parts(child) for child in children)), 65))
+        return tuple(sum(row, ()) for row in rows) if len(rows) <= 64 else slot
+
+    match node:
+        case ast.Constant(value=str() as text):
+            return ((text,),)
+        case ast.Name():
+            bindings, parents = _gate_bindings(node, scopes)
+            return tuple(dict.fromkeys(pieces for value in bindings
+                                       for pieces in _gate_templates(value, parents, seen | {node}))) or slot
+        case ast.JoinedStr(values=values):
+            return combine(values)
+        case ast.FormattedValue(value=value, conversion=-1, format_spec=None):
+            return parts(value)
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            return combine((left, right))
+        case ast.BinOp(left=left, op=ast.Mod()):
+            return tuple(tuple(piece for item in row for piece in (_gate_printf(item) if item is not None else (None,)))
+                         for row in parts(left))
+        case ast.IfExp(body=body, orelse=alternate):
+            return (*parts(body), *parts(alternate))
+        case ast.BoolOp(op=ast.Or(), values=values):
+            return tuple(piece for value in values for piece in parts(value))
+        case ast.Call(func=ast.Attribute(value=template, attr='format')):
+            return tuple(tuple(piece for item in row for piece in _gate_format(item)) for row in parts(template))
+        case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key), default]) if key in _GATE_DIAGNOSTICS:
+            return parts(default) if not (isinstance(default, ast.Constant) and default.value is None) else (('',),)
+    return slot
+
+
+def _gate_format(text):
+    if text is not None:
+        for literal, field, _spec, _conversion in Formatter().parse(text):
+            yield literal
+            if field is not None:
+                yield None
+    else:
+        yield None
+
+
+def _gate_forwarded(node, scopes, *, diagnostic=False, seen=frozenset()):
+    if node in seen:
+        return False
+
+    def forwarded(child, enclosing=scopes):
+        return _gate_forwarded(child, enclosing, diagnostic=diagnostic, seen=seen | {node})
+
+    match node:
+        case ast.Call(func=ast.Attribute(attr='get'), args=[ast.Constant(value=str() as key)]):
+            return key in _GATE_DIAGNOSTICS
+        case ast.Subscript(slice=ast.Constant(value=str() as key)):
+            return key in _GATE_DIAGNOSTICS
+        case ast.Call(func=ast.Name(id='str'), args=[value]):
+            return forwarded(value)
+        case ast.Call(func=ast.Attribute(value=ast.Constant(value=str() as sep), attr='join'), args=[value]):
+            return not any(char.isalpha() for char in sep) and forwarded(value)
+        case ast.Call(func=func):
+            return 'json.dumps' in _python_import_candidates(func, scopes, resolve_lazy=False)
+        case ast.Name():
+            bindings, parents = _gate_bindings(node, scopes)
+            return bool(bindings) and all(
+                forwarded(value, parents) or (diagnostic and isinstance(value, ast.Constant) and isinstance(value.value, str))
+                for value in bindings
+            )
+        case ast.arg() | ast.ExceptHandler():
+            return diagnostic
+        case ast.Constant(value=str() as text):
+            return not text.strip()
+        case ast.BinOp(left=left, op=ast.Add(), right=right):
+            return forwarded(left) and forwarded(right)
+        case ast.JoinedStr(values=values):
+            return all(isinstance(value, ast.Constant) or forwarded(value) for value in values)
+        case ast.FormattedValue(value=value):
+            return forwarded(value)
+        case ast.ListComp(elt=ast.JoinedStr(values=values), generators=generators):
+            targets = {name.id for generator in generators for name in ast.walk(generator.target) if isinstance(name, ast.Name)}
+            return (any(isinstance(value, ast.FormattedValue) and forwarded(value) for value in values)
+                    and all((isinstance(value, ast.Constant) and not any(char.isalpha() for char in value.value))
+                            or (isinstance(value, ast.FormattedValue) and isinstance(value.value, ast.Name)
+                                and value.value.id in targets) or forwarded(value) for value in values))
+        case ast.Attribute(value=value, attr='SUPPRESS'):
+            return 'argparse' in _python_import_candidates(value, scopes, resolve_lazy=False)
+    return False
+
+
+def _gate_exit_message(node):
+    match node:
+        case ast.Constant(value=int() | None) | ast.Call(func=ast.Name(id='main' | 'int')):
+            return
+    yield node, 'console', True
+
+
+def _gate_message_sources(node, scopes):
+    if isinstance(node, ast.Raise) and isinstance(node.exc, ast.Call) and node.exc.args:
+        func = node.exc.func
+        name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ''
+        if name == 'SystemExit':
+            yield from _gate_exit_message(node.exc.args[0])
+        elif name.endswith(('Error', 'Exception', 'Failure')) or name in {'EvidenceUnavailable', 'EvidenceNotRun', '_CheckFailed'}:
+            if name == 'DevToolsError':
+                yield from ((arg, 'diagnostic', False) for arg in node.exc.args[1:2])
+            else:
+                yield node.exc.args[0], 'diagnostic', True
+    elif isinstance(node, ast.Assert) and node.msg is not None:
+        yield node.msg, 'diagnostic', True
+    elif isinstance(node, ast.Dict):
+        for key, value in zip(node.keys, node.values):
+            if isinstance(key, ast.Constant) and key.value in _GATE_DIAGNOSTICS:
+                yield value, 'diagnostic', False
+    elif isinstance(node, ast.Assign) and any(
+        isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant) and target.slice.value in _GATE_DIAGNOSTICS
+        for target in node.targets
+    ):
+        yield node.value, 'diagnostic', False
+    if not isinstance(node, ast.Call):
+        return
+    func = node.func
+    imports = _python_import_candidates(func, scopes, resolve_lazy=False)
+    name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ''
+    receiver = func.value if isinstance(func, ast.Attribute) else None
+    printer = 'builtins.print' in imports or (name == 'print' and receiver is None and not _gate_bindings(func, scopes)[0])
+    writer = bool(imports & {'sys.stdout.write', 'sys.stderr.write'})
+    if 'argparse.ArgumentParser' in imports or _gate_factory(receiver, scopes, 'argparse.ArgumentParser', _GATE_ARGPARSE):
+        member = 'ArgumentParser' if 'argparse.ArgumentParser' in imports else name
+        for keyword in node.keywords:
+            if (keyword.arg in _GATE_ARGPARSE.get(member, ()) or (keyword.arg is None and member in _GATE_ARGPARSE)
+                    or (member in ('error', 'exit') and keyword.arg == 'message')):
+                yield keyword.value, keyword.arg or 'unknown', True
+        if member == 'ArgumentParser':
+            for arg, field in zip(node.args[1:4], ('usage', 'description', 'epilog')):
+                yield arg, field, True
+        elif member in ('error', 'exit'):
+            index = int(member == 'exit')
+            yield from ((arg, 'diagnostic', True) for arg in node.args[index:index + 1])
+    elif 'sys.exit' in imports:
+        for arg in node.args[:1]:
+            yield from _gate_exit_message(arg)
+    elif printer or writer:
+        required = writer or not any(isinstance(arg, (ast.Constant, ast.JoinedStr)) for arg in node.args) or len(node.args) == 1
+        yield from ((arg, 'console', required) for arg in node.args)
+    elif name in _GATE_LOG_METHODS and (f'logging.{name}' in imports or _gate_factory(receiver, scopes, 'logging.getLogger')):
+        index = int(name == 'log')
+        for arg in node.args[index:index + 1]:
+            yield arg, 'log-format' if len(node.args) > index + 1 else 'diagnostic', True
+    elif name == 'add_note' or (isinstance(receiver, ast.Name) and receiver.id == 'errors' and name == 'append'):
+        yield from ((arg, 'diagnostic', name == 'add_note') for arg in node.args[:1])
+    elif name == 'update' and any(keyword.arg == 'verdict' for keyword in node.keywords):
+        yield from ((keyword.value, 'diagnostic', False) for keyword in node.keywords if keyword.arg in _GATE_DIAGNOSTICS)
+    elif name == 'write' and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+        source = node.args[0]
+        if source.value.startswith('{"diagnostic":'):
+            with suppress(json.JSONDecodeError):
+                if isinstance(text := json.loads(source.value).get('diagnostic'), str):
+                    yield ast.copy_location(ast.Constant(value=text), source), 'diagnostic', False
+    elif receiver is None:
+        positions = {'_require': 1, '_blocked': 0, '_blocked_further': 0, '_result': 1, '_wait': 3}
+        if name in positions:
+            yield from ((arg, 'diagnostic', True) for arg in node.args[positions[name]:positions[name] + 1])
+        if name in positions or name in {'finish', '_eventually', '_wait_intake'}:
+            for keyword in node.keywords:
+                if keyword.arg in _GATE_DIAGNOSTICS:
+                    yield keyword.value, 'diagnostic', True
+
+
+def _gate_text(text, field):
+    text = _MD_INLINE_QUOTE.sub('', _MD_CODE.sub('', text))
+    if '\n' in text:
+        visible = {number for number, _, _ in _markdown_lines(text)}
+        kept, fence, example = [], None, False
+        for number, line in enumerate(text.splitlines(keepends=True), 1):
+            if marker := _MD_FENCE.match(line.rstrip('\r\n')):
+                if fence is None:
+                    fence = marker[1]
+                elif marker[1].startswith(fence) and not marker[2].strip():
+                    fence = None
+            elif (not fence and number in visible and not (example and line.startswith(('  ', '\t')))
+                    and not (field in ('console', 'usage') and _GATE_USAGE_COMMAND.match(line))):
+                kept.append(line)
+                if line.strip():
+                    example = field == 'epilog' and line.startswith('Example') and line.rstrip().endswith(':')
+        if fence:
+            message = 'Unclosed code fence in gate operator text.'
+            raise ValueError(message)
+        text = ''.join(kept)
+    if text.strip() and not _GATE_MACHINE_TEXT.fullmatch(text.strip()):
+        return text
+    return None
+
+
+def _gate_message_texts(source, field, scopes, *, required):
+    texts, unresolved = set(), False
+    try:
+        for template in _gate_templates(source, scopes):
+            if field in ('help', 'log-format'):
+                template = tuple(piece for part in template for piece in (_gate_printf(part) if part is not None else (None,)))
+            static = ''.join(part for part in template if part is not None).strip()
+            if not any(char.isalpha() for char in static):
+                unresolved |= None in template
+                continue
+            if (_GATE_MACHINE_TEXT.fullmatch(static)
+                    or (field == 'diagnostic' and not required and _GATE_DIAGNOSTIC_TOKEN.fullmatch(static))):
+                continue
+            slots = iter(range(len(template)))
+            text = ''.join(part if part is not None else f'{{{next(slots)}}}' for part in template)
+            if value := _gate_text(text, field):
+                texts.add(value)
+    except ValueError:
+        unresolved = True
+    return texts, unresolved
+
+
+def _gate_python_prose(raw):
+    tree = ast.parse(raw)
+    assigned_before = {statement: previous for parent in ast.walk(tree) for _, children in ast.iter_fields(parent)
+                       if isinstance(children, list) for previous, statement in pairwise(children)
+                       if isinstance(previous, ast.Assign)}
+    terms = {}
+    for node, scopes in _python_prose_nodes(tree, values=True):
+        for source, field, required in _gate_message_sources(node, scopes):
+            previous = assigned_before.get(node)
+            if isinstance(source, ast.Name) and previous and any(
+                isinstance(target, ast.Name) and target.id == source.id for target in previous.targets
+            ):
+                source = previous.value
+            location = f'{source.lineno}:{source.col_offset + 1}:{field}'
+            texts, unresolved = _gate_message_texts(source, field, scopes, required=required)
+            for index, text in enumerate(sorted(texts)):
+                terms[f'{location}:{index}'] = text
+            if required and unresolved and not _gate_forwarded(source, scopes, diagnostic=field == 'diagnostic') and not (
+                isinstance(source, ast.Constant) and source.value is None
+            ):
+                terms[f'{location}:unresolved'] = None
+    return terms
 
 
 def _scss_prose(raw):
@@ -2692,11 +3122,17 @@ def _prose_terms(ref, path, blobs, javascript):
             message = 'Dashboard does not contain a valid panel list.'
             raise ValueError(message)
         return dict(_dashboard_prose(value))
+    if _gate_python(path):
+        return _gate_python_prose(raw)
     return dict({'.py': _python_prose, '.xml': _xml_prose, '.scss': _scss_prose, '.csv': _csv_prose}[suffix](raw))
 
 
+def _gate_python(path):
+    return path.startswith('addons/crm/tests/offline_gate/') and path.endswith('.py')
+
+
 def _scoped_prose(path):
-    return (path in _DOCUMENTS or path == 'addons/crm/security/ir.access.csv'
+    return (path in _DOCUMENTS or path == 'addons/crm/security/ir.access.csv' or _gate_python(path)
             or (not _test_path(path) and Path(path).suffix in _LANGUAGES))
 
 
@@ -2725,7 +3161,6 @@ def _prose_audit(repo, status, hunks, review, eslint):
         edits.setdefault(hunk['path'], []).append(hunk)
     findings, inventory = [], []
     for path, (target, original) in sorted(paths.items()):
-        text_class = 'technical' if path in _DOCUMENTS else 'short-form'
         try:
             after = _prose_terms(target, path, blobs, javascript)
             before = _prose_terms(original, path, blobs, javascript) if original else {}
@@ -2734,12 +3169,17 @@ def _prose_audit(repo, status, hunks, review, eslint):
             continue
         for location, text in before.items():
             current = _unchanged_prose_location(location, edits.get(path, ()))
-            if after.get(current) == text:
+            if current in after and after[current] == text:
                 del after[current]
         records = review.get(path, ())
         entries = {record['location']: record for record in records}
         repeated = {location for location, count in Counter(record['location'] for record in records).items() if count > 1}
         for location, text in sorted(after.items()):
+            if text is None:
+                findings.append({'path': path, 'location': location, 'reason': 'Cannot extract gate operator text.'})
+                continue
+            technical = path in _DOCUMENTS or (_gate_python(path) and location.split(':')[2] == 'epilog')
+            text_class = 'technical' if technical else 'short-form'
             inventory.append({'path': path, 'location': location, 'class': text_class, 'text': text})
             entry = entries.pop(location, {})
             if location in repeated or not _prose_complete(entry, text, text_class):
@@ -3227,7 +3667,7 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
     :param run_dir: Private directory for the audit result.
     :param review: Records bound to the index digest, with prose keyed by path and inventory location.
     :param eslint: ESLint executable used to locate its JavaScript parser.
-    :return: Hunk, comment and prose findings with a verdict.
+    :return: The verdict and index digest, with ancestry diagnostics on rejection or audit findings otherwise.
     """
     repo = Path(repository).absolute()
     directory = _private_dir(run_dir, repo)
@@ -3293,3 +3733,7 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
               'review_input_errors': review_errors}
     _write(directory, 'staged-audit.json', result)
     return result
+
+
+if __name__ == '__main__':
+    sys.exit('Use the gate launcher from the checkout root:\n  python addons/crm/tests/offline_gate/run_gate.py --help')

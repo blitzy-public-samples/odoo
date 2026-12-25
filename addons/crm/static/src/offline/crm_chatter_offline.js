@@ -2,22 +2,23 @@ import "@mail/chatter/web/chatter_patch";
 import { Chatter } from "@mail/chatter/web_portal_project/chatter";
 import { Activity } from "@mail/core/common/activity_model";
 import { Composer } from "@mail/core/common/composer";
+import { Message as MailMessage } from "@mail/core/common/message";
 import { Message } from "@mail/core/common/message_model";
 import { Store } from "@mail/core/common/store_service";
 import { SUGGESTION_DELIMITERS } from "@mail/core/common/suggestion_hook";
 import { Thread as MailThread } from "@mail/core/common/thread";
 import { Thread } from "@mail/core/common/thread_model";
 import "@mail/core/web/activity_model_patch";
-import { htmlEscape, markRaw, markup, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
+import { generateEmojisOnHtml } from "@mail/utils/common/format";
+import { htmlEscape, markRaw, markup, onWillDestroy, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
-import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { markKeyedRevalidationRequest, OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { user } from "@web/core/user";
-import { htmlJoin, htmlReplace, isHtmlEmpty, isMarkup } from "@web/core/utils/html";
-import { escapeRegExp } from "@web/core/utils/strings";
+import { htmlJoin, isHtmlEmpty, isMarkup } from "@web/core/utils/html";
 import { patch } from "@web/core/utils/patch";
-import { makeCrmKeyedOrm, submitCrmOperation } from "./crm_keyed_orm";
+import { getCrmRefusalMessage, makeCrmKeyedOrm, submitCrmOperation } from "./crm_keyed_orm";
 import { CrmOfflineHelper } from "./crm_offline_helper";
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "./crm_offline_operations";
 import { formatSavedAge, getCrmOfflineReason } from "./crm_offline_reasons";
@@ -70,6 +71,7 @@ const RELATED_MODELS = {
     "res.users": { partner_id: "res.partner" },
 };
 const pendingNotes = new WeakMap();
+const noteThreadMounts = new WeakMap();
 const queuedNoteCallbacks = new WeakSet();
 const submittingNotes = new WeakSet();
 const composerNoteTexts = new WeakMap();
@@ -221,10 +223,30 @@ function isSavedThread(crm, id) {
     return crm?.canUseSavedData() && !crm.isLeadRevoked(id);
 }
 
-function insertSavedRows(store, model, rows) {
-    for (const { related, ...row } of rows) {
-        store.insert({ ...related, [model]: [row] }, { broadcast: false });
+export function prepareSavedChatter(crm, id) {
+    if (!isSavedThread(crm, id)) {
+        return;
     }
+    const token = crm.beginHistoryLoad(id);
+    const limit = crm.mail.FETCH_LIMIT;
+    return {
+        token,
+        data: Promise.all([
+            crm.readSaved("getHistoryMetadata", [id], token),
+            crm.readSaved("getHistoryPage", [id, { limit }], token),
+        ]).then(([metadata, page]) => ({ metadata, page }), (error) => ({ error })),
+    };
+}
+
+function insertSavedRows(store, model, rows) {
+    if (!rows.length) {
+        return;
+    }
+    store.MAKE_UPDATE(() => {
+        for (const { related, ...row } of rows) {
+            store.insert({ ...related, [model]: [row] }, { broadcast: false });
+        }
+    });
 }
 
 function restoreActivities(store, thread, activities) {
@@ -238,9 +260,11 @@ function restoreActivities(store, thread, activities) {
     return [...ids];
 }
 
-async function restoreThread(store, crm, id, requestList = []) {
+async function restoreThread(store, crm, id, requestList = [], prepared) {
     const token = crm.beginHistoryLoad(id);
-    const history = isSavedThread(crm, id) && (await crm.readSaved("getHistoryMetadata", [id], token));
+    const history = isSavedThread(crm, id) && (prepared
+        ? prepared.metadata
+        : await crm.readSaved("getHistoryMetadata", [id], token));
     if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return;
     }
@@ -269,13 +293,19 @@ async function restoreThread(store, crm, id, requestList = []) {
     return thread;
 }
 
+const preparedHistoryPages = new WeakMap();
+
 async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {} } = {}) {
     const id = thread.id;
     const token = crm.beginHistoryLoad(id);
     const unfiltered = isUnfiltered({ ...routeParams, ...fetchParams });
     const limit = fetchParams.limit ?? thread.initialFetchLimit;
     const page = { ...fetchParams, limit: unfiltered ? limit : 0 };
-    const history = isSavedThread(crm, id) && (await crm.readSaved("getHistoryPage", [id, page], token));
+    const prepared = preparedHistoryPages.get(thread);
+    preparedHistoryPages.delete(thread);
+    const history = isSavedThread(crm, id) && (prepared
+        ? prepared.page
+        : await crm.readSaved("getHistoryPage", [id, page], token));
     if (!thread.exists()) {
         throw new RetiredCrmThreadError();
     }
@@ -288,20 +318,26 @@ async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {}
         const previous = thread.crmOfflineHistoryState;
         const current = previous && crm.isLoadCurrent(previous.token) ? previous : {};
         const { before, after, around } = fetchParams;
+        const paging = (before != null || after != null) && around == null;
         const oldest = messages.at(-1)?.id;
         const endsAtGap = oldest && gaps[0]?.lower === 1 && gaps[0].upper === oldest - 1;
-        thread.crmOfflineHistoryState = {
-            token, savedAt, missing, gaps,
-            newest: !before && around == null ? messages[0]?.id ?? current.newest : current.newest,
-            oldest: !after && around == null && (endsAtGap || messages.length < limit)
-                ? oldest ?? thread.messages.findLast(({ persistent }) => persistent)?.id
-                : current.oldest,
-        };
+        if (!(paging && missing && current.token)) {
+            thread.crmOfflineHistoryState = {
+                token,
+                savedAt: paging && current.savedAt != null
+                    ? Math.min(current.savedAt, savedAt ?? current.savedAt) : savedAt,
+                missing, gaps,
+                newest: before == null && around == null ? messages[0]?.id ?? current.newest : current.newest,
+                oldest: after == null && around == null && (endsAtGap || messages.length < limit)
+                    ? oldest ?? current.oldest ?? thread.oldestPersistentMessage?.id : current.oldest,
+            };
+        }
     }
     return { messages: messages.map(({ id }) => thread.store[MESSAGE].get(id)) };
 }
 
 const historyRequests = new WeakMap();
+const revalidatingThreads = new WeakSet();
 const historyReplies = new WeakMap();
 
 function beginLiveHistoryLoad(crm, id) {
@@ -481,49 +517,51 @@ function offlineRefusal(reason) {
     return new OfflineUnavailableError(getCrmOfflineReason(reason));
 }
 
-function normalizeColdNote(body) {
-    body = htmlEscape(body);
-    for (const [codepoints, ...aliases] of JSON.parse(COLD_NOTE_EMOJIS)) {
-        for (const alias of aliases) {
-            const source = htmlEscape(alias);
-            if (body.includes(source)) {
-                const match = new RegExp(`(\\s|^)(${escapeRegExp(source)})(?=\\s|$|<)`, "g");
-                body = htmlReplace(body, match, (_, prefix) => prefix + codepoints);
-            }
-        }
+function guardedChatterRefusal(answer) {
+    if (answer.error instanceof OfflineUnavailableError && !answer.safeMessage) {
+        return answer.error;
     }
-    return body;
+    return new OfflineUnavailableError(getCrmRefusalMessage(answer));
 }
 
 function showPendingNote(thread, key, text, state) {
-    const notes = pendingNotes.get(thread) ?? new Map();
-    pendingNotes.set(thread, notes);
-    let pending = notes.get(key);
-    if (!pending) {
-        const { store } = thread;
-        const message = store[MESSAGE].insert({
-            id: store.getNextTemporaryId(),
-            model: LEAD,
-            res_id: thread.id,
-            message_type: "comment",
-            subtype_id: store.mt_note,
-            author_id: store.self,
-            body: htmlJoin((text ?? "").split("\n"), markup`<br/>`),
-            isPending: true,
-            thread,
-        });
-        pending = { message };
-        notes.set(key, pending);
-    }
-    pending.message.crmOfflineNoteState = state;
-    thread.transientMessages.add(pending.message);
-    thread.messages.add(pending.message);
-    return pending;
+    const { store } = thread;
+    return store.MAKE_UPDATE(() => {
+        const notes = pendingNotes.get(thread) ?? new Map();
+        pendingNotes.set(thread, notes);
+        let pending = notes.get(key);
+        if (!pending) {
+            const message = store[MESSAGE].insert({
+                id: store.getNextTemporaryId(),
+                model: LEAD,
+                res_id: thread.id,
+                message_type: "comment",
+                subtype_id: store.mt_note,
+                author_id: store.self,
+                body: htmlJoin((text ?? "").split("\n"), markup`<br/>`),
+                isPending: true,
+                thread,
+            });
+            pending = { message };
+            notes.set(key, pending);
+        }
+        pending.message.crmOfflineNoteState = state;
+        thread.transientMessages.add(pending.message);
+        thread.messages.add(pending.message);
+        return pending;
+    });
 }
 
 patch(Message.prototype, {
     computeIsEmpty() {
         return !this.crmOfflineNoteState && super.computeIsEmpty(...arguments);
+    },
+});
+
+patch(MailMessage.prototype, {
+    getAuthorAttClass() {
+        const classes = super.getAuthorAttClass(...arguments);
+        return this.message.crmOfflineNoteState ? { ...classes, "opacity-50": false } : classes;
     },
 });
 
@@ -563,6 +601,9 @@ function removePendingNote(thread, key) {
         thread.messages.delete(pending.message);
         pending.message.delete();
         notes.delete(key);
+        if (!notes.size) {
+            pendingNotes.delete(thread);
+        }
     }
 }
 
@@ -589,6 +630,15 @@ patch(Thread, {
 });
 
 patch(Thread.prototype, {
+    _enrichMessagesWithTransient() {
+        if (this.model === LEAD && pendingNotes.has(this)) {
+            for (const { message } of pendingNotes.get(this).values()) {
+                this.messages.delete(message);
+            }
+        }
+        return super._enrichMessagesWithTransient(...arguments);
+    },
+
     async fetchMessagesData(options) {
         const { crmOffline: crm } = this.store.env;
         if (this.model !== LEAD || !(this.id > 0) || !crm) {
@@ -627,6 +677,7 @@ patch(Store.prototype, {
         }
         const request = markRaw({ ...params });
         const token = beginLiveHistoryLoad(crm, id);
+        token.revalidating = revalidatingThreads.has(this[THREAD].get({ model: LEAD, id }));
         if (name === THREAD_MESSAGES && isUnfiltered(params.fetch_params)) {
             token.requestOrder = nextHistoryRequestOrder();
         }
@@ -686,16 +737,18 @@ patch(Store.prototype, {
         });
         let xhr;
         let response;
-        if (
-            crm.canCapture() &&
-            sent.some(([, params]) => historyRequests.has(params) && isUnfiltered(params.fetch_params))
-        ) {
-            xhr = new browser.XMLHttpRequest();
-            response = rpc(
-                "/mail/store",
-                { fetch_params: sent, context: user.context },
-                { silent: this.fetchSilent, xhr }
-            );
+        const revalidating = sent.length && sent.every(([, params]) => historyRequests.get(params)?.revalidating);
+        const capture = crm.canCapture() &&
+            sent.some(([, params]) => historyRequests.has(params) && isUnfiltered(params.fetch_params));
+        const storeParams = (fetch_params, context) => {
+            const params = { fetch_params, context };
+            return revalidating ? markKeyedRevalidationRequest(params) : params;
+        };
+        if (capture || revalidating) {
+            xhr = capture ? new browser.XMLHttpRequest() : undefined;
+            response = rpc("/mail/store", storeParams(sent, user.context), {
+                silent: this.fetchSilent, ...(xhr && { xhr }),
+            });
         } else {
             response = sent.length ? super._fetchStoreDataRpc(sent) : Promise.resolve({});
         }
@@ -705,7 +758,7 @@ patch(Store.prototype, {
             const context = user.context;
             const silent = this.fetchSilent;
             const sameCompanies = () => context.allowed_company_ids === user.context.allowed_company_ids;
-            const send = (fetch_params) => rpc("/mail/store", { fetch_params, context }, { silent });
+            const send = (fetchParams) => rpc("/mail/store", storeParams(fetchParams, context), { silent });
             response = response.catch(async (error) => {
                 if (error.exceptionName !== ACCESS_ERROR || !sameCompanies() || !sent.every(([, params]) => {
                     const token = historyRequests.get(params);
@@ -765,6 +818,7 @@ patch(Store.prototype, {
             recordLiveHistory(this, crm, delivered, requests.filter((request) => sent.includes(request)), getLiveToken);
         }
         if ((xhr || recovered) && crm.canCapture()) {
+            let transport = xhr;
             let source = recovered;
             for (const [name, params, requestId] of requests) {
                 const token = historyRequests.get(params);
@@ -778,7 +832,10 @@ patch(Store.prototype, {
                         if (!isHistoryScopeCurrent(crm, token)) {
                             return;
                         }
-                        source ??= JSON.parse(xhr.responseText).result;
+                        if (!source) {
+                            source = JSON.parse(transport.responseText).result;
+                            transport = undefined;
+                        }
                         const payload = this.projectCrmChatter(
                             name,
                             source,
@@ -816,8 +873,8 @@ patch(Store.prototype, {
         if (!degraded && !crm.isPhoneOrApp()) {
             return super.getMessagePostParams(...arguments);
         }
-        const params = degraded && !emojiLoader.loaded
-            ? this.getColdCrmNotePostParams(body, postData, thread)
+        const params = degraded
+            ? await this.getOfflineCrmNotePostParams(body, postData, thread)
             : await super.getMessagePostParams(...arguments);
         const text = composerNoteTexts.get(postData) ?? (typeof body === "string" ? body.trim() : undefined);
         if (text !== undefined) {
@@ -826,7 +883,7 @@ patch(Store.prototype, {
         return params;
     },
 
-    getColdCrmNotePostParams(body, postData, thread) {
+    async getOfflineCrmNotePostParams(body, postData, thread) {
         const { attachments, cannedResponseIds, emailAddSignature, mentionedPartners, mentionedRoles, subject } =
             postData;
         if (attachments?.length) {
@@ -840,7 +897,7 @@ patch(Store.prototype, {
             thread_id: thread.id,
             thread_model: thread.model,
             post_data: {
-                body: normalizeColdNote(body),
+                body: await generateEmojisOnHtml(htmlEscape(body), { allowEmojiLoading: false }),
                 email_add_signature: emailAddSignature,
                 message_type: "comment",
                 subtype_xmlid: "mail.mt_note",
@@ -869,11 +926,21 @@ patch(Store.prototype, {
         }
         op.noteText = noteTextsByRequest.get(params);
         return this.messagePostMutex.exec(async () => {
+            const owner = crm.owner;
+            const companies = user.context.allowed_company_ids;
             const answer = await submitCrmOperation(crm, crm.offline, op, {
                 send: () => rpc(NOTE_ROUTE, params, { silent: true }),
             });
             if (answer.refused) {
-                throw answer.error;
+                throw guardedChatterRefusal(answer);
+            }
+            if (answer.entry?.state === "pending" && crm.owner === owner &&
+                user.context.allowed_company_ids === companies) {
+                const thread = this[THREAD].get({ model: LEAD, id: params.thread_id });
+                if (noteThreadMounts.has(thread) && crm.canReadNoteThread(thread)) {
+                    const { input } = crmOfflineOperations.describe(answer.entry);
+                    showPendingNote(thread, answer.entry.key, input?.noteText ?? "", "pending");
+                }
             }
             return answer.result;
         });
@@ -1147,11 +1214,13 @@ patch(Activity.prototype, {
                 feedback,
             });
             if (answer.refused) {
-                throw answer.error;
+                throw guardedChatterRefusal(answer);
             }
             if (answer.queued) {
-                if (answer.entry) {
-                    await crm.refreshEntries(crm.offline.keyedRevision());
+                if (answer.entry?.state === "pending") {
+                    this.store.env.bus.trigger("CRM_OFFLINE:ACTIVITY_QUEUED", {
+                        thread: activityThread, id: this.id, key: answer.entry.key,
+                    });
                 }
                 return;
             }
@@ -1185,13 +1254,32 @@ patch(Chatter.prototype, {
     setup() {
         super.setup(...arguments);
         const { chatter, crmFormController, crmOffline: crm } = this.env;
-        if (!crm) {
+        if (!crm || this.threadModel() !== LEAD) {
             return;
         }
         let pendingRead;
         let noteRead;
+        let notesThread;
+        const setNotesThread = (thread) => {
+            if (notesThread === thread) {
+                return;
+            }
+            if (notesThread) {
+                const mounts = noteThreadMounts.get(notesThread) - 1;
+                if (mounts) {
+                    noteThreadMounts.set(notesThread, mounts);
+                } else {
+                    noteThreadMounts.delete(notesThread);
+                    syncPendingNotes(notesThread, []);
+                }
+            }
+            notesThread = thread;
+            if (thread) {
+                noteThreadMounts.set(thread, (noteThreadMounts.get(thread) ?? 0) + 1);
+            }
+        };
         let refreshRequest = null;
-        if (crmFormController && this.threadModel() === LEAD) {
+        if (crmFormController) {
             const id = this.threadId();
             if (id && withheldFormHistory.get(crmFormController) === id && !chatter.fetchThreadData) {
                 refreshRequest = markRaw({ id });
@@ -1243,13 +1331,12 @@ patch(Chatter.prototype, {
             () => {
                 const thread = this.thread();
                 const readable = crm.canReadNoteThread(thread);
-                return [thread, readable && crm.reviewLeadScope(), readable && crm.offline.keyedRevision(),
-                    readable && crm.state.entries];
+                return [thread, readable && crm.reviewLeadScope(), readable && crm.offline.keyedRevision()];
             },
             async (thread, scope, revision) => {
                 const read = (noteRead = {});
+                setNotesThread(scope ? thread : undefined);
                 if (!scope) {
-                    syncPendingNotes(thread, []);
                     return;
                 }
                 const entries = await crm.getChatterEntries(thread.id);
@@ -1303,6 +1390,53 @@ patch(Chatter.prototype, {
             }
         );
         this.crmRetiredNotes = new Map();
+        onWillDestroy(() => {
+            pendingRead = noteRead = undefined;
+            setNotesThread(undefined);
+            this.crmRetiredNotes.clear();
+        });
+        useListener(this.env.bus, "CRM_OFFLINE:ACTIVITY_QUEUED", ({ detail }) => {
+            const thread = this.thread();
+            if (!canShowPending(thread, crm) || thread.id !== detail.thread.id) {
+                return;
+            }
+            const current = this.crmPendingActivities();
+            const pending = new Map(current?.thread === thread ? current.pending : []);
+            pending.set(detail.key, detail.id);
+            this.crmPendingActivities.set({ thread, pending });
+        });
+        const lostHistoryLead = signal(null);
+        useListener(this.env.bus, "CRM_OFFLINE:LEADS_SETTLED", ({ detail }) => {
+            const id = this.threadId();
+            if (detail.kind === "lost" && detail.ids.includes(id)) {
+                lostHistoryLead.set(id);
+            }
+        });
+        useOnChange(
+            () => {
+                const id = lostHistoryLead();
+                const thread = id && this.thread();
+                const ready = thread?.id === id && thread.status !== "loading" &&
+                    crm.canReadNoteThread(thread) && !crm.isReadDegraded() &&
+                    this.crmHistoryRefreshRequest()?.id !== id;
+                return [id, this.threadId(), thread, ready];
+            },
+            (id, currentId, thread, ready) => {
+                if (id && id !== currentId) {
+                    lostHistoryLead.set(null);
+                } else if (ready) {
+                    queueMicrotask(() => {
+                        if (status(this) !== "destroyed" && this.thread()?.eq(thread) &&
+                            lostHistoryLead() === id && thread.status !== "loading" &&
+                            this.crmHistoryRefreshRequest()?.id !== id &&
+                            crm.canReadNoteThread(thread) && !crm.isReadDegraded()) {
+                            lostHistoryLead.set(null);
+                            void thread.fetchNewMessages({ routeParams: this.messageFetchRouteParams });
+                        }
+                    });
+                }
+            }
+        );
         const refreshHistory = ({ detail, type }) => {
             if (type !== "CRM_OFFLINE:REVALIDATED") {
                 for (const [messageId, leadId] of this.crmRetiredNotes) {
@@ -1429,11 +1563,19 @@ patch(Chatter.prototype, {
         }
         this.changeThread(LEAD, id);
         const thread = this.thread();
+        const reload = () => {
+            revalidatingThreads.add(thread);
+            try {
+                return Promise.all([
+                    thread.fetchMessages({ routeParams: this.messageFetchRouteParams }),
+                    this.load(thread, this.requestList),
+                ]);
+            } finally {
+                revalidatingThreads.delete(thread);
+            }
+        };
         try {
-            const [messages] = await Promise.all([
-                thread.fetchMessages({ routeParams: this.messageFetchRouteParams }),
-                this.load(thread, this.requestList),
-            ]);
+            const [messages] = await reload();
             if (
                 this.crmHistoryRefreshRequest() === request && this.crmHistoryReplacement() === token &&
                 this.thread()?.eq(thread) && crm.isLoadCurrent(token) && !crm.isDegraded()
@@ -1478,17 +1620,41 @@ patch(Chatter.prototype, {
         if (!isMounted()) {
             return;
         }
+        const history = thread.crmOfflineHistoryState;
+        if (queuedNoteCallbacks.has(this.state) && history && !history.missing &&
+            !thread.loadNewer && isSavedThread(crm, thread.id) && crm.isLoadCurrent(history.token)) {
+            return;
+        }
         const loadsMessages = requestList.includes("messages");
         const token = crm.beginHistoryLoad(thread.id);
         if (loadsMessages) {
             this.crmHistoryRestoring.set(token);
         }
         try {
-            await restoreThread(this.store, crm, thread.id, requestList);
-            if (!isMounted() || !loadsMessages || !isSavedThread(crm, thread.id)) {
+            const formLoad = this.env.crmFormController?.model.crmFormLoad;
+            const prewarm = formLoad?.id === thread.id && loadsMessages && formLoad.savedChatter;
+            let prepared;
+            if (prewarm) {
+                formLoad.savedChatter = undefined;
+                if (crm.isLoadCurrent(prewarm.token)) {
+                    prepared = await prewarm.data;
+                    if (prepared.error) {
+                        throw prepared.error;
+                    }
+                }
+            }
+            if (!isMounted() || !crm.isLoadCurrent(token) || !isSavedThread(crm, thread.id)) {
                 return;
             }
-            const messages = await thread.fetchMessages({ routeParams: this.messageFetchRouteParams });
+            await restoreThread(this.store, crm, thread.id, requestList, prepared);
+            if (!loadsMessages || !isMounted() || !crm.isLoadCurrent(token) || !isSavedThread(crm, thread.id)) {
+                return;
+            }
+            const routeParams = this.messageFetchRouteParams;
+            if (prepared && isUnfiltered(routeParams)) {
+                preparedHistoryPages.set(thread, prepared);
+            }
+            const messages = await thread.fetchMessages({ routeParams });
             if (
                 isMounted() && this.crmHistoryRestoring() === token &&
                 crm.isLoadCurrent(token) && isSavedThread(crm, thread.id)
@@ -1518,7 +1684,7 @@ patch(Chatter.prototype, {
         const history = thread.crmOfflineHistoryState;
         const activities = thread.crmOfflineActivities;
         const degraded = crm.isReadDegraded();
-        if (crm.isLeadRevoked(thread.id) || (!degraded && thread.hasReadAccess === false)) {
+        if (crm.isLeadRevoked(thread.id)) {
             return { withheld: "unavailable" };
         }
         const freshDuringCheck = crm.state.checking && !degraded && thread.exists() &&
@@ -1588,421 +1754,3 @@ patch(MailThread.prototype, {
         return { before, end };
     },
 });
-
-/**
- * UNICODE, INC. LICENSE AGREEMENT - DATA FILES AND SOFTWARE
- *
- * See Terms of Use <https://www.unicode.org/copyright.html>
- * for definitions of Unicode Inc.’s Data Files and Software.
- *
- * NOTICE TO USER: Carefully read the following legal agreement.
- * BY DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING UNICODE INC.'S
- * DATA FILES ("DATA FILES"), AND/OR SOFTWARE ("SOFTWARE"),
- * YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
- * TERMS AND CONDITIONS OF THIS AGREEMENT.
- * IF YOU DO NOT AGREE, DO NOT DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE
- * THE DATA FILES OR SOFTWARE.
- *
- * COPYRIGHT AND PERMISSION NOTICE
- *
- * Copyright © 1991-2022 Unicode, Inc. All rights reserved.
- * Distributed under the Terms of Use in https://www.unicode.org/copyright.html.
- *
- * Permission is hereby granted, free of charge, to any person obtaining
- * a copy of the Unicode data files and any associated documentation
- * (the "Data Files") or Unicode software and any associated documentation
- * (the "Software") to deal in the Data Files or Software
- * without restriction, including without limitation the rights to use,
- * copy, modify, merge, publish, distribute, and/or sell copies of
- * the Data Files or Software, and to permit persons to whom the Data Files
- * or Software are furnished to do so, provided that either
- * (a) this copyright and permission notice appear with all copies
- * of the Data Files or Software, or
- * (b) this copyright and permission notice appear in associated
- * Documentation.
- *
- * THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
- * ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
- * WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
- * NONINFRINGEMENT OF THIRD PARTY RIGHTS.
- * IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS
- * NOTICE BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL
- * DAMAGES, OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
- * DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
- * TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR
- * PERFORMANCE OF THE DATA FILES OR SOFTWARE.
- *
- * Except as contained in this notice, the name of a copyright holder
- * shall not be used in advertising or otherwise to promote the sale,
- * use or other dealings in these Data Files or Software without prior
- * written authorization of the copyright holder.
- */
-// Ordered shortcode and emoticon projection of web’s canonical emoji data.
-const COLD_NOTE_EMOJIS = `[["😀",":grinning:"],["😃",":smiley:",":D",":-D","=D"],["😄",":smile:"],["😁",":grin:"],["😆",":laughing:","xD","XD"],
-    ["😅",":sweat_smile:"],["🤣",":rofl:"],["😂",":joy:",":jpp:","x'D"],["🙂",":slight_smile:"],["🙃",":upside_down:"],
-    ["😉",":wink:",";)",";-)"],["😊",":smiling_face_with_smiling_eyes:",":)",":-)","=)",":]"],
-    ["😇",":innocent:",":halo:","o:)"],["🥰",":smiling_face_with_hearts:"],["😍",":heart_eyes:",":heart_eyes"],
-    ["🤩",":star_struck:"],["😘",":kissing_heart:",":*",":-*"],["😗",":kissing:"],["😚",":kissing_closed_eyes:"],
-    ["😙",":kissing_smiling_eyes:"],["😋",":yum:"],["😛",":stuck_out_tongue:",":p",":P",":-p",":-P","=P"],
-    ["😜",":stuck_out_tongue_winking_eye:",";p",";P"],["🤪",":zany:"],
-    ["😝",":stuck_out_tongue_closed_eyes:","xp","xP"],["🤑",":money_mouth:"],["🤗",":hugging_face:"],
-    ["🤭",":hand_over_mouth:"],["🤫",":shush:"],["🤔",":thinking:"],["🤐",":zipper_mouth:"],
-    ["🤨",":raised_eyebrow:",":skeptic:"],["😐",":neutral:",":|",":-|"],["😑",":expressionless:"],["😶",":no_mouth:"],
-    ["😏",":smirk:"],["😒",":unamused_face:"],["🙄",":face_with_rolling_eyes:"],["😬",":grimacing_face:"],
-    ["🤥",":lying_face:"],["😌",":relieved_face:"],["😔",":pensive_face:"],["😪",":sleepy_face:"],
-    ["🤤",":drooling_face:"],["😴",":sleeping_face:"],["😷",":face_with_medical_mask:"],
-    ["🤒",":face_with_thermometer:"],["🤕",":face_with_head-bandage:"],["🤢",":nauseated_face:"],
-    ["🤮",":face_vomiting:"],["🤧",":sneezing_face:"],["🥵",":hot_face:"],["🥶",":cold_face:"],["🥴",":woozy_face:"],
-    ["😵",":face_with_crossed-out_eyes:"],["🤯",":exploding_head:"],["🤠",":cowboy_hat_face:"],
-    ["🥳",":partying_face:"],["😎",":smiling_face_with_sunglasses:","8)","B-)","8-)"],["🤓",":nerd_face:"],
-    ["🧐",":face_with_monocle:"],["😕",":confused_face:",":/",":-/"],["😟",":worried_face:"],
-    ["🙁",":slightly_frowning_face:"],["😮",":face_with_open_mouth:"],["😯",":hushed_face:"],
-    ["😲",":astonished_face:",":O",":-O",":o",":-o"],["😳",":flushed_face:","o_o"],["🥺",":pleading_face:"],
-    ["😦",":frowning_face_with_open_mouth:"],["😧",":anguished_face:"],["😨",":fearful_face:",":'o"],
-    ["😰",":anxious_face_with_sweat:"],["😥",":sad_but_relieved_face:"],["😢",":crying_face:",":'("],
-    ["😭",":loudly_crying_face:",":'-(",":\\"("],["😱",":face_screaming_in_fear:",":@"],["😖",":confounded_face:"],
-    ["😣",":persevering_face:"],["😞",":disappointed_face:",":("],["😓",":downcast_face_with_sweat:"],
-    ["😩",":weary_face:"],["😫",":tired_face:"],["🥱",":yawning_face:"],
-    ["😤",":face_with_steam_from_nose:",":triumph:"],["😡",":enraged_face:"],["😠",":angry_face:","3:(",">:("],
-    ["🤬",":face_with_symbols_on_mouth:"],["😈",":smiling_face_with_horns:","3:)",">:)"],
-    ["👿",":angry_face_with_horns:"],["💀",":skull:",":skull"],["☠️",":skull_and_crossbones:"],
-    ["💩",":pile_of_poo:",":poop"],["🤡",":clown_face:"],["👹",":ogre:"],["👺",":goblin:"],["👻",":ghost:",":ghost"],
-    ["👽",":alien:",":et",":alien"],["👾",":alien_monster:"],["🤖",":robot:"],["😺",":grinning_cat:",":kitten"],
-    ["😸",":grinning_cat_with_smiling_eyes:"],["😹",":cat_with_tears_of_joy:"],
-    ["😻",":smiling_cat_with_heart-eyes:"],["😼",":cat_with_wry_smile:"],["😽",":kissing_cat:"],["🙀",":weary_cat:"],
-    ["😿",":crying_cat:"],["😾",":pouting_cat:"],["🙈",":see_no_evil:",":see-no-evil_monkey:",":no_see"],
-    ["🙉",":hear_no_evil:",":hear-no-evil_monkey:",":no_hear"],
-    ["🙊",":speak_no_evil:",":speak-no-evil_monkey:",":no_speak"],["💋",":kiss_mark:"],["💌",":love_letter:"],
-    ["💘",":heart_with_arrow:"],["💝",":heart_with_ribbon:"],["💖",":sparkling_heart:"],["💗",":growing_heart:"],
-    ["💓",":beating_heart:"],["💞",":revolving_hearts:"],["💕",":two_hearts:"],["💟",":heart_decoration:"],
-    ["❣️",":heart_exclamation:"],["💔",":broken_heart:","</3","&lt;/3"],["❤️",":red_heart:","<3","&lt;3",":heart"],
-    ["🧡",":orange_heart:"],["💛",":yellow_heart:"],["💚",":green_heart:"],["💙",":blue_heart:"],
-    ["💜",":purple_heart:"],["🤎",":brown_heart:"],["🖤",":black_heart:"],["🤍",":white_heart:"],
-    ["💯",":100:",":hundred_points:"],["💢",":anger_symbol:"],["💥",":collision:"],["💫",":dizzy:"],
-    ["💦",":sweat_droplets:"],["💨",":dashing_away:"],["🕳️",":hole:"],["💣",":bomb:"],["💬",":speech_balloon:"],
-    ["👁️‍🗨️",":eye_in_speech_bubble:"],["🗨️",":left_speech_bubble:"],["🗯️",":right_anger_bubble:"],
-    ["💭",":thought_balloon:"],["💤",":ZZZ:"],["👋",":wave:",":waving_hand:"],["🤚",":raised_back_of_hand:"],
-    ["🖐️",":hand_with_fingers_splayed:"],["✋",":raised_hand:"],["🖖",":vulcan_salute:"],["👌",":OK_hand:",":ok"],
-    ["🤏",":pinching_hand:"],["✌️",":victory_hand:"],["🤞",":crossed_fingers:"],["🤟",":love-you_gesture:"],
-    ["🤘",":sign_of_the_horns:"],["🤙",":call_me_hand:"],["👈",":backhand_index_pointing_left:"],
-    ["👉",":backhand_index_pointing_right:"],["👆",":backhand_index_pointing_up:"],["🖕",":middle_finger:"],
-    ["👇",":backhand_index_pointing_down:"],["☝️",":index_pointing_up:"],["👍",":+1:",":thumbs_up:",":+1"],
-    ["👎",":thumbs_down:",":-1"],["✊",":raised_fist:"],["👊",":oncoming_fist:"],["🤛",":left-facing_fist:"],
-    ["🤜",":right-facing_fist:"],["👏",":clapping_hands:"],["🙌",":raising_hands:"],["👐",":open_hands:"],
-    ["🤲",":palms_up_together:"],["🤝",":handshake:"],["🙏",":pray:",":folded_hands:"],["✍️",":writing_hand:"],
-    ["💅",":nail_polish:"],["🤳",":selfie:"],["💪",":flexed_biceps:",":muscle:"],["🦾",":mechanical_arm:"],
-    ["🦿",":mechanical_leg:"],["🦵",":leg:"],["🦶",":foot:"],["👂",":ear:"],["🦻",":ear_with_hearing_aid:"],
-    ["👃",":nose:"],["🧠",":brain:"],["🦷",":tooth:"],["🦴",":bone:"],["👀",":eyes:"],["👁️",":eye:"],["👅",":tongue:"],
-    ["👄",":mouth:"],["👶",":baby:"],["🧒",":child:"],["👦",":boy:"],["👧",":girl:"],["🧑",":person:"],
-    ["👱",":person:_blond_hair:"],["👨",":man:"],["🧔",":person:_beard:"],["👨‍🦰",":man:_red_hair:"],
-    ["👨‍🦱",":man:_curly_hair:"],["👨‍🦳",":man:_white_hair:"],["👨‍🦲",":man:_bald:"],["👩",":woman:"],
-    ["👩‍🦰",":woman:_red_hair:"],["👩‍🦱",":woman:_curly_hair:"],["👩‍🦳",":woman:_white_hair:"],
-    ["👩‍🦲",":woman:_bald:"],["👱‍♀️",":woman:_blond_hair:"],["👱‍♂️",":man:_blond_hair:"],["🧓",":older_person:"],
-    ["👴",":old_man:"],["👵",":old_woman:"],["🙍",":person_frowning:"],["🙍‍♂️",":man_frowning:"],
-    ["🙍‍♀️",":woman_frowning:"],["🙎",":person_pouting:"],["🙎‍♂️",":man_pouting:"],["🙎‍♀️",":woman_pouting:"],
-    ["🙅",":person_gesturing_NO:"],["🙅‍♂️",":man_gesturing_NO:"],["🙅‍♀️",":woman_gesturing_NO:"],
-    ["🙆",":person_gesturing_OK:"],["🙆‍♂️",":man_gesturing_OK:"],["🙆‍♀️",":woman_gesturing_OK:"],
-    ["💁",":person_tipping_hand:"],["💁‍♂️",":man_tipping_hand:"],["💁‍♀️",":woman_tipping_hand:"],
-    ["🙋",":person_raising_hand:"],["🙋‍♂️",":man_raising_hand:"],["🙋‍♀️",":woman_raising_hand:"],
-    ["🧏",":deaf_person:"],["🧏‍♂️",":deaf_man:"],["🧏‍♀️",":deaf_woman:"],["🙇",":person_bowing:"],
-    ["🙇‍♂️",":man_bowing:"],["🙇‍♀️",":woman_bowing:"],["🤦",":person_facepalming:"],["🤦‍♂️",":man_facepalming:"],
-    ["🤦‍♀️",":woman_facepalming:"],["🤷",":person_shrugging:"],["🤷‍♂️",":man_shrugging:"],
-    ["🤷‍♀️",":woman_shrugging:"],["👨‍⚕️",":man_health_worker:"],["👩‍⚕️",":woman_health_worker:"],
-    ["👨‍🎓",":man_student:"],["👩‍🎓",":woman_student:"],["👨‍🏫",":man_teacher:"],["👩‍🏫",":woman_teacher:"],
-    ["👨‍⚖️",":man_judge:"],["👩‍⚖️",":woman_judge:"],["👨‍🌾",":man_farmer:"],["👩‍🌾",":woman_farmer:"],
-    ["👨‍🍳",":man_cook:"],["👩‍🍳",":woman_cook:"],["👨‍🔧",":man_mechanic:"],["👩‍🔧",":woman_mechanic:"],
-    ["👨‍🏭",":man_factory_worker:"],["👩‍🏭",":woman_factory_worker:"],["👨‍💼",":man_office_worker:"],
-    ["👩‍💼",":woman_office_worker:"],["👨‍🔬",":man_scientist:"],["👩‍🔬",":woman_scientist:"],
-    ["👨‍💻",":man_technologist:"],["👩‍💻",":woman_technologist:"],["👨‍🎤",":man_singer:"],["👩‍🎤",":woman_singer:"],
-    ["👨‍🎨",":man_artist:"],["👩‍🎨",":woman_artist:"],["👨‍✈️",":man_pilot:"],["👩‍✈️",":woman_pilot:"],
-    ["👨‍🚀",":man_astronaut:"],["👩‍🚀",":woman_astronaut:"],["👨‍🚒",":man_firefighter:"],
-    ["👩‍🚒",":woman_firefighter:"],["👮",":police_officer:"],["👮‍♂️",":man_police_officer:"],
-    ["👮‍♀️",":woman_police_officer:"],["🕵️",":detective:"],["🕵️‍♂️",":man_detective:"],
-    ["🕵️‍♀️",":woman_detective:"],["💂",":guard:"],["💂‍♂️",":man_guard:"],["💂‍♀️",":woman_guard:"],
-    ["👷",":construction_worker:"],["👷‍♂️",":man_construction_worker:"],["👷‍♀️",":woman_construction_worker:"],
-    ["🤴",":prince:"],["👸",":princess:"],["👳",":person_wearing_turban:",":turban"],["👳‍♂️",":man_wearing_turban:"],
-    ["👳‍♀️",":woman_wearing_turban:"],["👲",":person_with_skullcap:"],["🧕",":woman_with_headscarf:"],
-    ["🤵",":person_in_tuxedo:"],["👰",":person_with_veil:"],["🤰",":pregnant_woman:"],["🤱",":breast-feeding:"],
-    ["👼",":baby_angel:"],["🎅",":Santa_Claus:"],["🤶",":Mrs._Claus:"],["🦸",":superhero:"],
-    ["🦸‍♂️",":man_superhero:"],["🦸‍♀️",":woman_superhero:"],["🦹",":supervillain:"],["🦹‍♂️",":man_supervillain:"],
-    ["🦹‍♀️",":woman_supervillain:"],["🧙",":mage:"],["🧙‍♂️",":man_mage:"],["🧙‍♀️",":woman_mage:"],["🧚",":fairy:"],
-    ["🧚‍♂️",":man_fairy:"],["🧚‍♀️",":woman_fairy:"],["🧛",":vampire:"],["🧛‍♂️",":man_vampire:"],
-    ["🧛‍♀️",":woman_vampire:"],["🧜",":merperson:"],["🧜‍♂️",":merman:"],["🧜‍♀️",":mermaid:"],["🧝",":elf:"],
-    ["🧝‍♂️",":man_elf:"],["🧝‍♀️",":woman_elf:"],["🧞",":genie:"],["🧞‍♂️",":man_genie:"],["🧞‍♀️",":woman_genie:"],
-    ["🧟",":zombie:"],["🧟‍♂️",":man_zombie:"],["🧟‍♀️",":woman_zombie:"],["💆",":person_getting_massage:"],
-    ["💆‍♂️",":man_getting_massage:"],["💆‍♀️",":woman_getting_massage:"],["💇",":person_getting_haircut:"],
-    ["💇‍♂️",":man_getting_haircut:"],["💇‍♀️",":woman_getting_haircut:"],["🚶",":person_walking:"],
-    ["🚶‍♂️",":man_walking:"],["🚶‍♀️",":woman_walking:"],["🧍",":person_standing:"],["🧍‍♂️",":man_standing:"],
-    ["🧍‍♀️",":woman_standing:"],["🧎",":person_kneeling:"],["🧎‍♂️",":man_kneeling:"],["🧎‍♀️",":woman_kneeling:"],
-    ["👨‍🦯",":man_with_white_cane:"],["👩‍🦯",":woman_with_white_cane:"],["👨‍🦼",":man_in_motorized_wheelchair:"],
-    ["👩‍🦼",":woman_in_motorized_wheelchair:"],["👨‍🦽",":man_in_manual_wheelchair:"],
-    ["👩‍🦽",":woman_in_manual_wheelchair:"],["🏃",":person_running:",":run"],["🏃‍♂️",":man_running:"],
-    ["🏃‍♀️",":woman_running:"],["💃",":woman_dancing:"],["🕺",":man_dancing:"],["🕴️",":person_in_suit_levitating:"],
-    ["👯",":people_with_bunny_ears:"],["👯‍♂️",":men_with_bunny_ears:"],["👯‍♀️",":women_with_bunny_ears:"],
-    ["🧖",":person_in_steamy_room:"],["🧖‍♂️",":man_in_steamy_room:"],["🧖‍♀️",":woman_in_steamy_room:"],
-    ["🧗",":person_climbing:"],["🧗‍♂️",":man_climbing:"],["🧗‍♀️",":woman_climbing:"],["🤺",":person_fencing:"],
-    ["🏇",":horse_racing:"],["⛷️",":skier:"],["🏂",":snowboarder:"],["🏌️",":person_golfing:"],
-    ["🏌️‍♂️",":man_golfing:"],["🏌️‍♀️",":woman_golfing:"],["🏄",":person_surfing:"],["🏄‍♂️",":man_surfing:"],
-    ["🏄‍♀️",":woman_surfing:"],["🚣",":person_rowing_boat:"],["🚣‍♂️",":man_rowing_boat:"],
-    ["🚣‍♀️",":woman_rowing_boat:"],["🏊",":person_swimming:"],["🏊‍♂️",":man_swimming:"],
-    ["🏊‍♀️",":woman_swimming:"],["⛹️",":person_bouncing_ball:"],["⛹️‍♂️",":man_bouncing_ball:"],
-    ["⛹️‍♀️",":woman_bouncing_ball:"],["🏋️",":person_lifting_weights:"],["🏋️‍♂️",":man_lifting_weights:"],
-    ["🏋️‍♀️",":woman_lifting_weights:"],["🚴",":person_biking:"],["🚴‍♂️",":man_biking:"],["🚴‍♀️",":woman_biking:"],
-    ["🚵",":person_mountain_biking:"],["🚵‍♂️",":man_mountain_biking:"],["🚵‍♀️",":woman_mountain_biking:"],
-    ["🤸",":person_cartwheeling:"],["🤸‍♂️",":man_cartwheeling:"],["🤸‍♀️",":woman_cartwheeling:"],
-    ["🤼",":people_wrestling:"],["🤼‍♂️",":men_wrestling:"],["🤼‍♀️",":women_wrestling:"],
-    ["🤽",":person_playing_water_polo:"],["🤽‍♂️",":man_playing_water_polo:"],["🤽‍♀️",":woman_playing_water_polo:"],
-    ["🤾",":person_playing_handball:"],["🤾‍♂️",":man_playing_handball:"],["🤾‍♀️",":woman_playing_handball:"],
-    ["🤹",":person_juggling:"],["🤹‍♂️",":man_juggling:"],["🤹‍♀️",":woman_juggling:"],
-    ["🧘",":person_in_lotus_position:"],["🧘‍♂️",":man_in_lotus_position:"],["🧘‍♀️",":woman_in_lotus_position:"],
-    ["🛀",":person_taking_bath:"],["🛌",":person_in_bed:"],["🧑‍🤝‍🧑",":people_holding_hands:"],
-    ["👭",":women_holding_hands:"],["👫",":woman_and_man_holding_hands:"],["👬",":men_holding_hands:"],
-    ["💏",":kiss:"],["👩‍❤️‍💋‍👨",":kiss:_woman,_man:"],["👨‍❤️‍💋‍👨",":kiss:_man,_man:"],
-    ["👩‍❤️‍💋‍👩",":kiss:_woman,_woman:"],["💑",":couple_with_heart:"],["👩‍❤️‍👨",":couple_with_heart:_woman,_man:"],
-    ["👨‍❤️‍👨",":couple_with_heart:_man,_man:"],["👩‍❤️‍👩",":couple_with_heart:_woman,_woman:"],["👪",":family:"],
-    ["👨‍👩‍👦",":family:_man,_woman,_boy:"],["👨‍👩‍👧",":family:_man,_woman,_girl:"],
-    ["👨‍👩‍👧‍👦",":family:_man,_woman,_girl,_boy:"],["👨‍👩‍👦‍👦",":family:_man,_woman,_boy,_boy:"],
-    ["👨‍👩‍👧‍👧",":family:_man,_woman,_girl,_girl:"],["👨‍👨‍👦",":family:_man,_man,_boy:"],
-    ["👨‍👨‍👧",":family:_man,_man,_girl:"],["👨‍👨‍👧‍👦",":family:_man,_man,_girl,_boy:"],
-    ["👨‍👨‍👦‍👦",":family:_man,_man,_boy,_boy:"],["👨‍👨‍👧‍👧",":family:_man,_man,_girl,_girl:"],
-    ["👩‍👩‍👦",":family:_woman,_woman,_boy:"],["👩‍👩‍👧",":family:_woman,_woman,_girl:"],
-    ["👩‍👩‍👧‍👦",":family:_woman,_woman,_girl,_boy:"],["👩‍👩‍👦‍👦",":family:_woman,_woman,_boy,_boy:"],
-    ["👩‍👩‍👧‍👧",":family:_woman,_woman,_girl,_girl:"],["👨‍👦",":family:_man,_boy:"],
-    ["👨‍👦‍👦",":family:_man,_boy,_boy:"],["👨‍👧",":family:_man,_girl:"],["👨‍👧‍👦",":family:_man,_girl,_boy:"],
-    ["👨‍👧‍👧",":family:_man,_girl,_girl:"],["👩‍👦",":family:_woman,_boy:"],["👩‍👦‍👦",":family:_woman,_boy,_boy:"],
-    ["👩‍👧",":family:_woman,_girl:"],["👩‍👧‍👦",":family:_woman,_girl,_boy:"],
-    ["👩‍👧‍👧",":family:_woman,_girl,_girl:"],["🗣️",":speaking_head:"],["👤",":bust_in_silhouette:"],
-    ["👥",":busts_in_silhouette:"],["👣",":footprints:"],["🐵",":monkey_face:"],["🐒",":monkey:"],["🦍",":gorilla:"],
-    ["🦧",":orangutan:"],["🐶",":dog_face:"],["🐕",":dog:"],["🦮",":guide_dog:"],["🐕‍🦺",":service_dog:"],
-    ["🐩",":poodle:"],["🐺",":wolf:"],["🦊",":fox:"],["🦝",":raccoon:"],["🐱",":cat_face:"],["🐈",":cat:"],
-    ["🦁",":lion:"],["🐯",":tiger_face:"],["🐅",":tiger:"],["🐆",":leopard:"],["🐴",":horse_face:"],["🐎",":horse:"],
-    ["🦄",":unicorn:"],["🦓",":zebra:"],["🦌",":deer:"],["🐮",":cow_face:"],["🐂",":ox:"],["🐃",":water_buffalo:"],
-    ["🐄",":cow:"],["🐷",":pig_face:"],["🐖",":pig:"],["🐗",":boar:",":boar"],["🐽",":pig_nose:"],["🐏",":ram:"],
-    ["🐑",":ewe:"],["🐐",":goat:"],["🐪",":camel:"],["🐫",":two-hump_camel:"],["🦙",":llama:"],["🦒",":giraffe:"],
-    ["🐘",":elephant:"],["🦏",":rhinoceros:"],["🦛",":hippopotamus:"],["🐭",":mouse_face:"],["🐁",":mouse:"],
-    ["🐀",":rat:"],["🐹",":hamster:"],["🐰",":rabbit_face:"],["🐇",":rabbit:"],["🐿️",":chipmunk:"],["🦔",":hedgehog:"],
-    ["🦇",":bat:"],["🐻",":bear:",":bear"],["🐨",":koala:"],["🐼",":panda:"],["🦥",":sloth:"],["🦦",":otter:"],
-    ["🦨",":skunk:"],["🦘",":kangaroo:"],["🦡",":badger:"],["🐾",":paw_prints:"],["🦃",":turkey:"],["🐔",":chicken:"],
-    ["🐓",":rooster:"],["🐣",":hatching_chick:"],["🐤",":baby_chick:"],["🐥",":front-facing_baby_chick:"],
-    ["🐦",":bird:"],["🐧",":penguin:"],["🕊️",":dove:"],["🦅",":eagle:"],["🦆",":duck:"],["🦢",":swan:"],["🦉",":owl:"],
-    ["🦩",":flamingo:"],["🦚",":peacock:"],["🦜",":parrot:"],["🐸",":frog:"],["🐊",":crocodile:"],["🐢",":turtle:"],
-    ["🦎",":lizard:"],["🐍",":snake:"],["🐲",":dragon_face:"],["🐉",":dragon:"],["🦕",":dinosaur:",":sauropod:"],
-    ["🦖",":dinosaur:",":T-Rex:"],["🐳",":spouting_whale:"],["🐋",":whale:"],["🐬",":dolphin:"],["🐟",":fish:"],
-    ["🐠",":tropical_fish:"],["🐡",":blowfish:"],["🦈",":shark:"],["🐙",":octopus:"],["🐚",":spiral_shell:"],
-    ["🐌",":snail:",":snail"],["🦋",":butterfly:"],["🐛",":bug:"],["🐜",":ant:"],["🐝",":honeybee:"],
-    ["🐞",":lady_beetle:",":bug"],["🦗",":cricket:"],["🕷️",":spider:"],["🕸️",":spider_web:"],["🦂",":scorpion:"],
-    ["🦟",":mosquito:"],["🦠",":microbe:"],["💐",":bouquet:"],["🌸",":cherry_blossom:"],["💮",":white_flower:"],
-    ["🏵️",":rosette:"],["🌹",":rose:",":sunflower"],["🥀",":wilted_flower:"],["🌺",":hibiscus:"],["🌻",":sunflower:"],
-    ["🌼",":blossom:"],["🌷",":tulip:"],["🌱",":seedling:"],["🌲",":evergreen_tree:"],["🌳",":deciduous_tree:"],
-    ["🌴",":palm_tree:"],["🌵",":cactus:"],["🌾",":sheaf_of_rice:"],["🌿",":herb:"],["☘️",":shamrock:"],
-    ["🍀",":four_leaf_clover:",":clover"],["🍁",":maple_leaf:"],["🍂",":fallen_leaf:"],
-    ["🍃",":leaf_fluttering_in_wind:"],["🍇",":grapes:"],["🍈",":melon:"],["🍉",":watermelon:"],["🍊",":tangerine:"],
-    ["🍋",":lemon:"],["🍌",":banana:",":banana"],["🍍",":pineapple:"],["🥭",":mango:"],["🍎",":red_apple:"],
-    ["🍏",":green_apple:"],["🍐",":pear:"],["🍑",":peach:"],["🍒",":cherries:"],["🍓",":strawberry:"],
-    ["🥝",":kiwi_fruit:"],["🍅",":tomato:"],["🥥",":coconut:"],["🥑",":avocado:"],["🍆",":eggplant:"],["🥔",":potato:"],
-    ["🥕",":carrot:"],["🌽",":ear_of_corn:"],["🌶️",":hot_pepper:"],["🥒",":cucumber:"],["🥬",":leafy_green:"],
-    ["🥦",":broccoli:"],["🧄",":garlic:"],["🧅",":onion:"],["🍄",":mushroom:"],["🥜",":peanuts:"],["🌰",":chestnut:"],
-    ["🍞",":bread:"],["🥐",":croissant:"],["🥖",":baguette_bread:"],["🥨",":pretzel:"],["🥯",":bagel:"],
-    ["🥞",":pancakes:"],["🧇",":waffle:"],["🧀",":cheese_wedge:",":cheese"],["🍖",":meat_on_bone:"],
-    ["🍗",":poultry_leg:"],["🥩",":cut_of_meat:"],["🥓",":bacon:"],["🍔",":hamburger:",":hamburger"],
-    ["🍟",":french_fries:",":fries"],["🍕",":pizza:",":pizza"],["🌭",":hot_dog:"],["🥪",":sandwich:"],["🌮",":taco:"],
-    ["🌯",":burrito:"],["🥙",":stuffed_flatbread:"],["🧆",":falafel:"],["🥚",":egg:"],["🍳",":cooking:"],
-    ["🥘",":shallow_pan_of_food:"],["🍲",":pot_of_food:"],["🥣",":bowl_with_spoon:"],["🥗",":green_salad:"],
-    ["🍿",":popcorn:"],["🧈",":butter:"],["🧂",":salt:"],["🥫",":canned_food:"],["🍱",":bento_box:"],
-    ["🍘",":rice_cracker:"],["🍙",":rice_ball:",":rice_ball"],["🍚",":cooked_rice:"],["🍛",":curry_rice:"],
-    ["🍜",":steaming_bowl:"],["🍝",":spaghetti:"],["🍠",":roasted_sweet_potato:"],["🍢",":oden:"],
-    ["🍣",":sushi:",":sushi"],["🍤",":fried_shrimp:"],["🍥",":fish_cake_with_swirl:"],["🥮",":moon_cake:"],
-    ["🍡",":dango:"],["🥟",":dumpling:"],["🥠",":fortune_cookie:"],["🥡",":takeout_box:"],["🦀",":crab:"],
-    ["🦞",":lobster:"],["🦐",":shrimp:"],["🦑",":squid:"],["🦪",":oyster:"],["🍦",":soft_ice_cream:"],
-    ["🍧",":shaved_ice:"],["🍨",":ice_cream:"],["🍩",":doughnut:"],["🍪",":cookie:",":cookie"],
-    ["🎂",":birthday_cake:",":cake"],["🍰",":shortcake:",":cake_part"],["🧁",":cupcake:"],["🥧",":pie:"],
-    ["🍫",":chocolate_bar:"],["🍬",":candy:"],["🍭",":lollipop:"],["🍮",":custard:"],["🍯",":honey_pot:"],
-    ["🍼",":baby_bottle:"],["🥛",":glass_of_milk:"],["☕",":coffee:",":hot_beverage:",":coffee"],
-    ["🍵",":teacup_without_handle:"],["🍶",":sake:"],["🍾",":bottle_with_popping_cork:"],
-    ["🍷",":wine_glass:",":wine"],["🍸",":cocktail_glass:",":cocktail"],["🍹",":tropical_drink:",":tropical"],
-    ["🍺",":beer_mug:",":beer"],["🍻",":clinking_beer_mugs:",":beers"],["🥂",":clinking_glasses:"],
-    ["🥃",":tumbler_glass:"],["🥤",":cup_with_straw:"],["🧃",":beverage_box:"],["🧉",":mate:"],["🧊",":ice:"],
-    ["🥢",":chopsticks:"],["🍽️",":fork_and_knife_with_plate:"],["🍴",":fork_and_knife:"],["🥄",":spoon:"],
-    ["🔪",":kitchen_knife:"],["🏺",":amphora:"],["🌍",":globe_showing_Europe-Africa:"],
-    ["🌎",":globe_showing_Americas:"],["🌏",":globe_showing_Asia-Australia:"],["🌐",":globe_with_meridians:"],
-    ["🗺️",":world_map:"],["🗾",":map_of_Japan:"],["🧭",":compass:"],["🏔️",":snow-capped_mountain:"],
-    ["⛰️",":mountain:"],["🌋",":volcano:"],["🗻",":mount_fuji:"],["🏕️",":camping:"],["🏖️",":beach_with_umbrella:"],
-    ["🏜️",":desert:"],["🏝️",":desert_island:"],["🏞️",":national_park:"],["🏟️",":stadium:"],
-    ["🏛️",":classical_building:"],["🏗️",":building_construction:"],["🧱",":brick:"],["🏘️",":houses:"],
-    ["🏚️",":derelict_house:"],["🏠",":house:"],["🏡",":house_with_garden:"],["🏢",":office_building:"],
-    ["🏣",":Japanese_post_office:"],["🏤",":post_office:"],["🏥",":hospital:"],["🏦",":bank:"],["🏨",":hotel:"],
-    ["🏩",":love_hotel:"],["🏪",":convenience_store:"],["🏫",":school:"],["🏬",":department_store:"],
-    ["🏭",":factory:"],["🏯",":Japanese_castle:"],["🏰",":castle:"],["💒",":wedding:"],["🗼",":Tokyo_tower:"],
-    ["🗽",":Statue_of_Liberty:"],["⛪",":church:"],["🕌",":mosque:"],["🛕",":hindu_temple:"],["🕍",":synagogue:"],
-    ["⛩️",":shinto_shrine:"],["🕋",":kaaba:"],["⛲",":fountain:"],["⛺",":tent:"],["🌁",":foggy:"],
-    ["🌃",":night_with_stars:"],["🏙️",":cityscape:"],["🌄",":sunrise_over_mountains:"],["🌅",":sunrise:"],
-    ["🌆",":cityscape_at_dusk:"],["🌇",":sunset:"],["🌉",":bridge_at_night:"],["♨️",":hot_springs:"],
-    ["🎠",":carousel_horse:"],["🎡",":ferris_wheel:"],["🎢",":roller_coaster:"],["💈",":barber_pole:"],
-    ["🎪",":circus_tent:"],["🚂",":locomotive:"],["🚃",":railway_car:"],["🚄",":high-speed_train:"],
-    ["🚅",":bullet_train:"],["🚆",":train:"],["🚇",":metro:"],["🚈",":light_rail:"],["🚉",":station:"],["🚊",":tram:"],
-    ["🚝",":monorail:"],["🚞",":mountain_railway:"],["🚋",":tram_car:"],["🚌",":bus:"],["🚍",":oncoming_bus:"],
-    ["🚎",":trolleybus:"],["🚐",":minibus:"],["🚑",":ambulance:"],["🚒",":fire_engine:"],["🚓",":police_car:"],
-    ["🚔",":oncoming_police_car:"],["🚕",":taxi:"],["🚖",":oncoming_taxi:"],["🚗",":automobile:"],
-    ["🚘",":oncoming_automobile:"],["🚙",":sport_utility_vehicle:"],["🚚",":delivery_truck:"],
-    ["🚛",":articulated_lorry:"],["🚜",":tractor:"],["🏎️",":racing_car:"],["🏍️",":motorcycle:"],
-    ["🛵",":motor_scooter:"],["🦽",":manual_wheelchair:"],["🦼",":motorized_wheelchair:"],["🛺",":auto_rickshaw:"],
-    ["🚲",":bicycle:",":bike"],["🛴",":kick_scooter:"],["🛹",":skateboard:"],["🚏",":bus_stop:"],["🛣️",":motorway:"],
-    ["🛤️",":railway_track:"],["🛢️",":oil_drum:"],["⛽",":fuel_pump:"],["🚨",":rotating_light",":police_car_light:"],
-    ["🚥",":horizontal_traffic_light:"],["🚦",":vertical_traffic_light:"],["🛑",":stop_sign:"],
-    ["🚧",":construction:"],["⚓",":anchor:"],["⛵",":sailboat:"],["🛶",":canoe:"],["🚤",":speedboat:"],
-    ["🛳️",":passenger_ship:"],["⛴️",":ferry:"],["🛥️",":motor_boat:"],["🚢",":ship:"],["✈️",":airplane:"],
-    ["🛩️",":small_airplane:"],["🛫",":airplane_departure:"],["🛬",":airplane_arrival:"],["🪂",":parachute:"],
-    ["💺",":seat:"],["🚁",":helicopter:"],["🚟",":suspension_railway:"],["🚠",":mountain_cableway:"],
-    ["🚡",":aerial_tramway:"],["🛰️",":satellite:"],["🚀",":rocket:"],["🛸",":flying_saucer:"],
-    ["🛎️",":bellhop_bell:"],["🧳",":luggage:"],["⌛",":hourglass_done:"],["⏳",":hourglass_not_done:"],
-    ["⌚",":watch:"],["⏰",":alarm_clock:"],["⏱️",":stopwatch:"],["⏲️",":timer_clock:"],
-    ["🕰️",":mantelpiece_clock:"],["🕛",":twelve_o’clock:"],["🕧",":twelve-thirty:"],["🕐",":one_o’clock:"],
-    ["🕜",":one-thirty:"],["🕑",":two_o’clock:"],["🕝",":two-thirty:"],["🕒",":three_o’clock:"],
-    ["🕞",":three-thirty:"],["🕓",":four_o’clock:"],["🕟",":four-thirty:"],["🕔",":five_o’clock:"],
-    ["🕠",":five-thirty:"],["🕕",":six_o’clock:"],["🕡",":six-thirty:"],["🕖",":seven_o’clock:"],
-    ["🕢",":seven-thirty:"],["🕗",":eight_o’clock:"],["🕣",":eight-thirty:"],["🕘",":nine_o’clock:"],
-    ["🕤",":nine-thirty:"],["🕙",":ten_o’clock:"],["🕥",":ten-thirty:"],["🕚",":eleven_o’clock:"],
-    ["🕦",":eleven-thirty:"],["🌑",":new_moon:"],["🌒",":waxing_crescent_moon:"],["🌓",":first_quarter_moon:"],
-    ["🌔",":waxing_gibbous_moon:"],["🌕",":full_moon:"],["🌖",":waning_gibbous_moon:"],["🌗",":last_quarter_moon:"],
-    ["🌘",":waning_crescent_moon:"],["🌙",":crescent_moon:"],["🌚",":new_moon_face:"],
-    ["🌛",":first_quarter_moon_face:"],["🌜",":last_quarter_moon_face:"],["🌡️",":thermometer:"],
-    ["☀️",":sun:",":sun"],["🌝",":full_moon_face:"],["🌞",":sun_with_face:"],["🪐",":ringed_planet:"],
-    ["⭐",":star:",":star"],["🌟",":glowing_star:"],["🌠",":shooting_star:"],["🌌",":milky_way:"],
-    ["☁️",":cloud:",":cloud"],["⛅",":sun_behind_cloud:",":partly_sunny:"],
-    ["⛈️",":cloud_with_lightning_and_rain:"],["🌤️",":sun_behind_small_cloud:"],["🌥️",":sun_behind_large_cloud:"],
-    ["🌦️",":sun_behind_rain_cloud:"],["🌧️",":cloud_with_rain:"],["🌨️",":cloud_with_snow:"],
-    ["🌩️",":cloud_with_lightning:"],["🌪️",":tornado:"],["🌫️",":fog:"],["🌬️",":wind_face:"],["🌀",":cyclone:"],
-    ["🌈",":rainbow:",":rainbow"],["🌂",":closed_umbrella:"],["☂️",":umbrella:"],["☔",":umbrella_with_rain_drops:"],
-    ["⛱️",":umbrella_on_ground:"],["⚡",":zap:",":high_voltage:",":zap"],["❄️",":snowflake:"],["☃️",":snowman:"],
-    ["⛄",":snowman_without_snow:"],["☄️",":comet:"],["🔥",":fire:",":fire"],["💧",":droplet:"],
-    ["🌊",":ocean:",":water_wave:"],["🎃",":jack-o-lantern:"],["🎄",":Christmas_tree:"],["🎆",":fireworks:"],
-    ["🎇",":sparkler:"],["🧨",":firecracker:"],["✨",":sparkles:"],["🎈",":balloon:"],["🎉",":party_popper:",":party"],
-    ["🎊",":confetti_ball:"],["🎋",":tanabata_tree:"],["🎍",":pine_decoration:"],["🎎",":Japanese_dolls:"],
-    ["🎏",":carp_streamer:"],["🎐",":wind_chime:"],["🎑",":moon_viewing_ceremony:"],["🧧",":red_envelope:"],
-    ["🎀",":ribbon:"],["🎁",":wrapped_gift:"],["🎗️",":reminder_ribbon:"],["🎟️",":admission_tickets:"],
-    ["🎫",":ticket:"],["🎖️",":military_medal:"],["🏆",":trophy:",":trophy"],["🏅",":sports_medal:"],
-    ["🥇",":1st_place_medal:"],["🥈",":2nd_place_medal:"],["🥉",":3rd_place_medal:"],["⚽",":soccer_ball:",":soccer"],
-    ["⚾",":baseball:"],["🥎",":softball:"],["🏀",":basketball:"],["🏐",":volleyball:"],
-    ["🏈",":american_football:",":football"],["🏉",":rugby_football:"],["🎾",":tennis:"],["🥏",":flying_disc:"],
-    ["🎳",":bowling:"],["🏏",":cricket_game:"],["🏑",":field_hockey:"],["🏒",":ice_hockey:"],["🥍",":lacrosse:"],
-    ["🏓",":ping_pong:"],["🏸",":badminton:"],["🥊",":boxing_glove:"],["🥋",":martial_arts_uniform:"],
-    ["🥅",":goal_net:"],["⛳",":flag_in_hole:"],["⛸️",":ice_skate:"],["🎣",":fishing_pole:"],["🤿",":diving_mask:"],
-    ["🎽",":running_shirt:"],["🎿",":skis:"],["🛷",":sled:"],["🥌",":curling_stone:"],["🎯",":bullseye:"],
-    ["🪀",":yo-yo:"],["🪁",":kite:"],["🎱",":pool_8_ball:",":8ball"],["🔮",":crystal_ball:"],["🧿",":nazar_amulet:"],
-    ["🎮",":video_game:"],["🕹️",":joystick:"],["🎰",":slot_machine:"],["🎲",":game_die:"],["🧩",":puzzle_piece:"],
-    ["🧸",":teddy_bear:"],["♠️",":spade_suit:"],["♥️",":heart_suit:"],["♦️",":diamond_suit:"],["♣️",":club_suit:"],
-    ["♟️",":chess_pawn:"],["🃏",":joker:"],["🀄",":mahjong_red_dragon:"],["🎴",":flower_playing_cards:"],
-    ["🎭",":performing_arts:"],["🖼️",":framed_picture:"],["🎨",":artist_palette:"],["🧵",":thread:"],["🧶",":yarn:"],
-    ["👓",":glasses:"],["🕶️",":sunglasses:"],["🥽",":goggles:"],["🥼",":lab_coat:"],["🦺",":safety_vest:"],
-    ["👔",":necktie:"],["👕",":t-shirt:"],["👖",":jeans:"],["🧣",":scarf:"],["🧤",":gloves:"],["🧥",":coat:"],
-    ["🧦",":socks:"],["👗",":dress:"],["👘",":kimono:"],["🥻",":sari:"],["🩱",":one-piece_swimsuit:"],["🩲",":briefs:"],
-    ["🩳",":shorts:"],["👙",":bikini:"],["👚",":woman’s_clothes:"],["👛",":purse:"],["👜",":handbag:"],
-    ["👝",":clutch_bag:"],["🛍️",":shopping_bags:"],["🎒",":backpack:"],["👞",":man’s_shoe:"],["👟",":running_shoe:"],
-    ["🥾",":hiking_boot:"],["🥿",":flat_shoe:"],["👠",":high-heeled_shoe:"],["👡",":woman’s_sandal:"],
-    ["🩰",":ballet_shoes:"],["👢",":woman’s_boot:"],["👑",":crown:"],["👒",":woman’s_hat:"],["🎩",":top_hat:"],
-    ["🎓",":graduation_cap:"],["🧢",":billed_cap:"],["⛑️",":rescue_worker’s_helmet:"],["📿",":prayer_beads:"],
-    ["💄",":lipstick:"],["💍",":ring:"],["💎",":gem_stone:"],["🔇",":muted_speaker:"],["🔈",":speaker_low_volume:"],
-    ["🔉",":speaker_medium_volume:"],["🔊",":speaker_high_volume:"],["📢",":loudspeaker:"],["📣",":megaphone:"],
-    ["📯",":postal_horn:",":postal_horn"],["🔔",":bell:"],["🔕",":bell_with_slash:"],["🎼",":musical_score:"],
-    ["🎵",":musical_note:",":music"],["🎶",":musical_notes:"],["🎙️",":studio_microphone:"],["🎚️",":level_slider:"],
-    ["🎛️",":control_knobs:"],["🎤",":microphone:",":microphone"],["🎧",":headphone:"],["📻",":radio:"],
-    ["🎷",":saxophone:"],["🎸",":guitar:",":guitar"],["🎹",":musical_keyboard:"],["🎺",":trumpet:",":trumpet"],
-    ["🎻",":violin:"],["🪕",":banjo:"],["🥁",":drum:"],["📱",":mobile_phone:"],["📲",":mobile_phone_with_arrow:"],
-    ["☎️",":telephone:"],["📞",":telephone_receiver:"],["📟",":pager:"],["📠",":fax_machine:"],["🔋",":battery:"],
-    ["🔌",":electric_plug:"],["💻",":laptop:"],["🖥️",":desktop_computer:"],["🖨️",":printer:"],["⌨️",":keyboard:"],
-    ["🖱️",":computer_mouse:"],["🖲️",":trackball:"],["💽",":computer_disk:"],["💾",":floppy_disk:"],
-    ["💿",":optical_disk:"],["📀",":dvd:"],["🧮",":abacus:"],["🎥",":movie_camera:"],["🎞️",":film_frames:"],
-    ["📽️",":film_projector:"],["🎬",":clapper_board:",":clapper"],["📺",":television:"],["📷",":camera:"],
-    ["📸",":camera_with_flash:"],["📹",":video_camera:"],["📼",":videocassette:"],
-    ["🔍",":magnifying_glass_tilted_left:"],["🔎",":magnifying_glass_tilted_right:"],["🕯️",":candle:"],
-    ["💡",":light_bulb:"],["🔦",":flashlight:"],["🏮",":red_paper_lantern:"],["🪔",":diya_lamp:"],
-    ["📔",":notebook_with_decorative_cover:"],["📕",":closed_book:"],["📖",":open_book:"],["📗",":green_book:"],
-    ["📘",":blue_book:"],["📙",":orange_book:"],["📚",":books:"],["📓",":notebook:"],["📒",":ledger:"],
-    ["📃",":page_with_curl:"],["📜",":scroll:"],["📄",":page_facing_up:"],["📰",":newspaper:"],
-    ["🗞️",":rolled-up_newspaper:"],["📑",":bookmark_tabs:"],["🔖",":bookmark:"],["🏷️",":label:"],
-    ["💰",":money_bag:"],["💴",":yen_banknote:"],["💵",":dollar_banknote:"],["💶",":euro_banknote:"],
-    ["💷",":pound_banknote:"],["💸",":money_with_wings:"],["💳",":credit_card:"],["🧾",":receipt:"],
-    ["💹",":chart_increasing_with_yen:"],["✉️",":envelope:"],["📧",":e-mail:"],["📨",":incoming_envelope:"],
-    ["📩",":envelope_with_arrow:"],["📤",":outbox_tray:"],["📥",":inbox_tray:"],["📦",":package:"],
-    ["📫",":closed_mailbox_with_raised_flag:"],["📪",":closed_mailbox_with_lowered_flag:"],
-    ["📬",":open_mailbox_with_raised_flag:"],["📭",":open_mailbox_with_lowered_flag:"],["📮",":postbox:"],
-    ["🗳️",":ballot_box_with_ballot:"],["✏️",":pencil:"],["✒️",":black_nib:"],["🖋️",":fountain_pen:"],
-    ["🖊️",":pen:"],["🖌️",":paintbrush:"],["🖍️",":crayon:"],["📝",":memo:"],["💼",":briefcase:"],
-    ["📁",":file_folder:"],["📂",":open_file_folder:"],["🗂️",":card_index_dividers:"],["📅",":calendar:"],
-    ["📆",":tear-off_calendar:"],["🗒️",":spiral_notepad:"],["🗓️",":spiral_calendar:"],["📇",":card_index:"],
-    ["📈",":chart_increasing:"],["📉",":chart_decreasing:"],["📊",":bar_chart:"],["📋",":clipboard:"],
-    ["📌",":pushpin:",":pin"],["📍",":round_pushpin:"],["📎",":paperclip:"],["🖇️",":linked_paperclips:"],
-    ["📏",":straight_ruler:"],["📐",":triangular_ruler:"],["✂️",":scissors:"],["🗃️",":card_file_box:"],
-    ["🗄️",":file_cabinet:"],["🗑️",":wastebasket:"],["🔒",":locked:"],["🔓",":unlocked:"],["🔏",":locked_with_pen:"],
-    ["🔐",":locked_with_key:"],["🔑",":key:",":key"],["🗝️",":old_key:"],["🔨",":hammer:"],["🪓",":axe:"],
-    ["⛏️",":pick:"],["⚒️",":hammer_and_pick:"],["🛠️",":hammer_and_wrench:"],["🗡️",":dagger:"],
-    ["⚔️",":crossed_swords:"],["🔫",":water_pistol:"],["🏹",":bow_and_arrow:"],["🛡️",":shield:"],["🔧",":wrench:"],
-    ["🔩",":nut_and_bolt:"],["⚙️",":gear:"],["🗜️",":clamp:"],["⚖️",":balance_scale:"],["🦯",":white_cane:"],
-    ["🔗",":link:"],["⛓️",":chains:"],["🧰",":toolbox:"],["🧲",":magnet:"],["⚗️",":alembic:"],["🧪",":test_tube:"],
-    ["🧫",":petri_dish:"],["🧬",":dna:"],["🔬",":microscope:"],["🔭",":telescope:"],["📡",":satellite_antenna:"],
-    ["💉",":syringe:"],["🩸",":drop_of_blood:"],["💊",":pill:"],["🩹",":adhesive_bandage:"],["🩺",":stethoscope:"],
-    ["🚪",":door:"],["🛏️",":bed:"],["🛋️",":couch_and_lamp:"],["🪑",":chair:"],["🚽",":toilet:"],["🚿",":shower:"],
-    ["🛁",":bathtub:"],["🪒",":razor:"],["🧴",":lotion_bottle:"],["🧷",":safety_pin:"],["🧹",":broom:"],
-    ["🧺",":basket:"],["🧻",":roll_of_paper:"],["🧼",":soap:"],["🧽",":sponge:"],["🧯",":fire_extinguisher:"],
-    ["🛒",":shopping_cart:"],["🚬",":cigarette:"],["⚰️",":coffin:"],["⚱️",":funeral_urn:"],["🗿",":moai:"],
-    ["🏧",":ATM_sign:"],["🚮",":litter_in_bin_sign:"],["🚰",":potable_water:"],["♿",":wheelchair_symbol:"],
-    ["🚹",":men’s_room:"],["🚺",":women’s_room:"],["🚻",":restroom:"],["🚼",":baby_symbol:"],["🚾",":water_closet:"],
-    ["🛂",":passport_control:"],["🛃",":customs:"],["🛄",":baggage_claim:"],["🛅",":left_luggage:"],
-    ["⚠️",":warning:"],["🚸",":children_crossing:"],["⛔",":no_entry:"],["🚫",":prohibited:"],["🚳",":no_bicycles:"],
-    ["🚭",":no_smoking:"],["🚯",":no_littering:"],["🚱",":non-potable_water:"],["🚷",":no_pedestrians:"],
-    ["📵",":no_mobile_phones:"],["🔞",":no_one_under_eighteen:"],["☢️",":radioactive:"],["☣️",":biohazard:"],
-    ["⬆️",":up_arrow:"],["↗️",":up-right_arrow:"],["➡️",":right_arrow:"],["↘️",":down-right_arrow:"],
-    ["⬇️",":down_arrow:"],["↙️",":down-left_arrow:"],["⬅️",":left_arrow:"],["↖️",":up-left_arrow:"],
-    ["↕️",":up-down_arrow:"],["↔️",":left-right_arrow:"],["↩️",":right_arrow_curving_left:"],
-    ["↪️",":left_arrow_curving_right:"],["⤴️",":right_arrow_curving_up:"],["⤵️",":right_arrow_curving_down:"],
-    ["🔃",":clockwise_vertical_arrows:"],["🔄",":counterclockwise_arrows_button:"],["🔙",":BACK_arrow:"],
-    ["🔚",":END_arrow:"],["🔛",":ON!_arrow:"],["🔜",":SOON_arrow:"],["🔝",":TOP_arrow:"],["🛐",":place_of_worship:"],
-    ["⚛️",":atom_symbol:"],["🕉️",":om:"],["✡️",":star_of_David:"],["☸️",":wheel_of_dharma:"],["☯️",":yin_yang:"],
-    ["✝️",":latin_cross:"],["☦️",":orthodox_cross:"],["☪️",":star_and_crescent:"],["☮️",":peace_symbol:"],
-    ["🕎",":menorah:"],["🔯",":dotted_six-pointed_star:"],["♈",":Aries:"],["♉",":Taurus:"],["♊",":Gemini:"],
-    ["♋",":Cancer:"],["♌",":Leo:"],["♍",":Virgo:"],["♎",":Libra:"],["♏",":Scorpio:"],["♐",":Sagittarius:"],
-    ["♑",":Capricorn:"],["♒",":Aquarius:"],["♓",":Pisces:"],["⛎",":Ophiuchus:"],["🔀",":shuffle_tracks_button:"],
-    ["🔁",":repeat_button:"],["🔂",":repeat_single_button:"],["▶️",":play_button:"],["⏩",":fast-forward_button:"],
-    ["⏭️",":next_track_button:"],["⏯️",":play_or_pause_button:"],["◀️",":reverse_button:"],
-    ["⏪",":fast_reverse_button:"],["⏮️",":last_track_button:"],["🔼",":upwards_button:"],["⏫",":fast_up_button:"],
-    ["🔽",":downwards_button:"],["⏬",":fast_down_button:"],["⏸️",":pause_button:"],["⏹️",":stop_button:"],
-    ["⏺️",":record_button:"],["⏏️",":eject_button:"],["🎦",":cinema:"],["🔅",":dim_button:"],
-    ["🔆",":bright_button:"],["📶",":antenna_bars:"],["📳",":vibration_mode:"],["📴",":mobile_phone_off:"],
-    ["♀️",":female_sign:"],["♂️",":male_sign:"],["✖️",":multiply:"],["➕",":plus:"],["➖",":minus:"],
-    ["➗",":divide:"],["♾️",":infinity:"],["‼️",":double_exclamation_mark:"],["⁉️",":exclamation_question_mark:"],
-    ["❓",":red_question_mark:"],["❔",":white_question_mark:"],["❕",":white_exclamation_mark:"],
-    ["❗",":red_exclamation_mark:"],["〰️",":wavy_dash:"],["💱",":currency_exchange:"],["💲",":heavy_dollar_sign:"],
-    ["⚕️",":medical_symbol:"],["♻️",":recycling_symbol:"],["⚜️",":fleur-de-lis:"],["🔱",":trident_emblem:"],
-    ["📛",":name_badge:"],["🔰",":Japanese_symbol_for_beginner:"],["⭕",":hollow_red_circle:"],
-    ["✅",":check_mark_button:"],["☑️",":check_box_with_check:"],["✔️",":check_mark:"],["❌",":cross_mark:"],
-    ["❎",":cross_mark_button:"],["➰",":curly_loop:"],["➿",":double_curly_loop:"],["〽️",":part_alternation_mark:"],
-    ["✳️",":eight-spoked_asterisk:"],["✴️",":eight-pointed_star:"],["❇️",":sparkle:"],["©️",":copyright:"],
-    ["®️",":registered:"],["™️",":trade_mark:"],["#️⃣",":keycap:_#:"],["*️⃣",":keycap:_*:"],["0️⃣",":keycap:_0:"],
-    ["1️⃣",":keycap:_1:"],["2️⃣",":keycap:_2:"],["3️⃣",":keycap:_3:"],["4️⃣",":keycap:_4:"],["5️⃣",":keycap:_5:"],
-    ["6️⃣",":keycap:_6:"],["7️⃣",":keycap:_7:"],["8️⃣",":keycap:_8:"],["9️⃣",":keycap:_9:"],["🔟",":keycap:_10:"],
-    ["🔠",":input_latin_uppercase:"],["🔡",":input_latin_lowercase:"],["🔢",":input_numbers:"],
-    ["🔣",":input_symbols:"],["🔤",":input_latin_letters:"],["🅰️",":A_button_(blood_type):"],
-    ["🆎",":AB_button_(blood_type):"],["🅱️",":B_button_(blood_type):"],["🆑",":CL_button:"],["🆒",":COOL_button:"],
-    ["🆓",":FREE_button:"],["ℹ️",":information:"],["🆔",":ID_button:"],["Ⓜ️",":circled_M:"],["🆕",":NEW_button:"],
-    ["🆖",":NG_button:"],["🅾️",":O_button_(blood_type):"],["🆗",":OK_button:"],["🅿️",":P_button:"],
-    ["🆘",":SOS_button:"],["🆙",":UP!_button:"],["🆚",":VS_button:"],["🈁",":Japanese_“here”_button:"],
-    ["🈂️",":Japanese_“service_charge”_button:"],["🈷️",":Japanese_“monthly_amount”_button:"],
-    ["🈶",":Japanese_“not_free_of_charge”_button:"],["🈯",":Japanese_“reserved”_button:"],
-    ["🉐",":Japanese_“bargain”_button:"],["🈹",":Japanese_“discount”_button:"],
-    ["🈚",":Japanese_“free_of_charge”_button:"],["🈲",":Japanese_“prohibited”_button:"],
-    ["🉑",":Japanese_“acceptable”_button:"],["🈸",":Japanese_“application”_button:"],
-    ["🈴",":Japanese_“passing_grade”_button:"],["🈳",":Japanese_“vacancy”_button:"],
-    ["㊗️",":Japanese_“congratulations”_button:"],["㊙️",":Japanese_“secret”_button:"],
-    ["🈺",":Japanese_“open_for_business”_button:"],["🈵",":Japanese_“no_vacancy”_button:"],["🔴",":red_circle:"],
-    ["🟠",":orange_circle:"],["🟡",":yellow_circle:"],["🟢",":green_circle:"],["🔵",":blue_circle:"],
-    ["🟣",":purple_circle:"],["🟤",":brown_circle:"],["⚫",":black_circle:"],["⚪",":white_circle:"],
-    ["🟥",":red_square:"],["🟧",":orange_square:"],["🟨",":yellow_square:"],["🟩",":green_square:"],
-    ["🟦",":blue_square:"],["🟪",":purple_square:"],["🟫",":brown_square:"],["⬛",":black_large_square:"],
-    ["⬜",":white_large_square:"],["◼️",":black_medium_square:"],["◻️",":white_medium_square:"],
-    ["◾",":black_medium-small_square:"],["◽",":white_medium-small_square:"],["▪️",":black_small_square:"],
-    ["▫️",":white_small_square:"],["🔶",":large_orange_diamond:"],["🔷",":large_blue_diamond:"],
-    ["🔸",":small_orange_diamond:"],["🔹",":small_blue_diamond:"],["🔺",":red_triangle_pointed_up:"],
-    ["🔻",":red_triangle_pointed_down:"],["💠",":diamond_with_a_dot:"],["🔘",":radio_button:"],
-    ["🔳",":white_square_button:"],["🔲",":black_square_button:"],["🏁",":chequered_flag:"],
-    ["🚩",":triangular_flag:"],["🎌",":crossed_flags:"],["🏴",":black_flag:"],["🏳️",":white_flag:"],
-    ["🏳️‍🌈",":rainbow_flag:"],["🏴‍☠️",":pirate_flag:"]]`;

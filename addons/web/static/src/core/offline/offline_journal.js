@@ -276,7 +276,7 @@
         }
     }
 
-    function endMatchingOwner(db, matches, handoff) {
+    function endMatchingOwner(db, matches, handoff, beforeOwnerTransition) {
         const expired = handoff === "signed_out";
         const stores = ["scope", "placeholders", ...(db.objectStoreNames.contains("keys") ? ["keys"] : [])];
         if (expired) {
@@ -290,6 +290,7 @@
             }
             const resumeNotice = expired && (yield* pauseExpiredOwner(tables, owner));
             yield* endScope(tables, owner, handoff, resumeNotice);
+            beforeOwnerTransition?.();
             return owner;
         });
     }
@@ -308,8 +309,9 @@
         return Boolean(yield state.getKey(prefix(...ownerKey(owner, "paused"))));
     }
 
-    async function endOwner(db, expectedEpoch, handoff) {
-        return Boolean(await endMatchingOwner(db, (owner) => owner.epoch === expectedEpoch, handoff));
+    async function endOwner(db, expectedEpoch, handoff, beforeOwnerTransition) {
+        return Boolean(await endMatchingOwner(db, (owner) => owner.epoch === expectedEpoch,
+            handoff, beforeOwnerTransition));
     }
 
     function matchesEndingShell(owner, record, { db, uid }, bootEpoch, navigationAt) {
@@ -369,7 +371,11 @@
         }
     }
 
-    function* pruneTraces(trace, owner) {
+    function traceOutcomeSlot(owner, ...parts) {
+        return ownerKey(owner, "trace-outcome", ...parts);
+    }
+
+    function* pruneTraces({ scope, trace }, owner) {
         const index = trace.index("owner");
         const key = ownerKey(owner);
         const excess = (yield index.count(key)) - TRACE_LIMIT;
@@ -378,6 +384,10 @@
             for (const id of oldest) {
                 yield trace.delete(id);
             }
+            const slot = traceOutcomeSlot(owner);
+            const through = oldest.at(-1);
+            yield scope.delete(realm.IDBKeyRange.bound(slot, [...slot, through, []], true, true));
+            yield scope.put(through, slot);
         }
     }
 
@@ -588,9 +598,10 @@
         _db;
         _makeCodec;
 
-        constructor(db, makeCodec) {
+        constructor(db, makeCodec, beforeOwnerTransition) {
             this._db = db;
             this._makeCodec = makeCodec;
+            this._beforeOwnerTransition = beforeOwnerTransition;
         }
 
         _owned(owner, stores, mode, work) {
@@ -632,6 +643,10 @@
             return this._makeCodec(key);
         }
 
+        /**
+         * Accepts a change only after its strict commit. Rejects without accepting it
+         * if a prerequisite fails or the transaction does not commit.
+         */
         async intake(
             owner,
             { value, dependency, creates = false, v = LEGACY_PROTOCOL },
@@ -758,8 +773,8 @@
             );
             void traceCount.then((count) => {
                 if (!this._closed && count > TRACE_LIMIT) {
-                    return this._owned(owner, ["trace"], "strict", function* ({ trace }) {
-                        yield* pruneTraces(trace, owner);
+                    return this._owned(owner, ["trace"], "strict", function* (tables) {
+                        yield* pruneTraces(tables, owner);
                     });
                 }
             }).catch(reportTracePruneFailure);
@@ -989,6 +1004,10 @@
             }
         }
 
+        /**
+         * Resolves to true after a strict settlement commit, or false if no eligible entry
+         * remains or the attempt is obsolete.
+         */
         settle(
             owner, key, { state, reason, resId, withheld, retryable },
             { rewriteDependency, senderHold, current, project } = {},
@@ -1013,7 +1032,8 @@
                     if (
                         !entry ||
                         entry.dependency ||
-                        !["pending", "paused"].includes(entry.state)
+                        !["pending", "paused"].includes(entry.state) ||
+                        (senderHold && entry.attemptMarker !== senderHold.token)
                     ) {
                         return false;
                     }
@@ -1159,6 +1179,7 @@
             if (typeof db !== "string" || !db || !Number.isSafeInteger(uid) || uid <= 0) {
                 throw new OfflineJournalError("invalid_owner");
             }
+            const beforeOwnerTransition = this._beforeOwnerTransition;
             return transact(this._db, ["scope", "placeholders"], "readwrite", function* (tables) {
                 const record = yield tables.scope.get(ACTIVE);
                 const previous = activeOwner(record);
@@ -1199,13 +1220,18 @@
                     joinAfter: boundary,
                     epochAfter: reuseEpoch ? record.epochAfter ?? record.joinAfter ?? 0 : boundary,
                     bootAt,
+                    ...(reuseEpoch && { readKeyAt: record.readKeyAt }),
                 }, ACTIVE);
+                if (!reuseEpoch) {
+                    beforeOwnerTransition?.();
+                }
                 return { owner, previous: reuseEpoch ? null : previous };
             });
         }
 
-        assertOwner(owner, { snapshot = false } = {}) {
+        assertOwner(owner, { snapshot = false, onSnapshot } = {}) {
             const check = (onMatch) => this._owned(owner, [], "readonly", function* () {
+                onSnapshot?.();
                 onMatch?.(true);
                 return true;
             });
@@ -1221,13 +1247,23 @@
             });
         }
 
+        withEndedOwner(owner, work) {
+            return transact(this._db, ["scope"], "readonly", function* ({ scope }) {
+                const record = yield scope.get(ACTIVE);
+                if (record?.state === "ended" && sameOwner(record, owner)) {
+                    return work();
+                }
+            });
+        }
+
         endOwner(expectedEpoch, handoff) {
-            return endOwner(this._db, expectedEpoch, handoff);
+            return endOwner(this._db, expectedEpoch, handoff, this._beforeOwnerTransition);
         }
 
         endShellOwner(identity, bootEpoch, navigationAt, handoff) {
             return endMatchingOwner(this._db, (owner, record) =>
-                matchesEndingShell(owner, record, identity, bootEpoch, navigationAt), handoff);
+                matchesEndingShell(owner, record, identity, bootEpoch, navigationAt), handoff,
+                this._beforeOwnerTransition);
         }
 
         getOwnerEnd(epoch) {
@@ -1288,9 +1324,9 @@
         }
 
         async getKeys(owner) {
-            const values = await this._owned(owner, [], "readonly", function* ({ scope }) {
+            const values = await this._owned(owner, [], "readonly", function* ({ scope }, record) {
                 const revision = (yield scope.get(keySlot(owner, "revision"))) || 0;
-                const result = { revision };
+                const result = { revision, readKeyAt: record.readKeyAt };
                 for (const slot of KEY_SLOTS) {
                     result[slot] = yield scope.get(keySlot(owner, slot));
                 }
@@ -1301,11 +1337,14 @@
         }
 
         updateKeys(owner, changes, expectedRevision) {
-            return this._owned(owner, [], "readwrite", function* ({ scope }) {
+            return this._owned(owner, [], "readwrite", function* ({ scope }, record) {
                 const revisionKey = keySlot(owner, "revision");
                 const revision = (yield scope.get(revisionKey)) || 0;
                 if (revision !== expectedRevision) {
                     return false;
+                }
+                if (changes.readKeyAt !== undefined) {
+                    yield scope.put({ ...record, readKeyAt: changes.readKeyAt }, ACTIVE);
                 }
                 for (const slot of KEY_SLOTS) {
                     if (Object.hasOwn(changes, slot)) {
@@ -1349,24 +1388,19 @@
 
         async _appendTrace(owner, record) {
             const writer = await this._traceWriter();
-            await this._owned(owner, ["trace"], "strict", function* ({ trace }) {
-                yield trace.add({ ...record, writer });
-                yield* pruneTraces(trace, owner);
-            });
-        }
-
-        _reserveAttempt(owner, key, marker) {
             const codecFor = this._queueCodec.bind(this);
-            return this._owned(owner, ["queue", "counters"], "strict", function* ({ queue, counters, scope }) {
+            return this._owned(owner, ["queue", "counters", "trace"], "strict", function* ({ queue, counters, scope, trace }) {
                 const counter = yield counters.get(ownerKey(owner));
                 const head = yield* pendingHead(queue, owner, counter);
-                if (!head || head.key !== key || head.dependency) {
+                if (!head || head.key !== record.key || head.dependency) {
                     return null;
                 }
                 const codec = yield* codecFor(scope, owner);
                 yield decodeEntry(codec, head, counter);
-                yield queue.put({ ...head, attempted: true, attemptMarker: marker });
-                return head.attempted;
+                yield queue.put({ ...head, attempted: true, attemptMarker: record.attempt });
+                const id = yield trace.add({ ...record, writer, startedAt: Date.now() });
+                yield* pruneTraces({ scope, trace }, owner);
+                return { id, resend: head.attempted };
             });
         }
 
@@ -1386,21 +1420,12 @@
                 trace_id: randomUUID().replaceAll("-", ""),
                 span_id: randomUUID().replaceAll("-", "").slice(0, 16),
             };
-            const resend = await this._reserveAttempt(owner, key, span.attempt);
-            if (resend === null) {
+            const { db, uid, epoch } = owner;
+            const start = await this._appendTrace(owner, { db, uid, epoch, key, ...span });
+            if (!start) {
                 return null;
             }
-            const { db, uid, epoch } = owner;
-            let persisted = false;
-            try {
-                await this._appendTrace(owner, { db, uid, epoch, key, ...span, startedAt: Date.now() });
-                persisted = true;
-            } catch (error) {
-                if (error.code !== "owner_changed") {
-                    console.warn("offline_queue: trace_start_failed", { error: error.name });
-                }
-            }
-            const reservation = { ...span, persisted, resend };
+            const reservation = { ...span, ...start };
             let launched = false;
             try {
                 return await this._owned(owner, ["queue"], "readonly", function* ({ queue, scope }) {
@@ -1424,21 +1449,45 @@
                             throw error;
                         }
                     } finally {
-                        if (persisted) {
-                            void this.noteTraceOutcome(owner, span.attempt, { outcome: "cancelled" });
-                        }
+                        await this.noteTraceOutcome(owner, reservation, { outcome: "cancelled" });
                     }
                 }
             }
         }
 
-        async noteTraceOutcome(owner, attempt, outcome) {
+        async noteTraceOutcome(owner, { id, attempt, trace_id, span_id }, outcome) {
+            let writeError;
             try {
-                await this.finishTrace(owner, attempt, outcome);
+                return await this.finishTrace(owner, attempt, outcome);
             } catch (error) {
-                if (error.code !== "owner_changed") {
-                    console.warn("offline_queue: trace_finish_failed", { error: error.name });
+                if (error.code === "owner_changed") {
+                    return false;
                 }
+                writeError = error;
+            }
+            const unresolved = { outcome: "unresolved", acknowledged: outcome.acknowledged ?? false };
+            console.warn("offline_queue: trace_finish_failed", { error: writeError.name, trace_id, span_id, ...unresolved });
+            try {
+                return await this.finishTrace(owner, attempt, unresolved);
+            } catch (error) {
+                if (error.code === "owner_changed") {
+                    return false;
+                }
+            }
+            try {
+                return await this._owned(owner, [], "strict", function* ({ scope }) {
+                    if (id <= ((yield scope.get(traceOutcomeSlot(owner))) ?? 0)) {
+                        return false;
+                    }
+                    yield scope.put({ ...unresolved, endedAt: Date.now() }, traceOutcomeSlot(owner, id, owner.epoch, attempt));
+                    return true;
+                });
+            } catch (error) {
+                if (error.code === "owner_changed") {
+                    return false;
+                }
+                console.warn("offline_queue: trace_outcome_unavailable", { error: error.name, trace_id, span_id, ...unresolved });
+                throw error;
             }
         }
 
@@ -1472,14 +1521,19 @@
             }
             const { held } = await realm.navigator.locks.query();
             const live = new Set(held.map((lock) => lock.name));
-            return this._owned(owner, ["trace"], "strict", function* ({ trace }) {
+            return this._owned(owner, ["trace"], "strict", function* ({ scope, trace }) {
                 let count = 0;
                 for (const row of rows) {
-                    if (row.epoch === owner.epoch && live.has(TRACE_LOCK + row.writer)) {
+                    const current = yield trace.get(row.id);
+                    if (!current || current.endedAt !== undefined) {
                         continue;
                     }
-                    const current = yield trace.get(row.id);
-                    if (current && current.endedAt === undefined) {
+                    const slot = traceOutcomeSlot(owner, row.id, row.epoch, row.attempt);
+                    const settled = yield scope.get(slot);
+                    if (settled) {
+                        yield trace.put({ ...current, ...settled });
+                        yield scope.delete(slot);
+                    } else if (row.epoch !== owner.epoch || !live.has(TRACE_LOCK + row.writer)) {
                         yield trace.put({
                             ...current,
                             endedAt: Date.now(),
@@ -1531,9 +1585,13 @@
         return true;
     }
 
-    async function openOfflineJournal({ makeCodec, onVersionChange } = {}) {
+    /**
+     * Rejects if opening fails, including blocked upgrades or unsupported formats.
+     * Closes the connection before calling `onVersionChange`.
+     */
+    async function openOfflineJournal({ makeCodec, onVersionChange, beforeOwnerTransition } = {}) {
         const db = await openDatabase(false);
-        const journal = new OfflineJournal(db, makeCodec);
+        const journal = new OfflineJournal(db, makeCodec, beforeOwnerTransition);
         db.onversionchange = (event) => {
             journal.close();
             onVersionChange?.(event);
@@ -1612,6 +1670,7 @@
             isOfflineShellRetired,
             openOfflineJournal,
             retireOfflineShell,
+            randomUUID,
             OfflineJournalError,
         }));
     } else if (typeof realm.importScripts === "function") {
@@ -1622,6 +1681,7 @@
             getOfflineShellRetirement,
             isOfflineShellRetired,
             retireOfflineShell,
+            randomUUID,
             getActiveOwner: () => workerOperation(readActiveOwner, null),
             getBootReadiness: (scope, epoch) => workerOperation(async (db) => {
                 const ready = await getBootReadiness(db, scope, epoch);

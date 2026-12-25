@@ -9,16 +9,21 @@
                 <t t-call="crm.OfflineReviewClose"/>
             </t>
         </Dialog>
-        <div t-else="" class="o_crm_offline_review d-flex flex-column gap-3 p-3 text-start">
-            <t t-call="crm.OfflineReviewContent"/>
-            <div class="border-top pt-3">
+        <div t-else="" class="o_crm_offline_review d-flex flex-column gap-3 overflow-hidden p-3 text-start">
+            <div class="o_crm_offline_review_body overflow-auto">
+                <t t-call="crm.OfflineReviewContent"/>
+            </div>
+            <div class="border-top pt-3 flex-shrink-0">
                 <t t-call="crm.OfflineReviewClose"/>
             </div>
         </div>
     </t>
 
     <t t-name="crm.OfflineReviewContent">
-        <p t-if="review.guidance" dir="auto" class="mb-0 text-break" t-out="review.guidance"/>
+        <h2 t-if="!review.guidance" class="visually-hidden-focusable fs-5" tabindex="-1"
+            t-ref="this.pageHeading" t-on-blur="this.clearActionFocus">Changes to review</h2>
+        <p t-if="review.guidance" dir="auto" class="mb-0 text-break" tabindex="-1"
+           t-ref="this.guidanceRef" t-out="review.guidance"/>
         <div t-else="" class="d-flex flex-column gap-3">
             <p t-if="review.persistence === false" dir="auto" class="mb-0 text-break"
                t-out="this.labels.persistence_not_granted"/>
@@ -29,8 +34,9 @@
                     class="o_crm_offline_review_entry d-flex flex-column gap-2 text-break">
                     <div class="d-flex flex-column gap-1">
                         <strong t-out="entry.actionLabel"/>
-                        <span t-if="entry.state === 'pending' and entry.leadLabel"
-                              dir="auto" t-out="window.String(entry.leadLabel)"/>
+                        <div t-if="entry.state === 'pending' and entry.leadLabel">
+                            <bdi><span dir="auto" t-out="window.String(entry.leadLabel)"/></bdi>
+                        </div>
                         <div class="d-flex flex-wrap gap-2">
                             <time t-att-datetime="entry.dateTime" t-out="entry.timeLabel"/>
                             <span class="fw-semibold" t-out="entry.statusLabel"/>
@@ -52,14 +58,15 @@
                                 t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
                                 t-att-disabled="entry.busy"
-                                data-available-offline="" data-crm-offline-action="recovery"
-                                t-on-click="() => this.open(entry.key)" t-out="this.labels.open"/>
+                                data-available-offline="" data-crm-offline-action="recovery" data-review-action="open"
+                                t-on-click="(ev) => this.open(entry.key, ev.currentTarget)" t-out="this.labels.open"/>
                         <button t-if="entry.canRetry" type="button" class="btn btn-secondary text-wrap text-break"
-                                t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
+                                t-att-class="{ 'py-3': this.props.dialog, 'o-navigable': !this.props.dialog, 'pe-auto': this.props.dialog and entry.busy }"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
                                 t-att-disabled="entry.busy"
-                                data-available-offline="" data-crm-offline-action="recovery"
-                                t-on-click="() => this.tryAgain(entry.key)">
+                                data-available-offline="" data-crm-offline-action="recovery" data-review-action="retry"
+                                t-on-pointerdown="(ev) => this.props.dialog and entry.busy and ev.button === 0 and ev.preventDefault()"
+                                t-on-click="(ev) => this.tryAgain(entry.key, ev.currentTarget)">
                             <span class="d-block" t-out="this.labels.try_again"/>
                             <span class="d-block small" t-out="this.labels.retry_at_tail"/>
                         </button>
@@ -67,14 +74,16 @@
                                 t-att-class="this.props.dialog ? 'py-3' : 'o-navigable'"
                                 t-att-role="this.props.dialog ? undefined : 'menuitem'"
                                 t-att-disabled="entry.busy"
-                                data-available-offline="" data-crm-offline-action="recovery"
-                                t-on-click="() => this.discard(entry.key)" t-out="this.labels.discard"/>
+                                data-available-offline="" data-crm-offline-action="recovery" data-review-action="discard"
+                                t-on-click="(ev) => this.discard(entry.key, ev.currentTarget)" t-out="this.labels.discard"/>
                     </div>
                     <div role="status" dir="auto" class="text-danger"
                          t-att-class="{ 'visually-hidden': !entry.error }" t-out="entry.error"/>
                 </li>
             </ol>
-            <p t-if="review.loading" dir="auto" class="mb-0 text-break" role="status">Loading changes…</p>
+            <p t-if="review.loading" dir="auto" class="mb-0 text-break" role="status">Loading changes...</p>
+            <p t-elif="review.failed" dir="auto" class="mb-0 text-break" role="status">Could not load changes. Close Review and open it again.</p>
+            <p t-elif="!review.entries.length and review.previous" dir="auto" class="mb-0 text-break">No changes on this page.</p>
             <p t-elif="!review.entries.length" dir="auto" class="mb-0 text-break">No changes to review.</p>
             <div t-if="review.previous or review.next" class="d-flex flex-wrap gap-2">
                 <button t-if="review.previous" type="button" class="btn btn-secondary"

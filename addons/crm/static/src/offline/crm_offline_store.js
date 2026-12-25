@@ -1,4 +1,5 @@
 import { Crypto } from "@web/core/crypto";
+import { randomUUID } from "@web/core/offline/offline_journal";
 import {
     getActiveOwner,
     getBoundOfflineOwner,
@@ -353,8 +354,9 @@ registerPurge(async (previous, reason) => {
     }
 });
 
-/** Supply live ordered company IDs and, for delayed loads, an isCurrent check owned by the view. */
-export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
+/** `getCompanyIds` reads live, ordered company IDs. The opener resolves to the scoped store or `null`.
+ * Pass `isCurrent` to individual delayed load operations, not to the opener. */
+export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction } = {}) {
     const companies = serializeCompanies(getCompanyIds?.());
     owner ??= await getActiveOwner();
     if (!owner || owner.state !== "active" || !companies) {
@@ -376,7 +378,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             }
             if (row) {
                 await resultOf(records.delete(prefixRange(namespace)));
-                await resultOf(records.put({ key: versionKey, value: crypto.randomUUID() }));
+                await resultOf(records.put({ key: versionKey, value: randomUUID() }));
             }
             seed = Array.from(crypto.getRandomValues(new Uint8Array(32)));
             await put(records, lookupKey, await codec.encrypt(seed));
@@ -513,7 +515,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         }
         const coverage = [];
         for (const { messages, token, ...bounds } of byAge) {
-            const windowToken = token ?? crypto.randomUUID();
+            const windowToken = token ?? randomUUID();
             if (!token) {
                 await put(records, keyFor("historyWindow", target, windowToken), await codec.encrypt(messages), {
                     savedAt: bounds.savedAt,
@@ -555,14 +557,17 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         return changed;
     }
 
-    async function evictOldest(options) {
-        return run("readwrite", options, async (records, codec, scope) => {
+    async function evictOldest({ isCurrent = () => true, accessVersion } = {}) {
+        if (!isCurrent()) {
+            return false;
+        }
+        const result = await run("readwrite", { accessVersion }, async (records, codec, scope) => {
             const { keyFor, prefix } = scope;
             const oldest = await resultOf(
                 records.index("snapshotByTime").getAllKeys(prefixRange(prefix), EVICTION_BATCH_SIZE)
             );
             let remaining = EVICTION_BATCH_SIZE;
-            let removedLead = false;
+            const removedLeads = [];
             for (const key of oldest) {
                 const target = key.at(-1);
                 const history = await readHistoryPart(records, codec, scope, target);
@@ -576,18 +581,25 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                     await put(records, keyFor("history", target), await codec.encrypt(history));
                     remaining -= removed.size;
                 } else {
-                    removedLead = await deleteSnapshots(records, scope, [target]) || removedLead;
+                    const id = await decode(codec, await resultOf(records.get(key)));
+                    if (await deleteSnapshots(records, scope, [target])) {
+                        removedLeads.push(id);
+                    }
                     remaining--;
                 }
                 if (!remaining) {
                     break;
                 }
             }
-            if (removedLead) {
+            if (removedLeads.length) {
                 await put(records, keyFor("eviction"), await codec.encrypt(true));
             }
-            return remaining < EVICTION_BATCH_SIZE;
+            return { changed: remaining < EVICTION_BATCH_SIZE, removedLeads };
         });
+        if (result?.removedLeads.length) {
+            onLeadEviction?.(result.removedLeads, JSON.parse(companies));
+        }
+        return result?.changed;
     }
 
     async function write(options, work, scoped = true) {
@@ -626,7 +638,9 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             run("readwrite", options, async (records, codec, scope) => {
                 const result = scoped && !scope ? { changed: false } : await remove(records, codec, scope);
                 if (result?.changed || nextAccessVersion !== undefined) {
-                    await resultOf(records.put({ key: versionKey, value: nextAccessVersion ?? crypto.randomUUID() }));
+                    const version = { key: versionKey, value: nextAccessVersion ?? randomUUID() };
+                    await resultOf(records.put(version));
+                    return { ...result, accessVersion: version.value };
                 }
                 return result;
             }, { scoped, useKey, allowEmptyScope: true })
@@ -635,6 +649,22 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             await retireReadiness();
         }
         return outcome;
+    }
+
+    function discardSnapshot(kind, id, snapshot, { isCurrent }, remove) {
+        return invalidate({ isCurrent }, async (records, _codec, scope) => {
+            const target = await scope.leadKey(id);
+            const current = (await resultOf(records.get(scope.keyFor(kind, target))))?.data;
+            const previousAccessVersion = (await resultOf(records.get(versionKey)))?.value ?? null;
+            if (!current) {
+                return { changed: false, previousAccessVersion };
+            }
+            if (indexedDB.cmp(current.iv, snapshot.iv) || indexedDB.cmp(current.ciphertext, snapshot.ciphertext)) {
+                return kind === "lead" ? { changed: false, previousAccessVersion } : undefined;
+            }
+            await remove(records, scope, target);
+            return { changed: true, previousAccessVersion };
+        });
     }
 
     async function replacePipelineRefs(records, codec, { keyFor, prefix, leadKey }, pipeline, ids) {
@@ -708,7 +738,10 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             };
         });
         if (outcome) {
-            return { changed: outcome.changed, pipelinesRemoved: outcome.pipelinesRemoved ?? 0 };
+            return {
+                changed: outcome.changed, pipelinesRemoved: outcome.pipelinesRemoved ?? 0,
+                accessVersion: outcome.accessVersion,
+            };
         }
     }
 
@@ -782,8 +815,15 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 if (!scope) {
                     return [];
                 }
-                const rows = await resultOf(records.index("choiceByTime").getAll(prefixRange(scope.prefix)));
-                return (await Promise.all(rows.reverse().map((row) => decode(codec, row)))).filter(Boolean);
+                const { keyFor, prefix } = scope;
+                const rows = await resultOf(records.index("choiceByTime").getAll(prefixRange(prefix)));
+                const choices = await Promise.all(rows.reverse().map(async (row) => {
+                    const payload = await resultOf(records.get(keyFor("pipeline", row.key.at(-1))));
+                    if (payload?.data && payload.savedAt === row.savedAt) {
+                        return decode(codec, row);
+                    }
+                }));
+                return choices.filter(Boolean);
             }, { allowEmptyScope: true });
         },
         saveLead(id, data, { savedAt = Date.now(), ...options } = {}) {
@@ -799,10 +839,24 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 return true;
             });
         },
-        getLead(id, options) {
-            return read(options, async (records, codec, { keyFor, leadKey }) =>
-                decode(codec, await resultOf(records.get(keyFor("lead", await leadKey(id)))))
-            );
+        getLead(id, { missing, ...options } = {}) {
+            return read(options, async (records, codec, scope) => {
+                if (!scope) {
+                    return missing;
+                }
+                const { keyFor, leadKey } = scope;
+                const snapshot = await decode(codec, await resultOf(records.get(keyFor("lead", await leadKey(id)))));
+                return snapshot ?? missing;
+            }, { allowEmptyScope: true });
+        },
+        getLeadRefresh(id, options) {
+            return read(options, async (records, codec, { keyFor, leadKey }) => {
+                const row = await resultOf(records.get(keyFor("lead", await leadKey(id))));
+                const lead = await decode(codec, row);
+                if (lead) {
+                    return { specification: lead.data.specification, snapshot: row.data };
+                }
+            });
         },
         getSnapshotMembership(ids, options) {
             return read(options, async (records, _codec, scope) => {
@@ -842,27 +896,36 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 : { ids: [], next: null }, { allowEmptyScope: true });
         },
         saveHistory(id, patch, { savedAt = Date.now(), ...options } = {}) {
+            const patches = Array.isArray(patch) ? patch : [patch];
             return write(options, async (records, codec, scope) => {
                 const target = await scope.leadKey(id);
-                const { fields, activities, window } = patch;
-                const captured = window && captureWindow(window, savedAt);
-                if (!captured && fields === undefined && activities === undefined) {
-                    return false;
-                }
                 const history = await readHistoryPart(records, codec, scope, target) ?? {
                     windows: [], requestList: [],
                 };
-                if (fields !== undefined || activities !== undefined) {
-                    const previous = await readHistoryPart(records, codec, scope, target, "historyMeta");
-                    const metadata = mergeHistoryMetadata(previous, patch, savedAt);
+                let changed = false;
+                let metadata;
+                for (const patch of patches) {
+                    const { fields, activities, window } = patch;
+                    const captured = window && captureWindow(window, savedAt);
+                    if (fields !== undefined || activities !== undefined) {
+                        metadata ??= await readHistoryPart(records, codec, scope, target, "historyMeta");
+                        metadata = mergeHistoryMetadata(metadata, patch, savedAt);
+                        changed = true;
+                    }
+                    if (captured) {
+                        history.windows = await replaceWindows(records, codec, scope, target, history.windows, captured);
+                        changed = true;
+                    }
+                }
+                if (!changed) {
+                    return false;
+                }
+                if (metadata) {
                     history.requestList = Object.keys(metadata.fields);
                     if (metadata.activities) {
                         history.requestList.push("activities");
                     }
                     await put(records, scope.keyFor("historyMeta", target), await codec.encrypt(metadata));
-                }
-                if (captured) {
-                    history.windows = await replaceWindows(records, codec, scope, target, history.windows, captured);
                 }
                 await put(records, scope.keyFor("history", target), await codec.encrypt(history));
                 await indexSnapshot(records, codec, scope, target, id, savedAt);
@@ -886,10 +949,12 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             });
         },
         getHistoryRefresh(id, options) {
-            return read(options, async (records, codec, scope) => {
-                const { requestList, windows } = await readHistoryPart(records, codec, scope, await scope.leadKey(id)) ?? {};
+            return read(options, async (records, codec, { keyFor, leadKey }) => {
+                const row = await resultOf(records.get(keyFor("history", await leadKey(id))));
+                const { requestList, windows } = await decode(codec, row) ?? {};
                 if (windows) {
                     return {
+                        snapshot: row.data,
                         requestList,
                         windows: windows.map(({ before, after, around, limit, lower, upper }) => ({
                             before, after, around, limit, lower, upper,
@@ -917,14 +982,20 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                 };
             });
         },
-        discardHistory(id, options) {
-            return invalidate(options, async (records, _codec, scope) => {
-                const target = await scope.leadKey(id);
-                const changed = await deleteHistory(records, scope, target);
-                if (changed && !(await resultOf(records.getKey(scope.keyFor("lead", target))))) {
+        discardLeadDetails(id, snapshot, options) {
+            return discardSnapshot("lead", id, snapshot, options, async (records, { keyFor }, target) => {
+                await resultOf(records.delete(keyFor("lead", target)));
+                if (!(await resultOf(records.getKey(keyFor("history", target))))) {
+                    await resultOf(records.delete(keyFor("snapshot", target)));
+                }
+            });
+        },
+        discardHistory(id, snapshot, options) {
+            return discardSnapshot("history", id, snapshot, options, async (records, scope, target) => {
+                await deleteHistory(records, scope, target);
+                if (!(await resultOf(records.getKey(scope.keyFor("lead", target))))) {
                     await resultOf(records.delete(scope.keyFor("snapshot", target)));
                 }
-                return { changed };
             });
         },
         getChatterDraft(id, options) {
@@ -1005,7 +1076,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
         },
         forCompanyScope(companyIds) {
             const selection = [...companyIds];
-            return openCrmOfflineStore({ owner, getCompanyIds: () => selection });
+            return openCrmOfflineStore({ owner, getCompanyIds: () => selection, onLeadEviction });
         },
         async listCompanyScopes(options) {
             const scopes = await read(options, companyCatalog, { scoped: false });
@@ -1016,9 +1087,9 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
             const isRevoked = ({ ids }) => ids.some((id) => !allowed.has(id));
             const scopes = await read(options, companyCatalog, { scoped: false });
             if (!scopes?.some(isRevoked)) {
-                return Boolean(scopes);
+                return scopes && { changed: false };
             }
-            return Boolean(await invalidate(options, async (records, codec) => {
+            return invalidate(options, async (records, codec) => {
                 const current = await companyCatalog(records, codec);
                 if (!current) {
                     return;
@@ -1029,7 +1100,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds } = {}) {
                     await resultOf(records.delete(key));
                 }
                 return { changed: revoked.length > 0, bootChanged: revoked.length > 0 };
-            }, { scoped: false, useKey: true }));
+            }, { scoped: false, useKey: true });
         },
         async getOverlays(readEntries, { isCurrent = () => true } = {}) {
             const current = () => scopeIsCurrent() && isCurrent();

@@ -1,6 +1,6 @@
 # CRM offline: pull request review
 
-**Do not release as accepted.** The full reconnection matrix did not run, the combined mobile flow and the earlier upgrade and suite comparisons failed, and desktop parity remains unverified. S4 missed its targets. Focused cold launch, replay and dashboard passes do not clear those blockers.
+**Release blocked.** Desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) failed. The pinned suite comparison (P3) is blocked by ancestry. Physical installation (F6) and dark mode (F10) remain unverified; F10 also failed the healthy-desktop rendering comparison.
 
 See the [release report](offline_report.md) for the capability inventory, run setup, counts and limits; the [decision log](offline_decision_log.md) for alternatives and deviations; and the [traceability matrix](offline_traceability.md) for the persistence mapping. This review records what changed and what the evidence supports.
 
@@ -20,7 +20,7 @@ The recorded pin-to-assigned-base comparison includes **4,633 inherited paths** 
 
 | Record | Revision and scope |
 | --- | --- |
-| Final release record | `a2cfe2298f5` recorded the original review, after `bc122da2b80` recorded the release report. The full-gate verdicts below are historical. |
+| Earlier release record | `a2cfe2298f5` recorded the original review, after `bc122da2b80` recorded the release report. See [Release evidence](#recorded-release-evidence) for the final verdicts. |
 | Worker and guard follow-ups | `7a7d6889f3f` records owner-scoped boot and logout. `d2f10b41098` records write acceptance and reply settlement. The incoming integration `804a2f9d72d` carries both. The focused runs do not replace the full gates. |
 | Controls checkpoint | `e11b5704322` records mounted controls, pending stage moves and the stock progress restoration. `d49af3e1d26` is its integrated checkpoint record. Its offsets were checked on that revision, not on the final merged index. |
 | Reconnection evidence | `ae700d95845` records focused committed-fixture evidence, including the V9 retirement trial. The focused measurements do not establish an integrated acceptance pass. |
@@ -36,7 +36,9 @@ The earlier audit used Git's index. It failed across 4,720 paths (66 added, 4,64
 
 The audit used `git diff --cached --unified=0 --diff-algorithm=minimal <pin>` and `git diff --cached --name-status --find-renames --find-copies-harder <pin>` via [suite_report.py](../tests/offline_gate/suite_report.py). It found only additions and modifications in the feature delta, not in the full pin comparison. Git limited the copy search, so the audit did not rule out all copies.
 
-To repeat the checker, work from the checkout root. Set `$odoo_python` to the Python executable in your Odoo environment, for example `odoo_python=/opt/odoo-venv/bin/python`. That environment needs Odoo's Python requirements, including `psycopg2`, and the gate also needs `websocket-client`. Set `$scratch` to an existing private writable directory outside the checkout and `$review` to an existing reviewer JSON file whose `index` digest matches the exact staged index. Run `"$odoo_python" -B addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"`.
+Run the staged audit from the checkout root with `$odoo_python`, the Python executable in your Odoo environment. Install Odoo's Python requirements there, including `psycopg2`. You do not need Chrome or websocket-client for this command.
+
+Set `$scratch` to an existing directory you own outside the checkout. Set `$review` to a regular reviewer JSON file owned by you or root, with an `index` digest that matches the staged index. Neither input may be writable by others or reached through a symlink. Run `"$odoo_python" -B addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch" --staged-review "$review"`.
 
 The earlier churn scan matched old lines in five feature hunks: `offline_plugin.js` old lines 311, 313, 393, 396 and 398; `service_worker.js` old lines 41, 87, 91, 96 and 102. The matches include repeated delimiters and control-flow lines in the many2x/visited rewrites and worker navigation replacements. At `7ed31275f7b`, a later scan of those two files matched three hunks. In `offline_plugin.js`, old line 393 is the form-visit conditional (`-390,8 +724,8`). In `service_worker.js`, old line 41 closes the response reader (`-39,3 +100,22`), and old line 96 closes the cached-navigation response check (`-85,12 +277,18`). A clean churn result is **not** claimed.
 
@@ -50,6 +52,8 @@ The [shipped checker](../tests/offline_gate/suite_report.py) read a private inde
 | Closing documents | Each is one added hunk against the pin, mapped to REQ-8 and the delivery documentation. Neither introduced whitespace churn, source comments or docstrings. |
 | Source mechanics | No comment parser errors. Three feature hunks matched the whitespace-churn rule. The checker still flagged `crm_search_model.js:207` and `rpc_cache.js:22`; the scoped run did not give those flags a new substantive disposition. |
 | Final boundary | The scoped audit returned **failed**. It neither supplies the full hunk, comment and source-volume review nor certifies the final delivery comparison. Run the global audit once the exact delivery files and their matching reviewer record are ready. Keep `staged-audit.json` private. |
+
+The current audit of planned updates found no formatting churn against `a240a91e`.
 
 ### Service and store checkpoint
 
@@ -89,28 +93,27 @@ Focused passes do not clear failed or unrun cells on another revision. S2 needs 
 
 ## Release evidence
 
-These verdicts come from distinct runs. The scoped ledger check did not rerun P2 or P3. The sender and journal notes describe source changes, not a new gate result. This documentation merge did not rerun B, C or any gate.
-
-Run the positive phone tours in a fresh database initialized with `-i crm --skip-auto-install --with-demo`. With automatic installation enabled, `sms` adds an untraced Mail notification hook. The guard refuses writes that reach that hook, including a stage move. The CRM guard tests check that refusal separately; the positive tours do not change the guard.
+The [release report](offline_report.md#verification-evidence) gives the test setup, counts and comparison details. The final results below do not replace the historical audit or its recorded hunk locations.
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
-| P1: desktop parity | **unverified** | An ordinary save matched in PostgreSQL, and the pipeline pixels matched. The lead differed by 112 unmasked pixels. Full traffic, SQL and timing comparisons are absent. |
-| P2: clean upgrade | **failed** | Both fixture families passed schema, relationship and filestore checks. Unmasked Mail audit rows, the Lost view change, a cron timestamp and legacy selection sequences prevented data or metadata equality. |
-| P3: unchanged tests | **failed** | The comparison recorded 30 protected path differences, two missing pinned Hoot IDs, a changed skip set and gaps in positive module/preset execution. |
-| B: combined keyed mobile flow | **failed** | The earlier integrated native UI run had errors and reached its cap. Later focused checks do not replace it. |
-| C: installed Chrome cold launch | **passed** | A focused installed Chrome run verified scoped-worker control, cold launch under a real cut, both required fallbacks, and the original root scope and cache. C had failed in the earlier integrated run. |
-| Full primary reconnect matrix | **not run** | Zero of the earlier run’s 195 required cells ran. The checkpoint adds a V9 retirement trial (196 required; eight exclusions unchanged). Focused cases do not establish a pass for that matrix. |
-| V7: multi-card stage transport (focused) | **passed** for transport | Eight matched samples passed. The mounted model sent two distinct stages through positional `web_save_multi`; the online control used the same path. A real drag to one shared stage used `web_save`. Stock kanban has no single drag to two destinations, and no V7 cell ran in the full matrix. |
-| S2: interruptions with work pending (focused) | **passed** | Private runs covered two Chrome kills during a 50-entry batch, two legacy migration boundaries, and a browser-backed server update. PostgreSQL witnessed CRM work in `to upgrade` before SIGKILL. All 20 keys stayed pending through the interruption and applied once, in order, after readiness at the new hash. The [S2 measurements](offline_report.md#s2-and-s4-focused-measurements) show recovery, not P2 data equality. |
-| S3: shared-device isolation and attribution (focused) | **passed** | One profile exercised A/B/C on two databases, three session endings, two stale tabs, three revocation cases and a late reply. Warmed screen and storage markers, ledger rows and message/tracking authors proved isolation and attribution on those fixtures. |
-| S4: large-pipeline responsiveness | **failed** | All three profiles missed the pipeline, lead, label and drain targets at 4× CPU slowdown. Script attribution was incomplete. See the [profile measurements](offline_report.md#s2-and-s4-focused-measurements). |
-| F6: physical installation | **unverified** | The installed Chrome run does not replace physical Android Chrome and iPhone Safari. |
-| F10: Arabic and dark UI | **unverified** | The private archive run rendered the sampled pending-note label in Arabic RTL with 14.63:1 contrast on the light surface. The native dark-named bundle painted the same light surface. Full element coverage and masked desktop rendering in Arabic and true dark mode remain unverified. |
+| P1: desktop parity | **failed** | The single English light desktop sample differed from both references. No forbidden page requests occurred; timing was incomplete. |
+| P2: clean upgrade | **failed** | Both configurations passed every check except metadata. Only the order of `res.partner.tz` values differed. |
+| P3: unchanged tests | **blocked** | The pin is not an ancestor. See the [suite counts and comparison limits](offline_report.md#release-preconditions). |
+| Checkpoints A–D | **passed** | Guard and schema, keyed writes, installed Chrome cold launch, and local dashboard and signals. |
+| Primary reconnect matrix | **201 supported cells passed** | Includes browser termination and restart before the send and after commit for Won, Lost, a note and activity completion. The separate I9 and G5–G7 checks passed. |
+| V7: multi-card stage moves | **eight gesture failures by design** | Stock kanban supplies one target stage per drop. The positional `web_save_multi` transport and shared-stage drag passed in all eight phone cells. |
+| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | S2 covered send, client migration and pending server update. All seven S3 cases passed. |
+| S4: large-pipeline responsiveness | **failed** | First card, lead and waiting label missed their targets on every profile. Only the weak link missed its drain window. See the [measurements](offline_report.md#s2-and-s4-focused-measurements). |
+| F1–F5, F7–F9 and F11 | **passed** | See the [further checks](offline_report.md#secondary-evidence-and-further-checks). |
+| F6: physical installation | **unverified** | Desktop Chrome does not replace physical Android Chrome and iPhone Safari. |
+| F10: Arabic and dark UI | **light passed; dark unverified; desktop comparison failed** | Offline light layouts and mirroring passed. The dark-named bundle still served the light palette. All six healthy-desktop comparisons with the pin differed. |
 
-### Focused browser follow-up
+### Earlier browser follow-up
 
-S3 and S2 mid-send used fresh CRM-only fixtures with `--skip-auto-install`. This kept `sms`’s untraced Mail hook out of the two positive note paths without weakening the guard. S2 client migration used separate pinned profiles. Its open-pinned-tab legacy sends were a separate control. The S2 pending server update did not use the CRM-only mid-send preset. None of these runs replaces the full gate or a clean-upgrade comparison.
+In the earlier I9 run, 20 entries from 19 variants retired in order within 2.73 seconds of the last restore, against a 51.78-second limit. The dependent move used the new lead ID, one priority webhook fired, and each of the three creates added one enrichment trigger.
+
+The earlier I0 phone comparison failed after creation notices for the two grants shifted later message IDs. One stage sample also differed in duration tracking. The current code suppresses those notices only for the two grants during CRM loading, as recorded in the [decision log](offline_decision_log.md). The final I0 results are in the [reconnect matrix](offline_report.md#checkpoints-and-primary-gate).
 
 On private seeded databases and loopback proxies, F1 passed on desktop and installed Chrome. Each run closed and relaunched the same profile under a real cut. Both restored saved list and kanban extents and opened three lead histories. All five isolated fallback cases passed in each class.
 
@@ -124,11 +127,11 @@ F2 passed on phone-class and degraded desktop Chrome. Each run checked 12 contro
 
 The three comments in `_f2_enforcement` describe the competing shortcut, the replaced overlay anchor, and the missing aggregate badge. Each is retained as a one-line note.
 
-F3 compared saved details, notes and activities and exercised history eviction. A focused F7 run passed all five ending modes. It confirmed owner and cache removal and neutral cold launches in both registrations. In a separate F8 run, the same pending key survived pinned 404, pre-update `not_ready`, a changed registry and an unknown protocol. No unkeyed fallback or early effect occurred; the key applied once after recovery. This does not replace F2’s pre-update UI refusal, checkpoint A’s direct HTTP checks, or P2. F9 excluded the CRM row while the other model's row synced. The [release report](offline_report.md#secondary-evidence-and-further-checks) records each scope and verdict. None of these passes establishes B, P1–P3, F6 or release acceptance. The hunk and comment tables below describe the earlier staged index unless marked current.
+Earlier F3, F7, F8 and F9 observations are recorded in the [release report](offline_report.md#secondary-evidence-and-further-checks). The hunk and comment tables below describe the earlier staged index unless marked current.
 
 ### P3 · Existing suite
 
-The P3 result comes from recorded Python test IDs, Hoot case results and the effective bundle and fixture comparison, not the process exit. The run reported 882 → 924 Python passes, eight common failures, three → four skips, and 12,170 → 12,614 successful Hoot cases. It reported one increased assertion count and no drop among the compared IDs, but the pinned `@web/core/autocomplete` case “select option while a search is pending” was missing in both presets. The pin contains that test in `addons/web/static/tests/core/autocomplete.test.js`; the branch difference is inherited. The effective `web.assets_unit_tests` and `web.assets_tests` and fixture checks do not establish positive coverage for every selected module. A nonempty filter that stops before a case verdict does not count.
+The final pin comparison is blocked. An earlier comparison reported 882 → 924 Python passes, eight common failures, three → four skips and 12,170 → 12,614 successful Hoot cases. It recorded one increase and no decrease in assertions among the cases it compared. It missed one pinned `@web/core/autocomplete` case, “select option while a search is pending,” in both presets. The pin contains the case and the merge base does not. Those are two earlier preset IDs, not a count from a completed final comparison. A nonempty filter without a case verdict does not count as execution.
 
 `addons/crm/tests/__init__.py` appends four imports only. All five new Python test classes choose `post_install` and remove `at_install`. No new HTTP test class runs at install. The harness scripts do not use `test_*.py` names and are not imported by the initializer. The focused test-registration and route lint checks passed (2/2). The [test guideline](../../../skills/odoo-guidelines/guidelines/tests.md), [import check](../../../odoo/addons/test_lint/tests/test_test_holes.py), [controller guideline](../../../skills/odoo-guidelines/guidelines/controllers.md) and [route lint](../../../odoo/addons/test_lint/tests/test_routes.py) support those checks, not functional or authorization claims. Checkpoint A separately exercised real authenticated routes, missing route (404), pre-update refusal, changed protocol/registry refusal and a guarded commit.
 
@@ -151,7 +154,7 @@ The exact PostgreSQL catalog check and all 12 focused ledger and HTTP tests pass
 
 **Historical D/F11:** [observability_check.py](../tests/offline_gate/observability_check.py) passed at `5b599f38161d309df6b7941f6c0699a0fb11d793`. It joined browser attempt spans to Odoo JSON guard logs and observed an interrupted attempt after Chrome restarted. It compared request, reply and effect counts separately. Prometheus 3.5.5 saw readiness go from 0 to 1 across the upgrade, and Grafana 12.4.17 queried all eight [dashboard](offline_dashboard.json) panels. That run exercised all required local signals.
 
-On the `a2cfe2298f5` working tree, D passed and F11 ran separately on another fixture and also passed. `focused-D.json` and `focused-F11.json` record the runs. The scoped ledger rerun did not repeat full D/F11. There is no final-index F11 result or production monitoring deployment.
+On the `a2cfe2298f5` working tree, D passed and F11 passed on a separate fixture. The later ledger-only check did not repeat either run. The final evidence also records D and F11 passes. None of these runs verifies a production deployment.
 
 ### Scoped worker and logout checks
 
@@ -161,7 +164,13 @@ After one online warm and a real TCP cut, the root pipeline showed 10 cards. A f
 
 In the two-tab root logout run, only the offline-owner channel was blocked. The peer hid its CRM UI before the POST completed and reached anonymous sign-in after success. After the failed POST, the peer stayed locked and offered a keyboard retry. Both successful POSTs kept their 303 redirects. That run did not cover full F7; see the separate five-case F7 pass above. Physical F6 remains unverified.
 
-Known online clients bypass the worker's asset handler. After a worker wake, the first eligible image or static request from an unknown client can wait while the worker reads its saved bindings. That wait is outside the named desktop costs. The scoped desktop run saw no extra guard, readiness or session-probe requests and no extra RPC. It did not measure full traffic or speed parity.
+An earlier worker could make an unknown client's first eligible asset request wait while it read saved bindings after waking. That wait was outside the named desktop costs. The scoped desktop run saw no extra guard, readiness or session-probe requests and no extra RPC. It did not measure full traffic or speed parity.
+
+The current worker leaves ordinary online asset requests to the browser. An opaque redirect in the bound scope blocks new protected boots without probing the session or deleting the ready generation. A verified shell requested after the redirect can clear the block for the same owner and registry version.
+
+Precache uses session credentials only for shell-declared versioned JavaScript and CSS bundles, plus the two versioned Odoo icon fonts. It requires public, immutable responses for those requests. It rejects inventories over 256 resources. When late assets expand a same-version inventory, the worker fetches only assets without a valid saved response.
+
+The worker fixtures in [offline_scope.test.js](../../web/static/tests/core/offline/offline_scope.test.js) use browser Cache Storage and simulated fetch and navigation responses. They check response identity, same-version asset reuse, oversized inventories, redirect recovery across scopes, and boot without native `randomUUID`. The Chrome results above are from earlier runs. This audit did not rerun Hoot, live two-database precache or the reload trace. It does not establish P1, P3 or F6.
 
 ## Pinned offline gaps: disposition
 
@@ -172,7 +181,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | D1: version changes delete pending writes | Addressed for protected CRM. The combined `offline_queue` uses IndexedDB version 3 and writes entry format 2; CRM still sends wire version 1. The [journal mapping](offline_traceability.md#durable-write-journal) distinguishes the two v2 layouts and explains why original v1 rows stay opaque. Pinned CRM `orm-to-sync` rows are not imported. Old tabs stop and offer a localized Reload button in a sticky notification; they do not reload automatically. |
 | D2: unscoped visited state | Addressed. Owner-scoped state prevents reading another user's visit or search history. |
 | D3: unscoped many2x and live-secret dependency | Addressed. Choices are scoped to owner and companies, and boot can use the persisted read key. |
-| D4: unscoped menus and early fetch | The cache uses `{debug, db, uid}` under a version scoped to the registry, database and user. Reads also require the row's owner-epoch stamp. Marked boot checks the scoped input without an eager menu request. The legacy key stays unread. |
+| D4: unscoped menus and early fetch | The cache uses `{debug, db, uid}` under the registry hash. Reads also require the row's owner-epoch stamp. Marked boot checks the scoped input without an eager menu request. The legacy key stays unread. The stock menu response supplies no authenticated subject for the offline write; the local stamp does not prove who authorized the response. |
 | D5: translation miss awaits network | Marked boot passes the checked translation bundle to localization. The marked path no longer rereads the bundle or starts a refresh. The normal online refresh is unchanged. |
 | D6: plaintext queued writes | Addressed for CRM by encrypted journal entries; reported for unclaimed models. |
 | D7: replay without deduplication | Addressed for CRM by guarded attempts, receipts and a fence; reported for the generic sender. |
@@ -183,7 +192,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | D12: ping can stall or grow without bound | Reported. WIP - Minimal Change 2 excludes an unnamed runtime timer; the plan preserves the existing schedule. |
 | D13: generic fallback after ambiguous send | Addressed for claimed models. The queue refuses them before local effect; protected CRM writes journal first. |
 | D14: generic rule only covers some buttons | Addressed by CRM markers, capture and handler guards; the ordinary button rule stays in place. |
-| D15: incomplete worker boot and root-only scope | The same worker serves both scopes and binds the saved shell and assets to the owner. The staged review failed F1. A focused root run opened the saved pipeline after one online visit and a TCP cut; a later focused F1 run checked cold launch and fallbacks in desktop and installed Chrome. Physical F6 remains unverified. |
+| D15: incomplete offline boot and root-only scope | The same service worker serves both scopes and binds the saved shell and assets to the owner. F1 failed in the earlier staged review and passed in the final runs. Physical F6 remains unverified. |
 | D16: logout can bypass worker | Addressed by ending the page-side epoch before either original POST and notifying both registrations. |
 | D17: button and chatter transports bypass ORM | Addressed with the optional button RPC seam and CRM-local mail hooks so accepted writes travel through the journal sender. |
 | D18: saved RPC values have no source or time | Addressed with opt-in provenance. `savedAt` records fulfillment; old rows fall back to `timestamp`. Expiry still starts at the request. CRM handles a lost view refresh without changing the default cache error or quota behavior. |
@@ -196,7 +205,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | Pinned divergence, absent autocomplete case, inherited protected test changes | The exact-release checks count them. Restoring unrelated upstream history or rewriting the branch is outside the authorized feature seams. No tests were skipped or weakened to make the comparison pass. |
 | Legacy queue startup can receive no IndexedDB list. The pin calls `.map` on that result. | The feature’s claimed-model filter also expected a list. The touched consumer keeps the last list and does not replay or publish from a retired mount. The storage wrapper is unchanged. |
 | Claimed legacy rows cannot be excluded before native retrieval. | The pinned store keeps the model only inside the JSON string, not in the key or an index. Keeping replay for unclaimed rows requires reading that string to identify its model. The claimed row is never decoded in full, listed, copied to the journal or replayed. A literal zero-retrieval guarantee needs a contract change for opaque legacy rows. |
-| FE1-F14: two pinned menu timeouts | Both [unchanged cases](#pinned-menu-cases) time out with the required `{debug, db, uid}` key. They seed only the legacy `{debug}` row and hold the network reply until mount. The update case also expects a write to that row. The client neither reads nor writes legacy rows. P3 fails on both cases. |
+| FE1-F14: two pinned menu timeouts | Both [unchanged cases](#pinned-menu-cases) failed in the final desktop Web suite. The client neither reads nor writes the legacy rows they expect. These case failures are separate from the ancestry blocker for P3. |
 | Pinned desktop Hoot timing flakes: `@web/webclient/navbar` “can adapt with 'more' menu sections behavior” (extra adapt step); `@web/webclient/clickbot` “clickbot show rpc error when an error dialog is detected” (dialog clock one second later); `@web/webclient/barcode/barcode_scanner` “Barcode scanner crop overlay” (wait for the crop icon). | Paired focused runs reproduced all three on the pre-feature base. Reported, not fixed under Minimal Change: none of these paths contains feature code. |
 | CRM initializers, Ruff 0.16.1: `controllers/__init__.py:3` (`I001`); `models/__init__.py:1` (`UP009`) and `:4` (`I001`); `tests/__init__.py:1` (`UP009`) and `:4` (`I001`). | All five import-order (`I001`) and encoding-header (`UP009`) diagnostics match at the pin and checkout. Declined formatting-only cleanup; the feature does not need it. |
 | Native bearer-route comment describes NULL scope inaccurately; inherited AES-GCM options include an ignored `length` and a misleading counter comment | Not part of the new guard or the read-key integration. No unrelated auth or crypto cleanup. |
@@ -205,13 +214,16 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | Shared autocomplete popup role at the pin | The combobox advertises `aria-haspopup="listbox"`, but its popup uses `role="menu"` with `role="option"` items (`addons/web/static/src/core/autocomplete/autocomplete.xml:13–29,64`). CRM reuses the picker. Minimal Change leaves that shared markup alone because the feature does not need to change it. |
 | Background diagnostics on a cold offline start | The pinned localization plugin refreshes translations even with a saved copy (`addons/web/static/src/core/l10n/localization_plugin.js:74–85,102–110`). The stock Bus worker opens its WebSocket (`addons/bus/static/src/workers/websocket_worker.js:531–554`). Both baseline paths can report connection errors while the link is cut. In the CRM replay, the Bus worker failed to initialize while offline. The pinned initializer does not restart a worker in the `FAILED` state (`addons/bus/static/src/services/worker_plugin.js:73–90`). After the connection returned, live form and chatter reads succeeded, but real-time subscriptions did not resume in that tab. Minimal Change leaves the shared paths alone. Marked CRM boot uses its checked translation bundle (D5). |
 | Baseline progress/rotting markup lacks a focusable reason | The historical audit failed exact scope because the stock template changed. The controls checkpoint restored that template and uses the CRM marker extension instead. Wider styling and unrelated markup cleanup were declined. |
-| [Community webclient](../../web/models/ir_http.py) returns `light`; the dark-named bundle painted the same light surface | Reported. Under WIP - Minimal Change 2, no separate CRM theme, global palette change or fixture bypass counts as a fix. The [F10 evidence](offline_report.md#f10-arabic-and-theme-evidence) records the actual Arabic catalog, RTL label and sampled contrast. Earlier synthetic token and RTL checks did not prove F10. True dark and full desktop rendering remain unverified. |
+| [Community webclient](../../web/models/ir_http.py) returns `light`; the dark-named bundle still uses the light palette | Reported. A separate CRM theme, global palette change or test palette would not verify native dark mode. The [F10 evidence](offline_report.md#f10-arabic-and-theme-evidence) separates the light-mode passes, unverified dark checks and failed healthy-desktop comparisons. |
 | PLS invalid/empty-date cases differ at the UTC/Brussels date boundary on both trees | Reported. Private fixture alignment was used for the rerun; product date behavior and the test itself stayed unchanged. |
-| Normal Mail auditing of new access records, plus legacy sequence variance | Kept native audit behavior. Focused journal/ACL checks saw one or two messages for one or two grants; the P2 comparison did not mask them. Suppressing existing audit effects is outside the requested schema addition. |
+| Mail creation notices for the two new access grants | Suppressed only for those grants when CRM loads. P2 compares every row of every existing table and found no extra Mail messages. Ordinary access auditing is unchanged. |
 | DB1-F04: index the duplicate-time metric | Declined under Minimal Change. AAP §§0.4.4 and 0.9.1 (P2) require the exact four operation indexes apart from the primary key, including plain `(create_date)`. The optimization would replace a required key or add an unplanned index. The exact duplicate count scans retained history by `last_duplicate_date`. |
 | Test suite could not collect a direct `@web/start` import | Declined a manifest or shared test infrastructure change. The focused scope suite used available hooks instead. |
-| Older Web router failure seen on the worker lane | Not independently reproduced on the pin. Reported without calling it a baseline failure or a passed broad Web suite. |
+| The mobile app switcher is unavailable in degraded CRM. | Declined changing the shared navbar or the offline gate. The switcher targets Odoo's home route, not a saved CRM view. The disclosure still updates for supported controls and mounted menus. |
+| Earlier Web router failure | Not independently reproduced on the pin. The earlier result does not establish a baseline failure. |
 | Stock onboarding could not load `TourInteractive` on a warm test server | Reported. The error appeared before the CRM board mounted. The Pipeline replay regenerated the test database's bundles and used a fixture with onboarding off. The shared tour plugin is unchanged. |
+| Q07-F07: reconnect retains destroyed form and chatter instances | Declined changes to the pinned [emoji plugin](../../html_editor/static/src/main/emoji_plugin.js) and [HTML field](../../html_editor/static/src/fields/html_field.js) under WIP - Minimal Change 2. A no-write reconnect reproduces retention. The plugin leaves a document listener registered, and the field leaves save and discard hooks registered on the form model. Post-GC heap rose from 41.39 to 81.42 MB over six drains. CRM still withholds data until access is checked; the heap result is not a pass. |
+| The pinned CRM lead view logs `Missing widget: res_partner_many2one for field of type many2one` | Reported without changing the existing widget references or the view registry. Saved and online chatter still rendered. |
 | BroadcastChannel unavailable to the whole page | The pinned `CheckIdentity` constructor also uses BroadcastChannel without a fallback. Reported separately; no shared identity-dialog rewrite. In the earlier root logout run, only the offline-owner channel was blocked. The peer-login placeholder race was separate and pre-existing. The focused result does not establish cross-tab redaction. |
 | Touch drag test timing | In `81a0ecb2dd0`, the native tour waits for `.o_dragged` (`addons/crm/tests/test_crm_offline_ui.py:353–371`), but the matrix helper then sent touch points without checking for lift (`addons/crm/tests/offline_gate/scenarios.py:376–383`, `addons/crm/tests/offline_gate/cdp_client.py:817–821`). The incoming single-card matrix helper waits for lift before dropping in the next visible column (`scenarios.py`, `_Ui.drag_single_touch`). That source change is not a matrix verdict. |
 | Canceled stage drag notice | On the earlier board, canceling a lifted drag could leave “Not saved on this device.” visible. This merge did not repeat the cancellation check. The notice does not establish whether a valid drop queues a move. |
@@ -219,7 +231,7 @@ Known online clients bypass the worker's asset handler. After a worker wake, the
 | Anonymous scoped installer opened a blank page | Checkpoint Chrome reproduced a Discuss startup error: the unchanged shared installer did not supply the server version it expected. The manifest and worker scope header matched. The shared installer and Mail are outside this fix; the header check does not establish installation. |
 | Translation refresh logged a fetch error on a cold cut | The checkpoint build rendered saved terms but logged a failed network refresh. The landed marked-boot path passes the checked bundle directly to localization; the ordinary online refresh is unchanged. The checkpoint observation does not verify the combined boot. |
 
-The earlier review recorded feature defects, **not** baseline exceptions: header-only cold boot in an independent tab, in-app Back refusing a saved pipeline that native Back could reach, missing Review and Why controls, inert progress, and an old lead name when reopening a pending rename. The later [focused root run](offline_report.md#supporting-runs-not-replacements-for-acceptance) reached the pipeline and handled exact action eviction before mount. It did not rerun all of F1. The earlier B, C and F1 verdicts remain failed. The separate focused C and F1 passes cover those recorded runs only; neither certifies B or the combined tree.
+The earlier review recorded feature defects, **not** baseline exceptions: header-only cold boot in a separate tab, in-app Back refusing a saved pipeline, missing Review and Why controls, inert progress, and an old title after a queued rename. A [later root run](offline_report.md#supporting-runs-not-replacements-for-acceptance) reached the pipeline and handled saved-action eviction before mount. The final evidence records B, C and F1 passes; it does not change the earlier runs' verdicts.
 
 Integrated Hoot passed 170/182 desktop and 154/176 mobile on one runner revision. The run did not establish that all failures were inherited. Earlier Rainbowman and form tour timeouts passed in later scoped or integrated reruns. Regenerating private fixtures cleared stale generated-asset references without product code changes or test exclusions.
 
@@ -274,7 +286,7 @@ After the source resolutions land, re-derive the authored path set and counts, h
 | `addons/web/static/src/core/network/rpc_cache.js` | **Form:** `-4,0 +5,14`; `-23,0 +38`; `-29,0 +45`; `-36,0 +53,4`; `-99,0 +120,15`; `-111,0 +147`; `-115,0 +152`; `-130,0 +168,13`; `-138 +188,4`; `-140,0 +194`; `-143 +197`; `-145,0 +200,8`; `-147,0 +210,2`; `-188,0 +253,3`; `-202,2 +269`; `-207,19 +273`; `-231,2 +279,4`<br>**Integration:** `-4,0 +5`; `-23,0 +25`; `-29,0 +32`; `-36,0 +40,4`; `-111,0 +119`; `-115,0 +124`; `-130,0 +140,13`; `-138 +160,4`; `-140,0 +166`; `-143 +169`; `-145,0 +172,8`; `-147,0 +182,2`; `-188,0 +225,3`; `-202,2 +241`; `-222,2 +260`; `-231,2 +268,4`<br>**Destination disk reference:** lines 9–12 within `-4,0 +5,30` | **Form:** REQ-1, INV-7, D18 · opt-in provenance and refresh handling; cache-only lookups share the existing disk read and invalidation<br>**Integration:** REQ-1, D18 · optional provenance and failed-refresh handling for opted-in reads<br>**Destination disk reference:** REQ-1 · share `getRPCDiskReference` with offline boot checks without changing the transport or stored keys |
 | `addons/web/static/src/core/offline/offline_plugin.js` | **Form:** `-2 +1,0`; `-16,0 +16,14`; `-19,0 +33`; `-21 +35,2`; `-24,0 +40,24`; `-60,2 +99,2`; `-63,2 +102,17`; `-77 +131`; `-78,0 +133,3`; `-80,0 +138,27`; `-95,2 +179,21`; `-105,0 +209`; `-107 +211`; `-118 +222,6`; `-122,11 +231,2`; `-141 +240,0`; `-172,0 +272,2`; `-174,0 +276,2`; `-202,2 +305`; `-205,10 +306,0`; `-216,2 +308,30`; `-229,0 +350,7`; `-238 +365`; `-251,11 +378,7`; `-263 +386,42`; `-264,0 +429`; `-271,0 +437,3`; `-298 +466,3`; `-301,3 +471,5`; `-307,14 +479,7`; `-324 +489,7`; `-327,3 +498,5`; `-345 +518`; `-348 +521`; `-354 +527`; `-357 +530`; `-376,2 +549,73`; `-380,5 +623,0`; `-386,3 +625,19`; `-390,9 +645,10`; `-400 +656`; `-474,0 +731,483`; `-479 +1218,4`<br>**Integration:** `-2 +1,0`; `-6,0 +6`; `-12,0 +13`; `-16,0 +18,14`; `-19,0 +35,2`; `-21 +38,2`; `-24,0 +43,36`; `-50,0 +105`; `-60,2 +115,2`; `-63,2 +118,17`; `-77 +147`; `-78,0 +149,3`; `-80,0 +154,27`; `-95,2 +195,21`; `-105,0 +225`; `-107 +227`; `-118 +238,6`; `-122,11 +247,2`; `-141 +256,0`; `-172,0 +288`; `-174,0 +291,2`; `-202,2 +320`; `-205,10 +321,0`; `-216,2 +323,31`; `-229,0 +366,7`; `-238 +381`; `-251,11 +394,39`; `-263 +434,10`; `-264,0 +445`; `-271,0 +453,6`; `-296,0 +484,2`; `-298,2 +487,12`; `-301,3 +499,0`; `-306,2 +502,4`; `-309,0 +508,5`; `-311,10 +514,19`; `-324 +536,13`; `-327,3 +551,31`; `-345,7 +597,7`; `-354 +606`; `-357 +609`; `-376,2 +628,73`; `-380,5 +702,0`; `-386,3 +704,19`; `-390,8 +724,8`; `-398,0 +733,5`; `-400 +739,3`; `-474,0 +816,504`; `-479 +1324,4` | **Form:** REQ-1/3/4, INV-1/2/3/4/6, D2/D3/D11/D13 · journal sender, connectivity, scoped visits and many2x, legacy exclusion<br>**Integration:** REQ-1/3/4, INV-1/2/3/4/6, D2/D3/D11/D13 · journal sender, connectivity, scoped visits and many2x, legacy exclusion. REQ-3/REQ-4, D2: wait for saved visits and search writes (175–176, 285–286, 319–354, 393–446, 703–742). D3: wait for many2x writes, decode each label once and check the owner alongside the cache read (484–582, 597–604). REQ-2, INV-5: show a warning when the legacy queue refuses a claimed write (68–78, 452–458). REQ-3, INV-1/3: check eligibility before journal intake and call the retirement hook after settlement (902–939, 1275–1307). |
 | `addons/web/static/src/core/session/check_identity.js` | `-3,0 +4`; `-143,0 +145` | REQ-4, INV-4, D16 · end owner before identity-dialog logout |
-| `addons/web/static/src/service_worker.js` | `-4,3 +4,2`; `-8 +7,8`; `-11,8 +17`; `-21,4 +20,3`; `-26,12 +24,26`; `-39,3 +51,24`; `-43,10 +76,21`; `-54,3 +98,3`; `-58,3 +102,5`; `-62,3 +108,8`; `-66,5 +117,8`; `-78,6 +132,10`; `-85,12 +143,65`; `-98,3 +209,2`; `-102,2 +212,10`; `-105 +223,2`; `-130,0 +250`; `-131,0 +252,17`; `-133,2 +270`; `-136 +272,20`; `-213,0 +369,197`; `-215,0 +568`; `-231,2 +584,6` | REQ-1/4/5, INV-4/7, D15/D16 · scope, navigation and owner binding, fetch, precache and logout messages |
+| `addons/web/static/src/service_worker.js` | **Current worker:** `-4,3 +4,2`; `-8 +7,20`; `-10,0 +29,16`; `-12,6 +46,20`<br>`-21,3 +69,32`; `-24,0 +102,3`; `-26,9 +106,35`; `-36,2 +142`; `-39,3 +144,2`; `-43,12 +147,4`; `-56,5 +152,11`; `-62,3 +164,26`; `-66,3 +191,82`; `-70 +274,44`<br>`-78,6 +325,30`; `-85,11 +356,19`; `-96,0 +376,2`; `-98,3 +379,135`; `-103 +516,8`; `-105 +525,177`<br>`-130,0 +727`; `-131,0 +729,17`; `-133,2 +747,2`; `-136 +750,25`; `-139,0 +778,27`<br>`-213,0 +879,543`; `-215,0 +1424`; `-231,2 +1440,6` | REQ-1/5, D15 · registration scope, cache name, install and activation<br>REQ-1/4, INV-4, D15 · authenticated shell, bounded manifest, offline document binding and asset reads<br>REQ-1/4/5, INV-4/7, D15/D16 · navigation, redirect authority and cache cleanup<br>REQ-1/4, INV-4/7, D15/D16 · navigation fallback, logout interception and offline-only asset routing<br>REQ-1/4/5, INV-4/7, D15/D16 · typed asset preparation and reuse, session messages and epoch teardown |
 | `addons/web/static/src/start.js` | **Form:** `-3,0 +4,7`; `-7,2 +14`; `-36,2 +42,6`; `-41 +51,26`; `-65,0 +101,7`<br>**Integration:** `-3,0 +4,7`; `-36 +43,5`; `-41 +52,22`; `-65,0 +98,7` | **Form:** REQ-1/4, INV-4/7, D4/D5 · before-mount checks, offline read key, native cache opt-out and deferred owner registration<br>**Integration:** REQ-1/4, INV-4/7, D4/D5 · before-mount checks, offline read key and deferred owner registration |
 | `addons/web/static/src/views/view_service.js` | **Historical integration:** `-44,0 +45,29`; `-69,37 +98,4` | The earlier integration extracted the view request builder outside the planned map. The cold boot fix restores the pinned file. |
 | `addons/web/static/src/webclient/actions/action_plugin.js` | `-1627 +1627` | REQ-3, INV-3/7, D17 · optional callback at `call_button` |
@@ -285,7 +297,9 @@ The form record captures partner expectations before a strict save. The model at
 
 In the offline plugin, **Form** records setup, keys and connectivity at 16–276, scoped reads at 305–429 and 466–656, and legacy exclusions at 437–439 and 1218–1221. Guarded intake, sending and settlement are at 731–1213. **Integration** records setup, imports, error handling, keys and connectivity at 6–294. Scoped visits and many2x reads and writes are at 319–446, 484–582, 597–616 and 628–742. Legacy exclusions are at 452–458 and 1324–1327; guarded intake, sending and settlement are at 816–1318.
 
-Both records put the worker's scoped cache and shell reads at 4–124, navigation and logout at 132–224, fetch routing at 250–291, and publication and owner messages at 369–589.
+The worker row uses the current worker blob, not the earlier Form or Integration records. A private Git index seeded at the pin and overlaid with only `service_worker.js` (`e2e67c5dabf5`) gave **28 hunks and 0 churn lines** with `git diff --cached --unified=0 --diff-algorithm=minimal a240a91eb01223f59190f4853f748d675f68eaf2`. The churn check strips whitespace and compares each removed line with the added lines in its hunk.
+
+The checker still flags four hunk locations against its integration map: the shell-reader replacement (`-26,9 +106,35`; `-36,2 +142`; `-39,3 +144,2`) and the fetch helper insertion (`-139,0 +778,27`). The first three replace the pinned response reader used to build the cached shell. The fourth implements tagged offline asset reads for the fetch listener. This is worker-only evidence, not a full staged audit or approval of those locations.
 
 The source notes from `f09392d6a10` describe scoped cache and sender changes. They do not update the recorded line numbers. The result map preserves request scope for autocomplete and RPC cache callback copies. Search More must match the original reply's ordered IDs and labels. Related choice reads wait for pending writes to the same scoped table. They fence the disk read and recheck the durable owner before returning choices, even if the owner-end notice has not reached the tab.
 
@@ -418,7 +432,7 @@ The table uses the hunk trace's checkpoint labels. **Form** cites working-tree l
 | `addons/web/static/src/core/offline/offline_journal.js` | Kept: 130: an idle transaction can close before WebCrypto finishes | None |
 | `addons/web/static/src/core/offline/offline_plugin.js` | **Form:** Kept: 55: insertion order encodes search recency; 473: epoch scoping keeps queued cache writes in their partition; 1030: the next sender wakeup handles a failed journal read; 1088: transparent identity retry would bypass the journal<br>**Integration:** Kept: 58: insertion order encodes search recency; 739: the visited signal observes only top-level entries; 1124: the next sender wakeup handles a failed journal read; 1183: identity confirmation must not replay outside the journal | **Form:** Kept: 131: visited items belong to the current read scope; 230–235: controls use tab visits while saved visits load; 731: readiness follows authenticated revalidation<br>**Integration:** 147, 246–251, 816: kept for purpose, output or a caller constraint |
 | `addons/web/static/src/core/offline/offline_scope.js` | Kept: 136: worker cleanup is not the authority fence; 168: an unbound worker navigation can expire before render; 253: storage failure cannot restore local access | None |
-| `addons/web/static/src/service_worker.js` | Kept: 4: ESLint global directive, not explanatory prose; 175–176: opaque redirects hide the Location needed to identify expiry | None |
+| `addons/web/static/src/service_worker.js` | **Current worker:** 747 keeps the local reason for checking `Accept` when browsers omit navigation mode. Directives: 1 and 3 unchanged; 4 declares `importScripts` to ESLint. Comments at 320–322, 704, 708 and 1427 match the pin. | Unchanged from the pin: 805–811, 814–821 and 838–851. The checker still flags the inherited `@type` entry at 810. |
 | `addons/web/static/src/webclient/menus/menu_service.js` | Kept: 66: versioning prevents old owner data from being read | None |
 | `addons/web/static/tests/core/offline/offline_journal.test.js` | Kept: 64: the fault must follow the schema writes | None |
 
@@ -428,13 +442,48 @@ Removed or replaced pinned blocks, by **old** line:
 - `crm_search_model.js`: 24–26, 38–41, 43–44, 50–53, 64–67, 77–82, 86, 99–104, 115–124, 129, 148–151, 192–196, 210–212, 214–217, 219, 220, 223, 231–235.
 - `offline_plugin.js`: 77, 121–135, 206, 211, 259, 260, 380–384, 388.
 - `rpc_cache.js`: 21–31, 218–219.
-- `service_worker.js`: 13, 15, 45, 62, 133.
+- `service_worker.js` (current): removed the old install and cache notes at pinned lines 13, 15, 45 and 62. The shorter note at current line 747 keeps the reason from pinned line 133. The old line-3 directive stays unchanged and sits next to the new line-4 directive, though the parser reports them as one replaced block. The earlier opaque-redirect note is gone; the redirect rationale is in the decision log.
 
 These removals are limited to the form, kanban, search, provenance, queue and worker changes. Neither the earlier audit nor the form checkpoint's recheck found prohibited process terms or non-ASCII punctuation in the feature comments they checked. The historical digest-bound rerun flagged tooling annotations at `crm_search_model.js:207` and `rpc_cache.js:22`; Form recorded the annotations at `crm_search_model.js:234` and `rpc_cache.js:35`. The earlier rerun left 63 comment records, 80 source-volume records and 85 other prose path records pending. It accepted the prose record for that index, not the whole-set gate.
 
 ## Prose validation
 
 Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced weight. Short-form review scores V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean). Code, inline code and credited quotations are excluded. This section is the validator record, not part of the prose scored for this review.
+
+### Technical text: final release evidence
+
+| Piece | Verdict | V1–V12 | A1–A10 |
+| --- | --- | --- | --- |
+| Pull request review | **CLEAN** | All pass | All applicable principles pass; A7 does not apply. |
+| Release report | **CLEAN** | All pass | All applicable principles pass; A7 does not apply. |
+
+The report draft scored **CLEAN** with one soft issue (V6, Say What You Mean): “No dark-mode check established a result on a true dark surface.” The revision reads, “These runs did not verify true dark mode.” It states what remains unverified without repeating the palette description. No violations remain in the revised passages.
+
+### Technical text: first Kanban render and automation refusal
+
+The decision row and the focused-run report score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The decision explains what releases the view's wait. The report distinguishes the refusal and unchanged business records from a full gate result.
+
+### Technical text: readiness routing
+
+The Readiness routing decision scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row distinguishes the environment used for routing from the one used for model eligibility and states what direct-call tests must supply. No rewrites were needed.
+
+### Technical text: session and observability fixture decisions
+
+The two decision-log rows score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The rows state when each hold ends, why holding only the first request is insufficient, and which trace check still rejects an extra request.
+
+### Technical text: replay fixture decisions
+
+The six revised decision rows score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The rows name the replay boundaries and distinguish a valid resend from a premature write. No rewrites were needed.
+
+### Technical text: form action taps
+
+The decision-log row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row distinguishes an open menu from a settled menu and names the condition that still fails the case.
+
+### Browser startup and boot evidence: prose review
+
+The six decision rows score **CLEAN → CLEAN**. The first pass found one soft V6 (Say what you mean) and A1 (Plate Glass Clarity) issue in the same sentence: “Retaining it lets the worker warm without repeating the read or holding the initial render.” The revision reads: “Keeping the reply lets the worker prepare the offline shell without another board read or a slower first render.” The revision names the reply and the work it enables. On reread, V1–V12, A1–A6 and A8–A10 pass; A7 does not apply.
+
+The new boot diagnostics and test titles score **CLEAN** on V2, V3 and V6. They name the missing input or the event under test. Keep the comment by the `networkSource` assignment in the [Kanban model](../static/src/views/crm_kanban/crm_kanban_model.js). The callback alone does not show that the source notification can arrive after it.
 
 ### Technical text: historical reviews
 
@@ -445,7 +494,7 @@ The recorded reviews check whether the text respects people (V9), helps readers 
 | [Release report](offline_report.md) | **NEEDS WORK → CLEAN**. First pass: V3, V6, V7 and A8 soft; remaining V1–V8/A1–A10 passed. Revised: all 18 scored principles passed. | Pass | Not applicable | The earlier harness validated its review record. The report names the release blockers first and distinguishes the rep's choices from system limits. |
 | [Decision log](offline_decision_log.md) | **NEEDS WORK → CLEAN**. The earlier handoff reports three applied rewrites; it does not supply the draft quotes or individual scores. | Pass | Not applicable | The table gives alternatives, reasons, risks and deviations, including what each decision means for reps. |
 | CRM history and form recovery decisions | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. | Pass | Not applicable | Four rows cover scope checks, saved pipeline Back, cold-start prerequisites and mounted form settlement. Each names the alternatives and risks. |
-| Guard and form decision-log and traceability edits | **CLEAN**. V1–V8 and A1–A6/A8–A10 passed. | Pass | Not applicable | The earlier review distinguished pending from rejected, explained the contact-read limit, and identified the source of each new journal value. |
+| Earlier guard and form decision-log and traceability edits | **CLEAN**. V1–V8 and A1–A6/A8–A10 passed. | Pass | Not applicable | That review covered pending and rejected entries, contact reads and journal values. It does not score the revised guard decisions below. |
 | P1, P2 and F11 gate decisions | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass; no violations. | Pass | Not applicable | Revised gate decision rows only, not full gate results. |
 | Overlapping history entry and cache mapping | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. | Pass | Not applicable | The decision and matrix distinguish request order from saved age and state the limit of cross-page clock ties. |
 | Scoped chatter drafts and first-use note text | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. | Pass | Not applicable | The decisions distinguish editor recovery from accepted work. The matrix maps editor text to the journal and the wire body to the server. |
@@ -585,6 +634,7 @@ For every row marked all pass, V2 passes for brevity, V3 for ordinary words or n
 | CRM reasons and status, saved-time labels, pending-field labels, review controls/storage notices and Lost reasons | **CLEAN** | V2 passes. V3 and V6 each have one soft finding on fixed terms below; other reviewed terms pass. The reasons lane extracted 59 terms. |
 | Chatter and kanban copy | **CLEAN** | All pass: “History:”, “Activities:”, “Waiting to send”, “Not sent”, “New opportunity” and reused refused-card copy. |
 | Gate and pending card fixes | **CLEAN** | “Move to stage” passes V2, V3 and V6: it names the action in three words. The checkpoint's decision-log rows passed V1–V12 and A1–A6/A8–A10; A7 did not apply. No rewrites needed. |
+| Pending preview copy | **CLEAN** | “Other actions are available after this opportunity is sent.” passes V2 (one sentence), V3 (plain words) and V6 (names what must wait). The status “Waiting to send” describes the title button; “Not saved on this device.” remains the reason for unsaved details. No rewrites needed. |
 | “This lead is no longer available to you.” | **CLEAN** | V2 pass: one direct sentence. V3 pass: familiar words. V6 pass: tells the reader they can no longer see the lead. |
 | “Loading saved history…” | **CLEAN** | V2 pass: three words. V3 pass: plain language. V6 pass: says the chatter is loading the saved copy. |
 | “Checking access and refreshing history…” | **CLEAN** | V2 pass: both actions fit in a short line. V3 pass: familiar terms in context. V6 pass: names the access check and the history update. |
@@ -691,8 +741,28 @@ For both rows, V1–V12 and A1–A6/A8–A10 pass except as noted. A7 does not a
 | --- | --- | --- | --- | --- |
 | [Recheck and refresh notices](../static/src/offline/crm_offline_reasons.js) | **CLEAN** | Pass: no setup before the result. | Pass: ordinary words, no policy terms. | Pass: the recheck notice tells the rep how to try again; the refresh notice says not all data could be refreshed. |
 | [Review loading and page controls](../static/src/offline/crm_offline_review.xml) | **CLEAN** | Pass: each label does one job. | Pass: familiar loading and navigation terms. | Pass: identifies the list being loaded or paged. |
+| Review focus and recovery: `Changes to review`, `Loading changes...`, `Could not load changes. Close Review and open it again.`, `No changes on this page.` | **CLEAN** | Pass: gives the state or next step without preamble. | Pass: uses familiar words. | Pass: distinguishes a failed read from an empty page and gives a way to recover. |
 | [Kanban Assign control](../static/src/views/crm_kanban/crm_kanban_view.js) and [worker sign-in notice](../../web/static/src/service_worker.js) | **CLEAN** | Pass: state the action first. | Pass: reuse familiar terms. | Pass: name the command or the action needed to resume sending. |
 | Reused waiting and queue status, pending-create refusal, configuration refusal and storage notice | **CLEAN** | Pass: concise status or instruction. | Pass: no implementation detail. | Pass: say what is waiting, what is unavailable or what the browser may remove. |
+
+### Technical text: Review decisions
+
+**CLEAN → CLEAN.** This Asimov review covers only “Review focus and isolation” and “Review page recovery” in `offline_decision_log.md`. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
+
+| Principles | First pass | Final |
+| --- | --- | --- |
+| V2, V3 | Pass | Pass: short sentences with terms suited to the decisions. |
+| V6 | Soft: focus and page-recovery wording below. | Pass: names what the panel focuses and who decides to go back. |
+| V7 | Soft: focus wording below. | Pass: names where focus returns on close. |
+| V1, V4, V5, V8 | Pass | Pass: leads with the choices and states their costs without filler. |
+| V9–V11 | Pass | Pass: describes what the rep can do and keeps the limits visible. |
+| A1–A6, A8–A10 | Pass | Pass: separates each choice, its alternatives and its tradeoffs without ornament or digression. |
+| V12, A7 | Not applicable | Not applicable: neither humor nor dialogue is called for in these decision rows. |
+
+| Principle | Exact passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| V6 Say what you mean; V7 Pity the reader | “Make only the active phone Review modal, and keep the stock focus trap and return. Place focus at the page heading while a focused action is disabled or a page changes. Restore an action only if the rep has not moved focus and the button is still available.” | “Make only the active phone Review modal. Keep Odoo's focus trap and return focus to the launcher on close. Focus the page heading when the focused button is disabled or the page changes. Refocus the button only if it's still available and the rep hasn't moved focus.” | Names where focus goes on close and makes clear that Review restores focus, not the action. |
+| V6 Say what you mean | “Queue changes on a later page do not make it useful to scan the earlier pages automatically.” | “When a later page empties, let the rep choose whether to go back.” | States who decides whether to go back instead of arguing against an automatic scan. |
 
 ### Technical text: service and store documentation merge
 
@@ -718,9 +788,9 @@ The review covers only the new or reconciled prose. It does not rerun or rescore
 
 The changed passages in this review, the release report, the decision log and the traceability matrix each score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The passages name where the helper lives, what stays unchanged and which counts describe the destination. No violations or rewrites were recorded.
 
-### Technical text: gate fixture decisions
+### Technical text: earlier gate fixture decisions
 
-**Overall: NEEDS WORK → CLEAN.** Asimov review of the five decision rows only. Gate registry profiles had two hard findings and one soft finding; the other four rows were CLEAN with one soft finding each. After revision, all five rows are CLEAN. This review does not change any gate verdict.
+**Overall: NEEDS WORK → CLEAN.** This Asimov review covered the five decision rows on the earlier split-fixture revision. Gate registry profiles had two hard findings and one soft finding; the other four rows were CLEAN with one soft finding each. All five scored CLEAN after that revision. The registry assessment below records the old design, not the current combined fixture or a gate verdict.
 
 | Principle | Draft | Final |
 | --- | --- | --- |
@@ -759,7 +829,50 @@ The changed passages in this review, the release report, the decision log and th
 
 ### Technical text: Checkpoint B integration
 
-The revised Gate registry profiles row and the new Mobile Back fixture row each score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The registry row distinguishes the SMS browser refusal from the committed HTTP refusals and explains why the positive selector excludes only one case. The Back row distinguishes rendering the updated board from saving it and names the cut this setup does not test. Neither change relaxes a product guard or asserts a release verdict.
+On that revision, the Gate registry profiles and Mobile Back fixture rows each scored **CLEAN**. V1–V12 and A1–A6/A8–A10 passed; A7 did not apply. The registry review described the earlier SMS refusal and test split. The Back row distinguished rendering the updated board from saving it. Neither score applies to current runtime results.
+
+### Technical text: guard contract and combined fixture
+
+**Decision log: NEEDS WORK → CLEAN.** This Asimov review covers only the changed guard decision rows. It gives V2, V3, V6 and V7 the most weight and V1 and V5 less. The first pass found hard violations in the stage and secondary-fixture rows and soft violations in the gate and business-failure rows. The revised wording, including the fixture correction below, passed. Neither review ran or scored the full matrix.
+
+| Principles | First pass | Final |
+| --- | --- | --- |
+| V1–V5, V8–V12 | Pass | Pass |
+| V6 Say what you mean | Hard: stage, S3 and S2, and fixture setup in the follow-up. Soft: business failures. | Pass |
+| V7 Pity the reader | Soft: gate registry profiles (quoted below). | Pass |
+| A1–A6, A8–A10 | Pass | Pass |
+| A7 Functional Dialogue | Not applicable: no dialogue. | Not applicable |
+
+| Decision and principle | Exact passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Stage scoring · V6 Say what you mean (hard) | “Keep the probability values from the stock stage onchange on a guarded save of an existing lead. The guard checks them against Odoo's calculation before applying the write.” | “In guarded stage saves, send only the eight allowed lead fields. Remove scores filled by the stock stage onchange before intake. The guard refuses `probability` and `automated_probability` as `unsupported`.” | Separates the rep's edits from scores Odoo calculates when it applies the stage change. |
+| Comparison seed history · V6 Say what you mean (hard) | “For G4, deploy the branch to the seed once. Restore the same deployed dump for both pinned controls and the branch.” | “Restore the same seed for the branch and pin. Run each version's native CRM update once, then restore the branch dump for replay and the pinned dump for both online controls.” | Recorded the native-upgrade setup before shared sequences were aligned. The revision kept the branch's audit rows and did not claim full G4 or P2. |
+| Gate registry profiles · V7 Pity the reader (soft) | “Use the combined webhook, enrichment, and livechat registry for the primary variant matrix and its online controls.” | “Use the combined webhook, enrichment and livechat registry for the primary matrix, including the I9 flapping batch, and its online controls.” | Names the flapping batch and the fixture its controls use. |
+| Shared-device seed · V6 Say what you mean (hard) | “The general seed installs `base_automation`, which requires `sms`. Its mail hook makes notes ineligible. S3 needs both a real edit and a real note to check their authors.” | “The small fixture isolates the authorship and owner-change checks. Installing stock SMS does not by itself make text notes unsafe.” | Explains the isolated fixture without implying stock SMS disables text notes. |
+| S2 mid-send seed · V6 Say what you mean (hard) | “`base_automation` pulls in `sms`, whose mail hook makes protected notes unsafe. The isolated copy lets the real guard accept both edits and notes.” | “The small fixture tests both edits and notes across the two browser kills without effects from optional add-ons.” | States what the fixture isolates instead of attributing an eligibility rule to module installation. |
+| Business failures before commit · V6 Say what you mean (soft) | “Record unexpected business-call errors as a generic refusal.” “Concurrency, infrastructure and unclassified flush failures do not establish a rejection.” | “Record other application errors from either step as a generic `invalid` refusal.” “Database retries and infrastructure failures do not produce a rejection.” | Includes application failures from the explicit flush without treating infrastructure errors as settled. |
+
+The readiness request, root-create defaults, journal fence, settled-write receipts, Save and Next, Mobile Back, and phone tour decisions also scored CLEAN. The **Stage and Lost controls on an open form** decision also scores **CLEAN**. The row distinguishes current form authorization and saved choices from a stored lead snapshot.
+
+The updated release-evidence text and the two focused browser paragraphs score **CLEAN** on the same scorecard. **Combined I9** ties retirement within 2.73 seconds to the final restore in that run. **Combined I0-phone** keeps the failed pinned comparison for all five cases despite their committed changes. The text distinguishes the two unmasked audit allocations before the actions from the separate stage duration difference. These scores concern wording, not test or release verdicts.
+
+**Traceability matrix: NEEDS WORK → CLEAN.** V6 failed on two stale claims; all other scores match the table above except V7, which passed on both checks.
+
+| Principle | Exact passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| V6 Say what you mean (hard) | “The guard gets their values in the native request, not the local list or either local ID.” | “The guard does not accept derived scores; the native stage write recomputes them.” | Distinguishes local metadata from the accepted server fields. |
+| V6 Say what you mean (hard) | “Live policy can instead return `crm_offline_settled` for a prior apply or no-op, with no record IDs.” | “Current eligibility does not change the receipt; current read access decides which IDs it can include.” | Names the access check that still applies to a receipt. |
+
+### Technical text: comparison seeds
+
+The comparison-seed and stage-clock decisions and the release report's seeding paragraphs score **CLEAN**.
+
+| Principles | Verdict | Check |
+| --- | --- | --- |
+| V1–V5, V8–V11 | Pass | The text leads with the choices and gives their costs without repeating prior results. |
+| V6, V7 | Pass | The text distinguishes sequence positions from existing row IDs and explains why the stage fixture starts without a clock. |
+| A1–A6, A8–A10 | Pass | The text separates past evidence from the current setup and shows why P2 keeps the original upgrade results. |
+| V12, A7 | Not applicable | No humor or dialogue is needed. |
 
 ### Technical text: saved navigation and read-cache documentation
 
@@ -806,6 +919,15 @@ The Asimov review covers only the passages below. V1–V12, A1–A6 and A8–A10
 | [Release report](offline_report.md#f1-supporting-run-saved-leads-after-a-viewport-change) | **CLEAN** | Names the real cut, observed screens and separate test counts. States what the runs do not prove. |
 | [Pull request trace](#wave-1-cold-boot-hunk-trace) | **CLEAN** | Names the checkpoint base and ties each hunk to its role. Does not imply a new audit of the delivery index. |
 
+### Technical text: saved CRM route corrections
+
+| Piece | Verdict | What the review checked |
+| --- | --- | --- |
+| Decision log: cold routes, tab recovery, viewport changes and expanded pipelines | **CLEAN** | Names the alternatives, the remaining cache checks and when a normal action must reload. |
+| Persistence matrix: B16, B17 and the viewport exception | **CLEAN** | Separates the tab marker from action data, and the viewport exception from the owner and company checks. |
+
+The Asimov review found no violations: V1–V12, A1–A6 and A8–A10 pass. A7 does not apply; the text has no dialogue. The changes introduce no new user-facing strings.
+
 ### Technical text: legacy note previews
 
 The decision-log row scores **CLEAN → CLEAN**. On reread, V1–V12 and A1–A6/A8–A10 pass; A7 does not apply.
@@ -818,7 +940,7 @@ The decision-log row scores **CLEAN → CLEAN**. On reread, V1–V12 and A1–A6
 
 The Kanban decision rows and onboarding disposition score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The rows name the choices and costs. The onboarding note separates the test setup from the unchanged shared code. No violations or rewrites were recorded.
 
-### Technical text: menu keys and autocomplete at owner end
+### Technical text: menu keys and saved autocomplete choices
 
 | Piece | Verdict | Review |
 | --- | --- | --- |
@@ -850,10 +972,252 @@ The Saved Kanban test clicks row scores **CLEAN**. V1–V12 and A1–A6/A8–A10
 
 The Lost refresh for saved Kanban groups row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names who already reported the outage and which errors still surface. No violations or rewrites were recorded.
 
-The Phone priority test tap row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names the button that shifts the layout and keeps the journal check separate from the wait for that button. No rewrites were needed.
+The Saved screens for offline replay decision scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row separates saved-screen setup, layout settling and replay. No rewrites were needed.
 
 The Blank form revalidation test row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names the race and explains why the fixture blocks the write rather than mocking the read. No violations or rewrites were recorded.
 
 ### Technical text: saved overlay revision
 
 The new decision row scores **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The row separates a journal change from a view scope change and names the risk of waiting for a stable revision. No revisions were needed.
+
+### Online quick create: prose review
+
+**CLEAN.** The three quick-create decision rows pass V1–V12 and A1–A6/A8–A10. A7 does not apply. The rows distinguish the journal request from the native fallback and explain why the flapping batch still starts its creates offline. No violations or rewrites.
+
+### Technical text: online team preference
+
+The decision-log row and matrix row `B12` each score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The rows distinguish the first query, the owner's saved choice and the offline store.
+
+| Principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| V6 Say what you mean (soft) | “Use it only if the check finishes before the native result.” | “On desktop, use it only if the owner check finishes before the normal team lookup returns and the reply includes that team.” | Names the platform, the lookup and the condition for using the saved ID. |
+
+### Technical text: saved form fixtures
+
+The decision row scores **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The row explains why the overlay tests wait for authorized capture. No revisions were needed.
+
+### Form review: decisions and labels
+
+The form and progress [decision rows](offline_decision_log.md) score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. Each row names the alternative and the cost. The neutral breadcrumb `Lead` and the progress label `Progress filter unavailable: 1 Planned` score **CLEAN** for V2, V3 and V6. The filter label names the action and keeps the count. No revisions were needed.
+
+### Technical text: saved chatter repair
+
+The revised decision rows and the two new dispositions score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The rows separate measured retention from its pinned causes, state what the repair preserves, and do not claim a performance pass. No revisions were needed.
+
+### Technical text: offline status and Review repairs
+
+The five decision rows and the mobile app-switcher disposition score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The rows state what changed and which limits remain. The UI retains its existing translated strings, so there is no new user-facing copy to score.
+
+### Technical text: pending cards and quick-create decisions
+
+This Asimov review covers only the three decision-log rows below. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. All applicable draft scores pass except where listed. A7 does not apply to any row: there is no dialogue. The final scores are for the prose, not runtime outcomes.
+
+| Decision | Draft verdict and exceptions | Final verdict and scores |
+| --- | --- | --- |
+| Keep the preview after a stage move | **NEEDS WORK**: V6 hard; V7 and A1 soft. | **CLEAN**: V1–V12, A1–A6 and A8–A10 pass. |
+| Quick-create drafts after a cut | **CLEAN**: V6 soft. | **CLEAN**: V1–V12, A1–A6 and A8–A10 pass. |
+| Legible pipeline status | **CLEAN**: A1 and V6 soft. | **CLEAN**: V1–V12, A1–A6 and A8–A10 pass. |
+
+| Decision and principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Preview · V7 Pity the reader (soft) | “Find the opportunity by its journal key and restore focus to the relocated title. After create acknowledgement, use the board's replay mapping and the authorized pending move to keep inspection available.” | “On close, refocus and reveal the title by journal key. After the create reply, follow that key to the board's pending move to keep the preview open.” | Names what the key connects and when focus returns. |
+| Preview · V6 Say what you mean (hard) | “The queue confirms that the moved lead is still in scope; it does not grant another move.” | “The read-only preview still checks owner and board scope and offers no second move.” | Makes clear that pending work does not establish access or unlock another move. |
+| Preview · A1 Plate Glass Clarity (soft) | “If the title is no longer visible, focus returns to a board recovery control.” | “If the title can't take focus, try a board recovery control.” | Distinguishes an offscreen title that can be scrolled into view from a title that cannot receive focus. |
+| Quick create · V6 Say what you mean (soft) | “Use draft edits and the original column context when a mounted form goes offline. Show local refusals by error type.” | “For offline saves, submit only draft edits with the original column context. Catch only `OfflineUnavailableError`.” | Names the error the controller handles instead of implying that the error type changes the displayed text. |
+| Pipeline status · A1 Plate Glass Clarity (soft) | “Color does not decide access: the gate still blocks unsaved detail. Its status can stay legible without changing card layout.” | “The badge stays legible in place; the gate still blocks unsaved lead details.” | Names the badge and separates its appearance from permission to open the lead. |
+| Pipeline status · V6 Say what you mean (soft) | “A queued card with unsaved detail looks undimmed; opening it still explains why the detail is unavailable.” | “An undimmed card can look available; trying to open unsaved details shows why they're blocked.” | Distinguishes the attempt to open a lead from an open that actually succeeds. |
+
+The technical decision **Readable queued note bodies** scores **CLEAN**: V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. The row identifies the CRM-only condition, distinguishes contrast from delivery state, and names the remaining visual trade-off. No rewrite was needed.
+
+### Final gate prose: technical scorecards
+
+The review used exact blobs from a private index, not the delivery index. The staged parser read the decision log and release report, the changed PR paragraphs, and `run_gate.py`'s help epilog. Each scorecard matched the extracted text. Unchanged HTML line breaks in the historical PR tables prevent the parser from reading the whole PR. This is limited text evidence, not a final staged audit pass: the delivery branch does not descend from the pin.
+
+A7 (Functional Dialogue) does not apply to any piece below. There is no dialogue.
+
+| Final piece | Verdict | V1–V12 | A1–A10 | What the review checked |
+| --- | --- | --- | --- | --- |
+| Decision log · Fixture browser control | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Names the private CDP connection and separates the fixture origin relay from the native database relay. |
+| Decision log · Fixture browser cleanup | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Defines pidfd and says which process receives the signal and which children a sample can miss. |
+| Decision log · Staged gate prose | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Separates operator text from fixture inputs and code. Names the result if extraction fails. |
+| Release report · Command examples | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Keeps command templates distinct from run results and names the Python environment. |
+| Release report · Live browser prerequisites | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Names Chrome, the WebSocket client and the Linux tools before the live command. |
+| Release report · Staged audit command | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Names the review input and separates the audit from the browser prerequisites. |
+| Release report · Standalone Chrome | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Names where the debugger listens, what the only relay can reach, and how the gate confirms Chrome has stopped. |
+| Release report · Native Odoo and observer | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Identifies the unchanged driver and the only relayed service. |
+| PR · Staged audit prerequisites | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | States what the interpreter needs and which live tools the audit does not need. |
+| PR · Staged audit inputs | **CLEAN** | V1–V12 pass | A1–A6 and A8–A10 pass; A7 n/a | Names the two inputs, their ownership requirements and the command that reads them. |
+| Gate help · `run_gate.py`, `_arguments` epilog | **CLEAN** | V7 soft; V1–V6 and V8–V12 pass | A8 soft; A1–A6 and A9–A10 pass; A7 n/a | Puts requirements before the example and names the tools each live check uses. The two suggestions below are not source changes. |
+
+| Principle | Exact help passage | Suggested rewrite | Why |
+| --- | --- | --- | --- |
+| V7 Pity the reader (soft) | “CDP checks need websocket-client.” | “Chrome DevTools checks need websocket-client.” | Names the browser interface without asking readers to decode an acronym. |
+| A8 Anticipate Reader Questions (soft) | “Standalone Chrome uses private Linux namespaces and needs unshare, pidfds, and iproute2.” | “Standalone Chrome runs in private Linux namespaces. It needs unshare, iproute2, and kernel process handles (pidfds). The staged audit needs neither Chrome nor websocket-client.” | Tells an audit operator which live prerequisites do not apply. |
+
+### Final gate prose: short-form scorecards
+
+For each message below, V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean) pass: **CLEAN**, no rewrites. `{0}` is the run label supplied at runtime. The direct rejection prints both lines on stderr and exits 1.
+
+| Source | Exact operator text or template |
+| --- | --- |
+| `suite_report.py`, direct invocation | “Use the gate launcher from the checkout root:” then `python addons/crm/tests/offline_gate/run_gate.py --help`. |
+| `run_gate.py`, `_arguments` description | “Test CRM offline on owned Odoo fixtures.” |
+| `run_gate.py`, `_Runtime._database_options` | “Set db_port to a number from 1 to 65535 in the Odoo configuration.” |
+| `cdp_client.py`, `_namespace_fds` | “Chrome could not set up its private PID and network namespaces.” |
+| `cdp_client.py`, `ChromeSession._start` | “Chrome did not answer on its private DevTools WebSocket.” |
+| `cdp_client.py`, `ChromeSession._launch` prerequisite check | “Chrome needs unshare, ip from iproute2, and Linux pidfd support.” |
+| `cdp_client.py`, `ChromeSession._launch` connection failure | “Could not connect to Chrome in its private PID and network namespaces.” |
+| `cdp_client.py`, `ChromeSession._debug_endpoint` | “Chrome did not open its private DevTools socket.” |
+| `cdp_client.py`, `ChromeSession._receive` | “Chrome closed its DevTools WebSocket.” |
+| `cdp_client.py`, `ChromeSession._stop` | “The owned Chrome session is still alive. Its profile remains locked.” |
+| `suite_report.py`, `_launch_chrome` | “Run native Chrome in a private network namespace.” |
+| `suite_report.py`, `_run_command` | “{0}: Odoo could not start its private network.” |
+| `suite_report.py`, `_gate_text` | “Unclosed code fence in gate operator text.” |
+| `suite_report.py`, `_prose_audit` | “Cannot extract gate operator text.” |
+
+### Technical text: fixture proxy decisions
+
+**Overall: NEEDS WORK → CLEAN.** This Asimov review covers only the Fixture fault seeds, Fixture route evidence, and Fixture resource limits rows in the [decision log](offline_decision_log.md). The draft had one hard and two soft violations; all three final rows are CLEAN with none. This verdict is for the prose, not the gate. Inline code is not scored.
+
+| Principles | Weight | Draft | Final |
+| --- | --- | --- | --- |
+| V2 Do not ramble; V3 Keep it simple | Highest | Pass | Pass: short sentences keep the decisions separate from their trade-offs. |
+| V6 Say what you mean | Highest | Soft (fault seeds) | Pass: names what a seed repeats and what can still vary. |
+| V7 Pity the reader | Highest | Soft (route evidence) | Pass: names the categories and distinguishes evidence from forwarding. |
+| V1 Find a subject you care about; V5 Sound like yourself | Reduced | Pass | Pass: direct statements without hedges or jargon for its own sake. |
+| V4, V8–V12 | Standard | Pass | Pass: the choices come first, with only the detail needed to explain their limits. |
+| A1–A6, A9–A10 | Standard | Pass | Pass: each row moves from the choice to its reasons and practical limits, with no ornament. |
+| A7 Functional Dialogue | Not applicable | Not applicable | Not applicable: no dialogue. |
+| A8 Anticipate Reader Questions | Standard | Hard (resource limits) | Pass: states when reclamation occurs, which connections it spares, and what invalidates the capture. |
+
+| Decision and principle | Exact draft passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Fixture fault seeds · V6 Say what you mean (soft) | “An omitted or mistyped seed should not start a run that cannot be reproduced as requested.” | “With the seed recorded, another run can repeat the planned cut and restore intervals and the sequence of loss draws.” | Names what repeats instead of describing what should not happen. |
+| Fixture route evidence · V7 Pity the reader (soft) | “Record other requests by category and leave the forwarded request unchanged.” | “Group other guarded calls under `/crm/offline/call_other` and recognized stock writes by their base dataset route. Record the rest as `other`. These labels do not change forwarding or fault matching.” | Names the categories without suggesting that recording a label changes the request. |
+| Fixture resource limits · A8 Anticipate Reader Questions (hard) | “Admit up to 32 client connections. Give headers and body reads separate 30-second budgets. Fail the run if it exceeds 100,000 evidence events.” | “Admit at most 32 clients. At capacity, refuse the incoming socket and close the oldest connection with incomplete request intake, if any. If the body is still incomplete, the connection remains eligible even while the proxy waits to connect to Odoo or flush earlier bytes. Keep at most 100,000 evidence events. Invalidate the capture if another event arrives.” | Replaces a deadline the proxy does not use with what happens at capacity and when the capture becomes invalid. |
+
+### Technical text: F11 observability decisions and D01 sentinel
+
+**Final verdict: CLEAN for both passages as written.** This Asimov review covers the six changed F11 rows in the [decision log](offline_decision_log.md) and the changed D01 sentinel wording in the [traceability matrix](offline_traceability.md). The F11 rows score zero hard and two soft violations; D01 scores zero hard and zero soft. The optional rewrites below were not applied. This review does not change any gate verdict.
+
+| Principle | F11 decision rows | D01 sentinel |
+| --- | --- | --- |
+| V2 Do not ramble; V3 Keep it simple; V7 Pity the reader | Pass | Pass |
+| V6 Say what you mean | Soft in browser fixtures and monitoring evidence; exact passages below | Pass |
+| V1 Find a subject you care about; V5 Sound like yourself | Pass | Pass |
+| V4 Have the guts to cut; V8 Start close to the end; V9 The Dignity Test; V10 The Indifference Detector; V11 The Indianapolis Test; V12 Humor as Trust Signal | Pass | Pass |
+| A1 Plate Glass Clarity; A2 Short Words, Simple Structures; A3 Logical Sequence; A4 Ideas Carry the Weight; A5 Conversational Informality; A6 No Ornamental Language | Pass | Pass |
+| A7 Functional Dialogue | Not applicable: no dialogue | Not applicable: no dialogue |
+| A8 Anticipate Reader Questions; A9 Efficiency Over Polish; A10 Respect the Reader's Intelligence | Pass | Pass |
+
+The request and log row distinguishes server completions, database commits and browser acknowledgements. The activity row separates a first rejection from replay and from browser counts. The readiness and cleanup rows name the separate control, the temporary files and what the run cannot recover later. D01 distinguishes the written sentinel from the legacy read alias.
+
+| Decision and principle | Exact passage | Suggested rewrite | Why |
+| --- | --- | --- | --- |
+| F11 browser fixtures · V6 Say what you mean (soft, retained) | “Hold the existing sender lock until both the durable entry and its proxy fault are ready.” | “Hold the sender lock through journal commit and proxy fault setup.” | Names the two events that must finish before the sender lock is released. |
+| F11 monitoring evidence · V6 Say what you mean (soft, retained) | “Check those artifacts again before closing the run.” | “Rescan the saved files at teardown.” | Specifies that the final check scans the files already written. |
+
+**Browser restart decision: CLEAN.** V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The revised row names the boot checks that finish before the reply hold and explains why a second resend fails the join. No prose violations remain.
+
+### Technical text: current worker delivery audit
+
+The Asimov review covers the changed worker decisions (IDs, publication, redirects, typed assets and the response fixture), persistence rows B09–B11 and B18, and this PR's worker evidence, hunk trace and comment dispositions. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. This scorecard does not rescore historical records or bind a reviewer record to the full index.
+
+| Principles | Decision log | Traceability matrix | Pull request review |
+| --- | --- | --- | --- |
+| V2 Do not ramble; V3 Keep it simple; V6 Say what you mean; V7 Pity the reader | V3 soft; others pass | V6 soft; others pass | V2 and V7 soft in the draft; all pass on reread |
+| V1, V4, V5, V8–V12 | Pass | Pass | Pass |
+| A1–A6, A8–A10 | Pass | Pass | Pass |
+| A7 Functional Dialogue | Not applicable | Not applicable | Not applicable |
+| Verdict | **CLEAN**; one soft finding retained | **CLEAN**; one soft finding retained | **CLEAN → CLEAN**; no violations remain |
+
+| Piece and principle | Exact passage | Rewrite and reason |
+| --- | --- | --- |
+| Worker IDs · V3 Keep it simple (soft) | “Both realms can use the existing provider without relaxing the journal's durability checks.” | Suggested: “The page and worker share the helper. The journal still requires strict durability.” Names both callers in plain terms. |
+| B10 · V6 Say what you mean (soft) | “An incomplete shell cannot use the journal pointer.” | Suggested: “The worker rejects incomplete shells even when the journal marks them ready.” Names who rejects the shell and when. |
+| PR worker evidence · V2 Do not ramble; V7 Pity the reader (soft) | “A later verified shell for the same owner and registry version can restore access to it. Precache uses session credentials only for shell-declared versioned bundles and the two versioned Odoo icon fonts.” | Applied: “A verified shell requested after the redirect can clear the block for the same owner and registry version.”<br><br>“Precache uses session credentials only for shell-declared versioned JavaScript and CSS bundles, plus the two versioned Odoo icon fonts.” The rewrite names what lifts the block and starts the asset rules in a new paragraph. |
+
+### Pending view read at logout: prose review
+
+**CLEAN.** This technical review covers the decision-log row for the pending view read. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply because there is no dialogue. No violations or rewrites. The row distinguishes canceling delivery to a destroyed view from hiding connection failures in an active client.
+
+### Action cache and report: prose review
+
+The Asimov review covers the action-plugin report row and the two decision rows for saved action evidence and forced lead eviction. Earlier gate verdicts stand.
+
+| Piece | Verdict and scorecard |
+| --- | --- |
+| Action-plugin report row | **NEEDS WORK → CLEAN.** V6 and A8 failed before the rewrite; the other applicable principles passed. Final: V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. |
+| Saved action and forced eviction decisions | **CLEAN.** V1–V12 and A1–A6/A8–A10 pass. A7 does not apply; no rewrites. |
+
+| Piece and principle | Exact passage | Rewrite and reason |
+| --- | --- | --- |
+| Action-plugin report · V6 Say what you mean; A8 Anticipate reader questions (hard) | “Marked preflight reuses the action request and window-view options used by ordinary routing.” | Applied: “For cold startup, CRM's boot check passes the verified action description to the native action manager.” Names the handoff and does not imply that the action plugin supplies boot helpers. |
+
+### Reconnection comparison: prose review
+
+**CLEAN.** The stage clock and generated ID decisions and the reconnection report changes pass V1–V12 and A1–A6/A8–A10. A7 does not apply. The text distinguishes fixture preparation from native writes and the focused checks from a full matrix run.
+
+### Phone drag in the reconnection gate: prose review
+
+**CLEAN.** Both decision-log rows pass V1–V12 and A1–A6/A8–A10; A7 does not apply. The two drop diagnostics pass V2, V3 and V6. They distinguish where the card appeared from where the replay committed it. No rewrites were needed.
+
+### CRM cache clear during access checks: prose review
+
+**CLEAN.** The decision row passes V1–V12 and A1–A6/A8–A10. A7 does not apply. The row distinguishes a successful purge from a successful access check. No rewrites were needed.
+
+### Saved lead state buttons: prose review
+
+**CLEAN.** The state-button decision passes V1–V12 and A1–A6/A8–A10. A7 does not apply. The row distinguishes opening a lead from saving its offline copy. No rewrites were needed.
+
+### Disk-first boot test: prose review
+
+**CLEAN.** The decision row passes V1–V12 and A1–A6/A8–A10. A7 does not apply. The row distinguishes the mobile action default from a view the rep selects. No violations remain.
+
+### Current checkpoint delta: refusal-gate-and-strings copy
+
+**Short-form · C07-F04 (RV-01, RV-03).** The ten reviewed strings score **NEEDS WORK → NEEDS WORK**: the final set has three hard and five soft findings, all on wording the AAP fixes. The two applied rewrites are **CLEAN** (V2, V3 and V6 pass for both). This review does not rescore the whole deliverable or update any gate result.
+
+| Principle | First pass | Final | Worst exact quote |
+| --- | --- | --- | --- |
+| V2 Do not ramble | 1 soft | Pass | First pass only: “Odoo couldn't check your saved CRM data. Use CRM while connected to check again.” |
+| V3 Keep it simple | 3 soft | 2 soft | Both reviews: “The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online.” |
+| V6 Say what you mean | 3 hard, 3 soft | 3 hard, 3 soft | Both reviews: “Sends after your later changes.” |
+
+**Applied rewrites**
+
+| Principle | Exact original | Final copy | Why |
+| --- | --- | --- | --- |
+| V2 Do not ramble (soft) | “Odoo couldn't check your saved CRM data. Use CRM while connected to check again.” | “Odoo couldn't check your saved CRM data. Reopen CRM online.” | Gives the next step without repeating the failed check. |
+| V3 Keep it simple (soft) | “Create related records” | “Add linked records” | Uses shorter, more familiar words for the same action. |
+
+**AAP literals retained.** Rule 3 and AAP §0.10.4 require flagging unclear copy and recording a rewrite and reason. They do not authorize replacing text fixed by a more specific AAP section. The alternatives below are review evidence, not shipped copy.
+
+| Principle | Exact retained copy | Suggested rewrite (not applied) | Why the rewrite reads better | Controlling AAP wording |
+| --- | --- | --- | --- | --- |
+| V3 Keep it simple (soft) | “Offline mode needs a secure (https) connection.” | “Connect over HTTPS to use offline mode.” | States the required protocol as an action. | §0.5.4, Insecure context: prescribes this status line on a dropped connection. |
+| V3 Keep it simple (soft) | “The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online.” | “The connection dropped before Odoo confirmed your change. Odoo won't resend it. Check the lead when you're back online.” | Replaces queue jargon with what Odoo will do and what the rep should check. | §0.5, Unprotected online writes: prescribes this message when the connection drops before confirmation. |
+| V6 Say what you mean (hard) | “Sends after your later changes.” | “This will send after the changes already waiting.” | Says which changes go first. | §0.4.2, Discard and try again: prescribes this label for appending a retried change. |
+| V6 Say what you mean (hard) | “This needs the connection.” | “This view needs a working connection to load.” | Names what cannot load and what it needs. | §0.5.1, Missing data: prescribes this message for a degraded read with no saved copy; §0.9.4 (F2) checks it. |
+| V6 Say what you mean (hard) | “Change this from the lead while you're offline.” | “Open the lead to make this change offline.” | Names the lead as the next place to go. | §0.5.2, Capability Inventory: prescribes this text for unavailable list writes. |
+| V6 Say what you mean (soft) | “This change could not be matched with the one already recorded.” | “This change doesn't match the one Odoo recorded.” | States what did not match and names Odoo as the recorder. | §0.4.3, Replay Outcomes: prescribes this text for the mismatch refusal. |
+| V6 Say what you mean (soft) | “This updates other information. Change it when connected.” | “Edit this field online. It also changes other data.” | Names the blocked edit and why it needs a connection. | §0.5.2, Capability Inventory: prescribes this text for fields outside the offline edit rule. |
+| V6 Say what you mean (soft) | “Waits for: %s” | “Waiting for this change: %s” | Identifies the dependency as a change without losing the placeholder. | §0.4.3, Replay Outcomes: prescribes `Waits for: <the refused change>`; `%s` inserts that change. |
+
+**Source comments (RV-01).** Removed the two process notes from `crm_offline_reasons.js`, above the reasons map (former line 14) and the blocked-label formatter (former line 210). They described copy review, not code behavior. Rule 4 keeps acceptance-criteria notes out of source and Rule 6 bars process commentary; AAP §0.10.4 puts the review record here instead.
+
+### Current checkpoint delta: saved choices and lead navigation
+
+**Technical · Q14-F08 and Q16-F09.** The three decision-log rows on card activation, the mobile switcher, and navigation notices are **CLEAN → CLEAN**. No user-facing strings changed.
+
+| Principles | First pass | Final |
+| --- | --- | --- |
+| V3 Keep it simple; V6 Say what you mean | One soft finding | Pass |
+| V1, V2, V4, V5, V7–V12; A1–A6, A8–A10 | Pass | Pass |
+| A7 Functional Dialogue | Not applicable | Not applicable |
+
+**Applied rewrite (V3/V6).** “If membership is unresolved, check the snapshot for this tap without publishing bulk membership.” became “If the board has not checked whether the lead is saved, check just that lead without changing the board's saved-lead list.” The rewrite explains both checks without requiring the reader to know how membership is stored.
+
+### Technical text: saved reads, Lost and queue evidence
+
+**CLEAN.** The revised decision rows and review notes pass V1–V12 and A1–A6/A8–A10. A7 does not apply. The text separates a live reply from a saved copy, names which view Back can restore, and distinguishes the Lost note format from the dialog's access checks. The queue evidence names where each status must appear without claiming a new test result.

@@ -19,34 +19,77 @@ export class CrmOfflineStatus extends Component {
         fields: t.object().optional(),
     });
     labels = crmOfflineReasons;
+    reviewMenu = signal.ref();
+    reviewToggle = signal.ref();
     reasonsOpen = signal(false);
-    reasonsRevision = signal(null);
+    reasonsRevision = signal(0);
+    reasonsRegion = signal.ref();
+    reviewNavigationOptions = {
+        isNavigationAvailable: ({ target }) =>
+            this.reviewDropdown.isOpen && !target?.hasAttribute?.("data-review-parking-focus"),
+    };
 
     setup() {
         this.ui = useService("ui");
         this.addDialog = useOwnedDialogs({ withScope: true });
         this.reviewDropdown = useDropdownState();
         useEffect(() => {
-            if (!this.reasonsOpen() || !this.status().canExplain) {
+            const statusRoot = this.reasonsRegion()?.closest(".o_crm_offline_status");
+            if (!statusRoot) {
                 return;
             }
+            const view = statusRoot.closest(".o_view_controller, .o_action");
+            const { ownerDocument } = statusRoot;
+            const { body } = ownerDocument;
+            const chrome = ownerDocument.querySelectorAll(".o_navbar, .o-overlay-container");
+            const isMenuPortal = (node) =>
+                node instanceof Element && node.matches(".o_app_menu_sidebar, .o_burger_menu");
+            let portals;
+            let frame = null;
             const observer = new MutationObserver((mutations) => {
-                if (mutations.some(({ target }) => !target.closest(".o_crm_offline_status"))) {
-                    this.reasonsRevision.set({});
+                const portalsChanged = mutations.some(({ target, addedNodes, removedNodes }) =>
+                    target === body && ([...addedNodes].some(isMenuPortal) ||
+                        [...removedNodes].some((node) => portals.has(node)))
+                );
+                if (portalsChanged) {
+                    observer.disconnect();
+                    observeSurfaces();
+                }
+                if (frame === null && (portalsChanged || mutations.some(
+                    ({ target }) => target !== body && !statusRoot.contains(target)
+                ))) {
+                    frame = requestAnimationFrame(() => {
+                        frame = null;
+                        this.reasonsRevision.set(this.reasonsRevision() + 1);
+                    });
                 }
             });
-            observer.observe(document.body, {
-                attributes: true,
-                attributeFilter: [
-                    "class", "style", "hidden", "inert", "aria-hidden", "disabled", "role",
-                    "href", "data-available-offline", "data-crm-offline-action",
-                    "data-crm-offline-editor", "data-crm-offline-refusal", "data-crm-offline-refused-kind",
-                    "data-crm-pipeline-view",
-                ],
-                childList: true,
-                subtree: true,
-            });
-            return () => observer.disconnect();
+            const observeSurfaces = () => {
+                portals = new Set([...body.children].filter(isMenuPortal));
+                observer.observe(body, { childList: true });
+                for (const surface of [view, ...chrome, ...portals]) {
+                    if (surface) {
+                        observer.observe(surface, {
+                            attributes: true,
+                            attributeFilter: [
+                                "class", "style", "hidden", "inert", "aria-hidden", "disabled", "role",
+                                "href", "data-available-offline", "data-crm-offline-action",
+                                "data-crm-offline-editor", "data-crm-offline-refusal", "data-crm-offline-refused-kind",
+                                "data-crm-pipeline-view",
+                            ],
+                            childList: true,
+                            subtree: true,
+                        });
+                    }
+                }
+            };
+            observeSurfaces();
+            return () => {
+                observer.disconnect();
+                if (frame !== null) {
+                    cancelAnimationFrame(frame);
+                }
+            };
         });
     }
 
@@ -61,50 +104,54 @@ export class CrmOfflineStatus extends Component {
         if (!ownerActive || paused) {
             return { visible: true, messages: formatQueueStatus({ ownerActive, paused }) };
         }
-        const degraded = offline.isDegraded();
         return {
             visible: true,
             messages: formatQueueStatus({ ownerActive, pending, rejected, sending }),
-            reason:
-                reason ||
-                ((waiting || degraded) && !guardUnavailable ? this.labels.connection_lost : ""),
+            reason: reason || (waiting && !guardUnavailable ? this.labels.connection_lost : ""),
             guardUnavailable,
             age,
-            pendingFields: pending && this.props.leadId ? this.pendingFields() : "",
+            pendingFields: pending && this.props.leadId ? this.pendingFields(sending?.key) : "",
             canReview: Boolean(
                 pending || rejected || projected.persistence === false || projected.evicted
             ),
-            canExplain: degraded,
+            canExplain: offline.isDegraded(),
         };
     });
 
-    pendingFields() {
+    pendingFields(sendingKey) {
         const { leadId, fields } = this.props;
         const labels = new Set();
-        for (const entry of this.env.crmOffline.getEntries(leadId)) {
-            if (entry.state !== "pending") {
-                continue;
-            }
-            const names = entry.fields?.flat() ?? (entry.leadId === leadId
-                ? entry.input?.values?.flatMap(Object.keys)
-                : entry.targets?.find(({ id }) => id === leadId)?.fields);
-            for (const field of names ?? []) {
-                const label = fields?.[field]?.string;
-                if (label) {
-                    labels.add(label);
-                }
+        for (const field of this.env.crmOffline.getPendingLeadFields(leadId, sendingKey)) {
+            const label = fields?.[field]?.string;
+            if (label) {
+                labels.add(label);
             }
         }
         return formatPendingFields([...labels]);
     }
 
-    unavailableReasons() {
+    unavailableReasons = computed(() => {
         this.reasonsRevision();
         return this.env.crmOffline.getUnavailableReasons().map(formatControlReasonRow);
-    }
+    });
 
     toggleReasons() {
-        this.reasonsOpen.set(!this.reasonsOpen());
+        const open = !this.reasonsOpen();
+        if (open) {
+            this.reasonsRevision.set(this.reasonsRevision() + 1);
+        }
+        this.reasonsOpen.set(open);
+    }
+
+    focusReviewToggle() {
+        this.reviewToggle()?.focus({ preventScroll: true });
+    }
+
+    focusReviewMenu() {
+        const menu = this.reviewMenu();
+        menu.setAttribute("aria-label", String(this.labels.review));
+        menu.tabIndex = -1;
+        menu.focus({ preventScroll: true });
     }
 
     openReview() {

@@ -1,9 +1,24 @@
 import { Component, t, useProps, xml } from "@odoo/owl";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
 import { _t } from "@web/core/l10n/translation";
-import { CRM_OFFLINE_SCOPE, CRM_SCOPED_APP_ID } from "@web/core/offline/offline_scope";
+import { CRM_OFFLINE_SCOPE, CRM_SCOPED_APP_ID, getOfflineWorkerScope } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
+import { patch } from "@web/core/utils/patch";
+import { WebClient } from "@web/webclient/webclient";
+
+patch(WebClient.prototype, {
+    registerServiceWorker() {
+        if (getOfflineWorkerScope() !== CRM_OFFLINE_SCOPE || !isDisplayStandalone()) {
+            return super.registerServiceWorker();
+        }
+        navigator.serviceWorker?.ready.then(({ scope }) => {
+            if (new URL(scope).pathname === CRM_OFFLINE_SCOPE) {
+                this.serviceWorkerActivationResolvers.resolve();
+            }
+        });
+    },
+});
 
 const INSTALL_URL = `/scoped_app?${new URLSearchParams({
     app_id: CRM_SCOPED_APP_ID,
@@ -12,7 +27,7 @@ const INSTALL_URL = `/scoped_app?${new URLSearchParams({
 
 class CrmInstallItem extends Component {
     static template = xml`
-        <a class="d-block text-body py-2" t-att-href="this.url" target="_blank" rel="noopener"
+        <a class="d-block py-3" style="color: var(--body-color)" t-att-href="this.url" target="_blank" rel="noopener"
             data-menu="crm_install" data-available-offline="" data-crm-offline-action="recovery"
             t-on-click.stop="this.onClick" t-out="this.label"/>
     `;

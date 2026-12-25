@@ -2,7 +2,7 @@
 
 /* eslint-disable no-restricted-globals */
 /* global importScripts */
-importScripts("/web/static/src/core/offline/offline_journal.js?worker=3");
+importScripts("/web/static/src/core/offline/offline_journal.js?worker=4");
 
 const journal = self.odooOfflineJournal;
 const homepageURL = new URL(self.registration.scope).pathname.replace(/\/$/, "");
@@ -11,6 +11,8 @@ const offLineURL = "/odoo/offline";
 const cachePrefix = `${self.location.origin}/.odoo-offline-worker/v1/`;
 const crmScope = "/scoped_app/crm";
 const scopes = ["/odoo", crmScope];
+const rootCacheName = journal.offlineCacheName(scopes[0]);
+const redirectStates = new Map();
 const candidates = new Map();
 const sessions = new Map();
 const endingEpochs = new Map();
@@ -22,7 +24,6 @@ const neutralPath = `${homepageURL}/.offline-continuation`;
 const neutralPrefix = `${cachePrefix}neutral/`;
 const clientPrefix = `${cachePrefix}client/`;
 const clientKey = (id) => `${clientPrefix}${encodeURIComponent(id)}`;
-const sessionExpired = "odoo.http.session.SessionExpiredException";
 
 self.addEventListener("install", (event) => {
     const fallback = (async () => {
@@ -72,6 +73,17 @@ const cacheKey = (epoch, kind, value = "") =>
     `${cachePrefix}${epoch}/${kind}/${encodeURIComponent(value)}`;
 const generationKey = (epoch, generation, part = "") =>
     `${cacheKey(epoch, "generation", generation)}/${encodeURIComponent(part)}`;
+const assetKey = (epoch, generation, { url, source = generation }) => generationKey(epoch, source, url);
+const preparingGenerations = new Map();
+let generationState = Promise.resolve();
+let redirectWrite = Promise.resolve();
+
+function withGenerationState(operation) {
+    const next = generationState.then(operation);
+    generationState = next.catch(() => null);
+    return next;
+}
+
 const isId = (value) =>
     typeof value === "string" && /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/.test(value);
 const getCached = (key) => caches.match(key, { cacheName });
@@ -88,6 +100,8 @@ const assetTypes = {
     image: /^image\//,
 };
 const destinations = (kind) => (kind === "css" ? ["style", "font", "image"] : [kind]);
+const maxBootAssets = 256;
+const isResourceList = (list) => Array.isArray(list) && list.length <= maxBootAssets;
 
 async function readShell(response, owner) {
     const url = new URL(response.url);
@@ -120,7 +134,13 @@ async function readShell(response, owner) {
         headers: [...decodedHeaders(response)],
         url: url.href,
     };
-    const declarations = Array.from(declaredShellAssets(shell), ({ url, kind }) => ({ url, kind }));
+    const declarations = [];
+    for (const { url, kind } of declaredShellAssets(shell)) {
+        if (declarations.length === maxBootAssets) {
+            return null;
+        }
+        declarations.push({ url, kind });
+    }
     return { ...shell, declarations };
 }
 
@@ -136,22 +156,25 @@ function decodedHeaders(response) {
     return headers;
 }
 
-async function readManifest(epoch, generation) {
-    if (!isId(generation)) {
-        return null;
-    }
-    const stored = await getCached(generationKey(epoch, generation));
-    const value = await stored?.json().catch(() => null);
-    if (value?.epoch !== epoch || value.generation !== generation || value.scope !== homepageURL ||
-        typeof value.html !== "string" || !value.html.includes(`data-odoo-offline-epoch="${epoch}"`) ||
-        !value.html.includes(`data-odoo-offline-generation="${generation}"`) ||
-        !Array.isArray(value.headers) || typeof value.url !== "string" || !Array.isArray(value.assets)) {
-        return null;
+function hasManifestShape(value) {
+    if (typeof value?.html !== "string" || typeof value.url !== "string" || !Array.isArray(value.headers) ||
+        !isResourceList(value.assets) || !isResourceList(value.resources)) {
+        return false;
     }
     const assets = bootAssets(value.url, value.assets, declaredShellAssets(value));
-    if (!sameResources(assets?.map(({ url }) => url), value.resources) ||
-        assets.length !== value.assets.length ||
-        !assets.every(({ url, kind }, i) => url === value.assets[i].url && kind === value.assets[i].kind)) {
+    return sameResources(assets?.map(({ url }) => url), value.resources) && assets.length === value.assets.length &&
+        assets.every(({ url, kind }, i) => {
+            const saved = value.assets[i];
+            return url === saved.url && kind === saved.kind && (saved.source === undefined || isId(saved.source));
+        });
+}
+
+async function readManifest(epoch, generation) {
+    const stored = await getCached(generationKey(epoch, generation));
+    const value = await stored?.json().catch(() => null);
+    if (!hasManifestShape(value) || value.epoch !== epoch || value.generation !== generation ||
+        value.scope !== homepageURL || !value.html.includes(`data-odoo-offline-epoch="${epoch}"`) ||
+        !value.html.includes(`data-odoo-offline-generation="${generation}"`)) {
         return null;
     }
     try {
@@ -159,6 +182,20 @@ async function readManifest(epoch, generation) {
     } catch {
         return null;
     }
+}
+
+async function readReadyManifest(epoch, ready, { db, uid }) {
+    if (!isId(ready?.generation)) {
+        return null;
+    }
+    const manifest = await readManifest(epoch, ready.generation);
+    return manifest && manifest.db === db && manifest.uid === uid && manifest.registryHash === ready.registryHash &&
+        sameResources(manifest.resources, ready.resources) ? manifest : null;
+}
+
+function documentBinding({ epoch, generation, resources, assets }, documentToken) {
+    const assetSources = assets.map((asset) => asset.source ?? generation);
+    return { epoch, generation, resources, assetSources, documentToken };
 }
 
 const deniedBinding = { offline: true, denied: true };
@@ -183,26 +220,29 @@ async function offlineNavigation(event, url, cache, owner, previous) {
     }
     const ready = await journal.getBootReadiness(homepageURL, epoch);
     const generation = ready?.generation;
-    if (!isId(generation)) {
+    if (!isId(generation) || await redirectFenceAt(epoch, ready.registryHash)) {
         return null;
     }
-    const manifest = await readManifest(epoch, generation);
-    const resources = manifest?.resources;
-    if (!manifest || manifest.db !== owner.db || manifest.uid !== owner.uid ||
-        manifest.registryHash !== ready.registryHash || !sameResources(resources, ready.resources) ||
-        !(await allResourcesPresent(epoch, generation, manifest.assets))) {
+    const manifest = await readReadyManifest(epoch, ready, owner);
+    if (!manifest || !(await allResourcesPresent(epoch, generation, manifest.assets))) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
         return null;
     }
-    const documentToken = self.crypto.randomUUID();
+    const documentToken = journal.randomUUID();
+    const grantPrefix = cacheKey(epoch, "document");
     if (clientId) {
-        await recordOfflineClient(cache, clientId, { epoch, generation, resources, documentToken });
+        await recordOfflineClient(cache, clientId, documentBinding(manifest, documentToken));
     } else {
-        await saveDocumentGrant(cache, cacheKey(epoch, "document"), documentToken, {
+        await saveDocumentGrant(cache, grantPrefix, documentToken, {
             generation, url: url.href, previousIds: precedingIds(event),
         });
     }
-    if ((await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation || !(await isCurrentEpoch(epoch))) {
+    if ((await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation ||
+        !(await isCurrentEpoch(epoch)) || await redirectFenceAt(epoch, ready.registryHash).catch(() => Infinity)) {
+        if (clientId) {
+            offlineClients.delete(clientId);
+        }
+        await cache.delete(clientId ? clientKey(clientId) : grantPrefix + documentToken);
         return null;
     }
     return new Response(rewriteBootAssets(manifest, documentToken), { headers: manifest.headers });
@@ -214,11 +254,11 @@ function sameResources(a, b) {
 
 async function allResourcesPresent(epoch, generation, assets, current = assets) {
     for (let i = 0; i < assets.length; i += 16) {
-        const entries = await Promise.all(assets.slice(i, i + 16).map(async ({ url, kind }, j) => {
-            const response = await getCached(generationKey(epoch, generation, url));
+        const entries = await Promise.all(assets.slice(i, i + 16).map(async (asset, j) => {
+            const response = await getCached(assetKey(epoch, generation, asset));
             const currentKind = current[i + j].kind;
-            return response && matchesAssetType(response, kind) &&
-                (currentKind === kind || matchesAssetType(response, currentKind));
+            return response && canCacheAsset(response, asset) &&
+                (currentKind === asset.kind || matchesAssetType(response, currentKind));
         }));
         if (!entries.every(Boolean)) {
             return false;
@@ -243,14 +283,16 @@ async function readOfflineAsset(clientId, url, destination, documentToken) {
         return null;
     }
     const { epoch, generation, resources } = binding;
-    if (!isId(generation) || !(await isCurrentEpoch(epoch))) {
+    if (!isId(generation) || !isResourceList(resources) || !(await isCurrentEpoch(epoch))) {
         return Response.error();
     }
     offlineClients.add(clientId);
-    if (!resources?.includes(url)) {
+    const index = resources.indexOf(url);
+    if (index < 0) {
         return isImage ? neutralImage() : null;
     }
-    const response = await getCached(generationKey(epoch, generation, url));
+    const source = binding.assetSources?.[index] ?? generation;
+    const response = isId(source) && await getCached(generationKey(epoch, source, url));
     if (!response) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
         return Response.error();
@@ -326,10 +368,12 @@ async function navigationPredecessor(event, epoch) {
             matching = binding;
         } else {
             const client = await self.clients.get(clientId);
-            if (!client || scopes.some((scope) => {
-                const { pathname } = new URL(client.url);
-                return pathname === scope || pathname.startsWith(`${scope}/`);
-            })) {
+            if (!client || scopes.some(
+                (scope) => {
+                    const { pathname } = new URL(client.url);
+                    return pathname === scope || pathname.startsWith(`${scope}/`);
+                }
+            )) {
                 return deniedBinding;
             }
         }
@@ -347,7 +391,7 @@ async function offlineDocument(event, url) {
     const clientId = replacementId(event);
     await loadClientInventory();
     await reapClients(cache, clientId).catch(() => null);
-    const shell = await offlineNavigation(event, url, cache, owner, previous);
+    const shell = await withGenerationState(() => offlineNavigation(event, url, cache, owner, previous));
     if (shell) {
         return shell;
     }
@@ -363,7 +407,7 @@ async function offlineDocument(event, url) {
 }
 
 async function stampNeutralDocument(cache, fallback, url, previousIds) {
-    const token = self.crypto.randomUUID();
+    const token = journal.randomUUID();
     const marker = `<img hidden alt="" src="${neutralPath}?${documentParameter}=${token}">`;
     const html = (await fallback.text()).replace(/<body\b[^>]*>/i, (body) => body + marker);
     if (html.includes(marker)) {
@@ -407,34 +451,89 @@ async function navigationEpoch(event, url, ownerPromise) {
     return !previous || previous.epoch === owner.epoch ? owner.epoch : null;
 }
 
-function isAmbiguousSessionRedirect(response) {
-    if (response.type === "opaqueredirect") {
-        return true;
-    }
-    if (response.redirected && response.url) {
-        const { origin, pathname } = new URL(response.url);
-        return origin === self.location.origin && pathname === "/web/login";
-    }
-    return false;
-}
-
-async function losesSession(epoch) {
-    if ((await journal.getActiveOwner())?.epoch !== epoch) {
+function isSessionEndRedirect(response, requestURL) {
+    if (!response.redirected || !response.url) {
         return false;
     }
-    const check = await fetch("/web/session/get_session_info", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", method: "call", params: {}, id: 0 }),
-        redirect: "error",
-    });
-    const { error } = check.ok ? await check.json() : {};
-    return error?.data?.name === sessionExpired;
+    const { origin, pathname, search } = new URL(response.url);
+    if (origin !== self.location.origin || pathname !== "/web/login") {
+        return false;
+    }
+    const redirect = requestURL.searchParams.get("redirect");
+    if (redirect) {
+        try {
+            const target = new URL(redirect, requestURL.origin);
+            return target.pathname !== pathname || target.search !== search;
+        } catch {
+            return true;
+        }
+    }
+    return true;
 }
 
-async function reapClients(cache, keepId) {
+const redirectStateKey = (epoch, scope) => cacheKey(epoch, "redirect-fence", scope);
+const navigationTime = () => performance.timeOrigin + performance.now();
+const latestProof = (a, b) => (a?.at ?? 0) > (b?.at ?? 0) ? a : b;
+
+async function redirectFenceAt(epoch, registryHash) {
+    const states = await Promise.all(scopes.map(async (scope) => {
+        const stored = await caches.match(redirectStateKey(epoch, scope), { cacheName: rootCacheName });
+        return stored?.json();
+    }));
+    states.push(redirectStates.get(epoch));
+    let redirectedAt = 0;
+    let proof;
+    for (const state of states) {
+        redirectedAt = Math.max(redirectedAt, state?.redirectedAt ?? 0);
+        proof = latestProof(state?.proof, proof);
+    }
+    return proof?.registryHash === registryHash && proof?.at > redirectedAt ? 0 : redirectedAt;
+}
+
+function rememberRedirectState(epoch, { redirectedAt = 0, proof }) {
+    const local = redirectStates.get(epoch);
+    redirectStates.set(epoch, {
+        redirectedAt: Math.max(redirectedAt, local?.redirectedAt ?? 0),
+        proof: latestProof(proof, local?.proof),
+    });
+    redirectWrite = redirectWrite.then(async () => {
+        if (!(await isCurrentEpoch(epoch)) || !redirectStates.has(epoch)) {
+            return;
+        }
+        const cache = await caches.open(rootCacheName);
+        const key = redirectStateKey(epoch, homepageURL);
+        const stored = await (await cache.match(key))?.json();
+        const local = redirectStates.get(epoch);
+        if (local) {
+            await cache.put(key, jsonResponse({
+                redirectedAt: Math.max(local.redirectedAt, stored?.redirectedAt ?? 0),
+                proof: latestProof(local.proof, stored?.proof),
+            }));
+            if (await journal.isInactiveEpoch(epoch) || await journal.isOfflineShellRetired(epoch)) {
+                await cache.delete(key);
+            }
+        }
+    }).catch(() => null);
+    return redirectWrite;
+}
+
+async function confirmRedirectRecovery(shell, response, requestURL, requestedAt) {
+    const { priorEpoch: epoch, db, registryHash } = shell;
+    if (!matchesDatabase(requestURL, db) || response.headers.get("cache-control") !== "no-store") {
+        return;
+    }
+    const redirectedAt = await redirectFenceAt(epoch, registryHash);
+    if (redirectedAt && requestedAt > redirectedAt && await isCurrentEpoch(epoch)) {
+        await rememberRedirectState(epoch, { proof: { at: requestedAt, registryHash } });
+    }
+}
+
+function reapClients(cache, keepId) {
+    return withGenerationState(() => reapCache(cache, keepId));
+}
+
+async function reapCache(cache, keepId) {
     const owner = await journal.getActiveOwner();
-    const ready = owner && await journal.getBootReadiness(homepageURL, owner.epoch);
     const keys = await cache.keys();
     const pending = [...candidates];
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
@@ -450,6 +549,7 @@ async function reapClients(cache, keepId) {
         }
     }
     const inUse = new Set();
+    const referenced = new Set();
     const retained = new Set();
     await Promise.all(keys.filter((key) => key.url.startsWith(clientPrefix)).map(async (key) => {
         const id = decodeURIComponent(key.url.slice(clientPrefix.length));
@@ -457,7 +557,10 @@ async function reapClients(cache, keepId) {
         const offline = hasOfflineBinding(binding) || offlineClients.has(id);
         if (live.has(id) || candidates.has(id) || offline && !reapableClients.has(id)) {
             retained.add(id);
-            inUse.add(binding?.generation);
+            if (binding && binding.epoch === owner?.epoch && isId(binding.generation)) {
+                inUse.add(binding.generation);
+                retainDocumentAssets(binding, referenced);
+            }
             if (offline) {
                 reapableClients.add(id);
             } else {
@@ -475,60 +578,113 @@ async function reapClients(cache, keepId) {
     const grants = cacheKey(owner.epoch, "document");
     for (const key of keys.filter(({ url }) => url.startsWith(grants))) {
         const grant = await (await cache.match(key))?.json().catch(() => null);
-        if (grant && (!grant.clientId || retained.has(grant.clientId))) {
+        if (isId(grant?.generation) && (!grant.clientId || retained.has(grant.clientId))) {
             inUse.add(grant.generation);
         } else {
             await cache.delete(key);
         }
     }
-    const prefix = cacheKey(owner.epoch, "generation");
-    await Promise.all(keys.filter(({ url }) => url.startsWith(prefix) && url.endsWith("/")).map(async ({ url }) => {
-        const generation = url.slice(prefix.length, -1);
-        if (!isId(generation)) {
-            return;
+    await reapGenerations(cache, owner.epoch, keys, live, inUse, referenced);
+}
+
+function retainDocumentAssets({ epoch, generation, resources, assetSources }, referenced) {
+    if (isResourceList(resources) && isResourceList(assetSources)) {
+        resources.forEach((url, index) => {
+            const source = assetSources[index];
+            if (isId(source) && source !== generation) {
+                referenced.add(generationKey(epoch, source, url));
+            }
+        });
+    }
+}
+
+async function reapGenerations(cache, epoch, keys, live, inUse, referenced) {
+    const prefix = cacheKey(epoch, "generation");
+    const assetPrefix = encodeURIComponent(`${self.location.origin}/`);
+    const entries = keys.filter(({ url }) => url.startsWith(prefix)).flatMap((key) => {
+        const [generation, part, extra] = key.url.slice(prefix.length).split("/");
+        return isId(generation) && extra === undefined &&
+            (part === "" || part === "stage" || part?.startsWith(assetPrefix)) ? [{ key, generation, part }] : [];
+    });
+    for (const { key, generation, part } of entries) {
+        if (part === "stage") {
+            const stage = await (await cache.match(key))?.json().catch(() => null);
+            if (stage && live.has(stage.clientId)) {
+                inUse.add(generation);
+            }
         }
-        const stageKey = generationKey(owner.epoch, generation, "stage");
-        const stage = await (await cache.match(stageKey))?.json();
-        if (generation === ready?.generation) {
-            await cache.delete(stageKey);
-        } else if (!inUse.has(generation) && !live.has(stage?.clientId) &&
-            (await journal.getBootReadiness(homepageURL, owner.epoch))?.generation !== generation) {
-            await deleteGeneration(cache, owner.epoch, generation, keys);
+    }
+    const ready = await journal.getBootReadiness(homepageURL, epoch);
+    if (isId(ready?.generation)) {
+        inUse.add(ready.generation);
+        const publishedStage = entries.find(({ generation, part }) => generation === ready.generation && part === "stage");
+        if (publishedStage) {
+            await cache.delete(publishedStage.key);
         }
-    }));
+    }
+    const unused = entries.filter(({ generation }) => !inUse.has(generation) && !preparingGenerations.has(generation));
+    if (!unused.length) {
+        return;
+    }
+    for (const { epoch: preparedEpoch, sources } of preparingGenerations.values()) {
+        if (preparedEpoch === epoch) {
+            for (const source of sources) {
+                referenced.add(source);
+            }
+        }
+    }
+    for (const generation of inUse) {
+        const manifest = await readManifest(epoch, generation);
+        for (const asset of manifest?.assets ?? []) {
+            if (asset.source) {
+                referenced.add(assetKey(epoch, generation, asset));
+            }
+        }
+    }
+    await Promise.all(unused.filter(({ key }) => !referenced.has(key.url)).map(({ key }) => cache.delete(key)));
 }
 
 function captureNavigation(event, url, network) {
     if (!isInsideScope(url) || url.pathname === offLineURL) {
         return;
     }
-    const requestedAt = performance.timeOrigin + performance.now();
+    const requestedAt = navigationTime();
     const resultingClientId = replacementId(event);
     const owner = journal.getActiveOwner();
     const candidate = network.then(async (response) => {
-        if (isAmbiguousSessionRedirect(response)) {
+        const loginRedirect = isSessionEndRedirect(response, url);
+        if (loginRedirect || response.type === "opaqueredirect") {
+            const redirectedAt = navigationTime();
             const epoch = await navigationEpoch(event, url, owner);
-            if (epoch && (await losesSession(epoch))) {
+            if (epoch && loginRedirect) {
                 await endEpoch(epoch, "signed_out", true);
+            } else if (epoch) {
+                await rememberRedirectState(epoch, { redirectedAt });
             }
             return null;
         }
-        if (!resultingClientId || response.redirected || isDebugAssets(url) || !response.url) {
+        if ((!resultingClientId && event.request.mode !== "navigate") ||
+            response.redirected || isDebugAssets(url) || !response.url) {
             return null;
         }
         const shell = await readShell(response.clone(), await owner);
-        const cache = await caches.open(cacheName);
+        const cache = resultingClientId && await caches.open(cacheName);
         if (shell?.priorEpoch) {
             if (await isCurrentEpoch(shell.priorEpoch)) {
-                await cache.put(clientKey(resultingClientId), jsonResponse(onlineShellBinding(shell.priorEpoch, shell)));
-            } else {
+                if (cache) {
+                    await cache.put(clientKey(resultingClientId), jsonResponse(onlineShellBinding(shell.priorEpoch, shell)));
+                }
+                await confirmRedirectRecovery(shell, response, url, requestedAt);
+            } else if (cache) {
                 const retiredAt = await journal.getOfflineShellRetirement(shell.priorEpoch);
                 if (retiredAt !== null && requestedAt > retiredAt) {
                     shell.priorEpoch = null;
                 }
             }
         }
-        await reapClients(cache, resultingClientId).catch(() => null);
+        if (cache) {
+            await reapClients(cache, resultingClientId).catch(() => null);
+        }
         return shell;
     }).catch(() => null);
     if (resultingClientId) {
@@ -588,6 +744,7 @@ self.addEventListener("fetch", (event) => {
         event.respondWith(network);
     } else if (
         (event.request.mode === "navigate" && event.request.destination === "document") ||
+        // Some browsers do not report navigation mode, so also check Accept.
         event.request.headers.get("accept")?.includes("text/html")
     ) {
         const network = fetch(event.request);
@@ -631,7 +788,8 @@ function referrerDocumentToken(referrer) {
 async function readTaggedAsset(clientId, url, destination) {
     const token = url.searchParams.get(documentParameter);
     const suffix = `${documentParameter}=${token}`;
-    if (!clientId || !url.href.endsWith(suffix) || !(await bindGrantedDocument(clientId, token))) {
+    if (!clientId || !url.href.endsWith(suffix) ||
+        !(await withGenerationState(() => bindGrantedDocument(clientId, token)))) {
         return Response.error();
     }
     const original = url.href.slice(0, -suffix.length - 1);
@@ -808,17 +966,22 @@ function onlineShellBinding(epoch, { declarations, registryHash }) {
 
 function bootAssets(base, assets, declarations) {
     const byURL = new Map();
-    for (const asset of assets.concat([...declarations])) {
-        const { url, kind } = asset ?? {};
-        if (typeof url !== "string" || typeof kind !== "string" ||
-            (kind !== "css" && !Object.hasOwn(assetTypes, kind)) || assetURL(url, base) !== url) {
-            return null;
+    for (const list of [assets, declarations]) {
+        const parsed = !Array.isArray(list);
+        let count = 0;
+        for (const asset of list) {
+            const { url, kind } = asset ?? {};
+            const previous = byURL.get(url);
+            if ((parsed && ++count > maxBootAssets) || typeof url !== "string" || typeof kind !== "string" ||
+                (kind !== "css" && !Object.hasOwn(assetTypes, kind)) || assetURL(url, base) !== url ||
+                (previous && kind !== previous && !destinations(previous).includes(kind) && !destinations(kind).includes(previous))) {
+                return null;
+            }
+            byURL.set(url, kind === "css" && previous ? previous : kind);
+            if (byURL.size > maxBootAssets) {
+                return null;
+            }
         }
-        const previous = byURL.get(url);
-        if (previous && kind !== previous && !destinations(previous).includes(kind) && !destinations(kind).includes(previous)) {
-            return null;
-        }
-        byURL.set(url, kind === "css" && previous ? previous : kind);
     }
     return byURL.size ? [...byURL.keys()].sort().map((url) => ({ url, kind: byURL.get(url) })) : null;
 }
@@ -857,34 +1020,103 @@ async function bindGrantedDocument(clientId, key) {
         return false;
     }
     const cache = await caches.open(cacheName);
-    await recordOfflineClient(cache, clientId, { epoch, generation, resources: manifest.resources, documentToken: key });
+    await recordOfflineClient(cache, clientId, documentBinding(manifest, key));
     await cache.put(grantKey, jsonResponse({ ...grant, clientId }));
     return true;
 }
 
-async function cacheAsset(cache, epoch, generation, { url, kind }) {
-    const response = await fetch(url, { credentials: "omit", redirect: "error" });
-    if (!response.ok || response.url !== url || !matchesAssetType(response, kind) ||
-        /\b(?:private|no-store)\b/i.test(response.headers.get("cache-control") ?? "")) {
+function versionedBundleKind(url) {
+    const path = new URL(url).pathname;
+    const name = url === self.location.origin + path && /^\/web\/assets\/[0-9a-f]{7}\/([^/]+)$/.exec(path)?.[1];
+    if (/^web\.(?:material_symbols_outlined|odoo_ui_icons)\.min\.woff2$/.test(name)) {
+        return "font";
+    }
+    const bundle = /^\w+\.\w+(\.min\.js|(?:\.rtl)?(?:\.autoprefixed)?\.min\.css)$/.exec(name);
+    if (bundle) {
+        return bundle[1] === ".min.js" ? "script" : "style";
+    }
+}
+
+function sessionBundleTypes(assets, declarations) {
+    const declared = new Set(declarations.map(({ url }) => url));
+    const types = new Map();
+    for (const { url, kind } of assets) {
+        const bundle = versionedBundleKind(url);
+        if (bundle === "font" ? destinations(kind).includes("font") : bundle === kind && declared.has(url)) {
+            types.set(url, bundle);
+        }
+    }
+    return types;
+}
+
+function canCacheAsset(response, { url, kind }, bundleType) {
+    const cacheControl = response.headers.get("cache-control") ?? "";
+    return response.ok && !response.redirected && response.url === url && matchesAssetType(response, bundleType ?? kind) &&
+        !/\b(?:private|no-store)\b/i.test(cacheControl) && (!bundleType || isPublicImmutable(cacheControl));
+}
+
+function isPublicImmutable(cacheControl) {
+    const directives = cacheControl.toLowerCase().split(",").map((value) => value.trim());
+    return directives.includes("public") && directives.includes("immutable");
+}
+
+async function cacheAsset(cache, epoch, generation, asset, bundles) {
+    const bundleType = bundles.get(asset.url);
+    const credentials = bundleType ? "same-origin" : "omit";
+    const response = await fetch(asset.url, { credentials, redirect: "error" });
+    if (!canCacheAsset(response, asset, bundleType)) {
         return false;
     }
-    await cache.put(generationKey(epoch, generation, url), response);
+    await cache.put(generationKey(epoch, generation, asset.url), response);
     return true;
 }
 
+async function reservePrecache(epoch, generation, assets, shell, bundles) {
+    const ready = await journal.getBootReadiness(homepageURL, epoch);
+    const previous = ready?.registryHash === shell.registryHash && await readReadyManifest(epoch, ready, shell);
+    const byURL = new Map(previous ? previous.assets.map((asset) => [asset.url, asset]) : []);
+    const entries = [];
+    const sources = new Set();
+    for (let i = 0; i < assets.length; i += 16) {
+        const batch = await Promise.all(assets.slice(i, i + 16).map(async (asset) => {
+            const saved = byURL.get(asset.url);
+            if (saved) {
+                const key = assetKey(epoch, previous.generation, saved);
+                const response = await getCached(key);
+                if (response && canCacheAsset(response, asset, bundles.get(asset.url))) {
+                    sources.add(key);
+                    return { ...asset, source: saved.source ?? previous.generation };
+                }
+            }
+            return asset;
+        }));
+        entries.push(...batch);
+    }
+    preparingGenerations.set(generation, { epoch, sources });
+    return { entries, previousGeneration: ready?.generation ?? null };
+}
+
 async function precacheShell(cache, { epoch, generation, assets, resources, clientId, requestId }, shell) {
+    const bundles = sessionBundleTypes(assets, shell.declarations);
+    const { entries, previousGeneration } = await withGenerationState(() =>
+        reservePrecache(epoch, generation, assets, shell, bundles)
+    );
+    const missing = entries.filter((asset) => !asset.source);
     let complete = false;
     try {
-        for (let i = 0; i < assets.length; i += 16) {
-            const batch = await Promise.all(assets.slice(i, i + 16).map((asset) =>
-                cacheAsset(cache, epoch, generation, asset).catch(() => false)
+        for (let i = 0; i < missing.length; i += 16) {
+            if (!(await isCurrentEpoch(epoch)) || await redirectFenceAt(epoch, shell.registryHash)) {
+                return null;
+            }
+            const batch = await Promise.all(missing.slice(i, i + 16).map((asset) =>
+                cacheAsset(cache, epoch, generation, asset, bundles).catch(() => false)
             ));
             if (batch.includes(false)) {
-                return false;
+                return null;
             }
         }
-        if (!(await allResourcesPresent(epoch, generation, assets)) || !(await isCurrentEpoch(epoch))) {
-            return false;
+        if (!(await allResourcesPresent(epoch, generation, entries)) || !(await isCurrentEpoch(epoch))) {
+            return null;
         }
         const html = shell.html
             .replace(htmlStart, `$1 data-odoo-offline-epoch="${epoch}" data-odoo-offline-generation="${generation}"`)
@@ -892,20 +1124,27 @@ async function precacheShell(cache, { epoch, generation, assets, resources, clie
         await cache.put(generationKey(epoch, generation, "stage"), jsonResponse({ clientId, requestId }));
         await cache.put(generationKey(epoch, generation), jsonResponse({
             epoch, generation, scope: homepageURL, db: shell.db, uid: shell.uid,
-            registryHash: shell.registryHash, html, headers: shell.headers, url: shell.url, resources, assets,
+            registryHash: shell.registryHash, html, headers: shell.headers, url: shell.url, resources, assets: entries,
         }));
-        complete = await isCurrentEpoch(epoch);
-        return complete;
+        complete = await isCurrentEpoch(epoch) && !(await redirectFenceAt(epoch, shell.registryHash));
+        return complete ? { generation, resources, registryHash: shell.registryHash, previousGeneration } : null;
     } finally {
-        if (!complete) {
-            await deleteGeneration(cache, epoch, generation);
-        }
+        await withGenerationState(async () => {
+            try {
+                if (!complete) {
+                    await deleteGeneration(cache, epoch, generation);
+                }
+            } finally {
+                preparingGenerations.delete(generation);
+            }
+        });
     }
 }
 
-async function deleteGeneration(cache, epoch, generation, keys = cache.keys()) {
+async function deleteGeneration(cache, epoch, generation) {
     const prefix = `${cacheKey(epoch, "generation", generation)}/`;
-    await Promise.all((await keys).filter(({ url }) => url.startsWith(prefix)).map((key) => cache.delete(key)));
+    const keys = await cache.keys();
+    await Promise.all(keys.filter(({ url }) => url.startsWith(prefix)).map((key) => cache.delete(key)));
 }
 
 async function isCurrentEpoch(epoch) {
@@ -946,6 +1185,7 @@ async function broadcastEnd(message) {
 }
 
 async function relayEnded(epoch) {
+    redirectStates.delete(epoch);
     for (const [id, session] of sessions) {
         if (session.epoch === epoch) {
             sessions.delete(id);
@@ -995,10 +1235,14 @@ const offlineMessages = {
     offline_owner_ended: () => true,
     offline_session: ({ requestId, sessionInfo }) => isId(requestId) && isSessionCopy(sessionInfo),
     offline_precache_settled: ({ requestId, generation }) => isId(requestId) && isId(generation),
-    offline_precache: ({ requestId, assets, urls, generation }) => isId(requestId) &&
-        (generation === undefined || (isId(generation) && Array.isArray(assets))) &&
-        (Array.isArray(assets) || (assets === undefined && Array.isArray(urls))),
+    offline_precache: ({ requestId }) => isId(requestId),
 };
+
+function hasPrecacheInventory({ assets, urls, generation }) {
+    return (urls === undefined || isResourceList(urls)) &&
+        (assets === undefined ? generation === undefined && urls !== undefined :
+            isResourceList(assets) && (generation === undefined || isId(generation)));
+}
 
 function isOfflineMessage({ source, data }) {
     return source?.type === "window" && new URL(source.url).origin === self.location.origin &&
@@ -1037,7 +1281,7 @@ async function bindShell(source, owner, sessionInfo) {
         return null;
     }
     let candidate = await candidates.get(source.id);
-    if (!candidate && sessionInfo) {
+    if (!candidate && sessionInfo && !(await redirectFenceAt(epoch, sessionInfo.registry_hash))) {
         const response = await fetch(source.url, { cache: "no-store", redirect: "error" });
         if (!response.redirected && response.url) {
             candidate = await readShell(response, owner);
@@ -1046,7 +1290,7 @@ async function bindShell(source, owner, sessionInfo) {
     if (!candidate || candidate.db !== db || candidate.uid !== uid ||
         (candidate.priorEpoch && candidate.priorEpoch !== epoch) ||
         (sessionInfo && !verifySessionCopy(sessionInfo, candidate.sessionInfo)) ||
-        !(await isCurrentEpoch(epoch))) {
+        !(await isCurrentEpoch(epoch)) || await redirectFenceAt(epoch, candidate.registryHash)) {
         return null;
     }
     const cache = await caches.open(cacheName);
@@ -1088,12 +1332,8 @@ async function preparePrecache(source, url, { epoch, assets, urls, requestId }) 
         return null;
     }
     const resources = inventory.map(({ url }) => url);
-    const previous = await journal.getBootReadiness(homepageURL, epoch);
-    const generation = self.crypto.randomUUID();
-    if (await precacheShell(binding.cache, { epoch, generation, assets: inventory, resources, clientId: source.id, requestId }, shell)) {
-        return { generation, resources, registryHash: binding.candidate.registryHash, previousGeneration: previous?.generation ?? null };
-    }
-    return null;
+    const generation = journal.randomUUID();
+    return precacheShell(binding.cache, { epoch, generation, assets: inventory, resources, clientId: source.id, requestId }, shell);
 }
 
 async function verifyPrecache(source, url, { epoch, generation, assets }) {
@@ -1107,31 +1347,32 @@ async function verifyPrecache(source, url, { epoch, generation, assets }) {
     }
     const [binding, manifest] = await Promise.all([
         Promise.resolve(candidates.get(source.id)).then(() => priorBinding({ clientId: source.id }, epoch)),
-        readManifest(epoch, generation),
+        readReadyManifest(epoch, ready, owner),
     ]);
-    if (!manifest || manifest.db !== owner.db || manifest.uid !== owner.uid ||
-        manifest.registryHash !== ready.registryHash || !sameResources(manifest.resources, ready.resources) ||
-        binding?.epoch !== epoch || binding.scope !== homepageURL || hasOfflineBinding(binding) ||
-        binding.registryHash !== manifest.registryHash || !Array.isArray(binding.declarations)) {
+    if (!manifest || binding?.epoch !== epoch || binding.scope !== homepageURL || hasOfflineBinding(binding) ||
+        binding.registryHash !== manifest.registryHash || !isResourceList(binding.declarations)) {
         return null;
     }
     const current = bootAssets(source.url, assets, binding.declarations);
     if (!sameResources(current?.map(({ url }) => url), manifest.resources) ||
         !(await allResourcesPresent(epoch, generation, manifest.assets, current)) ||
-        (await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation || !(await isCurrentEpoch(epoch))) {
+        (await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation ||
+        !(await isCurrentEpoch(epoch)) || await redirectFenceAt(epoch, manifest.registryHash)) {
         return null;
     }
     return { generation, registryHash: manifest.registryHash, resources: manifest.resources, previousGeneration: generation };
 }
 
-async function settlePrecache(clientId, { epoch, generation, requestId }) {
-    const cache = await caches.open(cacheName);
-    const key = generationKey(epoch, generation, "stage");
-    const stage = await (await cache.match(key))?.json();
-    if (stage?.clientId === clientId && stage.requestId === requestId) {
-        await cache.delete(key);
-    }
-    await reapClients(cache, clientId);
+function settlePrecache(clientId, { epoch, generation, requestId }) {
+    return withGenerationState(async () => {
+        const cache = await caches.open(cacheName);
+        const key = generationKey(epoch, generation, "stage");
+        const stage = await (await cache.match(key))?.json();
+        if (stage?.clientId === clientId && stage.requestId === requestId) {
+            await cache.delete(key);
+        }
+        await reapCache(cache, clientId);
+    });
 }
 
 async function handleOfflineMessage(event) {
@@ -1149,7 +1390,11 @@ async function handleOfflineMessage(event) {
     const url = new URL(source.url);
     if (type === "offline_precache") {
         const precache = data.generation === undefined ? preparePrecache : verifyPrecache;
-        const result = await precache(source, url, data).catch(() => null);
+        const valid = hasPrecacheInventory(data);
+        if (!valid) {
+            sessions.delete(sessionRequestKey(source.id, epoch, requestId));
+        }
+        const result = valid && await precache(source, url, data).catch(() => null);
         (ports[0] || source).postMessage({
             type: "offline_precache_ack", scope: homepageURL, epoch, requestId,
             ready: Boolean(result), resources: [], ...result,

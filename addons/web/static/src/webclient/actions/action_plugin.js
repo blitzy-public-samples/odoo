@@ -49,41 +49,6 @@ import { omit, pick, shallowEqual } from "@web/core/utils/objects";
 import { session } from "@web/session";
 import { exprToBoolean } from "@web/core/utils/strings";
 
-export function requestAction(actionRequest, context, request = rpc) {
-    const ctx = makeContext([user.context, context]);
-    delete ctx.params;
-    return request(
-        "/web/action/load",
-        { action_id: actionRequest, context: ctx },
-        { cache: { type: "disk" } }
-    );
-}
-
-export function getWindowActionViews(action) {
-    const views = action.views.map(([id, type]) => [id, type]);
-    if (views.every(([, type]) => ["form", "search"].includes(type))) {
-        return views.filter(([, type]) => type === "form");
-    }
-    const searchViewId = action.search_view_id ? action.search_view_id[0] : false;
-    return [...views, [searchViewId, "search"]];
-}
-
-export function getWindowActionLoadOptions(action, views) {
-    return {
-        loadActionMenus: action.target !== "new" && action.res_model !== "res.config.settings",
-        loadIrFilters: views.some(([, type]) => type === "search"),
-    };
-}
-
-export function getFormAction({ model, resId, view_id }) {
-    return {
-        res_model: model,
-        res_id: resId === "new" ? undefined : resId,
-        type: "ir.actions.act_window",
-        views: [[view_id || false, "form"]],
-    };
-}
-
 class BlankComponent extends Component {
     props = useProps({
         onMounted: t.any(),
@@ -446,7 +411,16 @@ export function useActionManager(router = _router) {
 
         if (typeof actionRequest === "string" || typeof actionRequest === "number") {
             // actionRequest is an id or an xmlid
-            const action = await requestAction(actionRequest, context);
+            const ctx = makeContext([user.context, context]);
+            delete ctx.params;
+            const action = await rpc(
+                "/web/action/load",
+                {
+                    action_id: actionRequest,
+                    context: ctx,
+                },
+                { cache: { type: "disk" } }
+            );
             if (action.help) {
                 action.help = markup(action.help);
             }
@@ -499,8 +473,14 @@ export function useActionManager(router = _router) {
             action.target = action.target || "current";
         }
         if (action.type === "ir.actions.act_window") {
-            action.views = getWindowActionViews(action);
+            action.views = [...action.views.map((v) => [v[0], v[1]])]; // manipulate a copy to keep cached action unmodified
             action.controllers = {};
+            if (action.views.every((v) => ["form", "search"].includes(v[1]))) {
+                action.views = action.views.filter((v) => v[1] === "form");
+            } else {
+                const searchViewId = action.search_view_id ? action.search_view_id[0] : false;
+                action.views.push([searchViewId, "search"]);
+            }
             if ("no_breadcrumbs" in action.context) {
                 action._noBreadcrumbs = action.context.no_breadcrumbs;
                 delete action.context.no_breadcrumbs;
@@ -636,7 +616,12 @@ export function useActionManager(router = _router) {
                     }
                     options.viewType = "form";
                 } else {
-                    actionRequest = getFormAction(state);
+                    actionRequest = {
+                        res_model: state.model,
+                        res_id: state.resId === "new" ? undefined : state.resId,
+                        type: "ir.actions.act_window",
+                        views: [[state.view_id ? state.view_id : false, "form"]],
+                    };
                 }
             } else {
                 // This is a window action on a multi-record view => restores it from
@@ -779,7 +764,8 @@ export function useActionManager(router = _router) {
             display: { mode: target === "new" ? "inDialog" : target },
             domain: action.domain || [],
             groupBy,
-            ...getWindowActionLoadOptions(action, action.views),
+            loadActionMenus: target !== "new" && action.res_model !== "res.config.settings",
+            loadIrFilters: action.views.some((v) => v[1] === "search"),
             resModel: action.res_model,
             type: view.type,
             selectRecord: openFormView,

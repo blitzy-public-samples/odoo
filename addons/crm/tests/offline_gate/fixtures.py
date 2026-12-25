@@ -18,7 +18,7 @@ import time
 from base64 import b64encode
 from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import asdict, dataclass
-from datetime import date
+from datetime import date, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -64,7 +64,7 @@ class FixtureSpec:
 
     @property
     def skip_auto_install(self):
-        return self.preset in ('crm_only', 'enrichment')
+        return self.preset in ('crm_only', 'enrichment', 'gate')
 
     @property
     def with_demo(self):
@@ -306,7 +306,7 @@ class FixtureEvidenceError(RuntimeError):
 class GateFixtures:
     """Keep seed databases, browser profiles and evidence separate from the checkout."""
 
-    def __init__(self, run_dir, repository, *, database_prefix='crm_gate', odoo_command=None,
+    def __init__(self, run_dir, repository, *, pg_port, database_prefix='crm_gate', odoo_command=None,
                  odoo_options=(), pg_command=(), http_port=8069, webhook_port=None, environment=None):
         self.repository = Path(repository).resolve(strict=True)
         self.run_dir = Path(run_dir).resolve()
@@ -320,6 +320,7 @@ class GateFixtures:
         self._odoo_command = tuple(odoo_command or ())
         self._odoo_options = tuple(odoo_options)
         self._pg_command = tuple(pg_command)
+        self.pg_port = pg_port
         self.http_port = http_port
         defaults = {key: os.environ[key] for key in ('HOME', 'PATH', 'LANG', 'LC_ALL', 'TZ') if key in os.environ}
         self._env = defaults | (environment or {}) | {'PYTHONDONTWRITEBYTECODE': '1'}
@@ -386,15 +387,17 @@ class GateFixtures:
         return subprocess.run(self._postgres_command(program, *args),
                               cwd=self.run_dir, env=self._env, check=True, **kwargs)
 
-    def _database_sql(self, name, query, *options, cleanup=False, timeout=None):
+    def _database_sql(self, name, query, *options, cleanup=False, timeout=None, connect_to_fixture=False):
+        if connect_to_fixture:
+            self._require_database(name)
         if cleanup:
             query = "SET statement_timeout = '10s';\n" + query
             options = ('-b', *options)
             if timeout is None:
                 timeout = _DATABASE_CLEANUP_TIMEOUT
         return self._postgres('psql', '-XqAt', '-v', 'ON_ERROR_STOP=1', '-v', f'fixture_db={name}', *options,
-                              '-d', 'postgres', capture_output=True, text=True, input=query, timeout=timeout,
-                              start_new_session=cleanup).stdout.strip()
+                              '-d', name if connect_to_fixture else 'postgres', capture_output=True, text=True,
+                              input=query, timeout=timeout, start_new_session=cleanup).stdout.strip()
 
     def _oid(self, name):
         return self._database_sql(name, "SELECT oid FROM pg_catalog.pg_database WHERE datname = :'fixture_db';\n")
@@ -574,7 +577,7 @@ class GateFixtures:
                 return json.loads(line.removeprefix(RESULT))
         raise FixtureEvidenceError(f'Odoo fixture operation {operation} returned no evidence in {name}.')
 
-    def build(self, label, spec, *, branch_revision=None, persist_install_log=True):
+    def build(self, label, spec, *, branch_revision=None, persist_install_log=True, render_seed=False):
         root = self.repository if branch_revision is not None else self.export_pin()
         inventory = module_inventory(root, spec)
         if spec.preset == 'gate' and self.webhook is None:
@@ -609,6 +612,10 @@ class GateFixtures:
                                           identities={r: self.credentials(r) for r in (*roles, 'manager', 'admin')},
                                           webhook=self.webhook.url if spec.preset == 'gate' else None)
         database = FixtureDatabase(name, self._data_dir(), spec, evidence)
+        if render_seed:
+            evidence['render_data'] = self._shell(name, 'f10_render_seed', source=root,
+                                                  lead_id=database.records['leads']['move'],
+                                                  manager_id=database.records['users']['manager'])
         evidence['snapshot'] = self.snapshot(database, source=root)
         self._write_evidence(label, evidence)
         if evidence['snapshot']['leads'] != spec.lead_count:
@@ -631,6 +638,39 @@ class GateFixtures:
                     raise RuntimeError(f'Fixture attachment {attachment["id"]} does not match its checksum.')
         facts['filestore'] = _filestore_checksum(filestore)
         return facts
+
+    def align_sequences(self, first, second):
+        """Match the next allocations of two idle comparison fixtures without changing their rows."""
+        read = r'''
+            SELECT pg_catalog.format('SELECT pg_catalog.json_build_array(%L, %L, last_value, is_called) FROM %I.%I',
+                                     schemaname, sequencename, schemaname, sequencename)
+              FROM pg_catalog.pg_sequences
+            \gexec
+        '''
+        write = '''
+            SELECT pg_catalog.setval(pg_catalog.format('%I.%I', position->>0, position->>1)::pg_catalog.regclass,
+                                     (position->>2)::bigint, (position->>3)::boolean)
+              FROM pg_catalog.jsonb_array_elements(:'positions'::jsonb) AS position;
+        '''
+        states = []
+        for database in (first, second):
+            rows = self._database_sql(database.name, read, connect_to_fixture=True)
+            states.append({(schema, name): (value, called)
+                           for schema, name, value, called in map(json.loads, filter(None, rows.split('\n')))})
+        shared = sorted(states[0].keys() & states[1].keys())
+        for database, own, other in ((first, *states), (second, *reversed(states))):
+            positions = [(*key, *other[key]) for key in shared if own[key] < other[key]]
+            if positions:
+                self._database_sql(database.name, write, '-v', f'positions={json.dumps(positions)}',
+                                   connect_to_fixture=True)
+
+    def clear_fixture_stage_starts(self, database):
+        """Leave fixture leads without a recorded start for their current stage interval."""
+        self._database_sql(database.name, '''
+            UPDATE public.crm_lead
+               SET duration_tracking = duration_tracking - 'd'
+             WHERE duration_tracking ? 'd';
+        ''', connect_to_fixture=True)
 
     def dump(self, database):
         self._require_database(database.name)
@@ -1131,14 +1171,15 @@ def _s3_revoke(env, case, phase, records):
     activity = env['mail.activity'].browse(records['activities']['history'])
     attachment = env['ir.attachment'].browse(records['attachments']['history'])
     lead = env['crm.lead'].browse(lead_id)
+    control = env['crm.lead'].browse(records['leads']['stage'])
     partner = lead.partner_id
     seller = env.ref('sales_team.group_sale_salesman')
     access = env['ir.access']
     if phase == 'prepare' and case == 'group':
-        access.create({'name': 'Offline gate S3 control lead', 'operation': 'r',
+        access.create({'name': 'Offline gate S3 lead read control', 'operation': 'r',
                        'model_id': env['ir.model']._get_id('crm.lead'),
                        'group_id': env.ref('base.group_user').id,
-                       'domain': repr([('id', '=', lead.id), ('user_id', '=', uid)])})
+                       'domain': repr([('id', 'in', [lead.id, control.id]), ('user_id', '=', uid)])})
         user.group_ids = [(4, env.ref('base.group_user').id)]
     elif phase == 'prepare' and case == 'partner':
         partner.write({'ref': 'Offline gate S3 partner reference', 'company_id': records['companies'][0]})
@@ -1156,6 +1197,7 @@ def _s3_revoke(env, case, phase, records):
         return record.with_user(user).has_access('read')
 
     return {'lead': lead.id, 'lead_name': lead.name, 'lead_visible': visible(lead),
+            'control': control.id, 'control_name': control.name, 'control_visible': visible(control),
             'activity_visible': visible(activity), 'attachment_visible': visible(attachment),
             'activity_text': activity.summary, 'attachment_text': attachment.name,
             'partner_visible': bool(partner) and visible(partner), 'partner_ref': partner.ref,
@@ -1163,10 +1205,28 @@ def _s3_revoke(env, case, phase, records):
             'partner_id': partner.id}
 
 
+def _f10_render_seed(env, lead_id, manager_id):
+    lead = env['crm.lead'].browse(lead_id).with_context(tracking_disable=True)
+    lead.stage_id.rotting_threshold_days = 1
+    lead.write({'user_id': manager_id, 'date_last_stage_update': env.cr.now() - timedelta(days=3, hours=12)})
+    if not lead.is_rotting:
+        message = 'The F10 opportunity did not become stale.'
+        raise FixtureEvidenceError(message)
+    # Start both desktop logins online before asynchronous bus presence updates.
+    for user in lead.user_id | env.ref('base.user_admin'):
+        env['mail.presence']._update_presence(user)
+    manager = lead.user_id.with_user(lead.user_id)
+    # Open Discuss from the same read state, regardless of when the browser focuses it.
+    chat = manager._init_odoobot()
+    chat.self_member_id._mark_as_read(chat.message_ids[:1].id)
+    env.cr.commit()
+    return {'lead': lead.id, 'manager': lead.user_id.id, 'stage': lead.stage_id.id, 'rotting_days': lead.rotting_days}
+
+
 def _orm_entry(env, operation, values):
     operations = {'modules': _installed, 'seed': _seed, 'snapshot': _snapshot,
                   'sentinel': _sentinel, 'sentinel_count': _sentinel_count, 'login': _check_login,
-                  's3_owner': _s3_owner, 's3_expire': _s3_expire, 's3_revoke': _s3_revoke}
+                  's3_owner': _s3_owner, 's3_expire': _s3_expire, 's3_revoke': _s3_revoke, 'f10_render_seed': _f10_render_seed}
     sys.stdout.write(RESULT + json.dumps(operations[operation](env, **values), sort_keys=True) + '\n')
 
 

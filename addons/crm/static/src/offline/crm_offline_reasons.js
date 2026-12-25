@@ -21,7 +21,7 @@ export const crmOfflineReasons = Object.freeze({
     guard_unavailable: guardUnavailable,
     changed: guardUnavailable,
     connection_lost: _t("Waiting for the connection."),
-    scope_unverified: _t("Odoo couldn't check your saved CRM data. Use CRM while connected to check again."),
+    scope_unverified: _t("Odoo couldn't check your saved CRM data. Reopen CRM online."),
     scope_refresh_failed: _t("Odoo couldn't refresh all your saved CRM data."),
     unprotected_write: _t(
         "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online."
@@ -64,6 +64,7 @@ export const crmOfflineReasons = Object.freeze({
     change_not_saved: _t("This change needs a connection. It was not saved."),
     field_unavailable: _t("This updates other information. Change it when connected."),
     search_unavailable: _t("Search needs a connection."),
+    stage_group_required: _t("The board must be grouped by stage to move cards."),
     progress_filter: _t("Progress filter"),
     not_saved: _t("Not saved on this device."),
     not_available: _t("Not available offline."),
@@ -137,15 +138,14 @@ const controlLabels = new Map([
     [A.SEARCH, _t("Search")],
     [A.LOAD_MORE, _t("Load more")],
     [A.PROGRESS_FILTER, crmOfflineReasons.progress_filter],
-    [A.RELATED_CREATE, _t("Create related records")],
+    [A.RELATED_CREATE, _t("Add linked records")],
     [A.UNAVAILABLE_VIEW, _t("Switch view")],
 ]);
 
-export function formatControlReasonRow({ kind, reasons }) {
-    const label = controlLabels.get(kind) ?? _t("Other actions");
+export function formatControlReasonRow({ kind, label, reasons }) {
     return {
         kind,
-        label: _t("%s:", label),
+        label: _t("%s:", label ?? controlLabels.get(kind) ?? _t("Other actions")),
         reasons: [...new Set(reasons.map((reason) => String(getCrmOfflineReason(reason))))],
     };
 }
@@ -179,7 +179,8 @@ export function formatReviewField(field, value) {
             return "";
         }
         value = formatList(delta);
-    } else if (["stage_id", "user_id", "lost_reason_id"].includes(field)) {
+    } else if (field === "user_id" || field === "lost_reason_id" ||
+        (field === "stage_id" && typeof value === "number")) {
         value = formatCount(value);
     }
     return _t("%(field)s: %(value)s", { field: label, value });
@@ -215,7 +216,6 @@ export function formatUnsavedCount(count) {
     return count > 0 ? _t("%s more not saved on this device.", formatCount(count)) : "";
 }
 
-// Counts are for the active owner only; a paused owner gets guidance without counts.
 export function formatQueueStatus({ pending = 0, rejected = 0, sending, paused, ownerActive = true }) {
     if (!ownerActive) {
         return [crmOfflineReasons.owner_ended];

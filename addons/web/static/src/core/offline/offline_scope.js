@@ -3,18 +3,26 @@ import { CRYPTO_ALGO, Crypto, importReadKey, unwrapQueueKey, wrapQueueKey } from
 import { _t } from "@web/core/l10n/translation";
 import { jsToPyLocale } from "@web/core/l10n/utils";
 import { post } from "@web/core/network/http_service";
-import { rpc, rpcBus } from "@web/core/network/rpc";
-import { getRPCDiskReference } from "@web/core/network/rpc_cache";
+import { rpc, rpcBus, RPCError } from "@web/core/network/rpc";
+import {
+    getRPCDiskReference,
+    getRPCReadToken,
+    isRPCDiskCurrent,
+    RPC_ACCESS_STAMP,
+    withRPCDiskAccess,
+} from "@web/core/network/rpc_cache";
 import {
     clearOfflineShell,
     getOfflineShellRetirement,
     isOfflineShellRetired,
     openOfflineJournal,
+    randomUUID,
     retireOfflineShell,
 } from "@web/core/offline/offline_journal";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
 import { IndexedDB, VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import { isObject } from "@web/core/utils/objects";
 import { session } from "@web/session";
 
 export const CRM_SCOPED_APP_ID = "crm";
@@ -34,6 +42,13 @@ const KEYED_NOTICES = new Set(["revision", "join"]);
 const KEYED_TIMED_PROOFS = new Set(["watch_flight", "watch_storage", "success"]);
 const keyedListeners = new Set();
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
+const CHECK_IDENTITY = "odoo.http.session.CheckIdentityException";
+const SESSION_INFO = "/web/session/get_session_info";
+const NO_DATABASE = Symbol("no database selected");
+const EXPIRED_SCOPE = Symbol("session expired");
+const IDENTITY_CHALLENGE = Symbol("identity confirmation required");
+const scopeRequests = new WeakSet();
+const ownerProofs = new WeakMap();
 const bootChecks = offlineBootChecks;
 const purgeHooks = new Map();
 const localEndHooks = new Map();
@@ -52,8 +67,10 @@ let stopped = false;
 let stopReason;
 let purging;
 let endTask;
-let logoutRequest;
-let logoutAttempt;
+let logoutRoute;
+let logoutRecovery;
+let pendingLogouts = 0;
+let recoveryLogoutAttempt;
 const ownerHandoff = Promise.withResolvers();
 let channel;
 let journalListeners;
@@ -105,8 +122,12 @@ async function registeredOfflineWorkers(workers = serviceWorkers()) {
         .map(({ active }) => active);
 }
 
-export function registerPurge(fn, { onUnboundVersionChange = false } = {}) {
-    purgeHooks.set(fn, onUnboundVersionChange);
+/**
+ * Registers cleanup and returns an unsubscribe function. The hook receives the owner (null for an opted-in
+ * version change), reason, paused-work notice flag, and an ending promise it must not await, if provided.
+ */
+export function registerPurge(fn, { onUnboundVersionChange = false, beforeOwnerTransition } = {}) {
+    purgeHooks.set(fn, { onUnboundVersionChange, beforeOwnerTransition });
     if (onUnboundVersionChange && journalVersionChanged) {
         fn(null, "versionchange");
     }
@@ -124,7 +145,7 @@ export function registerLocalOwnerEnd(fn, { onCheck } = {}) {
 
 function isAuthenticationReply(id, error) {
     return id === null && error?.code === 100 &&
-        [SESSION_EXPIRED, "odoo.http.session.CheckIdentityException"].includes(error.data?.name);
+        [SESSION_EXPIRED, CHECK_IDENTITY].includes(error.data?.name);
 }
 
 function isKeyedReply(body, id) {
@@ -147,22 +168,27 @@ function readKeyedFrame(xhr, id) {
     try {
         return isKeyedReply(JSON.parse(xhr.response), id);
     } catch {
-        return false;
+        return null;
     }
 }
 
 export function createKeyedRequest(getRpcId) {
     const xhr = new browser.XMLHttpRequest();
+    const invalidReply = Promise.withResolvers();
     keyedRequests.set(xhr, false);
     xhr.addEventListener("load", (event) => {
-        if (readKeyedFrame(xhr, getRpcId())) {
+        if (xhr.status === 0 || xhr.status === 502) {
+            return;
+        }
+        const valid = readKeyedFrame(xhr, getRpcId());
+        if (valid === true) {
             keyedRequests.set(xhr, true);
-        } else {
+        } else if (valid === false) {
             event.stopImmediatePropagation();
-            xhr.dispatchEvent(new Event("error"));
+            invalidReply.resolve();
         }
     }, { once: true });
-    return xhr;
+    return { xhr, invalidReply: invalidReply.promise };
 }
 
 export function isKeyedRequest(xhr) {
@@ -176,7 +202,7 @@ export function hasKeyedReply(xhr) {
 async function purge(epochOwner, reason, completion = Promise.resolve()) {
     const notice = reason === "session_expired" && epochOwner && await getOwnerEndNotice(epochOwner.epoch);
     return Promise.allSettled(
-        [...purgeHooks].map(async ([fn, onUnboundVersionChange]) => {
+        [...purgeHooks].map(async ([fn, { onUnboundVersionChange }]) => {
             if (epochOwner || (onUnboundVersionChange && reason === "versionchange")) {
                 return fn(epochOwner, reason, Boolean(notice), completion);
             }
@@ -329,7 +355,8 @@ function listenForExpiry() {
     }
     listensForExpiry = true;
     rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
-        if (detail.error?.exceptionName === SESSION_EXPIRED && !isKeyedRequest(detail.settings?.xhr)) {
+        const xhr = detail.settings?.xhr;
+        if (detail.error?.exceptionName === SESSION_EXPIRED && !isKeyedRequest(xhr) && !scopeRequests.has(xhr)) {
             void endOfflineOwner("session_expired");
         }
     });
@@ -372,6 +399,12 @@ export function getOfflineJournal() {
         const listeners = (journalListeners = new AbortController());
         journalTask = openOfflineJournal({
             makeCodec: (key) => new Crypto(key),
+            beforeOwnerTransition: () => {
+                // Unscoped preferences must be removed before another epoch can use them.
+                for (const { beforeOwnerTransition } of purgeHooks.values()) {
+                    beforeOwnerTransition?.();
+                }
+            },
             onVersionChange: () => {
                 if (!listeners.signal.aborted) {
                     onJournalVersionChange();
@@ -498,7 +531,9 @@ async function bindShell(identity, bootEpoch, readSecret) {
             if (readSecret) {
                 const readKey = await importReadKey(readSecret);
                 if (live()) {
-                    await updateKeys(journal, active, () => ({ readKey }));
+                    await updateKeys(journal, active, ({ readKeyAt }) =>
+                        navigationAt > (readKeyAt ?? 0) ? { readKey, readKeyAt: navigationAt } : null
+                    );
                 }
             }
             if (live() && getOfflineWorkerScope()) {
@@ -577,6 +612,7 @@ export async function hasTrustedOfflineBinding(expectedOwner) {
         (await isOwnerActive(expectedOwner));
 }
 
+/** Returns this tab's local binding, which does not prove the epoch is still active. */
 export function getBoundOfflineOwner() {
     return stopped ? null : owner ?? null;
 }
@@ -593,6 +629,7 @@ export function getSessionChoiceIdentity() {
     return !owner || sameIdentity(owner, identity) ? identity : null;
 }
 
+/** Returns the bound owner only if its journal epoch is active and not retired. */
 export async function getActiveOwner() {
     if (endTask) {
         return null;
@@ -615,20 +652,44 @@ export function isBoundOfflineChoiceOwner(captured) {
     return Boolean(captured && !stopped && !endTask && owner === captured);
 }
 
-export async function checkBoundOfflineOwner(captured, options) {
-    if (!isBoundOfflineChoiceOwner(captured)) {
-        return null;
+function ownerProof(captured, snapshot) {
+    if (!ownerProofs.has(captured)) {
+        ownerProofs.set(captured, new Map());
     }
-    try {
-        const journal = await getOfflineJournal();
-        await journal.assertOwner(captured, options);
-        if (!(await isOfflineShellRetired(captured.epoch))) {
-            return isBoundOfflineChoiceOwner(captured) ? captured : null;
-        }
-    } catch {
-        // An unreadable owner record cannot authorize the tab.
+    const pending = ownerProofs.get(captured);
+    let proof = pending.get(snapshot);
+    if (!proof) {
+        const seal = () => {
+            if (pending.get(snapshot) === proof) {
+                pending.delete(snapshot);
+            }
+        };
+        proof = (async () => {
+            try {
+                const journal = await getOfflineJournal();
+                // Work begun after the owner snapshot needs its own proof.
+                await journal.assertOwner(captured, { snapshot, onSnapshot: seal });
+                if (!(await isOfflineShellRetired(captured.epoch))) {
+                    return true;
+                }
+            } catch {
+                // An unreadable owner record cannot authorize the tab.
+            } finally {
+                seal();
+            }
+            await observeEnd(captured.epoch);
+            return false;
+        })();
+        pending.set(snapshot, proof);
     }
-    await observeEnd(captured.epoch);
+    return proof;
+}
+
+export async function checkBoundOfflineOwner(captured, { snapshot = false } = {}) {
+    if (isBoundOfflineChoiceOwner(captured) && await ownerProof(captured, snapshot) &&
+        isBoundOfflineChoiceOwner(captured)) {
+        return captured;
+    }
     return null;
 }
 
@@ -687,6 +748,10 @@ async function confirmSignOut(epoch) {
     }
 }
 
+/**
+ * Ends this tab's owner authority without discarding queued work. The first call resolves to the
+ * affected epoch, if found; a later expiry can confirm sign-out without returning an epoch.
+ */
 export function endOfflineOwner(reason = "ended") {
     if (endTask && reason === "session_expired") {
         return endTask.then(confirmSignOut);
@@ -722,7 +787,11 @@ export function endOfflineOwner(reason = "ended") {
                 const proof = unconfirmed ? retireOfflineShell(epoch).catch(() => null) : Promise.resolve();
                 cleanup.push(proof.then(() => clearOfflineShell(epoch)), proof.then(() => notifyEnded(epoch)));
                 if (!captured) {
-                    cleanup.push(purge(affected, reason, endTask));
+                    if (reason === "logout_pending") {
+                        cleanup.push(stopLocal(reason, affected));
+                    } else {
+                        cleanup.push(purge(affected, reason, endTask));
+                    }
                 }
             }
             if (reason === "session_expired" && epoch) {
@@ -735,30 +804,51 @@ export function endOfflineOwner(reason = "ended") {
             await Promise.allSettled(cleanup);
             return epoch;
         });
-        const localCleanup = stopLocal(reason, captured);
+        const localCleanup = (captured || reason !== "logout_pending") && stopLocal(reason, captured);
     }
     return endTask;
 }
 
-function submitLogout(request, epoch) {
-    logoutAttempt ??= (async () => {
-        const response = await request().catch(() => null);
-        if (response?.status >= 200 && response.status < 300 && response.url) {
-            const url = new URL(response.url);
-            if (url.origin === browser.location.origin && url.pathname !== "/web/session/logout") {
-                await confirmSignOut(epoch);
-                return { url: response.url };
-            }
-        }
-        return { status: response?.status };
-    })().finally(() => { logoutAttempt = undefined; });
-    return logoutAttempt;
+function confirmsLogout(url) {
+    if (!url) {
+        return false;
+    }
+    const { origin, pathname } = new URL(url);
+    return origin === browser.location.origin && pathname !== "/web/session/logout";
 }
 
-export async function logoutWithOfflineOwner(request) {
-    logoutRequest = request;
-    const epoch = await endOfflineOwner("logout_pending");
-    return (await submitLogout(request, epoch)).url;
+function submitRecoveryLogout(epoch) {
+    recoveryLogoutAttempt ??= (async () => {
+        const response = await post(logoutRoute ?? "/web/session/logout", {
+            csrf_token: odoo.csrf_token,
+        }, "response").catch(() => null);
+        if (response?.status >= 200 && response.status < 300 && confirmsLogout(response.url)) {
+            await confirmSignOut(epoch);
+            return { url: response.url };
+        }
+        return { status: response?.status };
+    })().finally(() => { recoveryLogoutAttempt = undefined; });
+    return recoveryLogoutAttempt;
+}
+
+export function getLocalLogoutRecovery() {
+    return logoutRecovery?.promise;
+}
+
+export async function logoutWithOfflineOwner(route, logout) {
+    logoutRoute = route;
+    logoutRecovery ??= Promise.withResolvers();
+    pendingLogouts++;
+    try {
+        const epoch = await endOfflineOwner("logout_pending");
+        const result = await logout((url) => epoch && confirmsLogout(url) && confirmSignOut(epoch));
+        logoutRecovery.resolve(false);
+        return result;
+    } finally {
+        if (!--pendingLogouts) {
+            logoutRecovery.resolve(true);
+        }
+    }
 }
 
 export async function afterOfflineLogout(redirect, isCurrent = () => true) {
@@ -766,7 +856,7 @@ export async function afterOfflineLogout(redirect, isCurrent = () => true) {
     await endTask;
     const notice = await getOwnerEndNotice(epoch);
     const state = await getOwnerEnd(epoch).catch(() => null);
-    if (state === "signed_out" && !logoutRequest && isCurrent()) {
+    if (state === "signed_out" && !logoutRoute && isCurrent()) {
         redirect(notice);
     } else if (state === "owner_changed" && browser.navigator.onLine !== false &&
         await hasActiveReplacement(epoch) && isCurrent()) {
@@ -776,7 +866,11 @@ export async function afterOfflineLogout(redirect, isCurrent = () => true) {
 
 export function navigateAfterOfflineSignOut(message, isCurrent) {
     return afterOfflineLogout((notice) => {
-        const params = notice ? `?${new URLSearchParams({ message })}` : "";
+        let params = "";
+        if (notice) {
+            const db = (owner ?? interestedOwner)?.db;
+            params = `?${new URLSearchParams({ ...(db && { db }), message })}`;
+        }
         browser.location.assign(`/web/login${params}`);
     }, isCurrent);
 }
@@ -795,19 +889,17 @@ export async function retryOfflineLogout() {
         }
         return state;
     }
-    if (state === "logout_pending" || (!state && logoutRequest)) {
-        const { url, status } = await submitLogout(logoutRequest ?? (() =>
-            post("/web/session/logout", { csrf_token: odoo.csrf_token }, "response")
-        ), epoch);
-        if (url && logoutRequest) {
+    if (epoch && (state === "logout_pending" || (!state && logoutRoute))) {
+        const { url, status } = await submitRecoveryLogout(epoch);
+        if (url && logoutRoute) {
             browser.location.assign(url);
-        } else if (!url && epoch && (status === 400 || status === 403)) {
+        } else if (!url && (status === 400 || status === 403)) {
             try {
                 await rpc("/web/session/get_session_info", {}, { silent: true });
             } catch (error) {
                 if (error.exceptionName === SESSION_EXPIRED) {
                     await confirmSignOut(epoch);
-                    if (logoutRequest && (await getOwnerEnd(epoch).catch(() => null)) === "signed_out") {
+                    if (logoutRoute && (await getOwnerEnd(epoch).catch(() => null)) === "signed_out") {
                         browser.location.assign("/web/login");
                     }
                 }
@@ -893,35 +985,120 @@ export async function prepareQueueKey(wrapSecret, { create = true } = {}) {
     }
 }
 
+function requestOfflineScope(db) {
+    const xhr = new browser.XMLHttpRequest();
+    scopeRequests.add(xhr);
+    const noProof = Promise.withResolvers();
+    xhr.addEventListener("load", (event) => {
+        const { status, response } = xhr;
+        const type = xhr.getResponseHeader("Content-Type") ?? "";
+        if (status === 502 || (status === 200 && /^application\/json(?:-rpc)?(?:;|$)/i.test(type) &&
+            typeof response === "string" && response.trim() !== "null")) {
+            return;
+        }
+        // A routing response is not a lost connection or an authentication result.
+        event.stopImmediatePropagation();
+        const noDatabase = status === 404 && /^text\/html(?:;|$)/i.test(type) &&
+            typeof response === "string" && response.includes("No database is selected and the requested URL is not server-wide.");
+        noProof.resolve(noDatabase ? NO_DATABASE : null);
+    }, { once: true });
+    const settings = { silent: true, xhr, ...(db && { headers: { "X-Odoo-Database": db } }) };
+    const result = (rpc._originalRpc || rpc)(SESSION_INFO, {}, settings).catch((error) => {
+        if (xhr.status !== 200) {
+            throw error;
+        }
+        if (!(error instanceof RPCError) || error.code !== 100 || typeof error.message !== "string") {
+            return null;
+        }
+        if (error.exceptionName === CHECK_IDENTITY) {
+            return IDENTITY_CHALLENGE;
+        }
+        return error.exceptionName === SESSION_EXPIRED ? EXPIRED_SCOPE : null;
+    });
+    return Promise.race([noProof.promise, result]);
+}
+
+function isRecordId(id) {
+    return Number.isSafeInteger(id) && id > 0;
+}
+
+function isSessionCompanyMap(companies) {
+    return isObject(companies) && isRecordId(companies.current_company) &&
+        isObject(companies.allowed_companies) &&
+        Object.hasOwn(companies.allowed_companies, companies.current_company) &&
+        Object.entries(companies.allowed_companies).every(([id, company]) =>
+            String(Number(id)) === id && isRecordId(Number(id)) && isObject(company)
+        );
+}
+
+function isSessionScope(info) {
+    return isObject(info) && typeof info.db === "string" && Boolean(info.db.trim()) &&
+        isRecordId(info.uid) && typeof info.is_internal_user === "boolean" &&
+        typeof info.registry_hash === "string" && Boolean(info.registry_hash.trim()) &&
+        ((!info.is_internal_user && info.user_companies === undefined) || isSessionCompanyMap(info.user_companies));
+}
+
+/**
+ * Returns the current authenticated scope, or null if no reply proves the bound owner.
+ * Transport failures reject the check.
+ */
 export async function checkOfflineScope() {
-    const active = await getActiveOwner();
-    if (!active) {
-        return null;
-    }
     const check = (scopeCheck = {});
-    const info = await rpc("/web/session/get_session_info", {}, { silent: true });
-    if (check !== scopeCheck || !(await isOwnerActive(active)) || check !== scopeCheck) {
+    const active = await getActiveOwner();
+    if (!active || check !== scopeCheck) {
         return null;
     }
-    if (!sameIdentity({ db: info.db, uid: info.uid }, active) || !info.is_internal_user) {
+    const current = () => check === scopeCheck && isBoundOfflineChoiceOwner(active);
+    const recheck = () => current() && checkBoundOfflineOwner(active);
+    let db;
+    let info = await requestOfflineScope();
+    if (!(await recheck()) || !current()) {
+        return null;
+    }
+    if (info === NO_DATABASE) {
+        db = active.db;
+        info = await requestOfflineScope(db);
+        if (!(await recheck()) || !current()) {
+            return null;
+        }
+    }
+    if (info === IDENTITY_CHALLENGE) {
+        const identity = odoo.__WOWL_DEBUG__?.root?.env?.services?.check_identity;
+        if (!identity) {
+            return null;
+        }
+        await identity.checkIdentity();
+        if (!(await recheck()) || !current()) {
+            return null;
+        }
+        info = await requestOfflineScope(db);
+        if (!(await recheck()) || !current()) {
+            return null;
+        }
+    }
+    if (info === EXPIRED_SCOPE) {
+        await endOfflineOwner("session_expired");
+        return null;
+    }
+    if (!isSessionScope(info) || (db && info.db !== db)) {
+        return null;
+    }
+    if (!sameIdentity(info, active) || !info.is_internal_user) {
         await endOfflineOwner("owner_changed");
         return null;
     }
     const companies = info.user_companies;
-    if (!companies?.allowed_companies || !info.registry_hash) {
-        return null;
-    }
     const allowedCompanyIds = Object.keys(companies.allowed_companies).map(Number);
     const selection = user.context.allowed_company_ids || [companies.current_company];
     const companyIds = selection.filter((id) => allowedCompanyIds.includes(id));
-    if (!companyIds.length && allowedCompanyIds.includes(companies.current_company)) {
+    if (!companyIds.length) {
         companyIds.push(companies.current_company);
     }
     const registryChanged = info.registry_hash !== session.registry_hash;
     if (registryChanged) {
         await invalidateBootReadiness();
     }
-    if (!(await isOwnerActive(active)) || check !== scopeCheck) {
+    if (!(await recheck()) || !current()) {
         return null;
     }
     return {
@@ -938,10 +1115,7 @@ const MENU_DB = "webclient_menu";
 const MENU_TABLE = "menu";
 
 export function getOfflineMenuVersion() {
-    const identity = shellIdentity();
-    return identity && session.registry_hash
-        ? JSON.stringify([session.registry_hash, identity.db, identity.uid])
-        : null;
+    return shellIdentity() ? session.registry_hash || null : null;
 }
 
 export function serializeOfflineMenuKey(debug, { db, uid }) {
@@ -1019,6 +1193,12 @@ export class OfflineMenuDB extends IndexedDB {
 }
 
 function useExistingCache(name, table, mode, work) {
+    return useExistingCacheTables(name, [table], mode, (tx) =>
+        work(tx.objectStore(VERSION_TABLE), tx.objectStore(table))
+    );
+}
+
+function useExistingCacheTables(name, tables, mode, work) {
     if (!browser.indexedDB) {
         return Promise.resolve(undefined);
     }
@@ -1029,13 +1209,13 @@ function useExistingCache(name, table, mode, work) {
         open.onsuccess = () => {
             const db = open.result;
             try {
-                if (!db.objectStoreNames.contains(table) || !db.objectStoreNames.contains(VERSION_TABLE)) {
+                const stores = [...new Set([VERSION_TABLE, ...tables])];
+                if (!stores.every((table) => db.objectStoreNames.contains(table))) {
                     resolve(undefined);
                     return;
                 }
-                const tables = table === VERSION_TABLE ? [table] : [VERSION_TABLE, table];
-                const tx = db.transaction(tables, mode);
-                const result = work(tx.objectStore(VERSION_TABLE), tx.objectStore(table));
+                const tx = db.transaction(stores, mode);
+                const result = work(tx);
                 tx.onabort = () => resolve(undefined);
                 tx.oncomplete = () => resolve(result?.());
             } finally {
@@ -1153,22 +1333,50 @@ function readExistingCache(name, table, key, version = session.registry_hash) {
     }).then((entry) => entry ?? null);
 }
 
+function readBootRPCEntries(references, version, token) {
+    const tables = references.map(({ table }) => table);
+    return useExistingCacheTables("rpc", tables, "readonly", (tx) => {
+        let entries;
+        const versions = tx.objectStore(VERSION_TABLE);
+        const cachedVersion = versions.get(VERSION_KEY);
+        const purged = versions.get(RPC_ACCESS_STAMP);
+        purged.onsuccess = () => {
+            if (cachedVersion.result === version && isRPCDiskCurrent("rpc", token, purged.result)) {
+                entries = references.map(({ table, key }) => tx.objectStore(table).get(key));
+            }
+        };
+        return () => entries?.map((entry) => entry.result);
+    });
+}
+
 export async function readRPCDiskEntries(references, registryHash, readKey, notBefore = 0) {
     const active = await getActiveOwner();
-    if (!active || registryHash !== session.registry_hash || !readKey) {
+    const token = getRPCReadToken("rpc");
+    if (!active || registryHash !== session.registry_hash || !readKey || token === undefined) {
         return;
     }
     const codec = new Crypto(readKey);
     const version = registryHash + CRYPTO_ALGO;
     try {
-        const values = await Promise.all(references.map(async ({ table, key, committed }) => {
-            const writtenAt = await committed?.();
-            const entry = await readExistingCache("rpc", table, key, version);
-            if (entry?.expires >= Date.now() && entry.timestamp >= Math.max(notBefore, writtenAt ?? 0)) {
+        const writes = await Promise.all(references.map(({ committed }) => committed?.()));
+        const bootBatch = getOfflineBootEpoch() !== null && references.length > 1 &&
+            references.every(({ committed }) => !committed);
+        const entries = await withRPCDiskAccess("rpc", async () => {
+            if (bootBatch) {
+                return readBootRPCEntries(references, version, token);
+            }
+            const purged = await readExistingCache("rpc", VERSION_TABLE, RPC_ACCESS_STAMP, version);
+            if (isRPCDiskCurrent("rpc", token, purged)) {
+                return Promise.all(references.map(({ table, key }) => readExistingCache("rpc", table, key, version)));
+            }
+        });
+        const values = await Promise.all(entries?.map((entry, index) => {
+            if (entry?.expires >= Date.now() && entry.timestamp >= Math.max(notBefore, writes[index] ?? 0)) {
                 return codec.decrypt(entry.data);
             }
-        }));
-        if (values.every((value) => value !== undefined) && (await isOwnerActive(active))) {
+        }) ?? []);
+        if (entries && values.every((value) => value !== undefined) && (await isOwnerActive(active)) &&
+            getRPCReadToken("rpc") === token) {
             return values;
         }
     } catch {
@@ -1416,7 +1624,7 @@ export async function precacheOfflineShell({ scope = getOfflineWorkerScope(), ur
     }
     const precache = requestPrecache(workers, {
         scope, active, urls: [...new Set(normalized.filter(Boolean))], assets,
-        requestId: browser.crypto.randomUUID(),
+        requestId: randomUUID(),
     });
     try {
         const ack = await precache.result;
@@ -1451,7 +1659,7 @@ export async function restoreOfflinePrecache(ready, assets = []) {
         if (matches(await journal.getBootReadiness(scope, epoch))) {
             const { result } = requestPrecache(workers, {
                 scope, active, urls: assets.map(({ url }) => url), assets, generation,
-                requestId: browser.crypto.randomUUID(),
+                requestId: randomUUID(),
             });
             if (matches(await result) && matches(await journal.getBootReadiness(scope, epoch)) &&
                 await isOwnerActive(active)) {

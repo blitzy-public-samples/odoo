@@ -1,7 +1,8 @@
 import { makeCrmKeyedOrm, refuseCrmUrgentBeacon, warnCrmUrgentSave } from "@crm/offline/crm_keyed_orm";
-import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
-import { crmOfflineReasons, getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
+import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_FIELDS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
+import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { ConnectionLostError } from "@web/core/network/rpc";
+import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
 import {
     KanbanQuickCreateController,
@@ -40,12 +41,18 @@ class CrmQuickCreateRecord extends RelationalModel.Record {
 
     _getChanges(changes = this._changes, options) {
         const values = super._getChanges(changes, options);
-        if (!this.isNew || !this.config.crmOfflineDraft) {
+        if (!this.isNew || !(this.config.crmOfflineDraft || this.model.isDegraded())) {
             return values;
         }
         return Object.fromEntries(
             Object.entries(values).filter(([name]) => Object.hasOwn(changes, name))
         );
+    }
+
+    protectedCreateValues(values) {
+        return Object.fromEntries(Object.entries(values).filter(([name]) =>
+            CRM_OFFLINE_FIELDS.includes(name) || Object.hasOwn(this._changes, name)
+        ));
     }
 
     _offlineSave() {
@@ -77,7 +84,16 @@ export class CrmQuickCreateModel extends RelationalModel {
         super.setup(...arguments);
         this.crmOffline = this.env.crmOffline;
         if (this.crmOffline) {
-            this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline: this.crmOffline, recordSaves: true });
+            this.orm = makeCrmKeyedOrm(this.orm, this, {
+                crmOffline: this.crmOffline,
+                recordSaves: true,
+                prepareFormSave: (params, { degraded }) => {
+                    const [ids, values] = params.args;
+                    if (!degraded && !ids.length) {
+                        return { params: { ...params, args: [ids, this.root.protectedCreateValues(values)] } };
+                    }
+                },
+            });
         }
     }
 
@@ -97,7 +113,7 @@ export class CrmQuickCreateModel extends RelationalModel {
         const { activeFields, context } = config;
         const decision = this.quickCreateDecision(context);
         if (decision.status !== PROTECTED) {
-            throw new Error(getCrmOfflineReason(decision.reason));
+            throw new OfflineUnavailableError(getCrmOfflineReason(decision.reason));
         }
         return Object.fromEntries(
             [...INPUT_FIELDS]
@@ -130,10 +146,7 @@ class CrmQuickCreateController extends KanbanQuickCreateController {
             }
             return true;
         } catch (error) {
-            if (
-                crmOffline &&
-                Object.values(crmOfflineReasons).some((reason) => String(reason) === error.message)
-            ) {
+            if (crmOffline && error instanceof OfflineUnavailableError) {
                 if (this.model.isDegraded()) {
                     crmOffline.announceReason(error.message);
                 } else {

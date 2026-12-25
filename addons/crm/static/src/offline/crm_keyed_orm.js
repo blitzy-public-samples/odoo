@@ -4,25 +4,26 @@ import { markup } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { _t } from "@web/core/l10n/translation";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
-import { readCachedRPC } from "@web/core/network/rpc_cache";
+import { readCachedRPC, rpcWithReadScope } from "@web/core/network/rpc_cache";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { offlineBusyKey } from "@web/core/offline/offline_scope";
 import { UPDATE_METHODS } from "@web/core/orm_plugin";
 import { user } from "@web/core/user";
-import { deepCopy, deepEqual, shallowEqual } from "@web/core/utils/objects";
+import { deepEqual, shallowEqual } from "@web/core/utils/objects";
+import { session } from "@web/session";
 
 const LEAD_WRITES = new Set([...UPDATE_METHODS, "copy", "name_create", "web_resequence"]);
 const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
 
 export function refuseCrmUrgentBeacon(record) {
     const { crmOffline, env, useSendBeaconToSaveUrgently, _urgentSave } = record.model;
-    if (!_urgentSave || !useSendBeaconToSaveUrgently || env.inDialog) {
+    if (!crmOffline || !_urgentSave || !useSendBeaconToSaveUrgently || env.inDialog) {
         return false;
     }
-    const owner = crmOffline?.owner;
-    const blocked = crmOffline?.isDegraded() || (owner && (
-        !crmOffline.ownerActive || browser.localStorage.getItem(offlineBusyKey(owner)) !== null
-    ));
+    const { owner } = crmOffline;
+    const identity = owner ?? { db: session.db, uid: user.userId };
+    const blocked = crmOffline.isDegraded() || (owner && !crmOffline.ownerActive) ||
+        (identity.db && identity.uid && browser.localStorage.getItem(offlineBusyKey(identity)) !== null);
     return Boolean(blocked && (record.isNew || Object.keys(record._getChanges()).some((key) => key !== "id")));
 }
 
@@ -82,6 +83,10 @@ function unprotectedResult(request, handleResult, onUnprotectedLoss = handleResu
     return mapped;
 }
 
+export function handleUnprotectedCrmReply(request, onLoss) {
+    return unprotectedResult(request, (answer) => answer.result, ({ error }) => onLoss(error.message));
+}
+
 function dispatchCrmWrite(
     crmOffline,
     offlinePlugin,
@@ -89,7 +94,7 @@ function dispatchCrmWrite(
     options,
     handleResult
 ) {
-    const { send, list, prepareFormSave, captureIntent, onUnprotectedLoss } = options;
+    const { send, list, prepareFormSave, onPrepared, onUnprotectedLoss } = options;
     const { status, reason, message, degraded, policy } = writeDecision(
         crmOffline,
         offlinePlugin,
@@ -119,12 +124,15 @@ function dispatchCrmWrite(
         allowUnprotected,
         ...((degraded || op.dependency) && { intake: "offline" }),
     };
-    captureIntent?.(submission);
     let entry;
     return offlinePlugin
         .submit(CRM_OFFLINE_HANDLER, {
             ...submission,
-            onQueued: (acceptedEntry) => (entry = acceptedEntry),
+            onPrepared,
+            onQueued: (acceptedEntry) => {
+                entry = acceptedEntry;
+                crmOffline.onQueuedEntry?.(acceptedEntry);
+            },
         })
         .then((answer) => {
             if (answer.ineligible && allowUnprotected && !crmOffline.isDegraded()) {
@@ -141,6 +149,12 @@ export function getCrmRefusalMessage({ error, safeMessage }) {
     return safeMessage ?? (error instanceof OfflineUnavailableError
         ? error.message
         : getCrmOfflineReason("server_error"));
+}
+
+function crmAdapterRefusal(answer) {
+    return answer.safeMessage == null && answer.error instanceof OfflineUnavailableError
+        ? answer.error
+        : new OfflineUnavailableError(getCrmRefusalMessage(answer));
 }
 
 /** A baseline sender is optional for intents with no standalone online request. */
@@ -169,9 +183,11 @@ export function makeCrmButtonRpc(crmOffline, offlinePlugin) {
             },
             (answer) => {
                 if (answer.refused) {
-                    throw answer.error;
+                    throw crmAdapterRefusal(answer);
                 }
-                return answer.queued ? false : answer.result;
+                return answer.queued
+                    ? { type: "ir.actions.act_window_close", infos: { noReload: true } }
+                    : answer.result;
             }
         );
     };
@@ -210,7 +226,8 @@ function trackRecordSaves(model, crmOffline) {
             if (shallowEqual(args[0], record.resId ? [record.resId] : []) &&
                 Boolean(entry.creates) === record.isNew &&
                 shallowEqual(kwargs.context.allowed_company_ids, user.context.allowed_company_ids) &&
-                deepEqual({ kind, request, expect }, origin.intent)) {
+                kind === origin.intent.kind && deepEqual(request, origin.intent.request) &&
+                deepEqual(expect, origin.intent.expect)) {
                 return entry;
             }
         },
@@ -232,6 +249,10 @@ async function readSavedBoardPage(url, params, cache, isCurrent) {
     return data;
 }
 
+/**
+ * Live writes return the server result. After durable acceptance of a queued write,
+ * CrmQueuedError signals a save to the model, while delete returns true and archive or unarchive returns false.
+ */
 export function makeCrmKeyedOrm(
     orm,
     model,
@@ -265,7 +286,10 @@ export function makeCrmKeyedOrm(
             ).then((answer) => (unprotected ? { ...answer, unprotected } : answer));
         }
         if (params.model !== "crm.lead" || !LEAD_WRITES.has(params.method)) {
-            return send();
+            const isCurrentRead = settings?.cache?.isCurrentRead;
+            return isCurrentRead
+                ? rpcWithReadScope(orm.rpc.bind(orm), url, params, settings, isCurrentRead)
+                : send();
         }
         const origin = params.method === "web_save" ? recordSave?.takeIntent(params.args[1]) : undefined;
         return dispatchCrmWrite(
@@ -276,15 +300,14 @@ export function makeCrmKeyedOrm(
                 send,
                 list,
                 prepareFormSave: params.method === "web_save" ? prepareFormSave : undefined,
-                captureIntent: origin ? (op) => {
-                    const { kind, request, expect } = crmOfflineOperations.prepare(op);
+                onPrepared: origin ? (intent) => {
                     origin.epoch = crmOffline.owner?.epoch;
-                    origin.intent = { kind, request: deepCopy(request), expect: deepCopy(expect) };
+                    origin.intent = intent;
                 } : undefined,
             },
             (answer) => {
                 if (answer.refused) {
-                    throw answer.error;
+                    throw crmAdapterRefusal(answer);
                 }
                 if (!answer.queued) {
                     return answer.result;

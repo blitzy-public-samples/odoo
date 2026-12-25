@@ -7,24 +7,49 @@ import random
 import re
 import socket
 import struct
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from time import monotonic
 
 _LOOPBACK = '127.0.0.1'
 _BLOCK = 8192
 _SEGMENT = 1460
+_MAX_CLIENTS = 32
+_MAX_EVENTS = 100_000
 _ARMED_LIMIT = 16 * 1024 * 1024
 _TOKEN = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 _FIELD_VALUE = re.compile(rb'[\t\x20-\x7e\x80-\xff]*')
 _TARGET = re.compile(rb"/(?!/)(?:[A-Za-z0-9._~!$&'()*+,;=:@/?-]|%[0-9A-Fa-f]{2})*")
 _CHUNK = re.compile(rb'[0-9a-fA-F]{1,16}\r\n')
 _LEAD_READ = '/web/dataset/call_kw/crm.lead/web_read'
+CRM_PIPELINE_READ = '/web/dataset/call_kw/crm.lead/web_read_group'
 _GUARDED = re.compile(r'/crm/offline/(?:lost|message_post|call_(?:kw|button)/.+)')
 _ROUTE = re.compile(
     r'/crm/offline/(?:lost|message_post|call_kw/(?:crm\.lead[/.](?:web_save(?:_multi)?|web_unlink|action_(?:un)?archive)'
     r'|mail\.activity[/.]action_feedback)|call_button/crm\.lead[/.]action_(?:set_won_rainbowman|restore))',
 )
+_EVIDENCE_ROUTES = {
+    _LEAD_READ,
+    CRM_PIPELINE_READ,
+    '/crm/offline/call_kw/crm.lead/write',
+    '/mail/message/post',
+    '/mail/store',
+    '/web/dataset/call_button',
+    '/web/dataset/call_kw',
+    '/web/dataset/call_kw/crm.lead/read_progress_bar',
+    '/web/dataset/call_kw/crm.lead/web_save',
+    '/web/dataset/call_kw/crm.lead/write',
+    '/web/dataset/call_kw/res.partner/web_save',
+    '/web/dataset/call_kw/res.partner/write',
+    '/web/dataset/resequence',
+    '/web/session/get_session_info',
+    '/web/webclient/version_info',
+}
+_BASELINE_WRITE = re.compile(
+    r'/web/dataset/call_(?:kw|button)/(?:crm\.lead|crm\.lead\.lost|mail\.activity)[/.]'
+    r'(?:create|write|unlink|web_save(?:_multi)?|web_unlink|web_resequence|action_\w+)',
+)
+_EVIDENCE_METHODS = {'GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'CONNECT', 'OPTIONS', 'TRACE', 'PATCH'}
 _OP = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 _TRACE_ID = re.compile(r'(?!0{32})[0-9a-f]{32}')
 _PARENT_SPAN = re.compile(r'(?!0{16})[0-9a-f]{16}')
@@ -176,6 +201,43 @@ async def _body(reader, size):
     yield trailer, b''
 
 
+class _ClientReader(asyncio.StreamReader):
+    """Distinguish an idle keep-alive from a partial next header without inspecting the stream buffer."""
+
+    def __init__(self):
+        super().__init__()
+        self._received = 0
+        self._framed = 0
+        self._reading_head = False
+        self._intake_pending = True
+
+    def feed_data(self, data):
+        self._received += len(data)
+        super().feed_data(data)
+
+    @property
+    def incomplete(self):
+        return self._intake_pending or (self._reading_head and self._received > self._framed)
+
+    async def request_head(self):
+        self._reading_head = True
+        try:
+            head = await _head(self)
+        finally:
+            self._reading_head = False
+        if head is not None:
+            self._framed += len(head[0])
+            self._intake_pending = True
+        return head
+
+    def finish_body(self, size):
+        self._framed += size
+        self.stop_intake()
+
+    def stop_intake(self):
+        self._intake_pending = False
+
+
 def _json_rpc(body):
     try:
         data = json.loads(body)
@@ -231,6 +293,16 @@ def _result_class(body, request):
             and isinstance(receipt.get('res_ids'), dict) and type(receipt.get('withheld')) is bool):
         return 'receipt'
     return None
+
+
+def _evidence_route(route):
+    if route in _EVIDENCE_ROUTES or _ROUTE.fullmatch(route):
+        return route
+    if route.startswith('/crm/offline/call_'):
+        return '/crm/offline/call_other'
+    if _BASELINE_WRITE.fullmatch(route):
+        return '/web/dataset/call_button' if route.startswith('/web/dataset/call_button/') else '/web/dataset/call_kw'
+    return 'other'
 
 
 def _request_line(start, headers, port):
@@ -337,14 +409,16 @@ class FixtureProxy:
         self._server = None
         self._cut = False
         self._writers = set()
-        self._clients = set()
+        self._clients = {}
         self._reply_observers = {}
         self._ids = itertools.count(1)
         self._events = []
+        self._evidence_overflow = False
         self._changed = asyncio.Event()
         self._armed = None
         self._holds = {}
         self._paused_replays = {}
+        self._unkeyed_post_replies = None
         self._intake_fence = None
         self._shape = None
 
@@ -361,13 +435,24 @@ class FixtureProxy:
 
     @property
     def events(self) -> tuple[ProxyEvent, ...]:
+        self._check_evidence()
         return tuple(self._events)
 
+    def _check_evidence(self):
+        if self._evidence_overflow:
+            message = f'Fixture proxy evidence exceeded {_MAX_EVENTS} events; the capture is incomplete.'
+            raise RuntimeError(message)
+
     async def start(self):
+        self._check_evidence()
         if self._server is not None:
             message = 'The fixture link is already open.'
             raise RuntimeError(message)
-        self._server = await asyncio.start_server(self._accept, _LOOPBACK, self._listen_port)
+
+        def protocol():
+            return asyncio.StreamReaderProtocol(_ClientReader(), self._accept)
+
+        self._server = await asyncio.get_running_loop().create_server(protocol, _LOOPBACK, self._listen_port)
         if self.port == self._upstream_port:
             await self.close()
             message = 'The fixture link and Odoo must use different ports.'
@@ -375,13 +460,15 @@ class FixtureProxy:
         return self
 
     async def close(self):
-        if self._server is not None:
-            self._server.close()
+        if (server := self._server) is not None:
+            server.close()
             self._abort_links()
             await asyncio.gather(*self._clients, return_exceptions=True)
-            await self._server.wait_closed()
-            self._server = None
+            await server.wait_closed()
+            if self._server is server:
+                self._server = None
         self._armed = None
+        self._check_evidence()
 
     async def __aenter__(self):
         return await self.start()
@@ -396,10 +483,11 @@ class FixtureProxy:
             raise ValueError(message)
         self._arm(_Fault(route, fault, op=op))
 
-    def arm_read(self, route: str, lead_id: int, *, reply=False):
-        """Hold the next single-lead CRM read before forwarding or before delivery."""
-        if route != _LEAD_READ or type(lead_id) is not int or lead_id <= 0:
-            message = 'Choose the CRM lead read route and one fixture lead id.'
+    def arm_read(self, route: str, lead_id: int | None = None, *, reply=False):
+        """Hold the next matching CRM read before forwarding or delivery."""
+        if not ((route == _LEAD_READ and type(lead_id) is int and lead_id > 0) or
+                (route == CRM_PIPELINE_READ and lead_id is None)):
+            message = 'Choose the grouped CRM pipeline read or a CRM lead read with a fixture lead id.'
             raise ValueError(message)
         self._arm(_Fault(route, 'hold_reply' if reply else 'hold_before_forward', lead_id=lead_id))
 
@@ -418,7 +506,7 @@ class FixtureProxy:
 
     @contextmanager
     def pause_replays(self, keys):
-        """Fence subsequent copies without releasing or cancelling the original fault."""
+        """Hold incoming requests for selected operation keys without releasing or cancelling requests already held."""
         keys = set(keys)
         if keys & self._paused_replays.keys():
             message = 'A replay pause already covers an operation in this set.'
@@ -432,10 +520,23 @@ class FixtureProxy:
                 del self._paused_replays[key]
             gate.set()
 
+    @contextmanager
+    def pause_unkeyed_post_replies(self):
+        """Delay POST replies except for guarded operations and explicitly armed reads."""
+        if self._unkeyed_post_replies is not None:
+            message = 'An ordinary POST reply pause is already active.'
+            raise RuntimeError(message)
+        gate = self._unkeyed_post_replies = asyncio.Event()
+        try:
+            yield
+        finally:
+            self._unkeyed_post_replies = None
+            gate.set()
+
     def release(self, op: str):
         self._release(op)
 
-    def release_read(self, route: str, lead_id: int):
+    def release_read(self, route: str, lead_id: int | None = None):
         self._release((route, lead_id))
 
     def _release(self, key):
@@ -458,6 +559,9 @@ class FixtureProxy:
 
     def shape(self, *, seed: int, rtt_ms: float = 400, loss: float = 0.01, bandwidth_kbit: int = 256):
         """Shape new transfers with shared bidirectional rate and seeded virtual segment loss."""
+        if type(seed) is not int:
+            message = 'The fixture link seed must be an integer.'
+            raise TypeError(message)
         if not 0 <= loss <= 1 or not 0 <= rtt_ms < float('inf') or not 0 <= bandwidth_kbit < float('inf'):
             message = 'Choose valid fixture link shaping values.'
             raise ValueError(message)
@@ -488,6 +592,9 @@ class FixtureProxy:
 
     async def flap(self, duration: float | None, *, seed: int, started=None):
         """Alternate cuts and restores; an open-ended schedule ends on cancellation."""
+        if type(seed) is not int:
+            message = 'The fixture link seed must be an integer.'
+            raise TypeError(message)
         if duration is not None and not 0 < duration < float('inf'):
             message = 'Choose a finite, positive flap duration.'
             raise ValueError(message)
@@ -521,6 +628,7 @@ class FixtureProxy:
         cursor = after
         async with asyncio.timeout(timeout):
             while True:
+                self._check_evidence()
                 for event in self._events[cursor:]:
                     if all(getattr(event, name) == value for name, value in filters.items()):
                         return event
@@ -528,10 +636,17 @@ class FixtureProxy:
                 await self._changed.wait()
 
     def _emit(self, kind, request_id=None, request=None, **fields):
+        if self._evidence_overflow:
+            return
+        if len(self._events) == _MAX_EVENTS:
+            self._evidence_overflow = True
+            self._changed.set()
+            return
         if request is not None:
-            fields.update(route=request.route, op=request.op, lead_id=request.lead_id)
+            fields.update(route=_evidence_route(request.route), op=request.op, lead_id=request.lead_id)
             if isinstance(request, _Request):
-                fields.update(method=request.method, span_id=request.span_id)
+                method = request.method if request.method in _EVIDENCE_METHODS else 'other'
+                fields.update(method=method, span_id=request.span_id)
                 if request.trace_id is not None:
                     fields.update(trace_id=request.trace_id, parent_span_id=request.span_id, rpc_id=request.rpc_id)
                     if kind in ('upstream_response_complete', 'browser_delivery'):
@@ -544,19 +659,44 @@ class FixtureProxy:
         observers = self._reply_observers if observe_forwarded else {}
         for writer in self._writers - set(observers.values()):
             _reset(writer)
-        for task in self._clients - observers.keys():
+        for task in self._clients.keys() - observers.keys():
             task.cancel()
 
+    def _reclaim_incomplete(self):
+        for task, (reader, writer) in self._clients.items():
+            if reader.incomplete and not (task.done() or task.cancelling()):
+                _reset(writer)
+                task.cancel()
+                self._emit('connection_reclaimed', detail='incomplete_intake')
+                return
+
     def _accept(self, reader, writer):
-        if self._cut:
-            self._emit('connection_refused')
+        if self._server is None or not self._server.is_serving() or self._evidence_overflow:
             _reset(writer)
             return
+        if self._cut or len(self._clients) >= _MAX_CLIENTS:
+            _reset(writer)
+            self._emit('connection_refused', detail=None if self._cut else 'connection_limit')
+            if not self._cut:
+                self._reclaim_incomplete()
+            return
         self._writers.add(writer)
-        task = asyncio.create_task(self._client(reader, writer))
-        self._clients.add(task)
-        task.add_done_callback(self._clients.discard)
-        task.add_done_callback(lambda _: self._close_writer(writer))
+        task = asyncio.create_task(self._serve_client(reader, writer))
+        self._clients[task] = reader, writer
+        task.add_done_callback(self._client_done)
+
+    def _client_done(self, task):
+        _, writer = self._clients.pop(task)
+        self._close_writer(writer)
+
+    async def _serve_client(self, reader, writer):
+        try:
+            await self._client(reader, writer)
+        finally:
+            reader.stop_intake()
+            writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
 
     def _close_writer(self, writer):
         self._writers.discard(writer)
@@ -582,10 +722,11 @@ class FixtureProxy:
         armed = self._armed
         route = target.partition(b'?')[0].decode('ascii')
         request = _Request(route, method.decode('ascii'))
-        inspect_rpc = method == b'POST' and _is_json(headers) and (
-            _GUARDED.fullmatch(route) or (armed and armed.lead_id is not None and target == armed.route.encode())
-        )
+        armed_route = armed is not None and target == armed.route.encode()
+        inspect_rpc = method == b'POST' and _is_json(headers) and (_GUARDED.fullmatch(route) or armed_route)
         if not inspect_rpc and size != -1:
+            if not size:
+                reader.finish_body(0)
             return None, request, None
         raw = bytearray()
         decoded = bytearray() if size == -1 else raw
@@ -596,10 +737,12 @@ class FixtureProxy:
                 raise _FramingError(message)
             if inspect_rpc and size == -1:
                 decoded.extend(payload)
+        reader.finish_body(len(raw))
         if inspect_rpc:
             observe = self._observe_attempts and target == route.encode('ascii') and _ROUTE.fullmatch(route)
             request = _rpc_request(route, request.method, decoded, observe=observe)
-        if armed and self._armed is armed and target == armed.route.encode() and (request.op, request.lead_id) == (armed.op, armed.lead_id):
+        if (armed_route and self._armed is armed and request.rpc_id is not None and
+                (request.op, request.lead_id) == (armed.op, armed.lead_id)):
             self._armed = None
             return raw, request, armed
         return raw, request, None
@@ -608,7 +751,7 @@ class FixtureProxy:
         while not writer.is_closing():
             request_id = next(self._ids)
             try:
-                head = await _head(reader)
+                head = await reader.request_head()
                 if head is None:
                     return
                 if not await self._request(reader, writer, request_id, head):
@@ -685,8 +828,12 @@ class FixtureProxy:
         yield raw
         if buffered is not None:
             yield buffered
-        else:
+        elif size:
+            remaining = size
             async for data, _ in _body(reader, size):
+                remaining -= len(data)
+                if not remaining:
+                    reader.finish_body(size)
                 yield data
 
     async def _reject_intake(self, raw, size, buffered, request_id, request, reader, writer, *, reset):
@@ -723,6 +870,8 @@ class FixtureProxy:
                 return False
             return reusable
         except asyncio.CancelledError:
+            if upstream is not None:
+                _reset(upstream)
             if outcome.disposition != 'delivered':
                 outcome.disposition = 'cancelled'
             raise
@@ -827,6 +976,10 @@ class FixtureProxy:
             yield held
 
         if deliver:
+            gate = self._unkeyed_post_replies
+            if gate is not None and fault is None and request.method == 'POST' and request.op is None:
+                self._emit('unkeyed_reply_paused', request_id, request, copy=copy)
+                await gate.wait()
             await self._transfer(released() if mode == 'hold_reply' else chunks, send, 'down')
         else:
             async for _ in chunks:

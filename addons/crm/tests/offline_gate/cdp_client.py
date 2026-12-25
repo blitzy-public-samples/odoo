@@ -10,25 +10,37 @@ import hashlib
 import hmac
 import itertools
 import json
+import math
 import os
 import re
+import select
 import shutil
 import signal
+import socket
 import stat
 import subprocess
+import sys
 import time
+from array import array
 from bisect import bisect_right
 from collections import defaultdict
-from contextlib import asynccontextmanager, contextmanager
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack, asynccontextmanager, contextmanager, suppress
 from dataclasses import asdict, dataclass
+from email.parser import BytesParser
+from email.policy import default as email_policy
+from functools import cache
 from html.parser import HTMLParser
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
-__all__ = ['DEPLOY_BUNDLE', 'ChromeSession', 'ChromeStartupError', 'DevToolsError', 'Viewport', 'equality_token']
+from tcp_proxy import _reset
+from werkzeug.wsgi import get_current_url
+
+__all__ = ['DEPLOY_BUNDLE', 'ChromeSession', 'ChromeStartupError', 'DevToolsError', 'TrustedInputError', 'Viewport', 'equality_token']
 
 _SECRET_FIELDS = frozenset({
     'authorization', 'proxyauthorization', 'cookie', 'setcookie', 'csrf', 'csrftoken',
@@ -65,6 +77,84 @@ JOURNAL_WRITE_STORES = ('counters', 'placeholders', 'queue', 'scope')
 JOURNAL_STORES = (*JOURNAL_WRITE_STORES, 'trace')
 _MIGRATION_BOUNDARIES = {'journal_creation', 'legacy_deletion'}
 _MIGRATION_BINDING = '__crmGateIndexedDBBoundary'
+_INPUT_BINDING = '__crmGateInputResult'
+_INPUT_DOCUMENT_CHANGED = 'Trusted input did not finish: the page changed documents during dispatch.'
+_INPUT_GUARD = '''(() => {
+    if (window !== window.top || window.__crmGateTarget) return;
+    const start = ['pointerdown', 'touchstart', 'mousedown'];
+    const move = ['pointermove', 'touchmove'];
+    const end = ['pointerup', 'pointercancel', 'touchend', 'touchcancel', 'mouseup', 'click'];
+    let attempt;
+    const stop = event => {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+    };
+    const check = event => {
+        if (!attempt || !event.isTrusted) return;
+        const {node, token, kind, touch} = attempt;
+        const type = event.type;
+        const down = start.includes(type);
+        const moving = move.includes(type);
+        const strayClick = type === 'click' && attempt.done && (kind === 'drag' || attempt.moved);
+        if (attempt.blocked || strayClick) return stop(event);
+        if (moving && (!attempt.started || kind === 'click')) return;
+        const report = (state, reason) => {
+            window.__crmGateInputResult(JSON.stringify([token, [state, reason]]));
+        };
+        const onTarget = event.composedPath().includes(node);
+        const dragging = kind !== 'click' && attempt.pressed;
+        const cancelled = type === 'touchcancel' || type === 'pointercancel' && !(touch && dragging);
+        const mayLeaveSource = dragging && !down && type !== 'click' &&
+            (attempt.moved || moving && node.isConnected);
+        if (!onTarget && !mayLeaveSource || !down && !attempt.started || cancelled) {
+            if (!attempt.done) {
+                const reason = cancelled ? `${type} cancelled the gesture` : !node.isConnected ?
+                    `the control was detached before ${type}` : !onTarget ? `${type} landed outside the control` :
+                    `${type} arrived without a press on the control`;
+                report(attempt.started ? 'partial' : 'miss', reason);
+            }
+            attempt.blocked = true;
+            if (!cancelled || !onTarget) stop(event);
+            return;
+        }
+        if (down && !attempt.started) {
+            attempt.started = true;
+            attempt.disabled = Boolean(event.target.closest?.(':disabled'));
+            report('started', type);
+        }
+        if (kind === 'click') {
+            const disabledRelease = attempt.disabled && event.target.closest?.(':disabled') &&
+                type === (touch ? 'touchend' : 'pointerup');
+            if (type === 'click' || disabledRelease || type === 'mousedown' && event.target.closest?.('select')) {
+                if (!attempt.done) report('hit', type);
+                attempt.done = true;
+                if (type === 'click') attempt = null;
+            }
+            return;
+        }
+        if (type === (touch ? 'touchstart' : 'pointerdown')) {
+            attempt.pressed = true;
+            if (kind === 'hold') report('held', type);
+        }
+        if (moving && dragging) attempt.moved = true;
+        if (type === (touch ? 'touchend' : 'pointerup')) {
+            const complete = attempt.pressed && (kind === 'hold' || attempt.moved);
+            report(complete ? 'hit' : 'partial', complete ? type : `${type} arrived before the drag moved`);
+            attempt.done = true;
+        }
+    };
+    for (const type of [...start, ...move, ...end]) {
+        window.addEventListener(type, check, {capture: true, passive: false});
+    }
+    window.__crmGateTarget = {
+        arm(node, token, kind, touch) {
+            attempt = {node, token, kind, touch};
+        },
+        clear(token) {
+            if (attempt?.token === token) attempt = null;
+        },
+    };
+})()'''
 _RETIREMENT_EVENT = {'database': 'offline_queue', 'version': JOURNAL_VERSION, 'store': 'queue', 'request': 'delete',
                      'event': 'success', 'transaction': 'readwrite', 'durability': 'strict', 'mapping_written': True,
                      'stores': list(JOURNAL_WRITE_STORES)}
@@ -80,33 +170,52 @@ _CONTEXT_TRANSITIONS = {
 }
 
 DEPLOY_BUNDLE = re.compile(r'^(/web/assets/)[0-9a-f]+(/web\.assets_web(?:_dark)?(?:\.rtl)?(?:\.autoprefixed)?\.min\.(?:js|css))$')
+COMPILED_BUNDLE = re.compile(r'^(/web/assets/)[0-9a-f]+(/[\w.-]+\.min\.(?:js|css))$')
+LOST_VIEW_ROUTE = '/web/dataset/call_kw/crm.lead.lost/get_views'
+LOST_FORM_CLASS = 'crm_lead_lost_form'
+_LOST_FORM_ATTRIBUTE = f' js_class="{LOST_FORM_CLASS}"'
 _HTML_LEAVES = re.compile(
     r'''(?:\bodoo\s*\.\s*[\w$]*(?:csrf|token|secret)[\w$]*\s*=\s*|'''
     r'''\b(?:csrf_token|session_id)\s*:\s*|'''
     r'''<input\b(?=[^>]*\bname=["']csrf_token["'])[^>]*?\bvalue=)(["'])([^"']*)\1''', re.I,
 )
-_ASSET_ATTRIBUTE = re.compile(r'''\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''')
+_HTML_ATTRIBUTE = re.compile(r'''\s([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))''')
+_LOGIN_DB_QUERY = re.compile(r'(?:\?|&amp;|&)db=([\w.-]+)(?=&|#|$)')
 
 
-class _HtmlBundleReferences(HTMLParser):
+class _HtmlReferences(HTMLParser):
     def __init__(self, text):
         super().__init__(convert_charrefs=False)
         self.offsets = [0, *(match.end() for match in re.finditer(r'\n', text))]
         self.sections = []
+        self.icons = set()
         self.feed(text)
 
-    def handle_starttag(self, tag, _attrs):
-        attribute = {'script': 'src', 'link': 'href'}.get(tag)
-        if attribute is None:
+    def handle_starttag(self, tag, attrs):
+        attributes = {'script': ('src', 'data-src'), 'link': ('href',), 'a': ('href',)}.get(tag)
+        if attributes is None:
             return
-        for match in _ASSET_ATTRIBUTE.finditer(self.get_starttag_text()):
-            if match[1].lower() != attribute:
+        if tag == 'link':
+            link = dict(attrs)
+            href = link.get('href') or ''
+            rel = (link.get('rel') or '').lower().split()
+            if {'icon', 'apple-touch-icon'}.intersection(rel) and _ODOO_PATH.fullmatch(href):
+                self.icons.add(href)
+        line, column = self.getpos()
+        offset = self.offsets[line - 1] + column
+        for match in _HTML_ATTRIBUTE.finditer(self.get_starttag_text()):
+            if match[1].lower() not in attributes:
                 continue
             slot = match.lastindex
-            if DEPLOY_BUNDLE.fullmatch(match[slot]):
-                line, column = self.getpos()
-                offset = self.offsets[line - 1] + column
-                self.sections.append((offset + match.start(slot), offset + match.end(slot), 'asset', match[slot]))
+            value = match[slot]
+            start = offset + match.start(slot)
+            if tag != 'a' and COMPILED_BUNDLE.fullmatch(value):
+                self.sections.append((start, start + len(value), 'asset', value))
+            elif tag == 'a' and value.startswith(('/web/reset_password?', '/web/signup?')):
+                db_fields = list(_LOGIN_DB_QUERY.finditer(value))
+                if len(db_fields) == 1:
+                    db, = db_fields
+                    self.sections.append((start + db.start(1), start + db.end(1), 'leaf', equality_token(db[1])))
 
 
 def equality_token(value):
@@ -141,9 +250,25 @@ def _parity_json(value, protected=False):
     return {type(value).__name__: equality_token(json.dumps(value))} if protected and value is not None else value
 
 
+def _crm_disk_reference(raw, store):
+    if store not in ('web_read', 'web_search_read', 'web_read_group') or not isinstance(raw, str):
+        return None
+    try:
+        value = json.loads(raw, object_pairs_hook=_unique_json_object)
+    except ValueError:
+        return None
+    path = f'/web/dataset/call_kw/crm.lead/{store}'
+    if (isinstance(value, dict) and value.keys() == {'url', 'params'} and value['url'] == path
+            and isinstance(params := value['params'], dict) and params.get('model') == 'crm.lead'
+            and params.get('method') == store):
+        return {'path': path, 'params': _parity_json(params)}
+    return None
+
+
 def _parity_html(text):
     sections = [(m.start(2), m.end(2), 'leaf', equality_token(m[2])) for m in _HTML_LEAVES.finditer(text)]
-    sections.extend(_HtmlBundleReferences(text).sections)
+    references = _HtmlReferences(text)
+    sections.extend(references.sections)
     if shell := _SESSION_INFO.search(text):
         start = len(text) - len(text[shell.end():].lstrip())
         try:
@@ -158,11 +283,15 @@ def _parity_html(text):
         tokens.append({kind: value})
         cursor = end
     tokens.append({'literal': equality_token(text[cursor:])})
-    return {'kind': 'html', 'parts': tokens}
+    return {'kind': 'html', 'parts': tokens, 'icons': sorted(references.icons)}
 
 
 class ChromeStartupError(RuntimeError):
-    """Chrome could not start with its fixture profile or DevTools socket."""
+    """Chrome could not start with its fixture profile or private namespaces."""
+
+
+class TrustedInputError(RuntimeError):
+    """The page may have received only part of a native gesture."""
 
 
 class DevToolsError(RuntimeError):
@@ -224,16 +353,60 @@ def _safe_json(value):
     return value
 
 
-def _safe_body(text, *, encoded=False, form=False, parity=False):
+def _lost_form_proof(response):
+    try:
+        arch = response['result']['views']['form']['arch']
+    except (KeyError, TypeError):
+        return None
+    opening = re.match(r'^\s*<form\b[^>]*>', arch) if isinstance(arch, str) else None
+    if not opening:
+        return None
+    start = opening[0]
+    if not re.search(r'\sjs_class\s*=', start):
+        return {'class': None, 'arch': equality_token(arch)}
+    if (len(re.findall(r'\sjs_class\s*=', start)) == 1
+            and re.search(re.escape(_LOST_FORM_ATTRIBUTE) + r'(?=\s|>)', start)):
+        rest = start.replace(_LOST_FORM_ATTRIBUTE, '', 1) + arch[opening.end():]
+        return {'class': LOST_FORM_CLASS, 'arch': equality_token(rest)}
+    return None
+
+
+def _safe_body(text, *, encoded=False, form=False, multipart=None, media_type='', parity=False, lost_view=False):
+    if parity and multipart:
+        message = BytesParser(policy=email_policy).parsebytes(f'Content-Type: {multipart}\r\n\r\n{text}'.encode())
+        if message.is_multipart() and not message.defects:
+            values = []
+            for part in message.iter_parts():
+                name = part.get_param('name', header='content-disposition')
+                content = part.get_payload(decode=True)
+                if part.get_content_disposition() != 'form-data' or name is None or part.defects or content is None:
+                    break
+                filename = part.get_filename()
+                values.append([_parity_key(name), part.get_content_type(), equality_token(content),
+                               equality_token(filename) if filename is not None else None])
+            else:
+                return {'kind': 'multipart', 'value': values}
+        return {'observed': False, 'reason': 'DevTools did not return a complete multipart request'}
+    if parity and media_type.startswith('image/'):
+        return {'kind': 'binary', 'token': equality_token(base64.b64decode(text) if encoded else text.encode())}
     if encoded:
         data = base64.b64decode(text)
+        if parity and media_type in ('text/html', 'application/xhtml+xml'):
+            try:
+                return _parity_html(data.decode())
+            except UnicodeDecodeError:
+                pass
         return {'kind': 'binary', **({'token': equality_token(data)} if parity else _digest(data))}
     if parity:
         if form:
             return {'kind': 'form', 'value': [[_parity_key(key), equality_token(value)]
                                               for key, value in parse_qsl(text, keep_blank_values=True)]}
         try:
-            return {'kind': 'json', 'value': _parity_json(json.loads(text, object_pairs_hook=_unique_json_object))}
+            value = json.loads(text, object_pairs_hook=_unique_json_object)
+            body = {'kind': 'json', 'value': _parity_json(value)}
+            if lost_view and (proof := _lost_form_proof(value)) is not None:
+                body['lost_form'] = proof
+            return body
         except ValueError:
             if text.lstrip().startswith('<'):
                 return _parity_html(text)
@@ -247,6 +420,96 @@ def _safe_body(text, *, encoded=False, form=False, parity=False):
         if not text.lstrip().startswith('<'):
             return {'kind': 'text', **_safe_json(text)}
     return _safe_html(text)
+
+
+def observe_parity_responses(path, application_type):
+    """Capture responses Chrome cannot return once a redirect or sandboxed frame has loaded."""
+    application = application_type.__call__
+    path = Path(path)
+    sequence = itertools.count(1)
+
+    def observed(app, environ, start_response):
+        observation = None
+        request_path = urlsplit(get_current_url(environ)).path
+        watched_document = (request_path == '/web/login'
+                            or re.fullmatch(r'/mail/attachment/render_text/\d+', request_path))
+
+        def start(value, fields, exc_info=None):
+            nonlocal observation
+            status = int(value.split()[0])
+            if status in (301, 302, 303, 307, 308) or (watched_document and status == 200):
+                observation = next(sequence)
+                fields = [*fields, ('X-CRM-Gate-Response', str(observation))]
+            return start_response(value, fields, exc_info)
+
+        response = application(app, environ, start)
+
+        def stream():
+            body = bytearray()
+            try:
+                for chunk in response:
+                    if observation is not None and len(body) <= 65536:
+                        body.extend(chunk)
+                    yield chunk
+                if observation is not None and len(body) <= 65536:
+                    try:
+                        normalized = _safe_body(body.decode('utf-8'), parity=True)
+                    except UnicodeDecodeError:
+                        normalized = {'kind': 'binary', 'token': equality_token(bytes(body))}
+                    with path.open('a', encoding='utf-8') as log:
+                        log.write(json.dumps([observation, normalized]) + '\n')
+            finally:
+                if close := getattr(response, 'close', None):
+                    close()
+
+        return stream() if observation is not None else response
+
+    application_type.__call__ = observed
+
+
+def observe_parity_bundles(path, bundle_type):
+    """Record the ordered inputs that Odoo resolves for each compiled bundle version."""
+    initialize = bundle_type.__init__
+    get_version = bundle_type.get_version
+    path = Path(path)
+    seen = set()
+
+    @cache
+    def file_digest(filename):
+        with open(filename, 'rb') as stream:
+            return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+    def initialize_with_content_versions(bundle, name, files, *args, **kwargs):
+        # Archives with identical bytes can give all their source files different mtimes.
+        files = [asset | {'last_modified': file_digest(asset['filename'])} if asset.get('filename') else asset
+                 for asset in files]
+        initialize(bundle, name, files, *args, **kwargs)
+
+    def observed(bundle, asset_type):
+        version = get_version(bundle, asset_type)
+        key = bundle.name, asset_type, version
+        if asset_type not in ('js', 'css') or key in seen:
+            return version
+        assets = bundle.javascripts + bundle.templates if asset_type == 'js' else bundle.stylesheets + bundle.binaries
+        sources = []
+        for asset in assets:
+            try:
+                if asset._filename:
+                    digest = file_digest(asset._filename)
+                elif asset.inline:
+                    digest = hashlib.sha256(asset.inline.encode()).hexdigest()
+                else:
+                    digest = None
+            except (OSError, TypeError, ValueError):
+                digest = None
+            sources.append([asset.name, digest])
+        with path.open('a', encoding='utf-8') as log:
+            log.write(json.dumps([*key, sources]) + '\n')
+        seen.add(key)
+        return version
+
+    bundle_type.__init__ = initialize_with_content_versions
+    bundle_type.get_version = observed
 
 
 def _safe_html(text):
@@ -300,6 +563,129 @@ def _chrome_path(chrome):
     return str(Path(candidate).resolve())
 
 
+_CHROME_IN_NAMESPACE = '''
+import os
+import socket
+import subprocess
+import sys
+
+_, channel, ip, host, port, *chrome = sys.argv
+with socket.socket(fileno=int(channel)) as control:
+    if os.getpid() != 1 or os.readlink('/proc/self') != '1':
+        sys.exit(1)
+    subprocess.run([ip, 'link', 'set', 'lo', 'up'], check=True)
+    family = socket.AF_INET6 if host == '::1' else socket.AF_INET
+    with socket.socket(socket.AF_INET) as debugger, socket.socket(family) as fixture:
+        fixture.bind((host, int(port)))
+        fixture.listen()
+        pidfd = os.pidfd_open(1)
+        procfd = os.open('/proc', os.O_RDONLY | os.O_DIRECTORY)
+        socket.send_fds(control, [b'+'], [pidfd, procfd, debugger.fileno(), fixture.fileno()])
+    if control.recv(1) != b'+':
+        sys.exit(1)
+
+os.execv(chrome[0], chrome)
+'''
+
+
+def _namespace_fds(control):
+    fds = array('i')
+    message, ancillary, flags, _ = control.recvmsg(1, socket.CMSG_SPACE(4 * fds.itemsize), socket.MSG_CMSG_CLOEXEC)
+    for level, kind, data in ancillary:
+        if (level, kind) == (socket.SOL_SOCKET, socket.SCM_RIGHTS):
+            fds.frombytes(data)
+    with ExitStack() as cleanup:
+        for fd in fds:
+            cleanup.callback(os.close, fd)
+        if message != b'+' or len(fds) != 4 or flags & socket.MSG_CTRUNC:
+            message = 'Chrome could not set up its private PID and network namespaces.'
+            raise ChromeStartupError(message)
+        signal.pidfd_send_signal(fds[0], 0)
+        cleanup.pop_all()
+    return tuple(fds)
+
+
+def _poll(poller, deadline):
+    remaining = deadline - time.monotonic()
+    return poller.poll(math.ceil(remaining * 1000)) if remaining > 0 else []
+
+
+async def _relay_bytes(reader, writer):
+    while chunk := await reader.read(65536):
+        writer.write(chunk)
+        await writer.drain()
+    writer.write_eof()
+
+
+async def _relay_fixture(reader, writer, *, host, port):
+    upstream = None
+    try:
+        remote, upstream = await asyncio.open_connection(host, port)
+        async with asyncio.TaskGroup() as pair:
+            pair.create_task(_relay_bytes(reader, upstream))
+            pair.create_task(_relay_bytes(remote, writer))
+    except* (OSError, asyncio.CancelledError):
+        _reset(writer)
+        if upstream is not None:
+            _reset(upstream)
+    finally:
+        writer.close()
+        if upstream is not None:
+            upstream.close()
+        with suppress(OSError):
+            await writer.wait_closed()
+        if upstream is not None:
+            with suppress(OSError):
+                await upstream.wait_closed()
+
+
+@contextmanager
+def _fixture_relay(listener, host, port):
+    ready = Future()
+    stopped = asyncio.Event()
+
+    async def serve():
+        active = {}
+
+        def accept(reader, writer):
+            if stopped.is_set():
+                _reset(writer)
+                return
+            task = asyncio.create_task(_relay_fixture(reader, writer, host=host, port=port))
+            active[task] = writer
+            task.add_done_callback(active.pop)
+
+        server = await asyncio.start_server(accept, sock=listener)
+        try:
+            ready.set_result(asyncio.get_running_loop())
+            await stopped.wait()
+        finally:
+            server.close()
+            for task, writer in active.items():
+                _reset(writer)
+                task.cancel()
+            await asyncio.gather(*active, return_exceptions=True)
+            await server.wait_closed()
+
+    def run():
+        try:
+            asyncio.run(serve())
+        except BaseException as error:
+            if not ready.done():
+                ready.set_exception(error)
+            raise
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix='chrome-fixture') as worker:
+        serving = worker.submit(run)
+        loop = ready.result()
+        try:
+            yield
+        finally:
+            with suppress(RuntimeError):
+                loop.call_soon_threadsafe(stopped.set)
+            serving.result()
+
+
 class ChromeSession:
     """Drive a local fixture through a persistent Chrome profile. Browser evidence does not prove commits."""
 
@@ -318,6 +704,9 @@ class ChromeSession:
         self.viewport = viewport or Viewport()
         self.timeout = timeout
         self.process = self._socket = self._profile_lock = None
+        self._network_resources = None
+        self._namespace = None
+        self._namespace_lock = Lock()
         self._generation = 0
         self._network = []
         self._pwa = {}
@@ -325,12 +714,14 @@ class ChromeSession:
         self._errors = []
         self._dialogs = []
         self._target_viewport = {}
+        self._input_results = {}
+        self._held_touches = {}
         self.parity_capture = False
         self._parity_probe = ''
         self.parity_events = []
         self._trace_complete = False
         self._compiles = []
-        self._versions = {'websocket-client': version('websocket-client')}
+        self._versions = {}
         self._invocations = []
         self.page = None
 
@@ -389,6 +780,7 @@ class ChromeSession:
 
     def _start(self):
         self._websocket = import_module('websocket')
+        self._versions['websocket-client'] = version('websocket-client')
         port_file = self.profile / 'DevToolsActivePort'
         port_file.unlink(missing_ok=True)
         args = [self.chrome, '--headless', '--no-sandbox', '--disable-dev-shm-usage',
@@ -404,16 +796,7 @@ class ChromeSession:
         _private_dir(temp_dir)
         env.update(HOME=str(self.profile), XDG_CONFIG_HOME=str(self.profile),
                    TMPDIR=temp_dir.name, DBUS_SESSION_BUS_ADDRESS='/dev/null')
-        self._record_invocation(args)
-        self.process = subprocess.Popen(
-            args, cwd=self.profile, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-        )
-        port, endpoint = self._debug_endpoint(port_file)
-        self._socket = self._websocket.create_connection(
-            f'ws://127.0.0.1:{port}{endpoint}', timeout=self.timeout,
-            suppress_origin=True, http_no_proxy=['127.0.0.1'],
-        )
+        self._launch(args, env, port_file)
         self._ids = itertools.count(1)
         self._pending, self._targets, self._sessions, self._requests = {}, {}, {}, {}
         self._migration_boundaries = {}
@@ -422,21 +805,66 @@ class ChromeSession:
         self._page_frames, self._page_contexts = {}, defaultdict(dict)
         self._font_keys, self._font_bodies = {}, defaultdict(set)
         self._capture_failures = defaultdict(set)
-        self._versions.update(self._call('Browser.getVersion'))
+        try:
+            self._versions.update(self._call('Browser.getVersion'))
+        except (DevToolsError, OSError, ValueError, self._websocket.WebSocketException) as error:
+            message = 'Chrome did not answer on its private DevTools WebSocket.'
+            raise ChromeStartupError(message) from error
         self._call('Target.setAutoAttach', self._auto_attach())
         targets = self._call('Target.getTargets')['targetInfos']
         page = next((t['targetId'] for t in targets if t['type'] == 'page' and t['url'] == 'about:blank'), None)
         self.page = self._page_ready(page) if page else self.new_tab()
 
+    def _launch(self, args, env, port_file):
+        unshare = shutil.which('unshare')
+        ip = shutil.which('ip', path=os.environ.get('PATH', os.defpath) + ':/usr/sbin:/sbin')
+        if unshare is None or ip is None or not hasattr(signal, 'pidfd_send_signal'):
+            message = 'Chrome needs unshare, ip from iproute2, and Linux pidfd support.'
+            raise ChromeStartupError(message)
+        origin = urlsplit(self.origin)
+        host = '127.0.0.1' if origin.hostname == 'localhost' else origin.hostname
+        try:
+            control, child = socket.socketpair()
+            with control, child, ExitStack() as network:
+                command = [unshare, '--user', '--map-current-user', '--pid', '--net', '--fork', '--kill-child=KILL',
+                           '--mount-proc', '--', sys.executable, '-I', '-S', '-c', _CHROME_IN_NAMESPACE,
+                           str(child.fileno()), ip, host, str(origin.port), *args]
+                self._record_invocation(command)
+                self.process = subprocess.Popen(
+                    command, cwd=self.profile, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(child.fileno(),),
+                )
+                child.close()
+                control.settimeout(self.timeout)
+                pidfd, procfd, debugfd, fixturefd = _namespace_fds(control)
+                with self._namespace_lock:
+                    self._namespace = pidfd, procfd
+                debugger = network.enter_context(socket.socket(fileno=debugfd))
+                fixture = network.enter_context(socket.socket(fileno=fixturefd))
+                network.enter_context(_fixture_relay(fixture, host, origin.port))
+                control.sendall(b'+')
+                port, endpoint = self._debug_endpoint(port_file)
+                # A transferred socket keeps the network namespace where it was created.
+                debugger.settimeout(self.timeout)
+                debugger.connect(('127.0.0.1', port))
+                self._socket = self._websocket.create_connection(
+                    f'ws://127.0.0.1:{port}{endpoint}', socket=debugger, timeout=self.timeout, suppress_origin=True,
+                )
+                self._network_resources = network.pop_all()
+        except (OSError, self._websocket.WebSocketException) as error:
+            message = 'Could not connect to Chrome in its private PID and network namespaces.'
+            raise ChromeStartupError(message) from error
+
     def _debug_endpoint(self, port_file):
         until = time.monotonic() + self.timeout
         while time.monotonic() < until and self.process.poll() is None:
-            if port_file.is_file():
+            with suppress(FileNotFoundError):
                 parts = port_file.read_text(encoding='ascii').splitlines()
-                if len(parts) == 2 and parts[0].isdigit() and re.fullmatch(r'/devtools/browser/[\w-]+', parts[1]):
+                if (len(parts) == 2 and re.fullmatch(r'[0-9]{1,5}', parts[0]) and 0 < int(parts[0]) <= 65535
+                        and re.fullmatch(r'/devtools/browser/[\w-]+', parts[1])):
                     return int(parts[0]), parts[1]
             time.sleep(0.05)
-        message = 'Chrome did not open its loopback DevTools socket.'
+        message = 'Chrome did not open its private DevTools socket.'
         raise ChromeStartupError(message)
 
     @staticmethod
@@ -449,6 +877,7 @@ class ChromeSession:
         message = {'id': ident, 'method': method, 'params': params}
         if session:
             message['sessionId'] = session
+        self._socket.settimeout(self.timeout)
         self._socket.send(json.dumps(message))
         self._pending[ident] = (session, callback)
 
@@ -466,10 +895,13 @@ class ChromeSession:
     def _receive(self, timeout):
         self._socket.settimeout(timeout)
         try:
-            message = json.loads(self._socket.recv())
+            raw = self._socket.recv()
         except self._websocket.WebSocketTimeoutException:
             return False
-        self._dispatch(message)
+        if not raw:
+            message = 'Chrome closed its DevTools WebSocket.'
+            raise ConnectionError(message)
+        self._dispatch(json.loads(raw))
         return True
 
     def _until(self, predicate, label, *, deadline=None):
@@ -523,6 +955,10 @@ class ChromeSession:
             self._dialogs.append({'target': self._sessions[session], 'type': params['type']})
         elif method == 'Runtime.exceptionThrown' and session in self._sessions:
             self._errors.append({'target': self._sessions[session], 'timestamp': params['timestamp']})
+        elif method == 'Runtime.bindingCalled' and params['name'] == _INPUT_BINDING:
+            token, result = json.loads(params['payload'])
+            if token in self._input_results and self._input_results[token][0] == session:
+                self._input_results[token][1].append(result)
         elif method == 'Runtime.bindingCalled' and params['name'] == '__crmGateEvent' and session in self._sessions:
             event = json.loads(params['payload'])
             target = self._targets[self._sessions[session]]
@@ -534,11 +970,13 @@ class ChromeSession:
                              page_document=document if document == frame.get('document') else None)
             if 'urls' in event:
                 event['urls'] = [_safe_url(url, self.origin, parity=True) for url in event['urls']]
-            for key in ('operation', 'epoch', 'request'):
+            for key in ('operation', 'epoch', 'request', 'historyEpoch', 'historyScope', 'historyWindow'):
                 if key in event:
                     value = event.pop(key)
                     if isinstance(value, str):
                         event[key] = equality_token(value)
+            if reference := _crm_disk_reference(event.pop('rpcReference', None), event.get('store')):
+                event['rpcReference'] = reference
             if event.get('scope') not in (None, '/odoo', '/scoped_app/crm'):
                 event['scope'] = None
             self.parity_events.append(event)
@@ -706,6 +1144,9 @@ class ChromeSession:
                 self._response(previous, response)
                 previous.update(state='redirect', ended=params['timestamp'])
                 if self.parity_capture:
+                    if location := next((value for key, value in response.get('headers', {}).items()
+                                         if key.lower() == 'location'), None):
+                        previous['location'] = _safe_url(urljoin(response['url'], location), self.origin, parity=True)
                     self._redirect_body(previous, response)
                 else:
                     previous['body'] = {'observed': False, 'reason': 'redirect'}
@@ -726,11 +1167,13 @@ class ChromeSession:
             self._requests[request] = row
             if 'other_origin' not in url and data.get('hasPostData'):
                 mime = next((v for k, v in data.get('headers', {}).items() if k.lower() == 'content-type'), '')
-                form = mime.split(';')[0].lower() == 'application/x-www-form-urlencoded'
+                media_type = mime.split(';')[0].lower()
+                post_options = {'form': media_type == 'application/x-www-form-urlencoded',
+                                'multipart': mime if media_type == 'multipart/form-data' else None}
                 if 'postData' in data:
-                    row['post'] = _safe_body(data['postData'], form=form, parity=self.parity_capture)
+                    row['post'] = _safe_body(data['postData'], parity=self.parity_capture, **post_options)
                 else:
-                    self._network_body('Network.getRequestPostData', request, row, 'post', 'postData', form=form)
+                    self._network_body('Network.getRequestPostData', request, row, 'post', 'postData', **post_options)
         else:
             row = self._requests.get(request)
             if row is None and method in ('Network.responseReceived', 'Network.loadingFailed'):
@@ -789,6 +1232,8 @@ class ChromeSession:
         row.update(status=response['status'], from_worker=response.get('fromServiceWorker', False),
                    from_disk=response.get('fromDiskCache', False),
                    headers={key: headers[key] for key in _SAFE_HEADERS if key in headers})
+        if re.fullmatch(r'[1-9]\d*', observation := headers.get('x-crm-gate-response', '')):
+            row['response_observation'] = int(observation)
 
     @staticmethod
     def _redirect_body(row, response):
@@ -803,7 +1248,7 @@ class ChromeSession:
         else:
             row['body'] = {'observed': False, 'reason': 'DevTools does not expose the followed redirect body'}
 
-    def _network_body(self, method, request, row, field, prop, *, form=False):
+    def _network_body(self, method, request, row, field, prop, **options):
         row[field] = {'observed': False, 'reason': 'awaiting DevTools'}
 
         font = self._font_keys.pop(request, None) if field == 'body' else None
@@ -820,11 +1265,49 @@ class ChromeSession:
                     row[field] = {'observed': False, 'reason': 'DevTools did not return the body'}
             else:
                 result = reply['result']
+                media_type = row.get('headers', {}).get('content-type', '').split(';')[0].lower() if field == 'body' else ''
                 row[field] = _safe_body(result[prop], encoded=result.get('base64Encoded', False),
-                                        form=form, parity=self.parity_capture)
+                                        media_type=media_type, parity=self.parity_capture,
+                                        lost_view=field == 'body' and row['url'].get('path') == LOST_VIEW_ROUTE, **options)
                 if font is not None and row[field]['kind'] == 'binary':
                     self._font_bodies[font].add(row[field]['token'])
         self._send(method, {'requestId': request[1]}, request[0], finish)
+
+    def observed_bundle_inputs(self, rows):
+        path = self.run_dir / 'bundle-inputs.jsonl'
+        if not path.is_file():
+            return
+        inputs = defaultdict(dict)
+        for line in path.read_text(encoding='utf-8').splitlines():
+            name, asset_type, version, sources = json.loads(line)
+            inputs[version, asset_type][name] = sources
+        for row in rows:
+            route = row['url'].get('path')
+            if not isinstance(route, str) or not COMPILED_BUNDLE.fullmatch(route):
+                continue
+            _, _, _, version, filename = route.split('/')
+            asset_type = filename.rsplit('.', 1)[1]
+            names = inputs[version, asset_type]
+            name = filename.removesuffix(f'.min.{asset_type}').removesuffix('.autoprefixed').removesuffix('.rtl')
+            if name in names:
+                row['asset_sources'] = names[name]
+
+    def observed_response_bodies(self, rows, completed_requests):
+        path = self.run_dir / 'http-responses.jsonl'
+        if not path.is_file():
+            return
+        bodies = {}
+        with path.open(encoding='utf-8') as log:
+            for line in log:
+                if line.endswith('\n'):
+                    observation, body = json.loads(line)
+                    bodies[observation] = body
+        for row in rows:
+            if (body := bodies.get(row.get('response_observation'))) is not None:
+                row['body'] = body
+                row['body_source'] = 'observed HTTP response'
+                if row['state'] == 'started' and row['request_id'] in completed_requests:
+                    row['state'] = 'finished'
 
     def network_records(self, *, target_type=None, since=0):
         """Return sanitized transport observations, not server outcomes."""
@@ -845,6 +1328,10 @@ class ChromeSession:
         self._until(lambda: target in self._targets, 'attaching the page')
         self._page_call('Page.enable', target=target)
         self._page_call('Performance.enable', target=target)
+        self._page_call('Runtime.addBinding', {'name': _INPUT_BINDING}, target)
+        self._page_call('Page.addScriptToEvaluateOnNewDocument', {
+            'runImmediately': True, 'source': _INPUT_GUARD,
+        }, target)
         self._page_call('Page.addScriptToEvaluateOnNewDocument', {
             'runImmediately': True,
             'source': '''(() => {
@@ -993,7 +1480,136 @@ class ChromeSession:
             raise LookupError(message)
         return result
 
-    def mouse(self, points, *, target=None):
+    def _clear_input(self, session, token, deadline=None):
+        self._input_results.pop(token)
+        with suppress(DevToolsError, TimeoutError):
+            self._evaluate(f'window.__crmGateTarget?.clear({json.dumps(token)})', session, deadline=deadline)
+
+    def _input_result(self, session, document, results, *, hold=False, deadline=None):
+        terminal = ('hit', 'miss', 'partial', 'held') if hold else ('hit', 'miss', 'partial')
+        try:
+            self._until(lambda: (results and results[-1][0] in terminal) or self._loaders.get(session) != document,
+                        'checking the trusted input target', deadline=deadline)
+        except TimeoutError as error:
+            observed = f'last observed {results[-1][1]}' if results else 'no native event was observed'
+            raise TrustedInputError(f'Trusted input did not finish: {observed}.') from error
+        if results and results[-1][0] in terminal:
+            return results[-1]
+        raise TrustedInputError(_INPUT_DOCUMENT_CHANGED)
+
+    def targeted_input(self, aim, dispatch, *, target=None, timeout=None, kind='click', touch=False, cancel=None):
+        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        session = self._session(target)
+        while (left := deadline - time.monotonic()) > 0:
+            token, results = os.urandom(8).hex(), []
+            self._input_results[token] = (session, results)
+            keep, armed = False, True
+            document = self._loaders.get(session)
+            try:
+                try:
+                    point = self._evaluate(f'''(async () => {{
+                        const deadline = performance.now() + {left * 1000};
+                        const hit = await ({aim});
+                        if (!hit || performance.now() >= deadline) return null;
+                        const [node, point] = hit;
+                        window.__crmGateTarget.arm(node, {json.dumps(token)}, {json.dumps(kind)}, {json.dumps(touch)});
+                        return point;
+                    }})()''', session, deadline=deadline)
+                except DevToolsError as error:
+                    if not error.context_transition:
+                        raise
+                    point = None
+                armed = point is not None
+                if armed and self._loaders.get(session) == document:
+                    try:
+                        dispatch(point)
+                        state, reason = self._input_result(session, document, results, hold=kind == 'hold', deadline=deadline)
+                    except BaseException as error:
+                        if cancel:
+                            with suppress(DevToolsError, OSError, TimeoutError):
+                                cancel()
+                        if self._loaders.get(session) != document and isinstance(error, (DevToolsError, TimeoutError)):
+                            raise TrustedInputError(_INPUT_DOCUMENT_CHANGED) from error
+                        raise
+                    if state == 'hit':
+                        return point
+                    if state == 'held':
+                        self._held_touches[session] = (token, document, results)
+                        keep = True
+                        return point
+                    if state != 'miss':
+                        if cancel:
+                            with suppress(DevToolsError, OSError, TimeoutError):
+                                cancel()
+                        raise TrustedInputError(f'Trusted input did not finish: {reason}.')
+                    if cancel:
+                        cancel()
+            finally:
+                if armed and not keep:
+                    self._clear_input(session, token, deadline)
+                elif not armed:
+                    self._input_results.pop(token)
+            time.sleep(min(.05, max(0, deadline - time.monotonic())))
+        message = 'The fixture control did not become reachable.'
+        raise TimeoutError(message)
+
+    @staticmethod
+    def _input_aim(node, align, stable):
+        settle = '''const before = item.getBoundingClientRect();
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const after = item.getBoundingClientRect();
+            if (['left', 'top', 'width', 'height'].some(key => Math.abs(before[key] - after[key]) > .5)) return null;
+        ''' if stable else 'const after = item.getBoundingClientRect();'
+        return f'''(async () => {{
+            const item = {node};
+            if (!item?.getClientRects().length) return null;
+            const bounds = item.getBoundingClientRect();
+            if (!item.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2))) {{
+                item.scrollIntoView({{block: {json.dumps(align)}, inline: {json.dumps(align)}, behavior: 'instant'}});
+            }}
+            {settle}
+            const point = [after.left + after.width / 2, after.top + after.height / 2];
+            return item.contains(document.elementFromPoint(...point)) ? [item, point] : null;
+        }})()'''
+
+    def click_node(self, node, *, target=None, timeout=None, align='nearest', touch=False, stable=False, modifiers=0):
+        def dispatch(point):
+            if touch:
+                self.touch([point], target=target)
+            else:
+                self.mouse([point], target=target, modifiers=modifiers)
+
+        self.targeted_input(self._input_aim(node, align, stable), dispatch, target=target, timeout=timeout, touch=touch)
+
+    def drag_node(self, node, trail, *, target=None, timeout=None, touch=False):
+        dispatch = self.touch if touch else self.mouse
+        self.targeted_input(self._input_aim(node, 'nearest', False),
+                            lambda start: dispatch([start, *trail(start)], target=target),
+                            target=target, timeout=timeout, kind='drag', touch=touch)
+
+    def start_touch(self, aim, *, target=None, timeout=None):
+        def dispatch(point):
+            x, y = point[:2]
+            self._page_call('Input.dispatchTouchEvent', {
+                'type': 'touchStart', 'touchPoints': [{'x': x, 'y': y}],
+            }, target)
+
+        session = self._session(target)
+        return self.targeted_input(aim, dispatch, target=target, timeout=timeout, kind='hold', touch=True,
+                                   cancel=lambda: self._cancel_native_touch(session))
+
+    def _cancel_native_touch(self, session):
+        self._call('Input.dispatchTouchEvent', {'type': 'touchCancel', 'touchPoints': []}, session)
+
+    def cancel_touch(self, *, target=None):
+        session = self._session(target)
+        if attempt := self._held_touches.pop(session, None):
+            try:
+                self._cancel_native_touch(session)
+            finally:
+                self._clear_input(session, attempt[0])
+
+    def mouse(self, points, *, target=None, modifiers=0):
         first, *remaining = points
         last = remaining[-1] if remaining else first
         path = [('mouseMoved', first, 0), ('mousePressed', first, 1)]
@@ -1003,11 +1619,11 @@ class ChromeSession:
             pressed = kind != 'mouseMoved'
             self._page_call('Input.dispatchMouseEvent', dict(
                 type=kind, x=x, y=y, buttons=buttons, button='left' if pressed else 'none',
-                clickCount=int(pressed),
+                clickCount=int(pressed), modifiers=modifiers,
             ), target)
 
     def click(self, selector, *, target=None):
-        self.mouse([self.element_center(selector, target=target)], target=target)
+        self.click_node(f'document.querySelector({json.dumps(selector)})', target=target)
 
     def touch(self, points, *, target=None):
         first, *remaining = points
@@ -1015,21 +1631,36 @@ class ChromeSession:
             self._page_call('Input.dispatchTouchEvent', {'type': kind, 'touchPoints': [{'x': x, 'y': y}]}, target)
         self._page_call('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []}, target)
 
-    def drop_touch(self, point, *, target=None):
-        """Move and release an active touch without waiting between native events."""
-        x, y = point
+    def end_touch(self, point=None, *, target=None):
         session = self._session(target)
+        token, document, results = self._held_touches.pop(session)
         method = 'Input.dispatchTouchEvent'
+        deadline = time.monotonic() + self.timeout
         replies = []
-        self._send(method, {'type': 'touchMove', 'touchPoints': [{'x': x, 'y': y}]}, session, replies.append)
-        self._send(method, {'type': 'touchEnd', 'touchPoints': []}, session, replies.append)
-        self._until(lambda: len(replies) == 2, method)
-        for reply in replies:
-            if error := reply.get('error'):
-                raise DevToolsError(method, error['code'])
+        complete = False
+        try:
+            if self._loaders.get(session) != document:
+                raise TrustedInputError(_INPUT_DOCUMENT_CHANGED)
+            if point is not None:
+                x, y = point
+                self._send(method, {'type': 'touchMove', 'touchPoints': [{'x': x, 'y': y}]}, session, replies.append)
+            self._send(method, {'type': 'touchEnd', 'touchPoints': []}, session, replies.append)
+            self._until(lambda: len(replies) == (1 if point is None else 2), method, deadline=deadline)
+            for reply in replies:
+                if error := reply.get('error'):
+                    raise DevToolsError(method, error['code'])
+            state, reason = self._input_result(session, document, results, deadline=deadline)
+            if state != 'hit':
+                raise TrustedInputError(f'Trusted input did not finish: {reason}.')
+            complete = True
+        finally:
+            if not complete:
+                with suppress(DevToolsError, OSError, TimeoutError):
+                    self._cancel_native_touch(session)
+            self._clear_input(session, token, deadline)
 
     def tap(self, selector, *, target=None):
-        self.touch([self.element_center(selector, target=target)], target=target)
+        self.click_node(f'document.querySelector({json.dumps(selector)})', target=target, touch=True)
 
     def key(self, key, *, code=None, modifiers=0, virtual_key=None, target=None):
         codes = {'Enter': 13, 'Tab': 9, 'Escape': 27, 'Backspace': 8, 'Delete': 46,
@@ -1167,11 +1798,13 @@ class ChromeSession:
                  and task['startTime'] + task['duration'] > cutoff]
         scripts = [entry for entry in script_timings if any(_overlaps(task, entry) for task in tasks)]
         bundles = {row['url'] for row in scripts if _fixture_script_path(row['url'], self.origin).startswith('/web/assets/')}
+        reasons = set()
         try:
             modules = self._bundle_modules(bundles, target)
         except (DevToolsError, OSError) as error:
-            return unavailable(f'CDP bundle attribution failed: {error}' if isinstance(error, DevToolsError)
-                               else f'CDP bundle attribution failed ({type(error).__name__}).', tasks)
+            modules = {}
+            reasons.add(f'CDP bundle attribution failed: {error}' if isinstance(error, DevToolsError)
+                        else f'CDP bundle attribution failed ({type(error).__name__}).')
         offline = []
         for entry in scripts:
             path = _fixture_script_path(entry['url'], self.origin)
@@ -1179,22 +1812,24 @@ class ChromeSession:
                 position = entry.get('offset')
                 mapped = _offline_asset(modules.get(entry['url'], ()), position) if type(position) is int else None
                 if mapped is None:
-                    return unavailable('A script position was outside the mapped Odoo asset sources.', tasks)
+                    reasons.add('A script position was outside the mapped Odoo asset sources.')
             else:
                 if not path:
-                    return unavailable('A long task overlapped a script without a fixture source.', tasks)
+                    reasons.add('A long task overlapped a script without a fixture source.')
                 mapped = path.startswith(_OFFLINE_SCRIPTS)
             if mapped:
                 offline.append(entry)
         attributed = [dict(task, attribution=('crm_offline_script_observed' if any(_overlaps(task, row) for row in offline)
                                              else 'unattributed')) for task in tasks]
         if any(row['attribution'] == 'unattributed' for row in attributed):
-            return unavailable('Script timings did not conclusively attribute every long task.', attributed)
+            reasons.add('Script timings did not conclusively attribute every long task.')
+        if reasons:
+            return unavailable(' '.join(sorted(reasons)), attributed)
         return {'name': workload['name'], 'observed': True, 'long_tasks': attributed}
 
     @contextmanager
     def measure_memory(self):
-        """Sample summed RSS across owned Chrome processes, including children that exit."""
+        """Report the peak sampled sum of RSS for owned Chrome processes, including children alive at a sample."""
         interval = 0.1
         stop = Event()
         report = {'observed': False, 'sample_interval_ms': int(interval * 1000), 'samples': 0,
@@ -1209,9 +1844,9 @@ class ChromeSession:
                         report['errors'] += 1
                     else:
                         if rows:
-                            rss = sum(row[2] for row in rows)
+                            rss = sum(rows.values())
                             report['samples'] += 1
-                            if len(rows) > 1 and any(pid == process.pid for pid, _, _ in rows):
+                            if len(rows) > 1 and 1 in rows:
                                 report['samples_with_children'] += 1
                             if rss > (report['peak_rss_bytes'] or 0):
                                 report.update(peak_rss_bytes=rss, processes_at_peak=len(rows))
@@ -1340,22 +1975,26 @@ class ChromeSession:
         """Report only fixture markers visible through the selected tab's live readers."""
         return self.evaluate(fixture_visibility_probe(markers), target=target)
 
-    def boot_inputs(self, scope, *, target=None):
+    def boot_inputs(self, scope, *, target=None, diagnostics=False):
         if scope not in _BOOT_SCOPES:
             message = 'Choose a fixture worker scope.'
             raise ValueError(message)
-        return self._storage_probe(_BOOT_CACHE_HELPERS + '''
+        evidence = self._storage_probe(_BOOT_CACHE_HELPERS + '''
             const {scope} = params;
             const owner = await withDB('offline_queue', db => read(db, 'scope', s => s.get(activeKey)));
-            if (owner?.state !== 'active') return null;
-            const boot = await publishedBoot(owner, scope);
-            if (!boot) return null;
+            if (owner?.state !== 'active') return {missing: 'active offline owner'};
+            let missing;
+            const boot = await publishedBoot(owner, scope, part => { missing = part; });
+            if (!boot) return {missing};
             const {cache, name, resourceKey, generation, resources} = boot;
             const present = await Promise.all(resources.map(url => cache.match(resourceKey(url))));
-            if (!present.every(Boolean)) return null;
+            const paths = resources.map(url => new URL(url).pathname);
+            const absent = paths.filter((_, i) => !present[i]);
+            if (absent.length) return {missing: `worker assets: ${absent.join(', ')}`};
             return {epoch: owner.epoch, uid: owner.uid, scope, cache: name, generation,
-                    resource_count: present.length, assets: resources.map(url => new URL(url).pathname)};
+                    resource_count: present.length, assets: paths};
         ''', target=target, scope=scope, prefix=_WORKER_KEY)
+        return None if not diagnostics and 'missing' in evidence else evidence
 
     def remove_boot_input(self, kind, *, scope='/scoped_app/crm', asset=None, generation=None, debug=False, target=None):
         if scope not in _BOOT_SCOPES or kind not in ('menus', 'readiness', 'worker_readiness', 'bundle'):
@@ -1433,7 +2072,7 @@ class ChromeSession:
 
     @asynccontextmanager
     async def exhaust_quota(self, *, target=None):
-        """Require Chrome to refuse a strict IndexedDB write at the fixture origin."""
+        """Report whether Chrome refused a strict IndexedDB write because of the fixture quota."""
         await asyncio.to_thread(self._storage_probe, '''
             if (location.origin !== params.origin) throw new Error('Quota probe left the fixture origin');
             const opening = indexedDB.open(params.database, 1);
@@ -1484,45 +2123,46 @@ class ChromeSession:
                     await asyncio.to_thread(self._storage_probe, 'return request(indexedDB.deleteDatabase(params.database));',
                                             target=target, database=_QUOTA_DB)
 
-    def _owned_processes(self, *, process=None):
-        session = (process or self.process).pid
-        # Crashpad detaches, but its database is under this locked profile.
-        pattern = r'^.*/chrome_crashpad_handler .*--database=' + re.escape(str(self.profile)) + '/'
-        handlers = subprocess.run(
-            ['pgrep', '-u', str(os.getuid()), '-f', '--', pattern],
-            capture_output=True, text=True, check=False,
-        )
-        if handlers.returncode not in (0, 1):
-            message = 'Could not enumerate Chrome crash handlers for the locked profile.'
-            raise RuntimeError(message)
-        selection = ['--sid', str(session)]
-        if handlers.stdout:
-            selection += ['-p', ','.join(handlers.stdout.split())]
-        listing = subprocess.run(
-            ['ps', *selection, '-o', 'pid=,pgid=,stat=,rss='],
-            capture_output=True, text=True, check=False,
-        )
-        if listing.returncode and (listing.returncode != 1 or listing.stderr or listing.stdout):
-            message = 'Could not enumerate the owned Chrome session.'
-            raise RuntimeError(message)
-        return [(int(pid), int(group), int(rss) * 1024)
-                for line in listing.stdout.splitlines()
-                for pid, group, state, rss in [line.split()]
-                if not state.startswith(('Z', 'X'))]
+    def _owned_processes(self, *, process):
+        with self._namespace_lock:
+            if self.process is not process or self._namespace is None:
+                return {}
+            proc = os.dup(self._namespace[1])
+        try:
+            rows = {}
+            page_size = os.sysconf('SC_PAGE_SIZE')
+            for pid in os.listdir(proc):
+                if not pid.isdecimal():
+                    continue
+                try:
+                    with os.fdopen(os.open(f'{pid}/stat', os.O_RDONLY, dir_fd=proc), 'rb') as stream:
+                        fields = stream.read().rpartition(b') ')[2].split()
+                except (FileNotFoundError, ProcessLookupError):
+                    continue
+                if fields[0] not in (b'Z', b'X'):
+                    rows[int(pid)] = int(fields[21]) * page_size
+            return rows
+        finally:
+            os.close(proc)
 
     def _signal_owned(self, sig):
-        for group in {group for _, group, _ in self._owned_processes()}:
+        if self._namespace is not None:
             try:
-                os.killpg(group, sig)
+                signal.pidfd_send_signal(self._namespace[0], sig)
             except ProcessLookupError:
-                continue
+                pass
 
     def _await_exit(self):
         deadline = time.monotonic() + self.timeout
-        while self._owned_processes() or self.process.poll() is None:
-            if time.monotonic() >= deadline:
+        if self._namespace is not None:
+            poller = select.poll()
+            poller.register(self._namespace[0], select.POLLIN)
+            if not _poll(poller, deadline):
                 return False
-            time.sleep(0.05)
+        try:
+            self.process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            return False
         return True
 
     def _stop(self, *, force, release):
@@ -1533,22 +2173,25 @@ class ChromeSession:
                     try:
                         self._call('Browser.close')
                     except (DevToolsError, OSError, ValueError, self._websocket.WebSocketException):
-                        self._signal_owned(signal.SIGTERM)
-                else:
-                    self._signal_owned(signal.SIGTERM)
+                        pass
                 reaped = self._await_exit()
         finally:
             if not reaped:
                 self._signal_owned(signal.SIGKILL)
                 reaped = self._await_exit()
             if not reaped:
-                message = 'The owned Chrome session is still alive; its profile remains locked.'
+                message = 'The owned Chrome session is still alive. Its profile remains locked.'
                 raise TimeoutError(message)
             try:
-                if self._socket:
-                    self._socket.shutdown()
+                if self._network_resources is not None:
+                    self._network_resources.close()
             finally:
-                self.process = self._socket = self.page = None
+                with self._namespace_lock:
+                    if self._namespace is not None:
+                        for fd in self._namespace:
+                            os.close(fd)
+                        self._namespace = None
+                self.process = self._socket = self._network_resources = self.page = None
                 if release and self._profile_lock is not None:
                     os.close(self._profile_lock)
                     self._profile_lock = None
@@ -1834,31 +2477,48 @@ _BOOT_CACHE_HELPERS = '''
 const bootKey = (owner, scope) => ['boot', owner.epoch, scope];
 const validResources = urls => Array.isArray(urls) && urls.length && new Set(urls).size === urls.length &&
     urls.every(url => typeof url === 'string' && url.startsWith(`${location.origin}/`));
-const publishedBoot = async (owner, scope) => {
+const publishedBoot = async (owner, scope, onMissing) => {
+    const missing = part => {
+        onMissing?.(part);
+        return null;
+    };
     const ready = await withDB('offline_queue', db => read(db, 'scope', s => s.get(bootKey(owner, scope))));
+    if (!ready) return missing('published worker readiness record');
     const name = scope === '/odoo' ? 'odoo-sw-cache' : `odoo-sw-cache:${scope}`;
-    if (!ready || !(await caches.has(name))) return null;
+    if (!(await caches.has(name))) return missing('worker cache');
     const cache = await caches.open(name);
     const ownerPrefix = `${location.origin}${params.prefix}${owner.epoch}/`;
     const validShell = manifest => Array.isArray(manifest?.headers) && typeof manifest.html === 'string' &&
         manifest.html.includes(`data-odoo-offline-epoch="${owner.epoch}"`);
     if (ready === true) {
         const manifest = await (await cache.match(`${ownerPrefix}boot/`))?.json().catch(() => null);
-        if (!validShell(manifest) || !validResources(manifest.resources)) return null;
+        if (!validShell(manifest) || !validResources(manifest.resources)) return missing('worker shell');
         const resourceKey = url => `${ownerPrefix}asset/${encodeURIComponent(url)}`;
         return {cache, name, resourceKey, generation: null, resources: manifest.resources};
     }
     const {generation, registryHash, resources} = ready;
-    if (typeof generation !== 'string' || !generation || registryHash !== owner.registryHash ||
-            !validResources(resources)) return null;
-    const prefix = `${ownerPrefix}generation/${encodeURIComponent(generation)}/`;
-    const manifest = await (await cache.match(prefix))?.json().catch(() => null);
+    const isGeneration = value => typeof value === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+    if (!isGeneration(generation) || registryHash !== owner.registryHash || !validResources(resources)) {
+        return missing('current worker generation record');
+    }
+    const prefix = source => `${ownerPrefix}generation/${encodeURIComponent(source)}/`;
+    const manifest = await (await cache.match(prefix(generation)))?.json().catch(() => null);
     if (!validShell(manifest) || manifest.epoch !== owner.epoch || manifest.generation !== generation ||
             manifest.scope !== scope || manifest.db !== owner.db || manifest.uid !== owner.uid ||
             manifest.registryHash !== registryHash || !Array.isArray(manifest.resources) ||
             manifest.resources.length !== resources.length || !resources.every((url, i) => url === manifest.resources[i]) ||
-            !manifest.html.includes(`data-odoo-offline-generation="${generation}"`)) return null;
-    return {cache, name, resourceKey: url => prefix + encodeURIComponent(url), generation, resources};
+            !manifest.html.includes(`data-odoo-offline-generation="${generation}"`)) {
+        return missing('worker manifest for the published generation');
+    }
+    const assets = manifest.assets;
+    if (!Array.isArray(assets) || assets.length !== resources.length || !resources.every((url, i) =>
+        assets[i]?.url === url && (assets[i].source === undefined || isGeneration(assets[i].source)))) {
+        return missing('worker manifest asset inventory');
+    }
+    const sources = new Map(assets.map(({url, source = generation}) => [url, source]));
+    const resourceKey = url => prefix(sources.get(url)) + encodeURIComponent(url);
+    return {cache, name, resourceKey, generation, resources};
 };
 '''
 

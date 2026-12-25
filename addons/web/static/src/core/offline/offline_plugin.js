@@ -15,8 +15,9 @@ import { NonSecureContextError } from "@web/core/errors/non_secure_context_error
 import { _t } from "@web/core/l10n/translation";
 import { normalize } from "@web/core/l10n/utils";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
-import { observeRPCCacheCallbackCopy } from "@web/core/network/rpc_cache";
+import { isRetiredRPCRead, observeRPCCacheCallbackCopy } from "@web/core/network/rpc_cache";
 import { NotificationPlugin } from "@web/core/notifications/notification_plugin";
+import { randomUUID } from "@web/core/offline/offline_journal";
 import {
     bindOfflineChoiceOwner,
     checkBoundOfflineOwner,
@@ -61,6 +62,59 @@ const MANY2X_SEARCH_LIMIT = 8;
 const SENDER_LOCK = "offline-keyed-send";
 const SESSION_EXPIRED = "odoo.http.session.SessionExpiredException";
 const CHECK_IDENTITY = "odoo.http.session.CheckIdentityException";
+const keyedRevalidationRequests = new WeakSet();
+
+export function markKeyedRevalidationRequest(params) {
+    keyedRevalidationRequests.add(params);
+    return params;
+}
+
+function fitKeyedEnvelope(value, { owner, v }) {
+    const { expect, intake } = value;
+    const uuid = "00000000-0000-4000-8000-000000000000";
+    // The watermark and registry hash can change before replay; a hash character can occupy six JSON bytes.
+    const envelope = {
+        v,
+        op: uuid,
+        owner: `${owner.db}:${owner.uid}`,
+        journal: uuid,
+        seq: 2147483647,
+        settled: 2147483646,
+        time: 253402300799999,
+        resend: false,
+        intake,
+        ready: "\0".repeat(128),
+        ...(expect && { expect }),
+        trace: { trace_id: "1".repeat(32), span_id: "1".repeat(16) },
+    };
+    const encoder = new TextEncoder();
+    const size = (data) => encoder.encode(JSON.stringify(data)).length;
+    if (size(envelope) <= 4096) {
+        return true;
+    }
+    if (!expect) {
+        return false;
+    }
+    envelope.expect = { ...expect };
+    const comparisons = Object.entries(expect)
+        .filter(([field, snapshot]) => field.startsWith("partner_") && typeof snapshot === "string")
+        .map(([field, snapshot]) => [field, size({ [field]: snapshot })])
+        .sort((left, right) => right[1] - left[1]);
+    for (const [field] of comparisons) {
+        delete envelope.expect[field];
+        if (size(envelope) <= 4096) {
+            value.expect = envelope.expect;
+            return true;
+        }
+    }
+    for (const [field, marker] of Object.entries(envelope.expect)) {
+        if (typeof marker === "string") {
+            envelope.expect[field] = "";
+        }
+    }
+    value.expect = envelope.expect;
+    return size(envelope) <= 4096;
+}
 
 function monotonicTime() {
     return browser.performance.timeOrigin + browser.performance.now();
@@ -114,11 +168,15 @@ function excludesLegacyModel(row, models) {
 
 export class OfflineUnavailableError extends Error {}
 
+const notifiedRefusals = new WeakSet();
+
 registry.category("error_handlers").add(
     "offlineUnavailableErrorHandler",
     (env, error, originalError) => {
         if (originalError instanceof OfflineUnavailableError) {
-            useService("dialog").add(WarningDialog, { message: originalError.message });
+            if (!notifiedRefusals.has(originalError)) {
+                useService("dialog").add(WarningDialog, { message: originalError.message });
+            }
             error.event?.preventDefault();
             return true;
         }
@@ -173,6 +231,8 @@ export class OfflinePlugin extends Plugin {
     _readGeneration = 0;
     _choiceRequests = new WeakMap();
     _choiceResults = new WeakMap();
+    _savedMany2XSearchResults = new WeakMap();
+    _savedMany2XLifetime = null;
     _nameSearchReply;
     _visitedTable = signal(null);
     _keyedHandlers = new Map();
@@ -180,7 +240,7 @@ export class OfflinePlugin extends Plugin {
     _keyedWaiters = new Map();
     _keyedRequests = new WeakMap();
     _keyedIntakes = 0;
-    _legacyExcludedModels = new Map();
+    _legacyExcludedModels = new Set();
     _senderRunning = false;
     _senderRequested = false;
     _keyedFlight = null;
@@ -216,7 +276,7 @@ export class OfflinePlugin extends Plugin {
         this._keyedHandlers = new Map(offlineHandlers.getEntries());
         for (const handler of this._keyedHandlers.values()) {
             for (const model of handler.legacyExcludedModels || []) {
-                this._legacyExcludedModels.set(model, handler.legacyConnectionLostMessage);
+                this._legacyExcludedModels.add(model);
             }
         }
         const unregisterPurge = registerPurge(
@@ -273,18 +333,22 @@ export class OfflinePlugin extends Plugin {
             });
             onWillDestroy(unregister);
             useListener(rpcBus, "RPC:REQUEST", ({ detail }) => {
-                this._lastRPCId = detail.data.id;
+                this._lastRPCId = Math.max(this._lastRPCId, detail.data.id);
                 const xhr = detail.settings?.xhr;
                 const attempt = this._keyedRequests.get(xhr);
                 if (attempt) {
                     attempt.rpcId = detail.data.id;
-                    attempt.token = browser.crypto.randomUUID();
+                    attempt.token = randomUUID();
                     attempt.startedAt = monotonicTime();
                     postKeyedSignal(attempt.owner, "watch_flight", attempt.token, attempt.startedAt);
                 } else if (!isKeyedRequest(xhr)) {
                     const owner = getBoundOfflineOwner();
                     if (owner) {
-                        this._ordinaryRPCStarts.set(detail.data, { owner, startedAt: monotonicTime() });
+                        this._ordinaryRPCStarts.set(detail.data, {
+                            owner,
+                            startedAt: monotonicTime(),
+                            url: detail.url,
+                        });
                     }
                 }
             });
@@ -294,9 +358,12 @@ export class OfflinePlugin extends Plugin {
             const xhr = detail.settings?.xhr;
             if (isKeyedRequest(xhr)) {
                 const attempt = this._keyedRequests.get(xhr);
-                if (attempt && attempt.rpcId === detail.data?.id) {
+                if (attempt && attempt.rpcId !== undefined && attempt.rpcId === detail.data?.id) {
                     void this._receiveKeyed(attempt, detail);
                 }
+                return;
+            }
+            if (isRetiredRPCRead(detail)) {
                 return;
             }
             this._associateChoiceResult(detail);
@@ -320,21 +387,23 @@ export class OfflinePlugin extends Plugin {
                 new RegExp(`^${OfflinePlugin.MANY2X_TABLE_PREFIX}`),
                 ...this._scopedReadTables().slice(0, 2),
             ]);
-            this._resetVisited();
+            this.retireSavedReadState();
         });
 
         this._updateScheduledORMList().then(async () => {
             if (!this._destroyed && !this.isOffline()) {
                 // wait a bit for the webclient to be started before synchronizing
                 await new Promise((r) => browser.setTimeout(r, 3000));
-                if (!this._destroyed) {
-                    this._syncORM();
+                if (this._destroyed) {
+                    return;
                 }
+                this._syncORM();
             }
         });
 
         onWillDestroy(() => {
             this._destroyed = true;
+            this._retireSavedMany2XSearches();
             unregisterPurge();
             this._stopKeyed();
             this._cleanup();
@@ -367,6 +436,7 @@ export class OfflinePlugin extends Plugin {
             // Retrieve the information about visited items from indexeddb.
             this._visited()[IS_READY] = this._populateVisited();
         } else {
+            this._retireSavedMany2XSearches();
             this._visited()[IS_READY] = null;
             this._syncORM();
             this._cleanup();
@@ -374,31 +444,24 @@ export class OfflinePlugin extends Plugin {
                 this._supersedeKeyedFlight();
             }
             this._revalidateConfigured();
-            this._startConnectionChecks();
         }
     }
 
-    _needsConnectionChecks() {
-        return this.isOffline() || [...this._keyedConfigs.values()].some(({ recovery }) =>
-            recovery?.kind === "guard"
-        );
-    }
-
     _startConnectionChecks() {
-        if (this._timeout !== null || !this._needsConnectionChecks() || this._destroyed) {
+        if (this._timeout !== null || !this.isOffline() || this._destroyed) {
             return;
         }
         let delay = 2000;
         const tick = async () => {
             const timer = this._timeout;
-            if (!this._needsConnectionChecks()) {
+            if (!this.isOffline()) {
                 this._timeout = null;
                 return;
             }
             await this.checkConnection();
-            if (timer === this._timeout) {
+            if (timer === this._timeout && this.isOffline()) {
                 delay = delay * 1.5 + 500 * Math.random();
-                this._timeout = this._needsConnectionChecks() ? browser.setTimeout(tick, delay) : null;
+                this._timeout = browser.setTimeout(tick, delay);
             }
         };
         this._timeout = browser.setTimeout(tick, delay);
@@ -627,10 +690,11 @@ export class OfflinePlugin extends Plugin {
 
     scheduleORM(model, method, args, kwargs, options) {
         if (this._legacyExcludedModels.has(model)) {
-            throw new OfflineUnavailableError(
-                this._legacyExcludedModels.get(model) ??
-                    _t("This change needs a connection. It was not saved.")
-            );
+            const message = _t("This change needs a connection. It was not saved.");
+            const error = new OfflineUnavailableError(message);
+            this.notification.add(message, { type: "warning" });
+            notifiedRefusals.add(error);
+            throw error;
         }
         if (!window.isSecureContext) {
             throw new NonSecureContextError(
@@ -733,10 +797,8 @@ export class OfflinePlugin extends Plugin {
         });
         if (matches) {
             this._nameSearchReply = undefined;
-            return {
-                scope: reply.scope,
-                result: rows.map(([id, display_name]) => ({ id, display_name })),
-            };
+            const result = rows.map(([id, display_name]) => ({ id, display_name }));
+            return { scope: reply.scope, result };
         }
     }
 
@@ -892,7 +954,9 @@ export class OfflinePlugin extends Plugin {
                 .slice(0, MANY2X_SEARCH_LIMIT)
                 .map(([id, display_name]) => ({ id, display_name }));
         }
-        const records = await this._readMany2X(resModel, async (table, crypto) => {
+        const { signal } = (this._savedMany2XLifetime ??= new AbortController());
+        const scope = await this._getMany2XScope(resModel);
+        const records = !signal.aborted && await this._readMany2X(scope, async (table, crypto) => {
             if (!search) {
                 const results = await this._idb.search(table, () => true, MANY2X_SEARCH_LIMIT);
                 if (!results) {
@@ -916,7 +980,33 @@ export class OfflinePlugin extends Plugin {
             }, MANY2X_SEARCH_LIMIT);
             return results?.map(({ key }, index) => ({ id: Number(key), display_name: displayNames[index] }));
         });
-        return this._destroyed ? [] : (records ?? []);
+        const choices = signal.aborted ? [] : (records || []);
+        const canDisplay = () => Boolean(
+            scope && !signal.aborted && this.isOffline() && this._matchesReadScope(scope)
+        );
+        this._savedMany2XSearchResults.set(choices, {
+            signal,
+            canDisplay,
+            isCurrent: async () => Boolean(
+                scope && !signal.aborted && this.isOffline() &&
+                await checkBoundOfflineOwner(scope.owner) && canDisplay()
+            ),
+        });
+        return choices;
+    }
+
+    getSavedMany2XSearchResult(choices) {
+        return this._savedMany2XSearchResults.get(choices);
+    }
+
+    retireSavedReadState() {
+        this._resetVisited();
+    }
+
+    _retireSavedMany2XSearches() {
+        const lifetime = this._savedMany2XLifetime;
+        this._savedMany2XLifetime = null;
+        lifetime?.abort();
     }
 
     async readMany2XRecords(resModel, resIds) {
@@ -924,15 +1014,15 @@ export class OfflinePlugin extends Plugin {
             const records = this._many2XChoicesForSession()?.get(resModel);
             return resIds.map((id) => ({ id, display_name: records?.get(id) }));
         }
-        const records = await this._readMany2X(resModel, async (table, crypto) => {
+        const scope = await this._getMany2XScope(resModel);
+        const records = await this._readMany2X(scope, async (table, crypto) => {
             const results = await this._idb.read(table, resIds);
             return results && this._decryptAndFormat(results, crypto);
         });
         return this._destroyed ? resIds.map((id) => ({ id, display_name: undefined })) : records;
     }
 
-    async _readMany2X(resModel, read) {
-        const scope = await this._getMany2XScope(resModel);
+    async _readMany2X(scope, read) {
         if (!scope || !this._matchesReadScope(scope)) {
             return;
         }
@@ -942,22 +1032,19 @@ export class OfflinePlugin extends Plugin {
         if (settling) {
             await settling;
         }
-        if (!crypto || !this._matchesReadScope(scope)) {
+        if (!crypto || !(await this._isReadScopeCurrent(scope))) {
             return;
         }
-        const ownerActive = checkBoundOfflineOwner(scope.owner, { snapshot: true });
         let records;
         try {
             records = await read(scope.table, crypto);
         } catch (error) {
-            if ((await ownerActive) && this._matchesReadScope(scope)) {
+            if (await this._isReadScopeCurrent(scope)) {
                 throw error;
             }
             return;
         }
-        return (await ownerActive) && this._matchesReadScope(scope) && isBoundOfflineChoiceOwner(scope.owner)
-            ? records
-            : undefined;
+        return (await this._isReadScopeCurrent(scope)) ? records : undefined;
     }
 
     _many2XWriteKey({ generation, table }) {
@@ -1062,6 +1149,7 @@ export class OfflinePlugin extends Plugin {
 
     _resetVisited() {
         this._readGeneration++;
+        this._retireSavedMany2XSearches();
         this._nameSearchReply = undefined;
         this._visitedTable.set(null);
         this._visited.set({ [IS_READY]: null });
@@ -1228,7 +1316,8 @@ export class OfflinePlugin extends Plugin {
                 return;
             }
             this.syncingORM.set(true);
-            if (!(await this._updateScheduledORMList()) || this._destroyed) {
+            await this._updateScheduledORMList();
+            if (this._destroyed) {
                 this.syncingORM.set(false);
                 return;
             }
@@ -1272,7 +1361,7 @@ export class OfflinePlugin extends Plugin {
         return this._keyedRequests.has(xhr);
     }
 
-    /** The callback returns readiness only after it revalidates CRM data for the authenticated scope. */
+    /** `config.revalidate` reports readiness only for a current authenticated scope that passed the handler's required access checks. */
     configureKeyed(name, config) {
         this._keyedConfigs.set(name, { ...config });
     }
@@ -1362,7 +1451,6 @@ export class OfflinePlugin extends Plugin {
             if (backlog || eager) {
                 await this.revalidateKeyed(name, { onlineBoot });
             }
-            this._startConnectionChecks();
         } catch (error) {
             this._reportKeyedFailure(error, "boot");
         }
@@ -1388,6 +1476,9 @@ export class OfflinePlugin extends Plugin {
                 config.check = null;
                 config.finish = null;
                 finish?.();
+                if (config.ticket === ticket && config.recovery?.kind === "guard") {
+                    config.recovery.after = this._lastRPCId;
+                }
             }
         }
     }
@@ -1418,15 +1509,20 @@ export class OfflinePlugin extends Plugin {
                 return null;
             }
             const scope = await checkOfflineScope();
-            if (!scope || !current()) {
+            if (!scope || !current() || hold?.reason === "owner_mismatch") {
                 return null;
             }
             const readiness = await config.revalidate(scope, current);
+            if (!current()) {
+                return null;
+            }
             const { registryHash } = scope;
-            if (
-                !current() || !readiness?.ready || readiness.registryHash !== registryHash ||
-                (hold?.v !== undefined && readiness.v !== hold.v)
-            ) {
+            if (!readiness?.ready || readiness.registryHash !== registryHash ||
+                (hold?.v !== undefined && readiness.v !== hold.v)) {
+                const backlog = !hold && (await journal.hasBacklog(owner));
+                if (current() && (hold || backlog)) {
+                    this._setKeyedRecovery(config, hold ?? { reason: "not_ready" });
+                }
                 return null;
             }
             const resumed = await journal.resume(owner, { holdToken: hold?.token ?? null, current });
@@ -1437,17 +1533,13 @@ export class OfflinePlugin extends Plugin {
             config.startedEpoch = owner.epoch;
             config.assurance = { ...readiness, owner, registryHash, ...(config.getOfflineIntake && { companyIds: scope.companyIds }) };
             config.recovery = null;
-            if (!this._needsConnectionChecks()) {
-                browser.clearTimeout(this._timeout);
-                this._timeout = null;
-            }
             this._notifyKeyed(hold || resumed > 0 ? owner : null);
             if (backlog) {
                 this._wakeKeyed();
             }
             return config.assurance;
         } catch (error) {
-            if (this._destroyed) {
+            if (this._destroyed || config.ticket !== ticket) {
                 return null;
             }
             if (error instanceof ConnectionLostError) {
@@ -1461,10 +1553,23 @@ export class OfflinePlugin extends Plugin {
         }
     }
 
+    /**
+     * A queued change has committed to the device journal, but the server may not have applied it.
+     * `op.onQueued` receives the entry only for a queued result and while its owner is still active.
+     * A refusal with `ineligible` permits the caller to fall back to the ordinary online request.
+     * @returns {Promise<{queued: true} | {applied: true, result: any} | {refused: true, error: Error, ineligible?: true, safeMessage?: string}>}
+     */
     submit(name, op) {
         const handler = this._keyedHandlers.get(name);
         const prepared = handler?.prepare(op);
-        return this._intakeKeyed(name, prepared && JSON.parse(JSON.stringify(prepared)), {
+        const { onPrepared } = op;
+        const freeze = onPrepared && ((_key, value) =>
+            value && typeof value === "object" ? Object.freeze(value) : value);
+        const normalized = prepared && JSON.parse(JSON.stringify(prepared), freeze);
+        if (normalized) {
+            onPrepared?.(normalized);
+        }
+        return this._intakeKeyed(name, normalized, {
             offline: op.intake === "offline",
             onQueued: op.onQueued,
             policy: op.policy,
@@ -1503,6 +1608,11 @@ export class OfflinePlugin extends Plugin {
             }
             return refusal;
         }
+        const { v = 1 } = assurance;
+        const payload = { value: { ...value, name, intake }, creates, dependency, v };
+        if (!fitKeyedEnvelope(payload.value, { owner, v })) {
+            return this._refuseKeyedIntake(handler, "invalid");
+        }
         const key = offlineBusyKey(owner);
         const onBusy = () => browser.localStorage.setItem(key, "1");
         const assured = () => !this._destroyed && this.getKeyedIntakeReadiness(name, intake === "offline") === assurance;
@@ -1525,7 +1635,6 @@ export class OfflinePlugin extends Plugin {
             if (!(await getQueueKey())) {
                 await prepareKey();
             }
-            const payload = { value: { ...value, name, intake }, creates, dependency, v: assurance.v };
             const options = {
                 assured,
                 onBusy,
@@ -1563,7 +1672,7 @@ export class OfflinePlugin extends Plugin {
             this._wakeKeyed();
         }
         const result = caller ? await caller : { queued: true };
-        if (result.queued && onQueued && (await isOwnerActive(owner))) {
+        if (result.queued && onQueued && (!caller || await isOwnerActive(owner))) {
             onQueued(entry);
         }
         return result;
@@ -1604,7 +1713,7 @@ export class OfflinePlugin extends Plugin {
         return { refused: true, error: new OfflineUnavailableError(message) };
     }
 
-    async _readKeyed(work, fallback) {
+    async _readKeyed(work, fallback, { strict = false } = {}) {
         const owner = getBoundOfflineOwner();
         try {
             if (owner && (await isOwnerActive(owner))) {
@@ -1614,14 +1723,19 @@ export class OfflinePlugin extends Plugin {
                 }
             }
         } catch (error) {
-            if (error.code !== "key_unavailable" && (await isOwnerActive(owner))) {
-                this._reportKeyedFailure(error, "review");
+            if ((strict || error.code !== "key_unavailable") && (await isOwnerActive(owner))) {
+                if (error.code !== "key_unavailable") {
+                    this._reportKeyedFailure(error, "review");
+                }
+                if (strict && error.code !== "owner_changed") {
+                    throw error;
+                }
             }
         }
         return fallback;
     }
 
-    keyedEntries(name, { keys, includeAwaitingResponse = true } = {}) {
+    keyedEntries(name, { keys, includeAwaitingResponse = true, strict = false } = {}) {
         return this._readKeyed(async (journal, owner) => {
             const entries = await journal.list(owner, { keys });
             const filtered = entries.filter(
@@ -1632,7 +1746,7 @@ export class OfflinePlugin extends Plugin {
                 Object.defineProperty(filtered, "unreadableCount", { value: entries.unreadableCount });
             }
             return filtered;
-        }, []);
+        }, [], { strict });
     }
 
     keyedProjection(after) {
@@ -1645,7 +1759,7 @@ export class OfflinePlugin extends Plugin {
     }
 
     keyedReviewKeys(name, after, limit) {
-        return this._readKeyed((journal, owner) => journal.reviewKeys(owner, name, after, limit), []);
+        return this._readKeyed((journal, owner) => journal.reviewKeys(owner, name, after, limit), [], { strict: true });
     }
 
     async discardKeyed(name, key) {
@@ -1676,11 +1790,11 @@ export class OfflinePlugin extends Plugin {
         return this._intakeKeyed(name, entry.value, { retryKey: key, expectedOwner: owner });
     }
 
-    _notifyKeyed(owner) {
+    _notifyKeyed(owner, notice) {
         this.keyedRevision.set(this.keyedRevision() + 1);
         if (owner) {
             this._peerKeyedRead = null;
-            postKeyedSignal(owner, "revision");
+            postKeyedSignal(owner, "revision", notice);
         }
     }
 
@@ -1828,17 +1942,23 @@ export class OfflinePlugin extends Plugin {
             this._supersedeKeyedFlight();
             this._wakeKeyed();
         }
-        for (const [name, config] of this._keyedConfigs) {
-            if (data?.id > config.recovery?.after && config.recovery.kind !== "identity" && !config.check) {
-                void this.revalidateKeyed(name);
-            }
-        }
         if (data?.id > this._keyedStorageRecovery?.after) {
             this._clearKeyedStorageRecovery();
             this._wakeKeyed();
         }
-        if (success && success.owner === getBoundOfflineOwner() &&
-            success.startedAt > (this._lastOrdinarySuccess?.startedAt ?? 0)) {
+        if (!success || success.owner !== getBoundOfflineOwner()) {
+            return;
+        }
+        for (const [name, config] of this._keyedConfigs) {
+            const { recovery } = config;
+            if (recovery?.kind === "guard" && data.id > recovery.after && !config.check &&
+                success.url !== "/web/session/get_session_info" && success.url !== "/web/webclient/version_info" &&
+                ![...this._keyedConfigs.values()].some(({ readinessRoute }) => readinessRoute === success.url) &&
+                !keyedRevalidationRequests.has(data.params)) {
+                void this.revalidateKeyed(name);
+            }
+        }
+        if (success.startedAt > (this._lastOrdinarySuccess?.startedAt ?? 0)) {
             this._lastOrdinarySuccess = success;
             this._wakeWatchingPeers();
         }
@@ -1847,7 +1967,6 @@ export class OfflinePlugin extends Plugin {
     _setKeyedRecovery(config, { reason, token }) {
         const kind = { check_identity: "identity", owner_mismatch: "owner" }[reason] ?? "guard";
         config.recovery = { kind, after: this._lastRPCId, holdToken: token };
-        this._startConnectionChecks();
     }
 
     _reportKeyedFailure(error, operation) {
@@ -1862,7 +1981,7 @@ export class OfflinePlugin extends Plugin {
         this.keyedStorageUnavailable.set(true);
         const owner = getBoundOfflineOwner();
         this._clearKeyedStorageRecovery();
-        const token = owner && browser.crypto.randomUUID();
+        const token = owner && randomUUID();
         const startedAt = monotonicTime();
         this._keyedStorageRecovery = { after: this._lastRPCId, owner, token, startedAt };
         if (token) {
@@ -1913,7 +2032,7 @@ export class OfflinePlugin extends Plugin {
             const owner = await getActiveOwner();
             const journal = owner && (await getOfflineJournal());
             let sent = false;
-            while (journal && !this.isOffline() && !this._destroyed && (await isOwnerActive(owner))) {
+            while (journal && !this.isOffline() && !this._destroyed && getBoundOfflineOwner() === owner) {
                 const hold = await journal.senderHold(owner);
                 if (hold) {
                     this._holdKeyed(hold);
@@ -1953,13 +2072,18 @@ export class OfflinePlugin extends Plugin {
                     return;
                 }
                 if (!(await this._sendKeyed(journal, owner, entry))) {
+                    await getActiveOwner();
                     return;
                 }
                 sent = true;
             }
         } catch (error) {
             this._senderRequested = false;
-            this._reportKeyedFailure(error, "drain");
+            if (error.code === "owner_changed") {
+                await getActiveOwner();
+            } else {
+                this._reportKeyedFailure(error, "drain");
+            }
         }
     }
 
@@ -2018,11 +2142,12 @@ export class OfflinePlugin extends Plugin {
             ...(expect && { expect }),
             trace: { trace_id: trace.trace_id, span_id: trace.span_id },
         };
-        const xhr = (attempt.xhr = createKeyedRequest(() => attempt.rpcId));
+        const { xhr, invalidReply } = createKeyedRequest(() => attempt.rpcId);
+        attempt.xhr = xhr;
         this._keyedRequests.set(xhr, attempt);
         this._keyedFlight = attempt;
         this.keyedSending.set({ name, key: entry.key, resend: trace.resend });
-        void this._runKeyedRPC(attempt, request.url, params, xhr);
+        void this._runKeyedRPC(attempt, request.url, params, invalidReply);
         void settled.promise.then(() => {
             if (this._keyedFlight === attempt) {
                 this._keyedFlight = null;
@@ -2031,10 +2156,11 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
-    async _runKeyedRPC(attempt, url, params, xhr) {
+    async _runKeyedRPC(attempt, url, params, invalidReply) {
         try {
             // Identity confirmation must not replay a guarded request outside the journal.
-            await (rpc._originalRpc || rpc)(url, params, { silent: true, xhr });
+            const request = (rpc._originalRpc || rpc)(url, params, { silent: true, xhr: attempt.xhr });
+            await Promise.race([request, invalidReply]);
         } catch {
             // Setup can fail before the RPC emits a response event.
         }
@@ -2048,8 +2174,9 @@ export class OfflinePlugin extends Plugin {
         if (status === 404) {
             return { state: "unavailable", reason: "not_ready" };
         }
-        if (!delivered || error instanceof ConnectionLostError) {
-            return { state: "pending", reason: "connection_lost" };
+        if (!delivered) {
+            const reason = error instanceof ConnectionLostError ? "connection_lost" : "ambiguous";
+            return { state: "pending", reason };
         }
         if (error?.exceptionName === SESSION_EXPIRED || error?.exceptionName === CHECK_IDENTITY) {
             return {
@@ -2057,7 +2184,7 @@ export class OfflinePlugin extends Plugin {
                 reason: error.exceptionName === SESSION_EXPIRED ? "session_expired" : "check_identity",
             };
         }
-        if (result?.offline_applied && result.offline_applied.key !== entry.key) {
+        if (result && Object.hasOwn(result, "offline_applied") && result.offline_applied?.key !== entry.key) {
             return { state: "pending", reason: "mismatch" };
         }
         return handler.classify({ entry, error, result, status, resend: trace.resend });
@@ -2075,29 +2202,46 @@ export class OfflinePlugin extends Plugin {
         const handler = this._keyedHandlers.get(entry.value.name);
         let progress = false;
         try {
-            const outcome = this._classifyKeyed(attempt, response, handler, delivered);
-            if (trace.persisted) {
-                void journal.noteTraceOutcome(owner, trace.attempt, {
-                    outcome: outcome.reason || outcome.state,
+            let outcome;
+            let active = false;
+            let traceError;
+            try {
+                outcome = this._classifyKeyed(attempt, response, handler, delivered);
+                active = !this._destroyed && (await isOwnerActive(owner));
+                if (active && this._keyedFlight === attempt) {
+                    if (outcome.state === "paused" && outcome.reason !== "session_expired") {
+                        await this._settleKeyed(attempt, outcome, response, handler);
+                    }
+                    const connectionLost = outcome.reason === "connection_lost";
+                    if (this._keyedFlight === attempt && (connectionLost ||
+                        (delivered && !["pending", "unavailable"].includes(outcome.state)))) {
+                        this._keyedConfigs.get(entry.value.name)?.onResponse?.(response);
+                    }
+                    if (connectionLost) {
+                        this.setOffline(true);
+                    }
+                }
+            } finally {
+                await journal.noteTraceOutcome(owner, trace, {
+                    outcome: outcome?.reason || outcome?.state || "unresolved",
                     acknowledged: delivered,
+                }).catch((error) => {
+                    traceError = error;
                 });
             }
-            if (!this._destroyed && (await isOwnerActive(owner))) {
-                if (this._keyedFlight === attempt && (outcome.state === "pending"
-                    ? response.error instanceof ConnectionLostError
-                    : delivered && outcome.state !== "unavailable")) {
-                    this._keyedConfigs.get(entry.value.name)?.onResponse?.(response);
-                }
+            if (active && !this._destroyed && getBoundOfflineOwner()?.epoch === owner.epoch) {
                 if (outcome.reason === "session_expired") {
                     if (this._keyedFlight === attempt) {
                         await endOfflineOwner("session_expired");
                     }
                 } else if (["pending", "unavailable"].includes(outcome.state)) {
                     await this._retainKeyed(attempt, outcome);
-                } else {
-                    const changed = await this._settleKeyed(attempt, outcome, response, handler);
-                    progress = changed && outcome.state !== "paused";
+                } else if (outcome.state !== "paused" && !traceError) {
+                    progress = await this._settleKeyed(attempt, outcome, response, handler);
                 }
+            }
+            if (traceError) {
+                throw traceError;
             }
         } catch (error) {
             this._reportKeyedFailure(error, "settle");
@@ -2112,9 +2256,7 @@ export class OfflinePlugin extends Plugin {
             return;
         }
         const { entry, owner, journal, trace } = attempt;
-        if (state === "pending") {
-            this.setOffline(true);
-        } else {
+        if (state === "unavailable") {
             const hold = {
                 reason,
                 token: trace.attempt,
@@ -2203,23 +2345,24 @@ export class OfflinePlugin extends Plugin {
         if (outcome.state === "retired" && outcome.resId) {
             this.env.bus.trigger("OFFLINE:KEYED_RETIRED", { key: entry.key, resId: outcome.resId });
         }
-        this._notifyKeyed(owner);
+        const notice = config?.settlementNotice && await config.settlementNotice(owner, entry, outcome);
+        this._notifyKeyed(owner, notice);
         return true;
     }
 
     async _updateScheduledORMList() {
-        const table = await this._idb.getAllEntries(OfflinePlugin.ORM_SYNC_TABLE_NAME);
-        if (this._destroyed || table === undefined) {
-            return false;
+        let table = await this._idb.getAllEntries(OfflinePlugin.ORM_SYNC_TABLE_NAME);
+        if (this._destroyed) {
+            return;
+        }
+        if (this._legacyExcludedModels.size) {
+            table = table.filter(({ value }) => !excludesLegacyModel(value, this._legacyExcludedModels));
         }
         this._ormToSync.set(
             Object.fromEntries(
-                (table ?? [])
-                    .filter(({ value }) => !excludesLegacyModel(value, this._legacyExcludedModels))
-                    .map(({ key, value }) => [key, { key, value: JSON.parse(value) }])
+                table.map((v) => [v.key, { key: v.key, value: JSON.parse(v.value) }])
             )
         );
-        return true;
     }
 }
 

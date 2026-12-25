@@ -121,15 +121,12 @@ function logOutItem() {
         type: "item",
         id: "logout",
         description: _t("Log out"),
-        callback: async () => {
-            const url = await logoutWithOfflineOwner(() => {
-                browser.navigator.serviceWorker?.controller?.postMessage("user_logout");
-                return post(route, { csrf_token: odoo.csrf_token }, "response");
-            });
-            if (url) {
-                redirect(url);
-            }
-        },
+        callback: () => logoutWithOfflineOwner(route, async (confirm) => {
+            browser.navigator.serviceWorker?.controller?.postMessage("user_logout");
+            const url = await post(route, { csrf_token: odoo.csrf_token }, "url");
+            await confirm(url);
+            redirect(url);
+        }),
         sequence: 70,
     };
 }

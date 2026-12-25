@@ -1,6 +1,7 @@
 import { getCrmSaveValuesRefusal, getCrmUnsafePathRefusal } from "@crm/offline/crm_offline_capabilities";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { x2ManyCommands } from "@web/core/orm_plugin";
+import { user } from "@web/core/user";
 
 export const CRM_OFFLINE_HANDLER = "crm";
 
@@ -46,6 +47,41 @@ const BUSINESS_REFUSALS = new Set([
     "AccessDenied", "AccessError", "LockError", "MissingError", "NotFound", "RedirectWarning", "UserError", "ValidationError",
 ]);
 const PENDING = { state: "pending", reason: "server_error" };
+
+export function buildCrmLostOperation({ leadIds, reasonId, feedback, context, offline = false }) {
+    if (offline) {
+        context = {
+            ...context,
+            active_model: LEAD,
+            active_id: leadIds[0],
+            active_ids: leadIds,
+            default_lead_ids: leadIds,
+        };
+    }
+    return {
+        kind: "lost",
+        params: {
+            lead_ids: leadIds,
+            lost_reason_id: reasonId || false,
+            lost_feedback: String(feedback || "") || false,
+            context,
+        },
+    };
+}
+
+export function buildCrmPendingStageOperation({ placeholder, stageId, stageLabel, context, specification }) {
+    return {
+        kind: "call_kw",
+        dependency: placeholder,
+        stageLabel,
+        params: {
+            model: LEAD,
+            method: "web_save",
+            args: [[placeholder], { stage_id: stageId }],
+            kwargs: { context: { ...user.context, ...context }, specification },
+        },
+    };
+}
 
 function matches({ kind, params, activityThread }) {
     if (kind === "lost") {
@@ -95,6 +131,10 @@ function isStageMove(values) {
     return Object.keys(values).length === 1 && Object.hasOwn(values, "stage_id");
 }
 
+function isDependentStageSave([ids, values], { next_id: nextId }, dependency) {
+    return ids.length === 1 && ids[0] === dependency && isStageMove(values) && !nextId;
+}
+
 function prepare(op) {
     if (!matches(op)) {
         return;
@@ -124,32 +164,36 @@ function prepare(op) {
     }
     const { model, method, args, kwargs } = params;
     const save = model === LEAD && method === "web_save";
-    const ids = args[0];
-    if (
-        dependency &&
-        !(
-            save &&
-            ids.length === 1 &&
-            ids[0] === dependency &&
-            isStageMove(args[1]) &&
-            !kwargs.next_id
-        )
-    ) {
+    const [ids, values] = args;
+    if (dependency && !(save && isDependentStageSave(args, kwargs, dependency))) {
         return;
     }
     const creates = save && !ids.length;
-    const expect =
-        save && ids.length === 1 && augmentation && augmentedExpect(augmentation, args[1]);
+    const expect = save && ids.length === 1 && augmentation && augmentedExpect(augmentation, values);
+    const computedScores = save && ids.length === 1 && isId(ids[0]) && stageComputes?.length &&
+        Object.hasOwn(values, "stage_id")
+        ? ["automated_probability", "probability"].filter(
+            (field) => stageComputes.includes(field) && Object.hasOwn(values, field)
+        )
+        : [];
+    const requestArgs = computedScores.length
+        ? [
+            ids,
+            Object.fromEntries(Object.entries(values).filter(([field]) => !computedScores.includes(field))),
+            ...args.slice(2),
+        ]
+        : args;
     return {
         kind,
         request: {
             url: `/crm/offline/${kind}/${model}/${method}`,
-            params: { model, method, args, kwargs },
+            params: { model, method, args: requestArgs, kwargs },
         },
         ...(creates && { creates, ...(pendingStageId && { pendingStageId }) }),
         ...(dependency && { dependency }),
+        ...(dependency && op.stageLabel && { stageLabel: op.stageLabel }),
         ...(expect && { expect }),
-        ...(stageComputes && { stageComputes }),
+        ...(computedScores.length && { stageComputes: computedScores }),
         ...(model === ACTIVITY && { activityLeadId: activityThread.id }),
     };
 }
@@ -313,19 +357,16 @@ function checkEligibility(value, assurance, intake, policy) {
     if (kind === "call_kw" && SAVE_METHODS.has(params.method)) {
         const [ids, data] = params.args;
         const singleSave = params.method === "web_save";
+        if (intake === "online" && singleSave && ids.length === 1 &&
+            Object.hasOwn(data, "stage_id") && assurance.onchange_fields?.includes("stage_id")) {
+            return getCrmOfflineReason(value.stageComputes?.length ? "field_unavailable" : "onchange");
+        }
         const values = singleSave ? [data] : data;
         const { quickCreate, ...choices } = policy ?? {};
         const context = { ...choices, readiness: assurance, degraded: intake === "offline", checkChoices: Boolean(policy) };
         const stageOnly = ids.length > 1 || !singleSave;
-        const stageComputes = intake === "online" && singleSave && ids.length === 1 &&
-            Object.hasOwn(data, "stage_id") && !assurance.onchange_fields?.includes("stage_id")
-            ? value.stageComputes : undefined;
         for (const vals of values) {
-            // Check the editable fields without changing the request the guard will verify.
-            const edits = stageComputes ? Object.fromEntries(
-                Object.entries(vals).filter(([field]) => !stageComputes.includes(field))
-            ) : vals;
-            const reason = getCrmSaveValuesRefusal(edits, context, { quickCreate, stageOnly });
+            const reason = getCrmSaveValuesRefusal(vals, context, { quickCreate, stageOnly });
             if (reason) {
                 return getCrmOfflineReason(reason);
             }
@@ -611,6 +652,8 @@ function describe({ creates, state, time, reason, value }) {
         }
     } else if (method === "action_feedback") {
         input = { feedback: kwargs.feedback };
+    } else if (state === "blocked" && values?.every(isStageMove)) {
+        input = { values: [{ stage_id: value.stageLabel ?? String(getCrmOfflineReason("not_saved")) }] };
     } else if (values && !batch) {
         input = {
             values: values.map((vals) =>

@@ -2,7 +2,7 @@ import { after, animationFrame, expect, freezeTime, globals, mockDate, mockLocat
 import { CRYPTO_ALGO, Crypto, unwrapQueueKey, wrapQueueKey } from "@web/core/crypto";
 import { rpc, rpcBus } from "@web/core/network/rpc";
 import { RPCCache } from "@web/core/network/rpc_cache";
-import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { openOfflineJournal, randomUUID } from "@web/core/offline/offline_journal";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import {
     getBoundOfflineOwner,
@@ -24,6 +24,16 @@ const rewriteDependency = (value, placeholder, id) => ({
     target: value.target === placeholder ? id : value.target,
 });
 const intakeOptions = { assured: true, rewriteDependency };
+
+test("The page journal produces a UUID v4 without native randomUUID", () => {
+    patchWithCleanup(crypto, {
+        randomUUID: undefined,
+        getRandomValues(bytes) {
+            return bytes.fill(0xff);
+        },
+    });
+    expect(randomUUID()).toBe("ffffffff-ffff-4fff-bfff-ffffffffffff");
+});
 
 function requestResult(request) {
     return new Promise((resolve, reject) => {
@@ -1356,6 +1366,48 @@ test("Journal traces correlate attempts, keep live writers and mark interrupted 
     ]);
 });
 
+function failTraceWrites(fixture) {
+    const failures = { remaining: 2 };
+    patchWithCleanup(IDBDatabase.prototype, {
+        transaction(stores, mode, options) {
+            if (failures.remaining && this.name === fixture.name && stores.includes("trace") && mode === "readwrite") {
+                failures.remaining--;
+                throw new DOMException("Trace store is not writable", "AbortError");
+            }
+            return super.transaction(stores, mode, options);
+        },
+    });
+    return failures;
+}
+
+test("Journal restores acknowledged trace evidence after both trace writes fail", async () => {
+    const fixture = makeFixture();
+    const writer = await fixture.open();
+    const owner = await activate(writer);
+    const entry = await add(writer, owner, { name: "Payload stays out of the trace" });
+    const replied = await writer.startTrace(owner, entry.key);
+    const unfinished = await writer.startTrace(owner, entry.key);
+    const db = await fixture.openNative();
+    freezeTime();
+    const failures = failTraceWrites(fixture);
+    expect(await writer.noteTraceOutcome(owner, replied, { outcome: "retired", acknowledged: true })).toBe(true);
+    expect(failures.remaining).toBe(0);
+    const fallback = (await readRows(db, "scope")).filter((row) => row?.outcome);
+    expect(fallback).toEqual([{ outcome: "unresolved", acknowledged: true, endedAt: Date.now() }]);
+    expect((await writer.listTraces(owner)).map(({ endedAt }) => endedAt)).toEqual([undefined, undefined]);
+    writer.close();
+
+    const rebooted = await fixture.open();
+    expect(await rebooted.markInterrupted(owner)).toBe(1);
+    const traces = await rebooted.listTraces(owner);
+    expect(traces).toMatchObject([
+        { attempt: replied.attempt, trace_id: replied.trace_id, span_id: replied.span_id, ...fallback[0] },
+        { attempt: unfinished.attempt, outcome: "interrupted", acknowledged: false },
+    ]);
+    expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toEqual([]);
+    expect(await rebooted.markInterrupted(owner)).toBe(0);
+});
+
 test("An intake trace-index failure cannot reject a committed change", async () => {
     const fixture = makeFixture();
     const journal = await fixture.open();
@@ -1385,9 +1437,13 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     const otherTraces = await journal.listTraces(other);
     const owner = await activate(journal);
     const first = await add(journal, owner, { name: "First change" });
-    await journal.startTrace(owner, first.key);
+    const attempt = await journal.startTrace(owner, first.key);
     const [sample] = await journal.listTraces(owner);
     const db = await fixture.openNative();
+    const failures = failTraceWrites(fixture);
+    const outcome = { outcome: "retired", acknowledged: true };
+    expect(await journal.noteTraceOutcome(owner, attempt, outcome)).toBe(true);
+    expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toHaveLength(1);
     const tx = db.transaction("trace", "readwrite");
     const committed = transactionDone(tx);
     const trace = tx.objectStore("trace");
@@ -1403,6 +1459,11 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     expect(remaining.length).toBe(1000);
     expect(remaining[0].id).toBe(firstId + 2);
     expect(remaining.at(-1).attempt).toBe("older-attempt-1000");
+    expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toEqual([]);
+    failures.remaining = 2;
+    expect(await journal.noteTraceOutcome(owner, attempt, outcome)).toBe(false);
+    expect(failures.remaining).toBe(0);
+    expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toEqual([]);
     await journal.activateOwner(OTHER_OWNER);
     expect(await journal.listTraces(other).catch((error) => error.code)).toBe("owner_changed");
     const current = await journal.getActiveOwner();

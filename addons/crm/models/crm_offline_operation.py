@@ -1,7 +1,7 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
-from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from itertools import groupby
 
 from odoo import api, fields, models
 from odoo.fields import Domain
@@ -10,27 +10,30 @@ from odoo.tools.sql import table_exists
 
 _GC_BATCH_SIZE = 1000
 _DELAY_QUANTILES = (0.5, 0.95, 0.99)
+_OFFLINE_MODELS = {'crm.offline.operation', 'crm.offline.journal'}
+_OFFLINE_ACCESS_XMLIDS = {'crm.access_crm_offline_operation_system', 'crm.access_crm_offline_journal_system'}
 
-_offline_create_capture = ContextVar('crm_offline_create_capture', default=None)
+
+def _load_offline_access(self, data_list, update=False):
+    access = self.env.registry['ir.access']
+    if self.env.registry.ready or not self.env.is_superuser() or self.env.context.get('install_module') != 'crm':
+        return super(access, self)._load_records(data_list, update)
+    return self.browse().concat(
+        super(access, self.with_context(mail_create_nolog=True) if offline else self)._load_records(list(rows), update)
+        for offline, rows in groupby(data_list, key=lambda row: row.get('xml_id') in _OFFLINE_ACCESS_XMLIDS)
+    )
 
 
-class CrmLeadOfflineCapture(models.Model):
-    _inherit = 'crm.lead'
+@api.model
+def _offline_utm_selection(self):
+    selection = super(self.env.registry['utm.mixin'], self)._selection_target_model()
+    return [(model, label) for model, label in selection if model not in _OFFLINE_MODELS]
 
-    @api.model_create_multi
-    def create(self, vals_list):
-        capture = _offline_create_capture.get()
-        if capture is not None and self._name == 'crm.lead':
-            cursor, values, created_ids = capture
-            if self.env.cr is cursor and len(vals_list) == 1 and vals_list[0] is values:
-                token = _offline_create_capture.set(None)
-                try:
-                    leads = super().create(vals_list)
-                finally:
-                    _offline_create_capture.reset(token)
-                created_ids.extend(leads.ids)
-                return leads
-        return super().create(vals_list)
+
+@api.model
+def _offline_filter_models(self):
+    selection = super(self.env.registry['ir.filters'], self)._list_all_models()
+    return [(model, label) for model, label in selection if model not in _OFFLINE_MODELS]
 
 
 class CrmOfflineOperation(models.Model):
@@ -67,6 +70,28 @@ class CrmOfflineOperation(models.Model):
     _owner_sequence_idx = models.Index('(user_id, journal, sequence)')
     _confirmed_date_idx = models.Index('(confirmed_date)')
     _create_date_idx = models.Index('(create_date)')
+
+    def init(self):
+        super().init()
+        if not self.env.registry.ready and self.env.context.get('module') == 'crm':
+            self.env.registry['ir.access']._load_records = _load_offline_access
+
+    def _register_hook(self):
+        super()._register_hook()
+        access = self.env.registry['ir.access']
+        if access.__dict__.get('_load_records') is _load_offline_access:
+            del access._load_records
+        self.env.registry['utm.mixin']._selection_target_model = _offline_utm_selection
+        self.env.registry['ir.filters']._list_all_models = _offline_filter_models
+
+    def _unregister_hook(self):
+        utm = self.env.registry['utm.mixin']
+        if utm.__dict__.get('_selection_target_model') is _offline_utm_selection:
+            del utm._selection_target_model
+        filters = self.env.registry['ir.filters']
+        if filters.__dict__.get('_list_all_models') is _offline_filter_models:
+            del filters._list_all_models
+        super()._unregister_hook()
 
     @api.autovacuum
     def _gc_confirmed_operations(self):

@@ -1,6 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <templates xml:space="preserve">
 
+    <t t-name="crm.FormLabel" t-inherit="web.FormLabel" t-inherit-mode="primary">
+        <xpath expr="//label" position="attributes">
+            <attribute name="t-att-tabindex">this.offlineReason ? '0' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">this.offlineReason ? 'form_field' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">this.offlineReason</attribute>
+        </xpath>
+    </t>
+
     <t t-name="crm.FormSavedSalesperson" t-inherit="mail.Many2OneAvatarUserField" t-inherit-mode="primary">
         <xpath expr="//t[Avatar[@resId='this.value.id']]" position="attributes">
             <attribute name="t-if">this.value !== false and !this.env.model.crmOffline.isDegraded()</attribute>
@@ -56,11 +64,18 @@
             <CrmOfflineStatus leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
         </xpath>
         <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">
-            <CrmOfflineHelper t-if="offlineLeadHelper"
-                              reason="offlineLeadHelper.reason"
-                              token="offlineLeadHelper.token"
-                              onBack.bind="this.onOfflineHelperBack"/>
+            <div t-if="offlineLeadHelper" class="o_crm_form_helper">
+                <CrmOfflineHelper reason="offlineLeadHelper.reason"
+                                  token="offlineLeadHelper.token"
+                                  onBack.bind="this.onOfflineHelperBack"/>
+            </div>
             <t t-else="">$0</t>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.Breadcrumb.Name" t-inherit-mode="extension">
+        <xpath expr="//em[@t-else]" position="before">
+            <span t-elif="this.props.breadcrumbs?.at(-1) === breadcrumb and ['held_read', 'lead_unavailable'].includes(this.env.crmFormController?.getOfflineLeadHelper()?.reason)">Lead</span>
         </xpath>
     </t>
 

@@ -2,30 +2,65 @@ import { browser } from "@web/core/browser/browser";
 import { Domain } from "@web/core/domain";
 import { _t } from "@web/core/l10n/translation";
 import { ConnectionLostError } from "@web/core/network/rpc";
-import { getBoundOfflineOwner } from "@web/core/offline/offline_scope";
-import { user } from "@web/core/user";
+import {
+    captureOfflineMenuScope, getActiveOwner, getBoundOfflineOwner, withBoundOfflineOwner,
+} from "@web/core/offline/offline_scope";
+import { deepEqual } from "@web/core/utils/objects";
 import { SearchModel } from "@web/search/search_model";
-import { session } from "@web/session";
 
-import { computed, proxy, untrack, useScope } from "@odoo/owl";
+import { computed, proxy, signal, untrack, useListener, useScope } from "@odoo/owl";
 import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S } from "@crm/offline/crm_offline_capabilities";
-import { matchesCrmPipelineReadState } from "@crm/offline/crm_offline_helper";
+import { isCrmPipelineReadDenied, matchesCrmPipelineReadState } from "@crm/offline/crm_offline_helper";
 
 const PIPELINE = "crm.crm_lead_action_pipeline";
 const PIPELINE_PATH = "/odoo/crm";
 const TEAM_SELECTION = "crm.switcher_team_id";
-const TEAM_OWNER = "crm.switcher_team_owner";
 
-function teamOwner(db = session.db, uid = user.userId) {
-    return JSON.stringify([db, uid]);
+function accessTeamStorage(work) {
+    try {
+        return work(browser.localStorage);
+    } catch {
+        return null;
+    }
 }
 
-export function clearCrmTeamSelection({ db, uid }) {
-    const selection = JSON.parse(browser.localStorage.getItem(TEAM_OWNER));
-    if (!selection || selection.owner === teamOwner(db, uid)) {
-        browser.localStorage.removeItem(TEAM_SELECTION);
-        browser.localStorage.removeItem(TEAM_OWNER);
+function hasCrmTeamPreference() {
+    return accessTeamStorage((storage) => TEAM_SELECTION in storage);
+}
+
+export function isCrmTeamPreferenceChange({ key }) {
+    return key === TEAM_SELECTION || key === null;
+}
+
+async function readCrmTeamPreference(current, teams, scope = captureOfflineMenuScope()) {
+    const [captured] = await Promise.all([scope, teams]);
+    if (captured && current()) {
+        return captured.run(captured.active, () => current() && accessTeamStorage((storage) =>
+            storage.getItem(TEAM_SELECTION)
+        ));
     }
+}
+
+export function startCrmTeamPreference(isCurrent) {
+    if (!isCurrent() || !hasCrmTeamPreference()) {
+        return;
+    }
+    const scope = captureOfflineMenuScope().catch(() => null);
+    return (isLoadCurrent, teams) => readCrmTeamPreference(() => isCurrent() && isLoadCurrent(), teams, scope);
+}
+
+export function clearCrmTeamSelection() {
+    accessTeamStorage((storage) => {
+        storage.removeItem(TEAM_SELECTION);
+        storage.removeItem("crm.switcher_team_owner");
+    });
+}
+
+async function saveLegacyTeam(teamId, current) {
+    const owner = getBoundOfflineOwner() ?? (await getActiveOwner());
+    return withBoundOfflineOwner(owner, () => current() && accessTeamStorage((storage) =>
+        teamId ? storage.setItem(TEAM_SELECTION, JSON.stringify(teamId)) : storage.removeItem(TEAM_SELECTION)
+    ));
 }
 
 const SEARCH_ACTIONS = [
@@ -39,6 +74,7 @@ const SEARCH_ACTIONS = [
 export class CrmSearchModel extends SearchModel {
 
     switcherTeam = computed(() => this.state.switcherTeams.find((t) => t.id === this.state.switcherTeamId));
+    restoredSwitcher = signal(null);
     crmReadTeamContextEnabled = computed(() =>
         this.state.switcherAvailable && (this._isPipelineDegraded() || this._canUseLegacySwitcher())
     );
@@ -55,6 +91,7 @@ export class CrmSearchModel extends SearchModel {
             switcherTeamId: null, // Selected team id ("undefined" = "All Teams")
         });
         if (this._isPipeline()) {
+            useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => void this._refreshRestoredSwitcher());
             for (const name of SEARCH_ACTIONS) {
                 const original = this[name];
                 this[name] = (...args) => {
@@ -71,7 +108,8 @@ export class CrmSearchModel extends SearchModel {
     }
 
     get isTeamSwitcherEnabled() {
-        return this._canUseLegacySwitcher() && this.showTeamSwitcher && this.state.switcherAvailable;
+        return !this.restoredSwitcher() && this._canUseLegacySwitcher() && this.showTeamSwitcher &&
+            this.state.switcherAvailable;
     }
 
     _isPipeline() {
@@ -99,8 +137,11 @@ export class CrmSearchModel extends SearchModel {
     }
 
     async load(config) {
+        // Keep a reference to the original action context so "_updateActionContext" can
+        // later patch it to affect the context of the "New" button form view.
         this._actionContext = config.context;
         this.switcherLoad = {};
+        this.restoredSwitcher.set(null);
         if (this._isPipeline()) {
             this._pipelineLoadConfig = config;
         }
@@ -149,14 +190,14 @@ export class CrmSearchModel extends SearchModel {
         }
     }
 
-    restoreSavedPipelineForLoad(token) {
+    restoreSavedPipelineForLoad(token, requestTeam) {
         const config = this._pipelineLoadConfig;
         const offline = this.env.crmOffline;
         const restored = this.state.savedPipeline;
         if (!config || !offline.canUseSavedData() || restored?.scope === offline.savedPipelineScope()) {
             return;
         }
-        return this._restorePipeline(config, token).then((savedConfig) => {
+        return this._restorePipeline(config, token, requestTeam).then((savedConfig) => {
             if (savedConfig && offline.isLoadCurrent(token) && this._isPipelineDegraded() &&
                 this._pipelineLoadConfig === config) {
                 this._importState({});
@@ -180,7 +221,7 @@ export class CrmSearchModel extends SearchModel {
         }
     }
 
-    async _restorePipeline(config, token) {
+    async _restorePipeline(config, token, requestTeam) {
         const offline = this.env.crmOffline;
         const generation = offline.generation;
         const load = this.switcherLoad;
@@ -196,8 +237,8 @@ export class CrmSearchModel extends SearchModel {
         let pipeline;
         if (selection) {
             pipeline = await this._readRequestedPipeline(selection, token);
-        } else if (historyTeam) {
-            pipeline = await this._readSavedPipeline(historyTeam.teamId, token);
+        } else if (requestTeam !== undefined || historyTeam) {
+            pipeline = await this._readSavedPipeline(requestTeam ?? historyTeam?.teamId, token);
         } else {
             pipeline = await offline.readSaved("getPipeline", [null], token);
             if (this._matchesPipeline(pipeline) && pipeline.viewType !== this.env.config.viewType) {
@@ -236,8 +277,11 @@ export class CrmSearchModel extends SearchModel {
         extent, leadIds, orderBy, readContext, domain = this.domain, groupBy = this.groupBy, savedAt = Date.now(),
     }, token) {
         const offline = this.env.crmOffline;
-        if (!this._isPipeline() || !token?.network || !offline?.isLoadCurrent(token) ||
-            !offline.canCapture()) {
+        const canCapture = () => offline?.isLoadCurrent(token) && offline.canCapture();
+        if (!this._isPipeline() || !token?.network || !canCapture()) {
+            return;
+        }
+        if (this.restoredSwitcher() && (!(await this._refreshRestoredSwitcher()) || !canCapture())) {
             return;
         }
         const { actionId, viewType } = this.env.config;
@@ -265,7 +309,10 @@ export class CrmSearchModel extends SearchModel {
         }
     }
 
-    /** @override */
+    /**
+     * @override
+     * Export team switcher state with the config state.
+     */
     exportState() {
         const state = super.exportState();
         state.teamSwitcherState = {
@@ -280,6 +327,8 @@ export class CrmSearchModel extends SearchModel {
         if (this._isPipelineDegraded()) {
             const pipeline = this.getSavedPipeline();
             state = this._savedSearchState();
+            const { owner, companySelection } = this.env.crmOffline;
+            this.restoredSwitcher.set(pipeline && this.showTeamSwitcher ? { owner, companySelection } : null);
             this.globalGroupBy = pipeline?.groupBy ?? [];
             this.globalOrderBy = pipeline?.searchOrderBy ?? [];
             this.orderByCount = pipeline?.orderByCount ?? false;
@@ -304,6 +353,12 @@ export class CrmSearchModel extends SearchModel {
         }
     }
 
+    /**
+     * @override
+     * Update the search context so the selected team is used as the default when
+     * creating crm.lead records via quick create, business card, ... and creating crm.stage records.
+     * Also ensure that only stages related to the selected team are displayed (see _read_group_stage_ids).
+     */
     _getContext() {
         const context = {
             ...super._getContext(),
@@ -333,29 +388,69 @@ export class CrmSearchModel extends SearchModel {
         return params.raw ? switcherDomain : switcherDomain.toList(this.domainEvalContext);
     }
 
+    async _readLegacyTeam(current, teams) {
+        const startup = this.env.crmOffline?.takeTeamPreference?.();
+        if (startup) {
+            return startup(current, teams);
+        }
+        if (current() && hasCrmTeamPreference()) {
+            return readCrmTeamPreference(current, teams);
+        }
+    }
+
     async _initSwitcher(config) {
         if (!this._canUseLegacySwitcher() || !this.showTeamSwitcher || config.state?.teamSwitcherState) {
             return;
         }
         const load = this.switcherLoad;
         const offline = this.env.crmOffline;
-        const generation = offline?.generation;
-        const isCurrent = () => this.switcherLoad === load && offline?.generation === generation &&
-            this._canUseLegacySwitcher();
-        const request = this.orm
+        let generation = offline?.generation;
+        const isLoadCurrent = () => this.switcherLoad === load && this._canUseLegacySwitcher();
+        const isCurrent = () => isLoadCurrent() && offline?.generation === generation;
+        const scopedPipeline = this._isPipeline() && offline?.isPhoneOrApp();
+        const isOnline = () => browser.navigator.onLine !== false;
+        const waitForPreference = scopedPipeline && isOnline() && hasCrmTeamPreference();
+        let canRestore;
+        if (scopedPipeline) {
+            offline.takeTeamPreference?.();
+            if (waitForPreference) {
+                const { companySelection } = offline;
+                const { transportLoss } = offline.state;
+                const isSameOnlineLoad = () => isOnline() && isLoadCurrent() &&
+                    offline.companySelection === companySelection && offline.state.transportLoss === transportLoss;
+                await offline.waitForTeamPreferenceScope(isSameOnlineLoad);
+                if (!isSameOnlineLoad()) {
+                    return;
+                }
+                generation = offline.generation;
+                if (offline.canCapture()) {
+                    const { readRevision } = offline.state;
+                    canRestore = () => isSameOnlineLoad() && offline.isCurrent(generation) &&
+                        offline.state.readRevision === readRevision && offline.canCapture();
+                }
+            }
+        }
+        let refreshed;
+        let initialized = false;
+        const orm = waitForPreference ? this.orm : this.orm
             .cache({
                 type: "disk",
                 update: "always",
                 ...(offline?.requiresNetworkRead?.() && { noCache: true }),
                 callback: (result, hasChanged) => {
                     if (hasChanged && isCurrent()) {
+                        if (!initialized) {
+                            refreshed = result;
+                            return;
+                        }
                         this.state.switcherAvailable = result.available;
                         this.state.switcherTeams = result.teams;
-                        this._initSwitcherSelection(true);
+                        this._initSwitcherSelection(true, isCurrent);
                     }
                 },
-            })
-            .call("crm.team", "get_team_switcher_data");
+            });
+        const request = orm.call("crm.team", "get_team_switcher_data");
+        const desktopPreference = !scopedPipeline && this._readLegacyTeam(isCurrent, request).catch(() => null);
         let result;
         try {
             result = await request;
@@ -365,41 +460,87 @@ export class CrmSearchModel extends SearchModel {
             }
             throw error;
         }
+        let preference = null;
+        if (canRestore?.()) {
+            const saved = await readCrmTeamPreference(canRestore).catch(() => null);
+            preference = canRestore() ? saved ?? null : null;
+        } else if (desktopPreference) {
+            preference = (await desktopPreference) ?? null;
+        }
         if (!isCurrent()) {
             return;
         }
-        this.state.switcherAvailable = result.available;
-        this.state.switcherTeams = result.teams;
-        this._initSwitcherSelection();
+        const { available, teams } = refreshed ?? result;
+        initialized = true;
+        this.state.switcherAvailable = available;
+        this.state.switcherTeams = teams;
+        this._initSwitcherSelection(false, isCurrent, preference);
     }
 
-    _initSwitcherSelection(loaded=false) {
-        if (!this._canUseLegacySwitcher()) {
-            return;
+    _refreshRestoredSwitcher() {
+        const restored = this.restoredSwitcher();
+        if (!restored) {
+            return false;
         }
-        const selection = JSON.parse(browser.localStorage.getItem(TEAM_OWNER));
-        let teamId;
-        if (selection) {
-            teamId = selection.owner === teamOwner() ? selection.teamId : undefined;
-        } else if (!browser.isSecureContext || getBoundOfflineOwner()) {
-            teamId = JSON.parse(browser.localStorage.getItem(TEAM_SELECTION));
+        const offline = this.env.crmOffline;
+        const generation = offline.generation;
+        const revision = offline.savedPipelineScope();
+        const transportLoss = offline.state.transportLoss;
+        const isCurrent = () => this.restoredSwitcher() === restored && this._canUseLegacySwitcher() &&
+            offline.owner === restored.owner && offline.companySelection === restored.companySelection &&
+            offline.isCurrent(generation) && offline.savedPipelineScope() === revision &&
+            offline.state.transportLoss === transportLoss && offline.canCapture();
+        if (!isCurrent()) {
+            return false;
         }
-        const isValid = this.state.switcherTeams.find((t) => t.id === teamId);
-        if (!isValid) {
-            // Fallback on "All Teams"
-            teamId = undefined;
+        const attempt = `${generation}:${revision}:${transportLoss}`;
+        if (restored.attempt === attempt) {
+            return restored.request;
         }
-        if (teamId === this.state.switcherTeamId) {
-            // Already the current one: nothing to update.
-            // If already loaded, notify as switcherAvailable or switcherTeams have changed.
-            if (loaded) {
-                this._notify();
+        restored.attempt = attempt;
+        restored.request = this.orm.call("crm.team", "get_team_switcher_data").then(({ available, teams }) => {
+            if (!isCurrent()) {
+                return false;
             }
+            const teamId = this.state.switcherTeamId;
+            const previousDomain = this.switcherTeam()?.switcher_domain;
+            const team = teams.find(({ id }) => id === teamId);
+            const teamRemoved = teamId && !team;
+            const searchChanged = teamRemoved || available !== this.state.switcherAvailable ||
+                !deepEqual(team?.switcher_domain, previousDomain);
+            this.state.switcherAvailable = available;
+            this.state.switcherTeams = teams;
+            if (teamRemoved) {
+                this.state.switcherTeamId = undefined;
+                this._updateActionContext();
+            }
+            this.restoredSwitcher.set(null);
+            if (searchChanged) {
+                void this._notify();
+            }
+            return !searchChanged;
+        }, (error) => {
+            if (isCurrent() && !(error instanceof ConnectionLostError) && !isCrmPipelineReadDenied(error)) {
+                throw error;
+            }
+            return false;
+        });
+        return restored.request;
+    }
+
+    _initSwitcherSelection(loaded=false, isCurrent=() => this._canUseLegacySwitcher(),
+        preference=String(this.state.switcherTeamId)) {
+        if (!isCurrent()) {
             return;
         }
-        // Update the selected team
-        // If already loaded: notify to recompute the search context and domain.
-        this._updateSwitcherSelection(teamId, loaded);
+        const teamId = this.state.switcherTeams.find(({ id }) => String(id) === preference)?.id;
+        if (teamId !== this.state.switcherTeamId) {
+            this.state.switcherTeamId = teamId;
+            this._updateActionContext(teamId);
+        }
+        if (loaded) {
+            this._notify();
+        }
     }
 
     /**
@@ -431,12 +572,8 @@ export class CrmSearchModel extends SearchModel {
         }
         this.state.switcherTeamId = teamId;
         this._updateActionContext(teamId);
-        if (teamId) {
-            browser.localStorage.setItem(TEAM_OWNER, JSON.stringify({ owner: teamOwner(), teamId }));
-            browser.localStorage.setItem(TEAM_SELECTION, JSON.stringify(teamId));
-        } else {
-            clearCrmTeamSelection({ db: session.db, uid: user.userId });
-        }
+        void saveLegacyTeam(teamId, () => this._canUseLegacySwitcher() && this.state.switcherTeamId === teamId)
+            .catch(() => null);
         if (notify) {
             this._notify();
         }
@@ -482,13 +619,17 @@ export class CrmSearchModel extends SearchModel {
         ));
         const decision = offline.getCapability(action, { saved });
         if (decision.status !== S.SUPPORTED_READ) {
-            offline.announce(decision.reason);
+            offline.announce(decision.reason, { navigation: true });
             return false;
         }
         this.state.savedPipeline = { scope, pipeline };
         this._importState(pipeline.searchState);
         this._updateActionContext(pipeline.teamId);
         await this._notify();
+        if (this.savedTeamSelection === selection && !this.switcherScope.isDestroyed() &&
+            offline.canUseSavedData() && offline.savedPipelineScope() === scope) {
+            offline.clearMissingNavigationNotice();
+        }
         return true;
     }
 

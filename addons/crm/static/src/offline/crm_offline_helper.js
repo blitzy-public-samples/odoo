@@ -1,10 +1,15 @@
-import { Component, computed, effect as observe, markup, onWillDestroy, status, t, useProps } from "@odoo/owl";
+import { Component, effect as observe, markRaw, markup, onWillDestroy, signal, status, t, useEffect, useProps } from "@odoo/owl";
+import { location } from "@web/core/browser/browser";
+import { router } from "@web/core/browser/router";
 import { makeContext } from "@web/core/context";
 import { ConnectionLostError, rpcBus } from "@web/core/network/rpc";
-import { readCachedRPC } from "@web/core/network/rpc_cache";
-import { CRM_OFFLINE_SCOPE } from "@web/core/offline/offline_scope";
+import { isRetiredRPCRead, readCachedRPC } from "@web/core/network/rpc_cache";
+import { CRM_OFFLINE_SCOPE, getReadKey } from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
+import { session } from "@web/session";
 import { deepEqual } from "@web/core/utils/objects";
+import { patch } from "@web/core/utils/patch";
+import { WebClient } from "@web/webclient/webclient";
 import { crmOfflineReasons, formatSavedPipelineLabel } from "./crm_offline_reasons";
 
 const PIPELINE_XML_ID = "crm.crm_lead_action_pipeline";
@@ -51,49 +56,180 @@ export function matchesCrmPipelineReadState(pipeline, readState) {
         deepEqual(extent.columns.map(columnExtent), expected.columns.map(columnExtent)));
 }
 
-export async function openSavedCrmPipeline(crm, saved, isCurrent, { heldToken, readState } = {}) {
-    const canNavigate = () => isCurrent() && (crm.canUseSavedData() ||
+function savedNavigation(crm, isCurrent, heldToken) {
+    const scope = crm.savedPipelineScope();
+    return () => isCurrent() && scope === crm.savedPipelineScope() && (crm.canUseSavedData() ||
         (heldToken && crm.canNavigateHeldPipeline(heldToken)));
-    if (!canNavigate()) {
-        return;
-    }
+}
+
+function loadSavedViews(crm, action) {
+    return crm.loadPipelineViews(action, async (key, read) => {
+        try {
+            return await read(key);
+        } catch (error) {
+            if (!(error instanceof ConnectionLostError)) {
+                throw error;
+            }
+        }
+        const request = JSON.parse(key);
+        const { mobile, debug, ...options } = request.params.kwargs.options;
+        request.params.kwargs.options = { ...options, ...(!mobile && { mobile: true }), ...(debug && { debug }) };
+        return read(JSON.stringify(request));
+    });
+}
+
+async function openSavedCrmPipeline(crm, saved, canNavigate, { readState } = {}) {
     const { path, actionId, viewType, teamId, search, searchState, savedAt } = saved;
     const { action } = crm;
     const controller = action.currentController;
     const target = !controller?.virtual && isCrmPipelineAction(controller?.action, actionId)
         ? await action.currentAction
         : await readSavedCrmPipelineAction(actionId);
-    if (!canNavigate()) {
-        return;
+    if (!canNavigate() || !isCrmPipelineAction(target, actionId)) {
+        return false;
     }
-    if (!isCrmPipelineAction(target, actionId)) {
-        return crm.announce("not_saved");
-    }
+    let descriptions;
     try {
-        await crm.loadPipelineViews(target);
+        descriptions = await loadSavedViews(crm, target);
     } catch (error) {
         if (!(error instanceof ConnectionLostError)) {
             throw error;
         }
-        if (canNavigate()) {
-            crm.announce("not_saved");
-        }
-        return;
+        return false;
     }
-    if (!canNavigate()) {
-        return;
+    const { [viewType]: view, search: searchView } = descriptions?.views ?? {};
+    if (!canNavigate() || !view?.arch || !searchView?.arch || !descriptions.fields) {
+        return false;
     }
     const crmOfflinePipeline = { path, actionId, viewType, teamId, search: { key: search.key }, savedAt, readState };
     const globalState = { searchModel: JSON.stringify(crm.isDegraded() ? { crmOfflinePipeline } : searchState) };
-    return action.doAction({
+    const fields = markRaw(descriptions.fields);
+    const props = {
+        viewId: view.id, crmPreloadedViewId: view.id, arch: view.arch, fields,
+        relatedModels: markRaw(descriptions.relatedModels), actionMenus: view.actionMenus ?? {},
+        searchViewId: searchView.id, searchViewArch: searchView.arch, searchViewFields: fields,
+        irFilters: searchView.irFilters ?? [],
+        ...(readState && { globalState }),
+    };
+    const scope = crm.savedPipelineScope();
+    await crm.offline.withBootVisit({
+        owner: crm.owner, companies: user.context.allowed_company_ids, actionId, viewType, isCurrent: canNavigate,
+    }, () => action.doAction({
         ...target,
         ...(target.help && { help: markup(target.help) }),
         mobile_view_mode: viewType,
         globalState: readState ? undefined : globalState,
-    }, {
-        clearBreadcrumbs: true, noEmptyTransition: true, viewType,
-        ...(readState && { props: { globalState } }),
-    });
+    }, { clearBreadcrumbs: true, noEmptyTransition: true, viewType, props }));
+    const next = action.currentController;
+    const opened = next !== controller && isCrmPipelineAction(next?.action, actionId) &&
+        next.props.type === viewType && crm.ownerActive && crm.savedPipelineScope() === scope;
+    if (opened) {
+        crm.clearMissingNavigationNotice();
+    }
+    return opened;
+}
+
+export function previousCrmPipeline(crm, previous) {
+    const { action } = crm;
+    const active = action.currentController?.action;
+    const { config, crmPipelineColumns } = previous?.exportedState?.modelState ?? {};
+    if (!config || !isCrmPipelineAction(active, active?.id)) {
+        return;
+    }
+    const { context, domain, groupBy, orderBy, offset, limit } = config;
+    const destination = crm.state.pipelines.find((pipeline) => pipeline.actionId === active.id &&
+        pipeline.viewType === previous.view.type && pipeline.teamId === (context.default_team_id ?? false));
+    return {
+        destination,
+        readState: { domain, groupBy, orderBy, extent: { offset, limit, columns: crmPipelineColumns } },
+    };
+}
+
+export async function recoverCrmPipeline(crm, isCurrent, {
+    previous, choices = crm.state.pipelines, heldToken, config, searchModel, exactChoice = false,
+} = {}) {
+    const canNavigate = savedNavigation(crm, isCurrent, heldToken);
+    const exactFormBack = previous && crm.action.currentController?.view?.type === "form";
+    const selections = exactFormBack ? [] : choices.map((destination) => ({ destination }));
+    if (previous?.destination) {
+        selections.unshift(previous);
+    }
+    for (const { destination, readState } of selections) {
+        if (!canNavigate()) {
+            return false;
+        }
+        const saved = await crm.readSaved("getPipeline", [destination], heldToken);
+        if (!saved?.extent || (exactChoice && pipelineKey(saved) !== pipelineKey(destination)) ||
+            (readState && !matchesCrmPipelineReadState(saved, readState))) {
+            continue;
+        }
+        if (saved.bootData?.length) {
+            const readKey = await getReadKey();
+            if (!canNavigate() || !(await crm.pipelineDataAvailable(saved.bootData, session.registry_hash, readKey))) {
+                continue;
+            }
+        }
+        if (!canNavigate()) {
+            return false;
+        }
+        const sameView = !readState && saved.actionId === config?.actionId &&
+            saved.viewType === config.viewType && searchModel?.getSavedPipelines;
+        if (sameView) {
+            const result = await searchModel.applySearch(crm.isDegraded() ? saved : { ...saved.search, teamId: saved.teamId });
+            if (result !== false) {
+                return true;
+            }
+        } else if (await openSavedCrmPipeline(crm, saved, canNavigate, { readState })) {
+            return true;
+        }
+    }
+    if (canNavigate()) {
+        crm.announce("not_saved", { navigation: true });
+    }
+    return false;
+}
+
+patch(WebClient.prototype, {
+    async loadRouterState() {
+        const crm = this.env.crmOffline;
+        if (crm?.isDegraded() && await restoreCrmPipelineHistory(crm, router.current)) {
+            return;
+        }
+        return super.loadRouterState(...arguments);
+    },
+});
+
+async function restoreCrmPipelineHistory(crm, state) {
+    const { action } = crm;
+    const controller = action.currentController;
+    const id = controller?.action.id;
+    const entry = state.actionStack?.at(-1) ?? state;
+    const viewType = entry.view_type || "kanban";
+    if (!isCrmPipelineAction(controller?.action, id) || state === controller.state ||
+        entry.resId || !["crm", PIPELINE_XML_ID, id].includes(entry.action) || !VIEW_TYPES.has(viewType)) {
+        return false;
+    }
+    const { href } = location;
+    const current = () => controller === action.currentController && state === router.current && href === location.href;
+    const board = controller.action.controllers[viewType];
+    const mixedViewportBack = controller.props.crmBootPipelineBack?.(board?.jsId, state);
+    if (mixedViewportBack) {
+        await mixedViewportBack;
+    } else {
+        const previous = previousCrmPipeline(crm, board);
+        const choices = crm.state.pipelines.filter(({ actionId }) => actionId === id);
+        await recoverCrmPipeline(crm, current, {
+            previous,
+            choices: [
+                ...choices.filter((choice) => choice.viewType === viewType),
+                ...choices.filter((choice) => choice.viewType !== viewType),
+            ],
+        });
+    }
+    if (current() && controller.state) {
+        router.replaceState(controller.state, { replace: true, sync: true });
+    }
+    return true;
 }
 
 function pipelineKey({ path, actionId, viewType, teamId, search, savedAt }) {
@@ -119,55 +255,131 @@ function pipelineChoice(pipeline) {
     }];
 }
 
+export function canPreviewCrmPipeline(crm, token) {
+    return !token.checkedScope && !crm.isDegraded() && !crm.requiresNetworkRead() &&
+        (!crm.isPhoneOrApp() || (crm.ownerActive && crm.checkedCompanies)) &&
+        token.transportLoss === crm.state.transportLoss;
+}
+
+const pipelineReadMethods = new Set(["web_search_read", "web_read_group"]);
+const pipelineRefreshes = new Map();
+const pipelineRefreshRequests = new WeakMap();
+
+function refreshKey(url, params) {
+    return JSON.stringify({ url, params });
+}
+
+rpcBus.addEventListener("RPC:REQUEST", ({ detail: { data, url, settings } }) => {
+    const { params } = data;
+    if (params?.model !== "crm.lead" || !pipelineReadMethods.has(params.method) ||
+        Object.hasOwn(settings ?? {}, "cache")) {
+        return;
+    }
+    const key = refreshKey(url, params);
+    const refresh = Promise.withResolvers();
+    pipelineRefreshes.set(key, refresh);
+    pipelineRefreshRequests.set(data, { key, refresh });
+});
+
+rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
+    const request = pipelineRefreshRequests.get(detail.data);
+    if (!request) {
+        return;
+    }
+    const { key, refresh } = request;
+    pipelineRefreshRequests.delete(detail.data);
+    if (pipelineRefreshes.get(key) === refresh) {
+        pipelineRefreshes.delete(key);
+    }
+    refresh.resolve({ error: detail.error, result: detail.result, savedAt: Date.now() });
+});
+rpcBus.addEventListener("CLEAR-CACHES", () => pipelineRefreshes.clear());
+
+export function getCrmPipelineRefresh(url, params) {
+    return pipelineRefreshes.get(refreshKey(url, params))?.promise;
+}
+
+export function isCrmPipelineReadDenied(error) {
+    return error?.exceptionName === "odoo.exceptions.AccessError" ||
+        error?.exceptionName === "odoo.exceptions.MissingError";
+}
+
+export function crmPipelineReadErrorPolicy(crm, onDiscard) {
+    if (crm.isPhoneOrApp() || crm.isDegraded()) {
+        return { discard: isCrmPipelineReadDenied, onDiscard };
+    }
+}
+
+export function isCrmReadRetired(crm, token) {
+    return crm.generation !== token.generation || (crm.owner && !crm.isLoadCurrent(token));
+}
+
+export function handleCrmPipelineRefreshError(crm, token, error) {
+    if (isCrmReadRetired(crm, token)) {
+        return true;
+    }
+    if (!token.held() && !crm.isDegraded()) {
+        return false;
+    }
+    if (crm.isLoadCurrent(token) && !(error instanceof ConnectionLostError)) {
+        crm.announce("held_read");
+    }
+    return true;
+}
+
 export function useCrmReadPresentation(crm) {
-    let stopWatching;
-    const stopPreviousWatch = () => {
-        stopWatching?.();
-        stopWatching = undefined;
-    };
-    onWillDestroy(stopPreviousWatch);
-    return (read, token, { onRelease, onLateRead }) => {
-        stopPreviousWatch();
+    let retirePrevious;
+    onWillDestroy(() => retirePrevious?.());
+    return (read, token, { onRelease, onLateRead, canWaitForNetwork }) => {
+        retirePrevious?.();
         const { promise, resolve, reject } = Promise.withResolvers();
         let released = false;
+        let retired = false;
         const release = () => {
-            if (!released) {
+            if (!released && !retired) {
                 released = true;
                 onRelease();
                 resolve();
             }
         };
+        const retire = () => {
+            retired = true;
+            resolve();
+        };
+        retirePrevious = retire;
         const onResponse = ({ detail }) => {
-            if (detail.error instanceof ConnectionLostError && !crm.offline.isKeyedRpc(detail)) {
+            if (detail.error instanceof ConnectionLostError && !isRetiredRPCRead(detail) && !crm.offline.isKeyedRpc(detail)) {
                 release();
             }
         };
         rpcBus.addEventListener("RPC:RESPONSE", onResponse);
         const stopState = observe(() => {
-            if (crm.isDegraded() || crm.checkingPipelineScope || token.transportLoss !== crm.state.transportLoss) {
+            if (crm.isDegraded() || (crm.checkingPipelineScope && !canWaitForNetwork?.()) ||
+                token.transportLoss !== crm.state.transportLoss) {
                 release();
             }
         });
-        const stop = () => {
-            rpcBus.removeEventListener("RPC:RESPONSE", onResponse);
-            stopState();
-        };
-        stopWatching = stop;
-        void read.then(() => {
-            if (released) {
+        token.completion = read.then(() => {
+            if (released && !retired && crm.isLoadCurrent(token)) {
                 onLateRead?.();
             }
             resolve();
-        }, (error) => {
-            if (released) {
-                throw error;
+        }).catch((error) => {
+            if (retired || isCrmReadRetired(crm, token)) {
+                resolve();
+            } else if (!released) {
+                reject(error);
+            } else if (crm.isLoadCurrent(token) && !(error instanceof ConnectionLostError)) {
+                crm.announce("held_read");
             }
-            reject(error);
+        }).finally(() => {
+            if (retirePrevious === retire) {
+                retirePrevious = undefined;
+            }
         });
         return promise.finally(() => {
-            if (stopWatching === stop) {
-                stopPreviousWatch();
-            }
+            rpcBus.removeEventListener("RPC:RESPONSE", onResponse);
+            stopState();
         });
     };
 }
@@ -183,11 +395,33 @@ export class CrmOfflineHelper extends Component {
     });
 
     backLabel = crmOfflineReasons.back;
-    savedChoices = computed(() => this.env.crmOffline.state.pipelines.flatMap(pipelineChoice));
+    savedChoices = signal(null);
+
+    setup() {
+        useEffect(() => {
+            const { token } = this.props;
+            if (this.canUseAlternatives(token)) {
+                void this.refreshChoices(token);
+            }
+        });
+    }
+
+    async refreshChoices(token) {
+        const { crmOffline: crm } = this.env;
+        const scope = crm.savedPipelineScope();
+        const request = (this.choiceRequest = {});
+        const pipelines = await crm.readSaved("listPipelineChoices", [], token);
+        const isCurrent = () => this.choiceRequest === request && crm.savedPipelineScope() === scope &&
+            this.canUseAlternatives(token);
+        if (isCurrent()) {
+            this.savedChoices.set({ token, scope, alternatives: (pipelines ?? []).flatMap(pipelineChoice) });
+            return { pipelines, isCurrent };
+        }
+    }
 
     isCurrent(token) {
         const crm = this.env.crmOffline;
-        return status(this) !== "destroyed" && token === this.props.token &&
+        return token && status(this) !== "destroyed" && token === this.props.token &&
             (this.props.held
                 ? crm.canNavigateHeldPipeline(token)
                 : crm?.isLoadCurrent(token) && (crm.isDegraded() || ONLINE_REASONS.has(this.props.reason)));
@@ -201,53 +435,56 @@ export class CrmOfflineHelper extends Component {
     }
 
     canUseAlternatives(token) {
-        return this.isCurrent(token) && (this.props.held || this.env.crmOffline.canUseSavedData());
+        return Boolean(this.message && !INLINE_REASONS.has(this.props.reason) && this.isCurrent(token) &&
+            (this.props.held || this.env.crmOffline.canUseSavedData()));
     }
 
     get alternatives() {
-        return this.message && !INLINE_REASONS.has(this.props.reason) &&
-            this.canUseAlternatives(this.props.token) ? this.savedChoices() : [];
+        const { token } = this.props;
+        const choices = this.savedChoices();
+        return this.canUseAlternatives(token) && choices?.token === token &&
+            choices.scope === this.env.crmOffline.savedPipelineScope() ? choices.alternatives : [];
     }
 
     get canGoBack() {
-        return this.props.onBack && this.isCurrent(this.props.token);
+        return this.isCurrent(this.props.token) && (this.props.onBack ||
+            (VIEW_TYPES.has(this.env.config?.viewType) && !INLINE_REASONS.has(this.props.reason)));
     }
 
     goBack() {
-        if (this.canGoBack) {
+        if (!this.canGoBack) {
+            return;
+        }
+        if (this.props.onBack) {
             return this.props.onBack();
         }
+        const { crmOffline: crm, config } = this.env;
+        const active = crm.action.currentController?.action;
+        const otherView = config.viewType === "kanban" ? "list" : "kanban";
+        const previous = previousCrmPipeline(crm, active?.controllers?.[otherView]);
+        return this.recoverPipeline({ previous });
     }
 
     async openAlternative(alternative) {
-        const { crmOffline: crm, searchModel, config } = this.env;
-        const { token } = this.props;
         if (!this.alternatives.includes(alternative)) {
             return;
         }
-        const matches = (pipeline) => pipelineKey(pipeline) === alternative.key;
-        const choice = crm.state.pipelines.find(matches);
+        const choices = await this.refreshChoices(this.props.token);
+        if (!choices?.isCurrent() || !choices.pipelines) {
+            return;
+        }
+        const choice = choices.pipelines.find((pipeline) => pipelineKey(pipeline) === alternative.key);
         if (!choice) {
-            return;
+            return this.env.crmOffline.announce("not_saved", { navigation: true });
         }
-        const sameView = choice.actionId === config?.actionId && choice.viewType === config.viewType &&
-            searchModel?.getSavedPipelines;
-        if (sameView && crm.isDegraded()) {
-            return searchModel.applySearch(choice);
-        }
-        const saved = await crm.readSaved("getPipeline", [choice], token);
-        if (!this.canUseAlternatives(token)) {
-            return;
-        }
-        if (!saved || !matches(saved)) {
-            crm.announce("not_saved");
-            return;
-        }
-        if (sameView) {
-            return searchModel.applySearch(crm.isDegraded() ? saved : { ...saved.search, teamId: saved.teamId });
-        }
-        return openSavedCrmPipeline(crm, saved, () => this.isCurrent(token), {
-            heldToken: this.props.held ? token : undefined,
+        return this.recoverPipeline({ choices: [choice], exactChoice: true }, choices.isCurrent);
+    }
+
+    recoverPipeline(options, isCurrent) {
+        const { crmOffline: crm, searchModel, config } = this.env;
+        const { token, held } = this.props;
+        return recoverCrmPipeline(crm, isCurrent ?? (() => this.isCurrent(token)), {
+            ...options, config, searchModel, heldToken: held ? token : undefined,
         });
     }
 }

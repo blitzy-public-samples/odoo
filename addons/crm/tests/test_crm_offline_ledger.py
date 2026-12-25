@@ -1,5 +1,6 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from json import dumps
@@ -7,15 +8,17 @@ from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
 
-from psycopg2.errors import UniqueViolation
+from psycopg2.errors import SerializationFailure, UniqueViolation
 
-from odoo import Command
+from odoo import SUPERUSER_ID, Command, api
 from odoo.exceptions import (
     AccessError,
     ConcurrencyError,
     RedirectWarning,
     ValidationError,
 )
+from odoo.http import request
+from odoo.sql_db import db_connect
 from odoo.tests import HttpCase
 from odoo.tests.common import new_test_user, tagged
 from odoo.tools import SQL, mute_logger
@@ -28,6 +31,7 @@ from odoo.addons.crm.controllers.offline import (
     OfflineOperationRefused,
     OfflineOwnerMismatch,
 )
+from odoo.addons.web.models.models import UnlinkBlockedError
 
 
 @tagged('post_install', '-at_install')
@@ -74,9 +78,16 @@ class TestCrmOfflineLedger(BaseCommon):
     def _seed_journal(self, **values):
         return self.journal.sudo().create({'journal': str(uuid4()), 'user_id': self.ledger_owner.id, **values})
 
-    def _envelope(self, journal, sequence, *, settled=0, resend=False):
+    @contextmanager
+    def _routing_request(self):
         with self.debug_mode():
-            readiness = CrmOfflineDataSet().offline_ready()
+            http = request.env['ir.http']
+            request.env = http.with_context(host_id=http._get_host_id_from_domain(request.httprequest.host)).env
+            yield
+
+    def _envelope(self, journal, sequence, *, settled=0, resend=False):
+        with self._routing_request():
+            readiness = CrmOfflineDataSet().offline_ready(owner=f'{self.env.cr.dbname}:{self.env.uid}')
         self.assertTrue(readiness['ready'])
         return {
             'v': readiness['v'], 'op': str(uuid4()), 'owner': f'{self.env.cr.dbname}:{self.env.uid}',
@@ -99,49 +110,109 @@ class TestCrmOfflineLedger(BaseCommon):
     def _journal_for(self, envelope):
         return self.journal.sudo().search([('journal', '=', envelope['journal'])])
 
+    def test_readiness_uses_request_routing_context(self):
+        with self._routing_request():
+            ready = CrmOfflineDataSet().offline_ready(owner=f'{self.env.cr.dbname}:{self.env.uid}')
+            self.assertNotIn('host_id', self.env.context)
+            self.assertEqual(sorted(offline._unsafe_paths(self.env, offline._PATHS)), ready['unsafe_paths'])
+
+    def test_offline_models_are_not_utm_reference_targets(self):
+        lead = self.lead.with_user(self.ledger_owner)
+        form = self.env.ref('crm.crm_lead_view_form')
+        fields = lead.get_views([(form.id, 'form')])['models']['crm.lead']['fields']
+        selection = dict(fields['utm_reference']['selection'])
+        self.assertIn('utm.campaign', selection)
+        self.assertNotIn(self.operation._name, selection)
+        self.assertNotIn(self.journal._name, selection)
+
+    def test_offline_models_do_not_change_saved_filter_selection(self):
+        filters = self.env['ir.filters'].with_user(self.ledger_owner)
+        native_selection = super(self.env.registry['ir.filters'], filters)._list_all_models()
+        offline_models = {self.operation._name, self.journal._name}
+        self.assertTrue(offline_models <= {model for model, _label in native_selection})
+        selection = filters.fields_get(['model_id'], ['selection'])['model_id']['selection']
+        self.assertEqual(list(selection), [(model, label) for model, label in native_selection if model not in offline_models])
+
     def test_registered_columns_and_indexes(self):
-        audit_columns = {'id', 'create_uid', 'create_date', 'write_uid', 'write_date'}
-        operation_columns = {
-            'key', 'user_id', 'journal', 'sequence', 'fingerprint', 'route_kind', 'model_name', 'method',
-            'outcome', 'rejection_code', 'res_ids', 'applied_on_resend', 'client_time', 'duplicate_count',
-            'last_duplicate_date', 'confirmed_date',
+        timestamp = 'timestamp without time zone'
+        audit_columns = {
+            'id': ('integer', True),
+            'create_uid': ('integer', False),
+            'create_date': (timestamp, False),
+            'write_uid': ('integer', False),
+            'write_date': (timestamp, False),
         }
-        for model, table, fields in (
-            (self.operation, 'crm_offline_operation', operation_columns),
-            (self.journal, 'crm_offline_journal', {'journal', 'user_id', 'settled_through'}),
+        operation_columns = {
+            'key': ('character varying(36)', False),
+            'user_id': ('integer', True),
+            'journal': ('character varying(36)', False),
+            'sequence': ('integer', False),
+            'fingerprint': ('character varying(64)', False),
+            'route_kind': ('character varying', False),
+            'model_name': ('character varying', False),
+            'method': ('character varying', False),
+            'outcome': ('character varying', False),
+            'rejection_code': ('character varying', False),
+            'res_ids': ('jsonb', False),
+            'applied_on_resend': ('boolean', False),
+            'client_time': (timestamp, False),
+            'duplicate_count': ('integer', False),
+            'last_duplicate_date': (timestamp, False),
+            'confirmed_date': (timestamp, False),
+        }
+        journal_columns = {
+            'journal': ('character varying(36)', True),
+            'user_id': ('integer', True),
+            'settled_through': ('integer', False),
+        }
+        operation_indexes = (
+            ('pkey', 'id', 'PRIMARY KEY'),
+            ('key_unique', 'key', 'UNIQUE'),
+            ('owner_sequence_idx', 'user_id, journal, sequence', None),
+            ('confirmed_date_idx', 'confirmed_date', None),
+            ('create_date_idx', 'create_date', None),
+        )
+        journal_indexes = (
+            ('pkey', 'id', 'PRIMARY KEY'),
+            ('journal_unique', 'journal', 'UNIQUE'),
+        )
+        for model, table, fields, index_specs in (
+            (self.operation, 'crm_offline_operation', operation_columns, operation_indexes),
+            (self.journal, 'crm_offline_journal', journal_columns, journal_indexes),
         ):
             with self.subTest(model=model._name):
                 self.assertEqual(model._table, table)
-                expected = fields | audit_columns
-                self.assertLessEqual(expected, model._fields.keys())
-                columns = dict(self.env.execute_query(SQL('''
-                    SELECT column_name, is_nullable FROM information_schema.columns
-                    WHERE table_schema = current_schema() AND table_name = %s
-                ''', table)))
-                self.assertLessEqual(expected, columns.keys())
-                self.assertEqual(columns['user_id'], 'NO')
+                expected_columns = audit_columns | fields
+                self.assertLessEqual(expected_columns.keys(), model._fields.keys())
+                columns = self.env.execute_query(SQL('''
+                    SELECT attname, format_type(atttypid, atttypmod), attnotnull
+                    FROM pg_attribute
+                    WHERE attrelid = to_regclass(%s) AND attnum > 0 AND NOT attisdropped
+                ''', table))
+                self.assertEqual({name: (sql_type, not_null) for name, sql_type, not_null in columns}, expected_columns)
                 owner_field = model._fields['user_id']
                 self.assertEqual((owner_field.comodel_name, owner_field.required, owner_field.ondelete),
                                  ('res.users', True, 'cascade'))
 
-        indexes = self.env.execute_query(SQL('''
-            SELECT c.relname, pg_get_indexdef(i.indexrelid), obj_description(i.indexrelid, 'pg_class'), i.indisvalid
-            FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-            WHERE i.indrelid = to_regclass(%s)
-        ''', self.operation._table))
-        table = self.operation._table
-        expected_indexes = (
-            ('pkey', 'id', True), ('key_unique', 'key', True),
-            ('owner_sequence_idx', 'user_id, journal, sequence', False),
-            ('confirmed_date_idx', 'confirmed_date', False),
-            ('create_date_idx', 'create_date', False),
-        )
-        self.assertEqual(set(indexes), {
-            (f'{table}_{name}', (f'CREATE {"UNIQUE " if unique else ""}INDEX {table}_{name} '
-                                f'ON public.{table} USING btree ({expression})'),
-             None if unique else f'INDEX ({expression})', True)
-            for name, expression, unique in expected_indexes
-        })
+                indexes = self.env.execute_query(SQL('''
+                    SELECT c.relname, pg_get_indexdef(i.indexrelid), obj_description(i.indexrelid, 'pg_class'),
+                           i.indisvalid, pg_get_constraintdef(con.oid)
+                    FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+                    LEFT JOIN pg_constraint con
+                      ON con.conindid = i.indexrelid AND con.conrelid = i.indrelid AND con.contype IN ('p', 'u')
+                    WHERE i.indrelid = to_regclass(%s)
+                ''', table))
+                self.assertEqual(set(indexes), {
+                    (
+                        f'{table}_{name}',
+                        (f'CREATE {"UNIQUE " if constraint else ""}INDEX {table}_{name} '
+                         f'ON public.{table} USING btree ({expression})'),
+                        None if constraint else f'INDEX ({expression})',
+                        True,
+                        f'{constraint} ({expression})' if constraint else None,
+                    )
+                    for name, expression, constraint in index_specs
+                })
 
     def test_unique_keys_across_owners(self):
         operation = self._seed_operation()
@@ -266,14 +337,13 @@ class TestCrmOfflineLedger(BaseCommon):
 
         records = [self._operation_for(entry) for entry in (applied, noop, rejected)]
         self.assertEqual([row.outcome for row in records], ['applied', 'noop', 'rejected'])
-        with (
-            self.registry_test_mode(),
-            patch.object(offline, '_unsafe_intent', return_value=True),
-            TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^unsafe$') as settled,
-        ):
-            self._attempt(dict(noop, resend=True), 'action_unarchive', [self.lead.ids])
-        self.assertIs(settled.exception._crm_offline_settled, True)
-        self.assertFalse(records[1].duplicate_count)
+        with patch.object(offline, '_unsafe_intent', return_value=True) as changed_policy:
+            self.assertEqual(self._attempt(dict(noop, resend=True), 'action_unarchive', [self.lead.ids]), {
+                'offline_applied': {'key': noop['op'], 'res_ids': {'crm.lead': self.lead.ids}, 'withheld': False},
+            })
+        changed_policy.assert_not_called()
+        self.env.invalidate_all()
+        self.assertEqual(records[1].duplicate_count, 1)
         self.assertEqual(records[2].rejection_code, 'OfflineOperationRefused:state')
         self.assertFalse(any(row.confirmed_date for row in records))
         others = self._seed_operation() | self._seed_operation(user_id=self.other_owner.id, journal=journal_id)
@@ -341,14 +411,14 @@ class TestCrmOfflineLedger(BaseCommon):
                 self._attempt(rejected, 'action_set_won_rainbowman', won_args, button=True)
 
             with patch.object(offline._Operation, 'execute') as execute:
+                unsafe.return_value = True
+                self.assertEqual(self._attempt(dict(applied, resend=True), 'web_save', args, specification={}), {
+                    'offline_applied': {'key': applied['op'], 'res_ids': {'crm.lead': self.lead.ids}, 'withheld': False},
+                })
+                applied_row = self._operation_for(applied)
+                self.assertEqual((applied_row.outcome, applied_row.duplicate_count), ('applied', 1))
+                self.assertTrue(applied_row.last_duplicate_date)
                 with self.assertLogs(offline.__name__, level='INFO') as logs:
-                    unsafe.return_value = True
-                    with TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^unsafe$') as blocked:
-                        self._attempt(dict(applied, resend=True), 'web_save', args, specification={})
-                    self.assertFalse(hasattr(blocked.exception, '_crm_offline_rejection'))
-                    applied_row = self._operation_for(applied)
-                    self.assertEqual((applied_row.outcome, applied_row.duplicate_count), ('applied', 0))
-                    self.assertFalse(applied_row.last_duplicate_date)
                     with TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^state$') as repeat:
                         self._attempt(dict(rejected, resend=True), 'action_set_won_rainbowman', won_args, button=True)
                     self.assertEqual(repeat.exception._crm_offline_rejection, 'guard')
@@ -360,13 +430,7 @@ class TestCrmOfflineLedger(BaseCommon):
                     with TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^unsafe$') as repeat:
                         self._attempt(dict(refused, resend=True), 'web_save', refused_args, specification={})
                     self.assertEqual(repeat.exception._crm_offline_rejection, 'guard')
-                self.assertEqual([record.event for record in logs.records], [
-                    'refused:unsafe', 'replayed_rejection:OfflineOperationRefused',
-                    'refused:unsafe', 'replayed_rejection:OfflineOperationRefused',
-                ])
-                self.assertEqual(self._attempt(dict(applied, resend=True), 'web_save', args, specification={}), {
-                    'offline_applied': {'key': applied['op'], 'res_ids': {'crm.lead': self.lead.ids}, 'withheld': False},
-                })
+                self.assertEqual([record.event for record in logs.records], ['refused:state', 'refused:unsafe', 'refused:unsafe'])
                 execute.assert_not_called()
 
             self.assertEqual(applied_row.duplicate_count, 1)
@@ -457,6 +521,50 @@ class TestCrmOfflineLedger(BaseCommon):
         self.assertEqual(self.operation.sudo().search([('journal', '=', journal_id)]), remaining)
         self.assertEqual(remaining.read(list(ledger_state[0])), ledger_state)
         self.assertEqual(fence.read(list(fence_state[0])), fence_state)
+
+    def test_committed_purge_cannot_reopen_a_key_in_an_old_snapshot(self):
+        db = db_connect(self.cr.dbname)
+        path = ('call_kw', 'crm.lead', 'web_save')
+        for visible in (True, False):
+            with self.subTest(fence_visible_at_snapshot=visible):
+                envelope = self._envelope(str(uuid4()), 1, resend=True)
+                args = [[], {'name': 'Must not be created twice'}]
+                kwargs = {'specification': {}}
+                with patch.object(offline, '_policy_refusal', return_value=None), patch.object(offline._Operation, 'execute') as execute:
+                    try:
+                        if visible:
+                            with db.cursor() as writer:
+                                initial = api.Environment(writer, SUPERUSER_ID, {})
+                                offline._Operation(initial, path, args, kwargs, envelope, None).fence(writer)
+                        with db.cursor() as reader:
+                            reader.execute(SQL('SELECT settled_through FROM crm_offline_journal WHERE journal = %s', envelope['journal']))
+                            self.assertEqual(reader.fetchone(), (0,) if visible else None)
+                            with db.cursor() as writer:
+                                committed = api.Environment(writer, SUPERUSER_ID, {})
+                                original = offline._Operation(committed, path, args, kwargs, envelope, None)
+                                original.fence(writer)
+                                self.assertTrue(original.insert(writer, 'applied'))
+                                carrier = dict(envelope, seq=2, settled=1)
+                                confirmation = offline._Operation(committed, path, args, kwargs, carrier, None)
+                                confirmation.advance_fence(writer, 0)
+                                writer.execute(SQL('DELETE FROM crm_offline_operation WHERE key = %s AND confirmed_date IS NOT NULL', original.key))
+                                self.assertEqual(writer.rowcount, 1)
+                            stale = api.Environment(reader, SUPERUSER_ID, {})
+                            replay = offline._Operation(stale, path, args, kwargs, envelope, None)
+                            span = offline._GuardSpan(path[0], reader.dbname, SUPERUSER_ID)
+                            with mute_logger('odoo.sql_db'), TestCase.assertRaises(self, SerializationFailure):
+                                replay.run(span)
+                            reader.rollback()
+                            with TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^stale$') as refusal:
+                                replay.run(span)
+                            self.assertEqual(refusal.exception._crm_offline_proof,
+                                             {'key': envelope['op'], 'code': 'stale', 'replay': False})
+                            self.assertIsNone(replay.existing(reader))
+                    finally:
+                        with db.cursor() as cleanup:
+                            cleanup.execute(SQL('DELETE FROM crm_offline_operation WHERE key = %s', envelope['op']))
+                            cleanup.execute(SQL('DELETE FROM crm_offline_journal WHERE journal = %s', envelope['journal']))
+                    execute.assert_not_called()
 
     def test_metrics_use_exact_windows_and_access_filtered_nearest_ranks(self):
         now = datetime(2024, 6, 1, 12, microsecond=500_000)
@@ -568,7 +676,7 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
     def _request_params(self):
         login = self._test_user.login
         self.authenticate(login, login)
-        ready = self._rpc('/crm/offline/ready')['result']
+        ready = self._rpc('/crm/offline/ready', {'owner': f'{self.cr.dbname}:{self._test_user.id}'})['result']
         self.assertTrue(ready['ready'])
         return {
             'model': 'crm.lead', 'method': 'web_save', 'args': [self.lead.ids, {'name': 'Saved opportunity'}],
@@ -591,18 +699,50 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
         })
         self.assertIs(context['offline_refusal']['replay'], replay)
 
-    def test_durable_refusal_replays_safe_class_and_discriminator(self):
+    def test_definitive_journal_mismatch_does_not_block_independent_action(self):
         params = self._request_params()
         route = '/crm/offline/call_kw/crm.lead/web_save'
+        journal = self.env['crm.offline.journal'].sudo()
+        ledger = self.env['crm.offline.operation'].sudo()
+        for conflict in ('journal_owner', 'recorded_position'):
+            with self.subTest(conflict=conflict):
+                submitted = dict(params['offline'], op=str(uuid4()), journal=str(uuid4()))
+                if conflict == 'journal_owner':
+                    journal.create({'journal': submitted['journal'], 'user_id': self.env.ref('base.user_root').id})
+                else:
+                    ledger.create({
+                        'key': submitted['op'], 'journal': str(uuid4()), 'sequence': 3,
+                        'user_id': self._test_user.id, 'outcome': 'applied',
+                    })
+                with patch.object(offline, '_policy_refusal', return_value=None):
+                    with patch.object(offline._Operation, 'execute') as execute:
+                        failure = self._rpc(route, dict(params, offline=submitted))['error']['data']
+                    execute.assert_not_called()
+                    self.assertEqual(failure['arguments'], ['mismatch'])
+                    self._assert_refusal_context(failure, key=submitted['op'], code='mismatch', replay=False)
+                    next_journal = params['offline']['journal'] if conflict == 'journal_owner' else submitted['journal']
+                    next_entry = dict(submitted, op=str(uuid4()), journal=next_journal, seq=2, settled=1)
+                    following = dict(params, offline=next_entry)
+                    self.assertEqual(self._rpc(route, following)['result'], [{'id': self.lead.id}])
+                self.assertEqual(self._row(following).outcome, 'applied')
+
+    def test_durable_refusal_replays_safe_class_and_discriminator(self):
+        base_params = self._request_params()
         secret = 'Private validation detail'
+        blocked = UnlinkBlockedError('A record blocks this delete')
+        blocked.context = {'archivable': True, 'private': secret}
         for exc, rejection_code, proof_code, reason, arguments in (
             (RedirectWarning(secret, 99, secret), 'RedirectWarning', 'RedirectWarning', 'business', []),
             (_CustomValidationError(secret, secret), f'ValidationError:{__name__}._CustomValidationError',
              'ValidationError', 'business', []),
             (OfflineOperationRefused('state'), 'OfflineOperationRefused:state', 'state', 'guard', ['state']),
+            (blocked, f'ValidationError:{UnlinkBlockedError.__module__}.UnlinkBlockedError', 'ValidationError', 'business', []),
         ):
             with self.subTest(error=type(exc).__name__):
-                params['offline'].update(op=str(uuid4()), resend=False)
+                params = dict(base_params, offline=dict(base_params['offline'], op=str(uuid4())))
+                if exc is blocked:
+                    params.update(method='web_unlink', args=[self.lead.ids], kwargs={'context': base_params['kwargs']['context']})
+                route = f'/crm/offline/call_kw/crm.lead/{params["method"]}'
                 with (
                     patch.object(offline, '_policy_refusal', return_value=None),
                     patch.object(offline._Operation, 'execute', side_effect=exc) as apply,
@@ -614,25 +754,32 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
                 self.assertIsNot(rejecting_cr, operation.cr)
                 self.assertEqual((outcome, recorded_code), ('rejected', rejection_code))
                 self.assertFalse(self._row(params))
-                # HttpCase rolls back both nested cursors; seed the row that a separate connection would keep.
+                # In HttpCase, rollback to the outer HTTP savepoint undoes the nested rejection commit.
+                # Restore the row that a separate connection would preserve in production.
                 self.env['crm.offline.operation'].sudo().create({
                     'key': operation.key, 'user_id': self._test_user.id, 'journal': operation.journal,
                     'sequence': operation.sequence, 'fingerprint': operation.fingerprint,
                     'outcome': outcome, 'rejection_code': recorded_code,
                 })
                 params['offline']['resend'] = True
-                with patch.object(offline, '_policy_refusal', return_value=None), patch.object(offline._Operation, 'execute') as apply:
+                with patch.object(offline._Operation, 'execute') as apply, self.assertLogs(offline.__name__) as logs:
                     repeated = self._rpc(route, params)
                 apply.assert_not_called()
+                event_code = proof_code if isinstance(exc, OfflineOperationRefused) else 'invalid'
+                self.assertEqual([record.event for record in logs.records], [f'refused:{event_code}'])
                 for reply, replay in ((first, False), (repeated, True)):
                     data = reply['error']['data']
                     self.assertEqual(data['name'], f'{type(exc).__module__}.{type(exc).__name__}')
-                    self.assertEqual(data['arguments'], arguments)
+                    native = exc is blocked and not replay
+                    self.assertEqual(data['arguments'], [str(blocked)] if native else arguments)
                     self._assert_refusal_context(
-                        data, key=params['offline']['op'], code=proof_code, replay=replay, crm_offline_rejection=reason,
+                        data, key=params['offline']['op'], code=proof_code, replay=replay,
+                        crm_offline_rejection=reason, **({'archivable': True} if native else {}),
                     )
                     self.assertFalse(data['debug'])
                     self.assertNotIn(secret, str(reply))
+                    if exc is blocked and replay:
+                        self.assertNotIn(str(blocked), str(reply))
                 row = self._row(params)
                 self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('rejected', rejection_code, 0))
 
@@ -654,89 +801,144 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
                     unsafe.return_value = code == 'unsafe'
                     onchange.return_value = ['name'] if code == 'onchange' else []
                     with self.assertLogs(offline.__name__, level='INFO') as logs, patch.object(offline._Operation, 'execute') as execute:
-                        settled = self._rpc(route, params)
-                        self.assertEqual((row.outcome, row.duplicate_count, row.last_duplicate_date), ('applied', 0, False))
+                        retry = dict(params, kwargs=dict(params['kwargs'], specification=[], next_id='unused'))
+                        with patch.object(offline, '_validate_intent', wraps=offline._validate_intent) as validate:
+                            unsafe.reset_mock()
+                            onchange.reset_mock()
+                            receipt = self._rpc(route, retry)['result']
+                            validate.assert_not_called()
+                            unsafe.assert_not_called()
+                            onchange.assert_not_called()
+                        self.assertEqual(receipt, {'offline_applied': {
+                            'key': original['op'], 'res_ids': {'crm.lead': self.lead.ids}, 'withheld': False,
+                        }})
+                        self.assertEqual((row.outcome, row.duplicate_count), ('applied', 1))
+                        self.assertTrue(row.last_duplicate_date)
                         rejected_key = str(uuid4())
                         params['offline'] = dict(original, op=rejected_key, seq=2)
 
+                        def assert_not_emitted():
+                            self.assertEqual([record.event for record in logs.records], ['duplicate'])
+
                         def insert(operation, cursor, outcome, rejection_code=None, **kwargs):
-                            self.assertEqual([record.event for record in logs.records], [f'refused:{code}'] * 2)
+                            assert_not_emitted()
                             self.assertIsNot(cursor, operation.cr)
                             self.assertEqual((outcome, rejection_code), ('rejected', f'OfflineOperationRefused:{code}'))
+                            cursor.postcommit.add(assert_not_emitted)
                             return native_insert(operation, cursor, outcome, rejection_code, **kwargs)
 
-                        with patch.object(offline._Operation, 'insert', autospec=True, side_effect=insert) as reserve:
+                        with (
+                            patch.object(offline._Operation, 'insert', autospec=True, side_effect=insert) as reserve,
+                            patch.object(offline, '_validate_intent', wraps=offline._validate_intent) as validate,
+                        ):
                             terminal = self._rpc(route, params)
                         reserve.assert_called_once()
-                        rejected = self._row(params)
-                        self.assertEqual((rejected.outcome, rejected.rejection_code), ('rejected', f'OfflineOperationRefused:{code}'))
+                        validate.assert_called_once()
+                        self.assertFalse(self._row(params))
+                        operation, _cursor, outcome, rejection_code = reserve.call_args.args
+                        rejected = self.env['crm.offline.operation'].sudo().create({
+                            'key': operation.key, 'user_id': self._test_user.id, 'journal': operation.journal,
+                            'sequence': operation.sequence, 'fingerprint': operation.fingerprint,
+                            'outcome': outcome, 'rejection_code': rejection_code,
+                        })
+                        unsafe.return_value = False
+                        onchange.return_value = []
                         params['offline']['resend'] = True
                         repeated = self._rpc(route, params)
                         self.assertEqual(self._row(params), rejected)
                         self.assertEqual(rejected.duplicate_count, 0)
-                        unsafe.return_value = False
-                        onchange.return_value = []
-                        params['offline'] = dict(original, resend=True)
-                        receipt = self._rpc(route, params)
                         execute.assert_not_called()
-                    for reply, key, replay, markers in (
-                        (settled, original['op'], True, {'crm_offline_settled': True}),
-                        (terminal, rejected_key, False, {'crm_offline_rejection': 'guard'}),
-                        (repeated, rejected_key, True, {'crm_offline_rejection': 'guard'}),
-                    ):
+                    for reply, replay in ((terminal, False), (repeated, True)):
                         self.assertNotIn('result', reply)
                         data = reply['error']['data']
                         self.assertEqual(data['name'], f'{offline.__name__}.OfflineOperationRefused')
                         self.assertEqual(data['arguments'], [code])
-                        self._assert_refusal_context(data, key=key, code=code, replay=replay, **markers)
-                    self.assertEqual(receipt['result'], {'offline_applied': {
-                        'key': original['op'], 'res_ids': {'crm.lead': self.lead.ids}, 'withheld': False,
-                    }})
+                        self._assert_refusal_context(data, key=rejected_key, code=code, replay=replay, crm_offline_rejection='guard')
                     self.assertEqual([record.event for record in logs.records], [
-                        f'refused:{code}', f'refused:{code}', 'replayed_rejection:OfflineOperationRefused', 'duplicate',
+                        'duplicate', f'refused:{code}', f'refused:{code}',
                     ])
                     self.assertEqual(row.duplicate_count, 1)
 
-    def test_lost_create_reply_settles_without_id_and_later_operation_applies(self):
+    def test_failed_ineligible_settlement_only_logs_rollback(self):
+        params = self._request_params()
+        route = '/crm/offline/call_kw/crm.lead/web_save'
+        native_insert = offline._Operation.insert
+        failure = RuntimeError('Independent precommit failed')
+
+        def fail_precommit():
+            raise failure
+
+        def insert(operation, cursor, outcome, rejection_code=None, **kwargs):
+            self.assertIsNot(cursor, operation.cr)
+            self.assertEqual(outcome, 'rejected')
+            row_id = native_insert(operation, cursor, outcome, rejection_code, **kwargs)
+            cursor.precommit.add(fail_precommit)
+            return row_id
+
+        with patch.object(offline, '_policy_refusal', return_value='unsafe'):
+            with (patch.object(offline._Operation, 'insert', autospec=True, side_effect=insert),
+                  self.assertLogs(offline.__name__) as aborted):
+                data = self._rpc(route, params)['error']['data']
+            self.assertEqual(data['context'], {})
+            self.assertEqual([record.event for record in aborted.records], ['rolled_back'])
+            self.assertFalse(self._row(params))
+            self.assertFalse(self.env['crm.offline.journal'].sudo().search([('journal', '=', params['offline']['journal'])]))
+            params['offline']['resend'] = True
+            with self.assertLogs(offline.__name__) as committed:
+                data = self._rpc(route, params)['error']['data']
+            self._assert_refusal_context(data, key=params['offline']['op'], code='unsafe', replay=False,
+                                         crm_offline_rejection='guard')
+            self.assertEqual([record.event for record in committed.records], ['refused:unsafe'])
+
+    def test_lost_create_reply_enables_dependent_move_until_read_access_is_revoked(self):
         params = self._request_params()
         route = '/crm/offline/call_kw/crm.lead/web_save'
         name = 'Created before policy changed'
         params['args'] = [[], {'name': name}]
         envelope = params['offline']
+        stage = self.env['crm.stage'].sudo().create({'name': 'Stage after lost response', 'sequence': 99})
         with patch.object(offline, '_unsafe_intent', return_value=False) as unsafe:
             [created] = self._rpc(route, params)['result']
             row = self._row(params)
             self.assertEqual(row.res_ids, {'crm.lead': [created['id']]})
-            unsafe.side_effect = lambda operation: operation.method == 'web_save'
+            unsafe.side_effect = lambda operation: operation.method == 'web_save' and not operation.args[0]
             retry = dict(params, offline=dict(envelope, resend=True))
             wrong_intent = dict(retry, args=[[], {'name': 'Different opportunity'}])
-            with patch.object(offline, '_readable_ids') as readable_ids, patch.object(offline._Operation, 'execute') as execute:
+            with patch.object(offline, '_readable_ids', wraps=offline._readable_ids) as readable_ids:
                 error = self._rpc(route, wrong_intent)['error']['data']
                 self.assertEqual(error['arguments'], ['mismatch'])
                 self._assert_refusal_context(error, key=envelope['op'], code='mismatch', replay=False)
-                reply = self._rpc(route, retry)
                 readable_ids.assert_not_called()
+            with patch.object(offline._Operation, 'execute') as execute:
+                receipt = self._rpc(route, retry)['result']['offline_applied']
+                self.assertEqual(receipt, {'key': envelope['op'], 'res_ids': {'crm.lead': [created['id']]}, 'withheld': False})
                 execute.assert_not_called()
-            self.assertNotIn('result', reply)
-            data = reply['error']['data']
-            self.assertEqual(data['name'], f'{offline.__name__}.OfflineOperationRefused')
-            self.assertEqual((data['message'], data['arguments'], data['debug']), ('unsafe', ['unsafe'], ''))
-            self._assert_refusal_context(data, key=envelope['op'], code='unsafe', replay=True, crm_offline_settled=True)
-            self.assertNotIn('offline_applied', str(reply))
-            self.assertNotIn('res_ids', str(reply))
-            self.assertNotIn(name, str(reply))
-            self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count, row.last_duplicate_date),
-                             ('applied', False, 0, False))
+            move = dict(params, args=[receipt['res_ids']['crm.lead'], {'stage_id': stage.id}],
+                        offline=dict(envelope, op=str(uuid4()), seq=2, settled=1))
+            self.assertEqual(self._rpc(route, move)['result'], [{'id': created['id']}])
+            self.assertEqual(self.env['crm.lead'].browse(created['id']).stage_id, stage)
+            self.assertEqual(self._row(move).outcome, 'applied')
+
+            self.env['ir.access'].sudo().create({
+                'name': 'Hide the created lead', 'model_id': self.env['ir.model']._get_id('crm.lead'),
+                'operation': 'r', 'domain': repr([('id', '!=', created['id'])]),
+            })
+            with patch.object(offline._Operation, 'execute') as execute:
+                receipt = self._rpc(route, retry)['result']['offline_applied']
+                self.assertEqual(receipt, {'key': envelope['op'], 'res_ids': {'crm.lead': []}, 'withheld': True})
+                execute.assert_not_called()
+            self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('applied', False, 2))
+            self.assertTrue(row.last_duplicate_date)
             later = {
                 **params, 'method': 'action_archive', 'args': [self.lead.ids],
                 'kwargs': {'context': params['kwargs']['context']},
-                'offline': dict(envelope, op=str(uuid4()), seq=2, settled=1),
+                'offline': dict(envelope, op=str(uuid4()), seq=3, settled=2),
             }
             self.assertIn('result', self._rpc('/crm/offline/call_kw/crm.lead/action_archive', later))
         self.assertFalse(self.lead.active)
         self.assertEqual(self._row(later).outcome, 'applied')
         self.assertTrue(row.confirmed_date)
-        self.assertEqual(self.env['crm.lead'].search([('name', '=', name)]).ids, [created['id']])
+        self.assertEqual(self.env['crm.lead'].sudo().search([('name', '=', name)]).ids, [created['id']])
 
     def test_completed_activity_replay_does_not_log_a_second_rejection_commit(self):
         params = self._request_params()
@@ -760,25 +962,94 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
         self.assertEqual(self._row(params), row)
         self.assertEqual(row.duplicate_count, 0)
         self.assertEqual([record.event for record in logs.records], [
-            'rejected:_ActivityAlreadyDone', 'replayed_rejection:_ActivityAlreadyDone',
+            'rejected:_ActivityAlreadyDone', 'refused:state',
         ])
 
-    def test_unexpected_error_has_no_terminal_marker_and_same_key_can_apply(self):
+    def test_reverted_business_failure_does_not_block_the_next_entry(self):
+        base_params = self._request_params()
+        route = '/crm/offline/call_kw/crm.lead/web_save'
+        native_execute = offline._Operation.execute
+        native_insert = offline._Operation.insert
+        next_lead = self.env['crm.lead'].create({
+            'name': 'Independent opportunity', 'user_id': self._test_user.id, 'company_id': self.company.id,
+        })
+        private_detail = 'Private business data'
+
+        for failure_point in ('method', 'precommit'):
+            with self.subTest(failure_point=failure_point), patch.object(offline, '_policy_refusal', return_value=None):
+                envelope = dict(base_params['offline'], op=str(uuid4()), journal=str(uuid4()))
+                params = dict(base_params, offline=envelope)
+                committed = []
+                failures = []
+
+                def fail():
+                    failures.append(failure_point)
+                    raise RuntimeError(private_detail)
+
+                def fail_after_write(operation):
+                    result = native_execute(operation)
+                    if failure_point == 'method':
+                        operation.cr.flush()
+                        fail()
+                    operation.cr.precommit.add(fail)
+                    return result
+
+                def observe_rollback(operation, cursor, outcome, code=None, **kwargs):
+                    if outcome == 'rejected':
+                        self.assertIsNot(cursor, operation.cr)
+                        self.assertEqual(operation.env['crm.lead'].browse(self.lead.id).name, 'Unchanged opportunity')
+                    row_id = native_insert(operation, cursor, outcome, code, **kwargs)
+                    if outcome == 'rejected':
+                        row = operation.existing(cursor)
+                        cursor.postcommit.add(lambda: committed.append(row))
+                    return row_id
+
+                with (
+                    patch.object(offline._Operation, 'execute', autospec=True, side_effect=fail_after_write) as execute,
+                    patch.object(offline._Operation, 'insert', autospec=True, side_effect=observe_rollback),
+                    self.assertLogs(offline.__name__) as logs,
+                ):
+                    first = self._rpc(route, params)
+                    self.assertFalse(self._row(params))
+                    self.assertEqual(len(committed), 1)
+                    [row] = committed
+                    self.assertEqual((row['outcome'], row['rejection_code']), ('rejected', 'OfflineOperationRefused:invalid'))
+                    # The outer HTTP test savepoint undoes the nested commit.
+                    # Restore its observed row so the resend sees the production disposition.
+                    rejected = self.env['crm.offline.operation'].sudo().create({
+                        'key': envelope['op'], 'user_id': row['user_id'], 'journal': row['journal'],
+                        'sequence': row['sequence'], 'fingerprint': row['fingerprint'],
+                        'outcome': row['outcome'], 'rejection_code': row['rejection_code'],
+                    })
+                    repeated = self._rpc(route, dict(params, offline=dict(envelope, resend=True)))
+                execute.assert_called_once()
+                self.assertEqual(failures, [failure_point])
+                self.assertEqual([record.event for record in logs.records], ['rejected:OfflineOperationRefused', 'refused:invalid'])
+                for reply, replay in ((first, False), (repeated, True)):
+                    data = reply['error']['data']
+                    self.assertEqual((data['name'], data['arguments'], data['debug']),
+                                     (f'{offline.__name__}.OfflineOperationRefused', ['invalid'], ''))
+                    self._assert_refusal_context(data, key=envelope['op'], code='invalid', replay=replay,
+                                                 crm_offline_rejection='guard')
+                    self.assertNotIn(private_detail, str(reply))
+                self.assertEqual(self._row(params), rejected)
+                self.assertEqual(rejected.duplicate_count, 0)
+                next_name = f'Saved after {failure_point} failure'
+                next_entry = dict(params, args=[next_lead.ids, {'name': next_name}],
+                                  offline=dict(envelope, op=str(uuid4()), seq=2, settled=1, intake='offline'))
+                self.assertEqual(self._rpc(route, next_entry)['result'], [{'id': next_lead.id}])
+                self.assertEqual(self._row(next_entry).outcome, 'applied')
+                self.assertTrue(rejected.confirmed_date)
+                self.assertEqual(self.lead.name, 'Unchanged opportunity')
+                self.assertEqual(next_lead.name, next_name)
+
+    def test_failure_after_business_savepoint_leaves_same_key_unsettled(self):
         params = self._request_params()
         route = '/crm/offline/call_kw/crm.lead/web_save'
-
-        failure = RuntimeError('Private business data')
-
-        def fail_after_write(operation):
-            operation.env['crm.lead'].browse(self.lead.id).name = 'Rolled-back write'
-            raise failure
-
         with patch.object(offline, '_policy_refusal', return_value=None):
-            with patch.object(offline._Operation, 'execute', fail_after_write):
+            with patch.object(offline._Operation, 'save_result', side_effect=RuntimeError('Cannot persist result')):
                 data = self._rpc(route, params)['error']['data']
-            self.assertEqual(data['name'], 'builtins.RuntimeError')
-            self.assertEqual(data['context'], {})
-            self.assertFalse(data['debug'])
+            self.assertEqual((data['name'], data['context'], data['debug']), ('builtins.RuntimeError', {}, ''))
             self.assertFalse(self._row(params))
             self.assertEqual(self.lead.name, 'Unchanged opportunity')
             params['offline']['resend'] = True

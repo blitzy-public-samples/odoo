@@ -1,13 +1,30 @@
-import { Component, htmlEscape, onMounted, proxy, signal, status, t, usePlugin, useProps } from "@odoo/owl";
+import { htmlEditorVersions } from "@html_editor/html_migrations/html_migrations_utils";
+import { Component, htmlEscape, onMounted, proxy, signal, status, t, useEffect, usePlugin, useProps } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import { getCrmRefusalMessage, submitCrmOperation } from "./crm_keyed_orm";
+import { buildCrmLostOperation } from "./crm_offline_operations";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 
 function closingNote(feedback) {
-    return feedback.trim()
-        ? `<p>${String(htmlEscape(feedback)).replace(/\r\n?|\n/g, "<br>")}</p>`
-        : false;
+    if (!feedback) {
+        return false;
+    }
+    const version = htmlEditorVersions().at(-1);
+    const versionAttribute = version ? ` data-oe-version="${htmlEscape(version)}"` : "";
+    // Match HtmlField's saved DIV containers and the editor's spacing for typed text.
+    return String(htmlEscape(feedback)).replaceAll("\u00a0", "&nbsp;").split(/\r\n?|\n/).map((line, index) => {
+        const content = line.replace(/ +/g, (spaces, start) => {
+            const end = start + spaces.length;
+            if (spaces.length === 1 && start > 0 && end < line.length) {
+                return spaces;
+            }
+            return Array.from(spaces, (_, i) =>
+                i % 2 === 0 || (i === spaces.length - 1 && end === line.length) ? "&nbsp;" : " "
+            ).join("");
+        });
+        return `<div${index === 0 ? versionAttribute : ""}>${content || "<br>"}</div>`;
+    }).join("");
 }
 
 class CrmLostDialog extends Dialog {
@@ -35,17 +52,31 @@ export class CrmLostOfflineDialog extends Component {
     setup() {
         onMounted(() => {
             const modal = this.modalRef();
+            if (!modal) {
+                return;
+            }
             const title = modal.querySelector(".modal-title");
             title.id = `crm_lost_offline_title_${this.env.dialogData.id}`;
             modal.setAttribute("aria-labelledby", title.id);
             modal.querySelector(".o_crm_lost_offline_dialog > .modal-body").dataset.crmOfflineAction = "recovery";
         });
+        useEffect(() => {
+            if (!this.hasAuthority) {
+                this.state.reasonId = "";
+                this.state.feedback = "";
+                this.state.error = "";
+                void this.props.close({ authorityLost: true });
+            }
+        });
+    }
+
+    get hasAuthority() {
+        return !this.crmOffline.isLeadRevoked(this.props.leadId) &&
+            !this.crmOffline.requiresNetworkRead() && this.crmOffline.isCurrent(this.generation);
     }
 
     savedReasons() {
-        if (this.crmOffline.isCurrent(this.generation)) {
-            return this.crmOffline.getPrimedList("lostReasons");
-        }
+        return this.crmOffline.getPrimedList("lostReasons");
     }
 
     get reasons() {
@@ -54,43 +85,31 @@ export class CrmLostOfflineDialog extends Component {
 
     async submit(event) {
         event.preventDefault();
-        if (this.state.pending) {
+        if (this.state.pending || !this.hasAuthority) {
             return;
         }
         const reasons = this.savedReasons();
         const reason = reasons?.find(({ id }) => String(id) === this.state.reasonId);
         if (!reasons || (this.state.reasonId && !reason)) {
-            this.state.error = getCrmOfflineReason(
-                this.crmOffline.ownerActive ? "not_saved" : "session_expired"
-            );
+            this.state.error = getCrmOfflineReason("not_saved");
             return;
         }
-        const { leadId, context } = this.props;
-        const leadIds = [leadId];
-        const op = {
-            kind: "lost",
-            params: {
-                lead_ids: leadIds,
-                lost_reason_id: reason?.id ?? false,
-                lost_feedback: closingNote(this.state.feedback),
-                context: {
-                    ...context,
-                    active_model: "crm.lead",
-                    active_id: leadId,
-                    active_ids: leadIds,
-                    default_lead_ids: leadIds,
-                },
-            },
-        };
+        const op = buildCrmLostOperation({
+            leadIds: [this.props.leadId],
+            reasonId: reason?.id,
+            feedback: closingNote(this.state.feedback),
+            context: this.props.context,
+            offline: true,
+        });
         this.state.error = "";
         this.state.pending = true;
         try {
             const answer = await submitCrmOperation(this.crmOffline, this.offlinePlugin, op);
-            if (status(this) === "destroyed") {
+            if (status(this) === "destroyed" || !this.hasAuthority) {
                 return;
             }
             if (answer.applied || answer.queued) {
-                await this.props.close();
+                await this.props.close({ accepted: true });
             } else {
                 this.state.error = getCrmRefusalMessage(answer);
             }

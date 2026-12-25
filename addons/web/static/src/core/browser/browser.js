@@ -50,3 +50,8 @@ export const location = window.location;
 
 /** @deprecated use 'window' directly */
 export const browser = window;
+
+export function getSharedLocalStorage() {
+    const storage = browser.localStorage;
+    return storage instanceof MockStorage ? undefined : storage;
+}

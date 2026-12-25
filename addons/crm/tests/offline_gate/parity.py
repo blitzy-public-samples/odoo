@@ -7,9 +7,11 @@ import math
 import random
 import re
 import statistics
+import sys
 import time
 from collections import Counter, defaultdict
 from collections.abc import Callable, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field
 from decimal import Decimal
 from inspect import Parameter, signature
@@ -19,8 +21,19 @@ from subprocess import CalledProcessError, TimeoutExpired
 from tarfile import TarError
 from urllib.parse import urlencode
 
+if __name__ == '__main__':
+    guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
+    if sys.argv[1:] in (['-h'], ['--help']):
+        sys.stdout.write(f'usage: python parity.py (-h | --help)\n{guidance}')
+        raise SystemExit(0)
+    sys.stderr.write(f'parity.py does not run the gate directly.\n{guidance}')
+    raise SystemExit(2)
+
 from cdp_client import (
+    COMPILED_BUNDLE,
     DEPLOY_BUNDLE,
+    LOST_FORM_CLASS,
+    LOST_VIEW_ROUTE,
     ChromeSession,
     ChromeStartupError,
     DevToolsError,
@@ -49,6 +62,7 @@ IDLE_SECONDS = 0.25
 SETTLE_SECONDS = 30
 _STATIC = re.compile(r'^/(?:web/assets/|[\w]+/static/)[^/].*')
 _SQL_TOKEN = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|\$[a-zA-Z_]*\$|[a-zA-Z_][\w$]*|\d+(?:\.\d+)?|[^\s]")
+_SAVEPOINT = re.compile(r'(?:SAVEPOINT|(?:RELEASE|ROLLBACK TO) SAVEPOINT) "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"')
 _OFFLINE_ROUTE = re.compile(r'^/crm/offline(?:/|$)')
 _PRIME_FIELDS = {
     'crm.stage': ['id', 'name', 'sequence', 'is_won', 'team_ids'],
@@ -58,6 +72,7 @@ _PRIME_FIELDS = {
 _BODY_KINDS = {'binary', 'form', 'html', 'json', 'text'}
 _WORKER_SCRIPT = '/web/service-worker.js'
 _MENU_ROUTE = '/web/webclient/load_menus'
+_MAIL_SNAPSHOT_XIPS = ('__store_version__', 'snapshot', 'xip_list')
 _MARKERS = ('viewButtonMarker', 'stageMarker', 'quickAddMarker', 'noteMarker', 'activityDoneMarker',
             'isDegradedCrmAction')
 _JOURNAL_KEY_SLOTS = ('readKey', 'queueKey', 'wrappedKey', 'recoveryKey', 'revision', 'mappingKey')
@@ -67,7 +82,8 @@ _PROBE = r'''(() => {
     const clock = () => performance.timeOrigin + performance.now();
     const emit = (type, data) => __crmGateEvent(JSON.stringify({type, at: clock(), ...data}));
     const rootScope = '/odoo';
-    const lineage = data => ({epoch: data?.epoch, request: data?.requestId, scope: data?.scope});
+    const lineage = data => ({epoch: data?.epoch, request: data?.requestId, scope: data?.scope,
+                               generation: data?.generation});
     const readiness = kind => async function (native, args) {
         const start = clock();
         const result = await native.apply(this, args);
@@ -80,9 +96,31 @@ _PROBE = r'''(() => {
         object[name] = function (...args) { return operation.call(this, native, args); };
     }
     const txStarts = new WeakMap();
+    const journalTransactions = new WeakMap();
+    const crmTransactions = new WeakMap();
+    const rpcTransactions = new WeakMap();
+    let crmSequence = 0;
+    let journalSequence = 0;
+    let rpcSequence = 0;
     wrap(IDBDatabase.prototype, 'transaction', function (native, args) {
         const tx = native.apply(this, args);
-        if (this.name === 'offline_queue' && tx.mode === 'readwrite') txStarts.set(tx, clock());
+        if (this.name === 'offline_queue' && tx.mode === 'readwrite') {
+            txStarts.set(tx, clock());
+            if (tx.objectStoreNames.contains('scope')) {
+                const journal_tx = ++journalSequence;
+                journalTransactions.set(tx, journal_tx);
+                tx.addEventListener('complete', event => {
+                    if (event.isTrusted) emit('journal-commit', {journal_tx});
+                }, {once: true});
+            }
+        }
+        if (this.name === 'crm_offline' && tx.mode === 'readwrite') {
+            const crm_tx = ++crmSequence;
+            crmTransactions.set(tx, crm_tx);
+            tx.addEventListener('complete', event => {
+                if (event.isTrusted) emit('crm-commit', {crm_tx});
+            }, {once: true});
+        }
         return tx;
     });
     const journalKeySlots = JOURNAL_KEY_SLOTS;
@@ -156,19 +194,27 @@ _PROBE = r'''(() => {
             const db = this.transaction.db.name;
             const store = this.name;
             const key = op === 'delete' ? args[0] : (args[1] ?? args[0]?.key);
+            const crmRecord = db === 'crm_offline' && store === 'records';
+            const address = crmRecord && key instanceof IDBKeyRange ? key.lower : key;
             let kind = null;
-            if (Array.isArray(key)) {
+            if (Array.isArray(address)) {
                 if (db === 'offline_queue' && store === 'scope') {
                     const [namespace, , , slot] = key;
                     const scopeKey = namespace === 'boot' || (namespace === 'active' && key.length === 1);
                     kind = namespace === 'key' ? (journalKeySlots.includes(slot) ? slot : null) :
                         (scopeKey ? namespace : null);
+                } else if (crmRecord && epochPattern.test(address[0])) {
+                    kind = address[1] === 'data' ? address[3] : address[1];
+                    if (op === 'delete' && isPrefixRange(key, address[0])) kind = 'crm-owner-prefix';
+                    if (kind === 'pipelineRef' && op === 'delete' &&
+                        (address.length !== 5 || !isPrefixRange(key, ...address))) kind = null;
                 } else {
-                    kind = db === 'crm_offline' ? key[4] : store === 'scope' ? key[0] : key[2];
+                    kind = store === 'scope' ? key[0] : key[2];
                 }
             }
-            if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline',
-                  'lead', 'history', 'snapshot', 'readiness'].includes(kind)) kind = null;
+            if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline', 'pipelineChoice',
+                  'pipelineRef', 'lead', 'history', 'historyMeta', 'historyWindow', 'snapshot', 'readiness',
+                  'lookupKey', 'accessVersion', 'accessSignature', 'scope', 'crm-owner-prefix'].includes(kind)) kind = null;
             const state = kind === 'active' && ['active', 'ended'].includes(args[0]?.state) ? args[0].state : null;
             let logoutHandoff = {};
             if (db === 'offline_queue' && store === 'scope' && op === 'put' && state === 'ended') {
@@ -203,11 +249,47 @@ _PROBE = r'''(() => {
             }
             const shellKey = kind === 'boot' && db === 'offline_queue' && store === 'scope'
                 ? {epoch: key[1], scope: key[2]}
-                : kind === 'readiness' && db === 'crm_offline' && store === 'records'
-                    ? {epoch: key[2], scope: key[5]} : {};
+                : kind === 'readiness' && crmRecord ? {epoch: address[0], scope: address[4]} : {};
             const offlineAddress = db === 'offline' ? offlineCacheAddress(store, op, key) : undefined;
+            const crm_tx = crmRecord ? crmTransactions.get(this.transaction) : undefined;
+            let historyScope, historyWindow, historyRange;
+            let historyEpoch = crm_tx && kind === 'crm-owner-prefix' ? address[0] : undefined;
+            if (crm_tx && ['historyWindow', 'history'].includes(kind) && address?.[1] === 'data' &&
+                    /^[a-f0-9]{64}$/.test(address[2]) && /^[a-f0-9]{64}$/.test(address[4])) {
+                historyEpoch = address[0];
+                historyScope = JSON.stringify([address[2], address[4]]);
+                if (kind === 'historyWindow') {
+                    if (Array.isArray(key) && key.length === 6 && epochPattern.test(key[5])) historyWindow = key[5];
+                    if (op === 'delete' && address.length === 5 && isPrefixRange(key, ...address)) historyRange = true;
+                }
+            }
+            const journal_tx = journalTransactions.get(this.transaction);
+            let ownerBoot;
+            if (journal_tx && state === 'active' && typeof document !== 'undefined') {
+                const [navigation] = performance.getEntriesByType('navigation');
+                const navigationAt = performance.timeOrigin + navigation?.requestStart;
+                if (args[0].bootAt === navigationAt && navigation.responseStart > 0) {
+                    ownerBoot = {readKeyAtBoot: args[0].readKeyAt === navigationAt};
+                }
+            }
+            const rpcReference = db === 'rpc' && op === 'put' && typeof key === 'string' &&
+                ['web_search_read', 'web_read', 'web_read_group'].includes(store) &&
+                key.startsWith('{"url":"/web/dataset/call_kw/crm.lead/') ? key : undefined;
+            let rpc_tx;
+            if (rpcReference) {
+                const tx = this.transaction;
+                if (!rpcTransactions.has(tx)) {
+                    const id = ++rpcSequence;
+                    rpcTransactions.set(tx, id);
+                    tx.addEventListener('complete', event => {
+                        if (event.isTrusted) emit('rpc-commit', {rpc_tx: id});
+                    }, {once: true});
+                }
+                rpc_tx = rpcTransactions.get(tx);
+            }
             emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...logoutHandoff, offlineAddress,
-                         boot: performance.timeOrigin});
+                         crm_tx, journal_tx, rpc_tx, ownerBoot, historyEpoch, historyScope, historyWindow, historyRange,
+                         rpcReference, boot: performance.timeOrigin});
             if (db === 'offline_queue' && store === 'queue' && op === 'add') {
                 const tx = this.transaction;
                 tx.addEventListener('complete', () => emit('intake', {
@@ -227,14 +309,31 @@ _PROBE = r'''(() => {
                 const requests = op === 'addAll' ? args[0] : [args[0]];
                 const urls = Array.from(requests, request => new URL(request.url || request, location.href));
                 const keys = urls.map(url => {
+                    const generation = url.pathname.match(/^\/\.odoo-offline-worker\/v1\/([^/]+)\/generation\/([^/]+)\/([^/]*)$/);
+                    if (generation && epochPattern.test(generation[1]) && epochPattern.test(generation[2])) {
+                        const [, epoch, version, part] = generation;
+                        const asset = decodeURIComponent(part);
+                        return {epoch, generation: version, kind: part === '' ? 'manifest' : part === 'stage' ? 'stage' : 'asset',
+                                url: part && part !== 'stage' ? asset : null};
+                    }
                     const match = url.pathname.match(/^\/\.odoo-offline-worker\/v1\/([^/]+)\/(\w+)(?:\/(.*))?$/);
                     const tail = match?.[2] === 'asset' && match[3] ? decodeURIComponent(match[3]) : null;
-                    return {epoch: match?.[1], kind: match?.[2] || 'legacy', url: tail || (match ? null : url.href)};
+                    const client = /^\/\.odoo-offline-worker\/v1\/client\/[^/]+$/.test(url.pathname);
+                    return {epoch: match?.[1], kind: client ? 'client' : match?.[2] || 'legacy', url: tail || (match || client ? null : url.href)};
                 });
-                const source = /\bat (precacheShell|cacheAsset|bindShell|saveCandidate)\b/.exec(new Error().stack)?.[1];
-                emit('cache', {op, cache: name, kinds: keys.map(key => key.kind), source,
+                const source = /\bat (precacheShell|cacheAsset|bindShell|saveCandidate|settlePrecache)\b/.exec(new Error().stack)?.[1];
+                const event = {op, cache: name, kinds: keys.map(key => key.kind), source,
                                epoch: keys.length === 1 ? keys[0].epoch : undefined,
-                               urls: keys.flatMap(key => key.url ? [key.url] : [])});
+                               generation: keys.length === 1 ? keys[0].generation : undefined,
+                               urls: keys.flatMap(key => key.url ? [key.url] : [])};
+                if (op === 'delete' || (op === 'put' && source === 'cacheAsset')) {
+                    const start = clock();
+                    const result = native.apply(this, args);
+                    result.then(removed => emit('cache', {...event, ...(op === 'delete' ? {at: start, removed} : {})}),
+                                () => emit('cache', {...event, failed: true}));
+                    return result;
+                }
+                emit('cache', event);
                 return native.apply(this, args);
             });
         }
@@ -261,20 +360,23 @@ _PROBE = r'''(() => {
         addEventListener('fetch', watchCacheStorage);
         addEventListener('message', event => {
             watchCacheStorage();
-            if (event.data?.type === 'offline_precache' && event.source?.type === 'window') {
-                emit('worker-precache', lineage(event.data));
+            if (event.source?.type === 'window') {
+                if (event.data?.type === 'offline_precache') emit('worker-precache', lineage(event.data));
+                if (event.data?.type === 'offline_precache_settled') emit('worker-precache-settled', lineage(event.data));
             }
         });
         wrap(globalThis.MessagePort?.prototype, 'postMessage', function (native, args) {
             const data = args[0];
             if (data?.type === 'offline_precache_ack') {
-                emit('worker-precache-ack', {...lineage(data), success: data.ready === true});
+                emit('worker-precache-ack', {...lineage(data), success: data.ready === true,
+                                            urls: Array.isArray(data.resources) ? data.resources : []});
             }
             return native.apply(this, args);
         });
         wrap(globalThis, 'fetch', function (native, args) {
             const url = new URL(args[0].url || args[0], location.href);
-            emit('worker-fetch', {precache: /\bat cacheAsset\b/.test(new Error().stack), urls: [url.href]});
+            const source = /\bat (cacheAsset|bindShell)\b/.exec(new Error().stack)?.[1];
+            emit('worker-fetch', {source, urls: [url.href]});
             return native.apply(this, args);
         });
         return;
@@ -296,13 +398,20 @@ _PROBE = r'''(() => {
         return request;
     });
     let capturing;
+    let idle = false;
+    const ownerIdle = () => emit('owner-idle', {boot: performance.timeOrigin});
     wrap(globalThis, 'requestIdleCallback', function (native, args) {
         const [callback, ...options] = args;
-        const method = capturing;
-        if (!method && callback.name !== 'registerOnlineOwner') return native.apply(this, args);
+        const capture = capturing;
         return native.call(this, deadline => {
-            emit(method ? 'crm-capture' : 'owner-idle', {method, boot: performance.timeOrigin});
-            return callback(deadline);
+            if (capture) emit('crm-capture', {...capture, boot: performance.timeOrigin});
+            if (callback.name === 'registerOnlineOwner') ownerIdle();
+            idle = true;
+            try {
+                return callback(deadline);
+            } finally {
+                idle = false;
+            }
         }, ...options);
     });
     if (PHONE_REPLAY) {
@@ -330,10 +439,11 @@ _PROBE = r'''(() => {
     wrap(globalThis.ServiceWorker?.prototype, 'postMessage', function (native, args) {
         const data = args[0];
         if (['offline_owner', 'offline_session', 'offline_precache'].includes(data?.type)) {
+            const resources = Array.isArray(data.assets) ? data.assets.map(asset => asset.url) : data.urls;
             emit('worker-message', {...lineage(data), message: data.type, ended: data.state === 'ended',
                                     scope: location.pathname === rootScope || location.pathname.startsWith(rootScope + '/')
                                         ? rootScope : null,
-                                    urls: [this.scriptURL, ...(Array.isArray(data.urls) ? data.urls : [])]});
+                                    urls: [this.scriptURL, ...(Array.isArray(resources) ? resources : [])]});
         }
         return native.apply(this, args);
     });
@@ -354,6 +464,22 @@ _PROBE = r'''(() => {
             });
         } else if (name === '@web/core/offline/offline_scope') {
             wrap(exports, 'setOfflineBootReady', readiness('boot'));
+            for (const name of ['bindOfflineChoiceOwner', 'registerOnlineOwner']) {
+                wrap(exports, name, function (native, args) {
+                    if (idle) ownerIdle();
+                    return native.apply(this, args);
+                });
+            }
+        } else if (name === '@mail/views/fields/statusbar_duration/statusbar_duration_field' && Number.isFinite(globalThis.__crmGateStageClock)) {
+            wrap(exports.StatusBarDurationField?.prototype, 'getAllItems', function (native, args) {
+                const now = luxon.Settings.now;
+                luxon.Settings.now = () => globalThis.__crmGateStageClock;
+                try {
+                    return native.apply(this, args);
+                } finally {
+                    luxon.Settings.now = now;
+                }
+            });
         } else if (name === '@crm/offline/crm_offline_store') {
             wrap(exports, 'openCrmOfflineStore', async function (method, values) {
                 const store = await method.apply(this, values);
@@ -364,10 +490,22 @@ _PROBE = r'''(() => {
             wrap(exports.crmOfflineService, 'start', function (method, values) {
                 const service = method.apply(this, values);
                 emit('marker-probe', {});
+                wrap(service, 'scheduleDesktopInitialization', function (native, args) {
+                    const start = service.startInitialization;
+                    if (start && !service.desktopIdleScheduled) {
+                        service.startInitialization = function (...values) {
+                            if (idle) ownerIdle();
+                            return start.apply(this, values);
+                        };
+                    }
+                    return native.apply(this, args);
+                });
                 wrap(service, 'capture', function (capture, parameters) {
-                    const method = parameters[0];
+                    const [method, args] = parameters;
                     const previous = capturing;
-                    capturing = ['savePipeline', 'saveLead', 'saveHistory'].includes(method) ? method : undefined;
+                    const leadIds = method === 'savePipeline' && args?.[0]?.leadIds;
+                    capturing = ['savePipeline', 'saveLead', 'saveHistory'].includes(method)
+                        ? {method, refs: Array.isArray(leadIds) ? new Set(leadIds).size : 0} : undefined;
                     try {
                         return capture.apply(this, parameters);
                     } finally {
@@ -380,6 +518,13 @@ _PROBE = r'''(() => {
                         return read.apply(this, argv);
                     });
                 }
+                const isDegraded = service.isDegraded;
+                Object.defineProperty(service, 'isDegraded', {configurable: true, get() {
+                    if (/\btemplate(?:_\w+)?\b/.test(new Error().stack.split('\n')[2])) {
+                        emit('marker', {marker: 'isDegraded'});
+                    }
+                    return isDegraded;
+                }});
                 return service;
             });
         }
@@ -406,14 +551,17 @@ class _Masked:
     value_type: type
 
 
-def derive_aa_masks(first, second):
-    """Return paths to typed leaves that differ between the two controls."""
+def derive_aa_masks(first, second, *, atomic=None):
+    """Map differing, same-type control leaves to typed masks."""
     masks = {}
 
     def visit(left, right, path):
         if type(left) is not type(right) or _same(left, right):
             return
-        if isinstance(left, dict):
+        if (isinstance(left, list) and atomic and atomic(path)
+                and all(isinstance(value, str) for value in left + right)):
+            masks[path] = _Masked(list)
+        elif isinstance(left, dict):
             for key in (key for key in left if key in right):
                 visit(left[key], right[key], (*path, key))
         elif isinstance(left, (list, tuple)):
@@ -428,14 +576,16 @@ def derive_aa_masks(first, second):
 
 
 def apply_masks(value, masks):
-    """Mask only recorded leaves of the same type, without changing shape."""
+    """Apply the recorded masks only to values of the observed type."""
     def visit(item, path):
+        if ((mask := masks.get(path)) and type(item) is mask.value_type
+                and (not isinstance(item, list) or all(isinstance(value, str) for value in item))):
+            return mask
         if isinstance(item, dict):
             return {key: visit(child, (*path, key)) for key, child in item.items()}
         if isinstance(item, (list, tuple)):
             return type(item)(visit(child, (*path, index)) for index, child in enumerate(item))
-        mask = masks.get(path)
-        return mask if mask and type(item) is mask.value_type else item
+        return item
 
     return visit(value, ())
 
@@ -460,25 +610,45 @@ def _shape(value):
     return {'type': type(value).__name__, 'digest': _digest(value)}
 
 
+_SCREENSHOT_WIDTH, _SCREENSHOT_HEIGHT = 1920, 1080
+_MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024
+
+
+def _read_screenshot(png):
+    if len(png) > _MAX_SCREENSHOT_BYTES:
+        raise EvidenceError(f'The screenshot exceeds {_MAX_SCREENSHOT_BYTES} bytes.')
+    try:
+        with Image.open(io.BytesIO(png), formats=('PNG',)) as image:
+            if image.width > _SCREENSHOT_WIDTH or image.height > _SCREENSHOT_HEIGHT:
+                raise EvidenceError(f'The screenshot exceeds the {_SCREENSHOT_WIDTH} by {_SCREENSHOT_HEIGHT} viewport.')
+            return image.convert('RGB')
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
+        message = 'The screenshot is not a readable PNG.'
+        raise EvidenceError(message) from error
+
+
 def _pixel_mask(first, second):
-    with Image.open(io.BytesIO(first)) as a, Image.open(io.BytesIO(second)) as b:
-        if a.size != (1920, 1080) or a.size != b.size:
-            message = 'The screenshot pair does not share the desktop viewport.'
-            raise EvidenceError(message)
-        rgb = ImageChops.difference(a.convert('RGB'), b.convert('RGB'))
-    r, g, blue = rgb.split()
+    if first.size != (_SCREENSHOT_WIDTH, _SCREENSHOT_HEIGHT) or first.size != second.size:
+        message = 'The screenshot pair does not share the desktop viewport.'
+        raise EvidenceError(message)
+    r, g, blue = ImageChops.difference(first, second).split()
     return ImageChops.lighter(ImageChops.lighter(r, g), blue).point([0] + [255] * 255)
 
 
 def _pixel_delta(first, branch, mask):
-    with Image.open(io.BytesIO(branch)) as image:
-        if image.size != mask.size:
-            image.load()
-            return {'different_dimensions': True}
+    if branch.size != mask.size:
+        return {'different_dimensions': True}
     changes = _pixel_mask(first, branch)
     missed = ImageChops.subtract(changes, mask)
     return {'compared': mask.width * mask.height, 'masked': mask.histogram()[255],
             'changed': changes.histogram()[255], 'unmasked': missed.histogram()[255]}
+
+
+def _compare_pixels(pin, control, branch, mask_path):
+    first = _read_screenshot(pin)
+    mask = _pixel_mask(first, _read_screenshot(control))
+    mask.save(mask_path)
+    return _pixel_delta(first, _read_screenshot(branch), mask)
 
 
 def _pixel_verdict(pixels):
@@ -504,29 +674,29 @@ def _same(left, right):
     return left == right
 
 
-def _matched_mask(left, right, maskable):
-    masks = {path: marker for path, marker in derive_aa_masks(left, right).items() if maskable(path)}
+def _matched_mask(left, right, maskable, *, atomic=None):
+    masks = {path: marker for path, marker in derive_aa_masks(left, right, atomic=atomic).items() if maskable(path)}
     return masks if _same(apply_masks(left, masks), apply_masks(right, masks)) else None
 
 
-def _pair_leftovers(first, second, maskable):
+def _pair_leftovers(first, second, maskable, *, atomic=None):
     remaining = list(second)
     result = []
     for left in first:
         choices = [(len(mask), index, mask) for index, right in enumerate(remaining)
-                   if (mask := _matched_mask(left, right, maskable)) is not None]
+                   if (mask := _matched_mask(left, right, maskable, atomic=atomic)) is not None]
         if not choices:
             return None
         size, index, masks = min(choices)
-        if any(other_size == size and (remaining[other] != remaining[index] or other_mask != masks)
-               for other_size, other, other_mask in choices if other != index):
+        # Equivalent controls may differ in the values that both matches already mask.
+        if any(other_size == size and other_mask != masks for other_size, _, other_mask in choices):
             return None
         result.append((left, masks))
         remaining.pop(index)
     return result
 
 
-def _bag_masks(first, second, identity, maskable):
+def _bag_masks(first, second, identity, maskable, *, atomic=None):
     grouped = defaultdict(lambda: ([], []))
     for index, rows in enumerate((first, second)):
         for row in rows:
@@ -546,7 +716,8 @@ def _bag_masks(first, second, identity, maskable):
                 matches.pop()
             else:
                 unmatched.append(row)
-        derived = _pair_leftovers(unmatched, [row for group in other.values() for row in group], maskable)
+        derived = _pair_leftovers(unmatched, [row for group in other.values() for row in group], maskable,
+                                  atomic=atomic)
         if derived is None:
             return None
         slots[key] = exact + derived
@@ -603,7 +774,7 @@ def timing_verdict(pin, control, branch, *, seed=SEED):
 
 @dataclass
 class ParityTarget:
-    """An isolated, running server and browser restored from the common dump."""
+    """Pair a running server and browser with an isolated database derived from the common fixture dump."""
 
     fixtures: GateFixtures
     database: FixtureDatabase
@@ -617,6 +788,7 @@ class ParityTarget:
     label: str
     command_records: dict = field(default_factory=dict)
     cost_probe: Callable[[], dict] | None = None
+    feature_assets: frozenset[str] = frozenset()
 
 
 @dataclass
@@ -633,12 +805,37 @@ class _Step:
 
 
 def _sql_row(statement):
-    return tuple(('literal', token) if token.startswith("'") or token[0].isdigit() else ('syntax', token)
-                 for token in _SQL_TOKEN.findall(statement))
+    tokens = _SQL_TOKEN.findall(statement)
+    variable_savepoint = _SAVEPOINT.fullmatch(statement.strip()) is not None
+    return tuple(('literal', token) if (token.startswith("'") or token[0].isdigit()
+                                        or (variable_savepoint and index == len(tokens) - 1)) else ('syntax', token)
+                 for index, token in enumerate(tokens))
 
 
 def _sql_identity(row):
     return tuple(None if kind == 'literal' else value for kind, value in row)
+
+
+def _compare_sql_groups(pin, control, branch, *, differences=None):
+    groups = defaultdict(lambda: ([], [], []))
+    for index, rows in enumerate((pin, control, branch)):
+        for row in rows:
+            groups[_sql_identity(row)][index].append(row)
+    delta, unpaired, lineage = Counter(missing=0, extra=0), [], []
+    for identity, (left, right, actual) in groups.items():
+        masks = _bag_masks(left, right, _sql_identity, lambda path: len(path) == 2 and path[1] == 1)
+        statement = ' '.join(token or '?' for token in identity)
+        if masks is None:
+            counts = [len(left), len(right), len(actual)]
+            unpaired.append({'statement': statement, **dict(zip(('pin', 'aa', 'branch'), counts))})
+            changes = {'missing': max(0, min(counts[:2]) - counts[2]), 'extra': max(0, counts[2] - max(counts[:2]))}
+        else:
+            changes = _bag_delta(masks, actual, _sql_identity)
+            lineage.extend([list(path) for path in fields] for slots in masks.values() for _, fields in slots)
+        delta.update(changes)
+        if differences is not None and any(changes.values()):
+            differences.append({'statement': statement, **changes})
+    return dict(delta), unpaired, lineage
 
 
 def _path(row):
@@ -647,11 +844,12 @@ def _path(row):
 
 
 def _asset(row):
-    return DEPLOY_BUNDLE.fullmatch(_path(row)) if row['method'] == 'GET' else None
+    return COMPILED_BUNDLE.fullmatch(_path(row)) if row['method'] == 'GET' else None
 
 
 def _transport(row, bundles=None):
-    value = {key: row[key] for key in ('method', 'url', 'status', 'state', 'post', 'body', 'network_error') if key in row}
+    value = {key: row[key] for key in ('method', 'url', 'status', 'state', 'location', 'post', 'body', 'network_error')
+             if key in row}
     bundles = bundles or {}
     if _path(row) in bundles and _asset(row):
         return None
@@ -661,7 +859,20 @@ def _transport(row, bundles=None):
     return value
 
 
-def _bundle_changes(pin, control, branch):
+def _bundle_inputs(left, right, actual, feature_assets):
+    if not left or left != right or not actual or any(digest is None for _, digest in left + actual):
+        return {'verdict': 'unverified', 'reason': 'Bundle source inputs were incomplete or disagreed in the controls.'}
+    before, after = (Counter(tuple(entry) for entry in sources) for sources in (left, actual))
+    changed = {name for name, _ in (before - after).keys() | (after - before).keys()}
+    stable = before & after
+    order_changed = [entry for entry in left if tuple(entry) in stable] != [entry for entry in actual if tuple(entry) in stable]
+    foreign = sorted(name for name in changed if not name.startswith('/') or not (
+        f'addons{name}' in feature_assets or f'odoo/addons{name}' in feature_assets))
+    return {'verdict': 'passed' if changed and not foreign and not order_changed else 'failed',
+            'changed_sources': sorted(changed), 'outside_feature': foreign, 'order_changed': order_changed}
+
+
+def _bundle_changes(pin, control, branch, feature_assets):
     def candidates(rows):
         groups = defaultdict(list)
         for row in rows:
@@ -678,7 +889,7 @@ def _bundle_changes(pin, control, branch):
         if Counter(_json(_transport(row)) for row in left) != Counter(_json(_transport(row)) for row in right):
             continue
         pin_paths, branch_paths = ({_path(row) for row in rows} for rows in (left, actual))
-        if len(pin_paths) != 1 or len(branch_paths) != 1 or pin_paths == branch_paths:
+        if len(pin_paths) != 1 or len(branch_paths) != 1:
             continue
         if not all(row['state'] == 'finished' and row.get('status') == 200
                    and row.get('body', {}).get('kind') in ('text', 'binary') and 'token' in row['body']
@@ -690,9 +901,18 @@ def _bundle_changes(pin, control, branch):
 
         if shape(left) != shape(actual):
             continue
-        verified.update(dict.fromkeys(pin_paths | branch_paths, name))
+        same_content = Counter(_json(row['body']) for row in left) == Counter(_json(row['body']) for row in actual)
+        if same_content and pin_paths == branch_paths:
+            continue
+        if same_content:
+            provenance = {'verdict': 'passed', 'changed_sources': [], 'same_content': True}
+        else:
+            provenance = _bundle_inputs(left[0].get('asset_sources'), right[0].get('asset_sources'),
+                                        actual[0].get('asset_sources'), feature_assets)
+        if provenance['verdict'] == 'passed':
+            verified.update(dict.fromkeys(pin_paths | branch_paths, name))
         costs[name] = {arm: [{'path': _path(row), 'body': row['body'], 'bytes': row['encoded_bytes']} for row in rows]
-                       for arm, rows in (('pin', left), ('aa', right), ('branch', actual))}
+                       for arm, rows in (('pin', left), ('aa', right), ('branch', actual))} | {'content': provenance}
     return verified, costs
 
 
@@ -700,8 +920,68 @@ def _page_identity(row):
     return row['method'], _json(row['url'].get('path')), row.get('status'), row['state']
 
 
+def _mail_snapshot_xips(path):
+    if path[-3:] != _MAIL_SNAPSHOT_XIPS:
+        return False
+    parent = path[:-3]
+    if parent[:3] == ('body', 'value', 'result'):
+        return parent[3:] in ((), ('store_data',))
+    return (len(parent) == 5 and parent[:2] == ('body', 'parts') and isinstance(parent[2], int)
+            and parent[3:] == ('session', 'storeData'))
+
+
+def _verify_lost_form(pages):
+    rows = [[row for row in page if row['method'] == 'POST' and _path(row) == LOST_VIEW_ROUTE
+             and row['state'] == 'finished' and row.get('status') == 200] for page in pages]
+    if not any(rows):
+        return None
+    if any(len(arm) != 1 for arm in rows):
+        return {'verdict': 'unverified', 'reason': 'Each arm must record one successful Lost wizard view load.'}
+    left, right, actual = (arm[0]['body'].get('lost_form') for arm in rows)
+    if any(proof is None for proof in (left, right, actual)):
+        return {'verdict': 'unverified', 'reason': 'The Lost wizard form attribute was not observed in all arms.'}
+    expected = left | {'class': LOST_FORM_CLASS}
+    if left != right or left['class'] is not None or actual != expected:
+        return {'verdict': 'failed', 'reason': 'The Lost wizard architecture differs beyond the required attribute.'}
+    row = rows[-1][0]
+    body = deepcopy(row['body'])
+    body['value']['result']['views']['form']['arch'] = left['arch']
+    body['lost_form'] = left
+    row['body'] = body
+    return {'verdict': 'passed', 'attribute': f'js_class="{LOST_FORM_CLASS}"', 'remaining_arch_matches': True}
+
+
+def _compare_page_groups(pin, control, branch):
+    groups = defaultdict(lambda: ([], [], []))
+    for index, rows in enumerate((pin, control, branch)):
+        for row in rows:
+            groups[_page_identity(row)][index].append(row)
+    delta, routes, unpaired, lineage = Counter(missing=0, extra=0), [], [], []
+    for identity, (left, right, actual) in groups.items():
+        route = {'method': identity[0], 'path': _path((left or right or actual)[0]),
+                 'status': identity[2], 'state': identity[3]}
+        lost_form = route['path'] == LOST_VIEW_ROUTE
+
+        def maskable(path):
+            if (left and left[0].get('post', {}).get('kind') == 'multipart'
+                    and path[:2] == ('post', 'value') and len(path) == 4):
+                return path[3] == 2
+            return _page_maskable(path) and not (lost_form and ('arch' in path or 'lost_form' in path))
+
+        masks = _bag_masks(left, right, _page_identity, maskable, atomic=_mail_snapshot_xips)
+        if masks is None:
+            unpaired.append(route | {'pin': len(left), 'aa': len(right), 'branch': len(actual)})
+            continue
+        changes = _bag_delta(masks, actual, _page_identity)
+        delta.update(changes)
+        if any(changes.values()):
+            routes.append(route | changes)
+        lineage.extend([list(path) for path in fields] for slots in masks.values() for _, fields in slots)
+    return dict(delta), routes, unpaired, lineage
+
+
 def _page_maskable(path):
-    if path[:2] == ('url', 'query'):
+    if path[:2] in (('url', 'query'), ('location', 'query')):
         return len(path) > 3 and path[3] == 1
     if path[:2] in (('post', 'value'), ('body', 'value')):
         if len(path) == 4 and isinstance(path[2], int):
@@ -754,24 +1034,6 @@ def _forbidden(row):
 def _body_observed(row):
     body = row.get('body', {})
     return body.get('kind') in _BODY_KINDS and body.get('observed') is not False
-
-
-def _redirect_request(row):
-    return _json([row['url'], row.get('post')])
-
-
-def _redirect_gaps(steps):
-    arms = [defaultdict(Counter) for _ in steps]
-    missing = set()
-    for requests, step in zip(arms, steps):
-        for row in step.page:
-            if row['state'] == 'redirect':
-                identity, request = _page_identity(row), _redirect_request(row)
-                requests[identity][request] += 1
-                if not _body_observed(row):
-                    missing.add((identity, request))
-    return {(identity, request if all(arm[identity] == arms[0][identity] for arm in arms) else None)
-            for identity, request in missing}
 
 
 def _capture_gaps(rows):
@@ -836,12 +1098,15 @@ class _Desktop:
         self.capture = capture
         self.steps = {}
         self.timings = {}
+        self.sql_collected = None
         self.previous_state = target.observer.committed_rows() if capture else None
         self.chrome.configure_viewport(viewport or Viewport(dark=dark))
         self.dark = dark
         self.language = language
         self.current = 'setup'
-        self.activity = []
+        self.settled_document = None
+        self.activity_events = []
+        self.completed_requests = set()
         self.compiles = []
         self.tracking = self.chrome.track_storage() if capture else {}
         if capture:
@@ -879,11 +1144,8 @@ class _Desktop:
         }})()''')
 
     def click(self, selector, text=None, *, index=0):
-        point = self.pointer(selector, text, index=index)
-        if self.chrome.viewport.touch:
-            self.chrome.touch([point])
-        else:
-            self.chrome.mouse([point])
+        self.chrome.click_node(self._selector(selector, text, index=index), timeout=SETTLE_SECONDS,
+                               touch=self.chrome.viewport.touch)
 
     def edit(self, selector, text):
         self.click(selector)
@@ -903,8 +1165,25 @@ class _Desktop:
         self.click('form button[type=submit]')
         self._wait("location.pathname === '/web/login_successful' || Boolean(document.querySelector('.o_web_client'))")
 
+    def _show_team_opportunities(self):
+        # The manager can edit the fixture's opportunities but does not own them.
+        facet = self._selector('.o_searchview_facet', self._translate('My Opportunities'))
+        remove = f'{facet}?.querySelector(".o_facet_remove")'
+        index = self.chrome.evaluate(f'''[...document.querySelectorAll('.o_searchview_facet .o_facet_remove')]
+            .indexOf({remove})''')
+        if index >= 0:
+            self.click('.o_searchview_facet .o_facet_remove', index=index)
+            self._wait(f'!({facet})')
+            if self.capture:
+                self._settled(time.monotonic())
+        self.visible(_CARD, 'Offline Gate')
+
     def pipeline(self):
         self.open(self.records['pipeline'], _KANBAN)
+        if self.current != 'boot_pipeline':
+            self._show_team_opportunities()
+        elif self.database.evidence.get('desktop_pipeline'):
+            self.visible(f'{_KANBAN}:not(.o_view_sample_data *) {_CARD}')
 
     def lead(self, case):
         self.open(f"{self.records['pipeline']}/{self.records['leads'][case]}", _FORM)
@@ -917,36 +1196,60 @@ class _Desktop:
         self.click(_SAVE)
         self.visible('.o_form_view .o_form_saved, .o_form_view.o_form_saved')
 
+    def save_stage(self):
+        stage = 'Offline Gate Qualified'
+        self.click('button.o_arrow_button', stage)
+        self.visible('button.o_arrow_button_current', stage)
+        self.click(_SAVE)
+        self.visible('.o_form_view .o_form_saved, .o_form_view.o_form_saved')
+
     def choose_team(self):
         self.click('.o_cp_team_switcher')
         self.click('.crm_team_switcher_dropdown .dropdown-item', 'Offline Gate Sales Team')
         self.visible('.o_cp_team_switcher', 'Offline Gate Sales Team')
 
     def search(self):
-        self.edit(_SEARCH, 'Offline Gate')
-        self.chrome.key('Enter')
-        self.visible('.o_searchview_facet', 'Offline Gate')
+        self._show_team_opportunities()
+        query = 'Offline Gate'
+        self.edit(_SEARCH, query)
+        self.click('.o_searchview_autocomplete .dropdown-item:has(b.fst-italic)', query)
+        self.visible('.o_searchview_facet', query)
+
+    def load_more(self):
+        selector = '.o_kanban_load_more button, .o_kanban_load_more a'
+        if not self.capture:
+            self.click(selector)
+            return
+        self._load_more_in_frame(selector)
+
+    def _load_more_in_frame(self, selector):
+        button = self._selector(selector)
+        group_id, count = self._wait(f'''(() => {{
+            const group = ({button})?.closest('{_GROUP}');
+            return group && [group.dataset.id, group.querySelectorAll('{_CARD}').length];
+        }})()''')
+        self.click(selector)
+        group = json.dumps(f'{_GROUP}[data-id={json.dumps(group_id)}]')
+        cards = f'document.querySelector({group})?.querySelectorAll({json.dumps(_CARD)})'
+        self._wait(f'Boolean(({cards})?.[{count}])')
+        # Anchor to the appended card instead of depending on scroll restoration.
+        self.chrome.evaluate(f'''({cards})[{count}].scrollIntoView({{
+            block: 'center', inline: 'nearest', behavior: 'instant',
+        }})''')
 
     def drag(self, names):
-        first = self.pointer(_CARD, names[0])
         if len(names) > 1:
-            self.chrome._page_call('Input.dispatchMouseEvent', {
-                'type': 'mousePressed', 'x': first[0], 'y': first[1], 'button': 'left',
-                'clickCount': 1, 'modifiers': 1,
-            })
-            self.chrome._page_call('Input.dispatchMouseEvent', {
-                'type': 'mouseReleased', 'x': first[0], 'y': first[1], 'button': 'left',
-                'clickCount': 1, 'modifiers': 1,
-            })
+            self.chrome.click_node(self._selector(_CARD, names[0]), timeout=SETTLE_SECONDS, modifiers=1)
             for name in names[1:]:
                 self.click(_CARD, name)
             self._wait(f'document.querySelectorAll(".o_record_selected").length === {len(names)}')
-        start = self.pointer(_CARD, names[-1])
-        target = self.pointer(f'{_GROUP} .o_column_title', 'Offline Gate Qualified')
-        end = [target[0], target[1] + 70]
-        trail = [[start[0] + (end[0] - start[0]) * i / 16, start[1] + (end[1] - start[1]) * i / 16]
-                 for i in range(1, 17)]
-        self.chrome.mouse([start, *trail])
+        x, y = self.pointer(f'{_GROUP} .o_column_title', 'Offline Gate Qualified')
+
+        def trail(start):
+            return [(start[0] + (x - start[0]) * i / 16, start[1] + (y + 70 - start[1]) * i / 16)
+                    for i in range(1, 17)]
+
+        self.chrome.drag_node(self._selector(_CARD, names[-1]), trail, timeout=SETTLE_SECONDS)
         for name in names:
             self._wait(f'''[...document.querySelectorAll('{_GROUP}')].some(group =>
                 group.querySelector('.o_column_title')?.innerText.includes('Offline Gate Qualified') &&
@@ -963,17 +1266,23 @@ class _Desktop:
 
     def action_menu(self, label, *, confirm=True):
         self.click('.o_cp_action_menus button[data-hotkey=u]')
-        self.click('.o_menu_item', self._translate(label))
+        self.click(f'.o_menu_item:has([data-icon={json.dumps(label.lower())}])')
         if confirm:
-            self.click('.modal-footer .btn-primary')
+            button = 'btn-danger' if label == 'Delete' else 'btn-primary'
+            self.click(f'.modal-footer .{button}')
             self._wait("!document.querySelector('.modal.show')")
 
     def lost(self):
+        note = 'Parity closing note'
         self.click('button[data-hotkey=l]')
         self.click('.modal [name=lost_reason_id] .o_selection_badge', 'Offline Gate Budget')
-        self.edit('.modal [name=lost_feedback] textarea', 'Parity closing note')
+        self.edit('.modal [name=lost_feedback] .odoo-editor-editable', note)
         self.click('.modal button[name=action_lost_reason_apply]')
-        self.visible('.ribbon', self._translate('Lost'))
+        self.visible('button[name=action_restore]')
+        self.visible('.ribbon span.text-bg-danger')
+        reason = self._selector('.o_form_view [name=lost_reason_id]')
+        self._wait(f'(({reason})?.querySelector("input")?.value ?? ({reason})?.innerText) === "Offline Gate Budget"')
+        self.visible('.o-mail-Message-body', note)
 
     def note(self):
         self.click('.o-mail-Chatter-logNote')
@@ -982,6 +1291,16 @@ class _Desktop:
         self.visible('.o-mail-Message', 'Parity note')
 
     def activity(self):
+        self.chrome.evaluate(r'''(() => {
+            window.__crmGatePreviews = [];
+            document.addEventListener('load', ({target}) => {
+                if (!(target instanceof HTMLIFrameElement)) return;
+                const {origin, pathname} = new URL(target.src, location.href);
+                if (origin === location.origin && /^\/mail\/attachment\/render_text\/\d+$/.test(pathname)) {
+                    window.__crmGatePreviews.push(pathname);
+                }
+            }, true);
+        })()''')
         self.click('.o-mail-Activity-markDone')
         self.edit('.o-mail-ActivityMarkAsDone textarea', 'Parity activity feedback')
         self.click('.o-mail-ActivityMarkAsDone button.btn-primary.mx-2')
@@ -1019,12 +1338,14 @@ class _Desktop:
         self.action_menu('Archive')
 
     def progress(self):
-        self.click('.o_column_progress .progress-bar')
+        self.click('.o_column_progress .progress-bar.o_bar_has_records')
         self.visible('.o_column_progress .progress-bar-striped')
 
     def rotting(self):
-        self.click('.o_kanban_group .badge.text-bg-danger.cursor-pointer')
-        self.visible('.o_kanban_group .badge.text-bg-danger.cursor-pointer')
+        active = 'Boolean(document.querySelector(".o_kanban_group_show_danger"))'
+        before = self.chrome.evaluate(active)
+        self.click('.o_kanban_header .badge.text-bg-danger')
+        self._wait(f'{active} !== {json.dumps(before)}')
 
     def calendar(self):
         self.pipeline()
@@ -1039,7 +1360,11 @@ class _Desktop:
         self.open(f"{action}/{self.records['partners']['sync']}", '.o_form_view')
         self.visible('.o-mail-Chatter')
 
+    def discuss(self):
+        self.open('/odoo/action-mail.action_discuss', '.o-mail-Discuss')
+
     def logout(self, *, identity=False):
+        self.logout_start = len(self.chrome.network_records())
         if identity:
             self.chrome.evaluate('''(() => {
                 const service = odoo.__WOWL_DEBUG__.root.env.services.check_identity;
@@ -1050,9 +1375,42 @@ class _Desktop:
         else:
             self.click('.o_user_menu')
             self.click('[data-menu=logout]')
-        self.visible('input[name=login]')
+        self._wait('location.pathname === "/web/login"')
+        self.visible('input[name=login], .o_user_switch .list-group-item-action')
 
-    def _settled(self, start, *, background_paths=()):
+    def _observe_browser_completion(self, start):
+        remaining = max(0, start + SETTLE_SECONDS - time.monotonic())
+        if self.current == 'activity':
+            previews = self.chrome.wait_for('window.__crmGatePreviews?.length && window.__crmGatePreviews',
+                                            timeout=remaining)
+            responses = self.chrome.network_records(target_type='page')
+            loaded = {row['request_id'] for row in responses
+                      if _path(row) in previews and row.get('status') == 200 and row['resource_type'] == 'Document'}
+            if not loaded:
+                message = 'The activity attachment did not load in its preview frame.'
+                raise EvidenceError(message)
+            self.completed_requests.update(loaded)
+        if self.current in ('menu_logout', 'identity_logout'):
+            self.chrome.wait_for('document.readyState === "complete"', timeout=remaining)
+            rows = self.chrome.network_records(since=self.logout_start)
+            redirects = {row['request_id'] for row in rows if _is_logout_post(row) and row['state'] == 'redirect'
+                         and row['resource_type'] == 'Fetch' and _successful(row)}
+            documents = [row['url'] for row in rows if row['target_type'] == 'page' and _path(row) == '/web/login'
+                         and row['resource_type'] == 'Document' and row['state'] == 'finished' and _successful(row)]
+            replies = {row['request_id'] for row in rows if row['request_id'] in redirects and row['url'] in documents
+                       and row['resource_type'] == 'Fetch' and 200 <= row.get('status', 0) < 300}
+            self.completed_requests.update(replies)
+            if replies:
+                # Logout consumes the response URL, not the body of the worker response.
+                self.completed_requests.update(row['request_id'] for row in rows if row.get('from_worker')
+                                               and _is_logout_post(row) and row['resource_type'] == 'Fetch'
+                                               and 200 <= row.get('status', 0) < 300)
+
+    def _settled(self, start, *, background_paths=(), loading_selector='.o_blockUI'):
+        self._observe_browser_completion(start)
+        document = self.chrome.evaluate('performance.timeOrigin') if self.capture else None
+        # On navigation, the bus batches subscription and presence traffic for 500 ms.
+        idle = IDLE_SECONDS + (0.5 if document != self.settled_document else 0)
         last_change = time.monotonic()
         previous = None
         while time.monotonic() - start < SETTLE_SECONDS:
@@ -1062,15 +1420,38 @@ class _Desktop:
             if previous != current:
                 last_change = time.monotonic()
                 previous = current
-            pending = any((r['state'] == 'started' and r.get('resource_type') not in ('WebSocket', 'EventSource'))
-                          or (self.capture and r.get('body', {}).get('reason') == 'awaiting DevTools') for r in rows)
-            if not pending and time.monotonic() - last_change >= IDLE_SECONDS:
-                if self.chrome.evaluate('''new Promise(resolve => requestAnimationFrame(() =>
-                    requestAnimationFrame(() => resolve(!document.querySelector('.o_blockUI')))))'''):
+            # Browser completion does not fill missing CDP bodies; the comparison still records those gaps.
+            pending = any(r['request_id'] not in self.completed_requests and (
+                (r['state'] == 'started' and r.get('resource_type') not in ('WebSocket', 'EventSource'))
+                or (self.capture and r.get('body', {}).get('reason') == 'awaiting DevTools')
+            ) for r in rows)
+            if not pending and time.monotonic() - last_change >= idle:
+                if self.chrome.evaluate(f'''new Promise(resolve => requestAnimationFrame(() =>
+                    requestAnimationFrame(() => resolve(!document.querySelector({json.dumps(loading_selector)})))))'''):
+                    self.settled_document = document
                     return
             time.sleep(.025)
         message = 'The desktop page did not go idle.'
         raise EvidenceError(message)
+
+    def _settle_paint(self, deadline):
+        if self.current == 'won':
+            self.chrome.wait_for('!document.querySelector(".o_reward")', timeout=max(0, deadline - time.monotonic()))
+        self.chrome.wait_for('''document.getAnimations().every(animation => {
+            const timing = animation.effect?.getComputedTiming();
+            return !timing || !Number.isFinite(timing.endTime) || animation.playState !== 'running';
+        })''', timeout=max(0, deadline - time.monotonic()))
+        self.chrome.evaluate('''document.fonts.ready.then(() => new Promise(resolve => {
+            for (const animation of document.getAnimations()) {
+                const pipelineStripe = animation.animationName === 'progress-bar-stripes' &&
+                    animation.effect?.target?.matches?.('.o_column_progress .progress-bar-animated');
+                if (animation.animationName?.startsWith('o-tour-pointer-bounce-') || pipelineStripe) {
+                    animation.pause();
+                    animation.currentTime = 0;
+                }
+            }
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+        }))''')
 
     def _committed(self):
         current = self.target.observer.committed_rows()
@@ -1099,11 +1480,16 @@ class _Desktop:
             })),
         })''')
 
+    def _expected_request(self, row):
+        return _successful(row) and (row['state'] in ('finished', 'redirect') or
+                                     (_is_logout_post(row) and row['request_id'] in self.completed_requests))
+
     def step(self, name, action, *, request=None):
         self.current = name
         network = len(self.chrome.network_records())
         storage = len(self.chrome.storage_events()) if self.capture else 0
-        sql = len(self.target.read_sql()) if self.capture else 0
+        if self.capture and self.sql_collected is None:
+            self.sql_collected = len(self.target.read_sql())
         trace = self.capture and name == 'boot_pipeline'
         if trace:
             self.chrome.trace_bundle_boot()
@@ -1111,7 +1497,18 @@ class _Desktop:
         start = time.monotonic()
         try:
             action()
+            if self.capture:
+                self.chrome._page_call('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': -1, 'y': -1})
+                if self.chrome.evaluate("Boolean(document.querySelector('.o_web_client'))"):
+                    self.chrome.wait_for('''(() => {
+                        const store = odoo.__WOWL_DEBUG__?.root.env.services['mail.store'];
+                        return store?.self_user?.im_status === 'online' && Boolean(document.querySelector(
+                            '.o_user_menu .o-mail-ImStatus.text-success[data-icon="circle"]'));
+                    })()''', timeout=max(0, start + SETTLE_SECONDS - time.monotonic()))
             self._settled(start)
+            if self.capture:
+                self.chrome.evaluate('document.activeElement?.closest("input, textarea, [contenteditable=true]")?.blur()')
+                self._settle_paint(start + SETTLE_SECONDS)
         finally:
             if trace:
                 self.compiles = self.chrome.bundle_compile_events()
@@ -1127,12 +1524,16 @@ class _Desktop:
         self.timings[name] = timings
         events = self.chrome.network_records(since=network)
         page = [row for row in events if row['target_type'] == 'page']
-        if request and not any(re.search(request, _path(row)) and _successful(row) for row in page):
+        if request and not any(re.search(request, _path(row)) and self._expected_request(row) for row in page):
             message = 'The expected online request was not observed.'
             raise EvidenceError(message)
         if not self.capture:
             return
         worker = [row for row in events if row['target_type'] != 'page']
+        self.chrome.observed_response_bodies(events, self.completed_requests)
+        if name in _LOGOUT_STEPS:
+            page = _join_logout_relay(page, worker)
+        self.chrome.observed_bundle_inputs(page)
         dom = self._dom()
         if (dom['width'], dom['height']) != (1920, 1080):
             message = 'The desktop layout is not 1920 by 1080.'
@@ -1143,17 +1544,22 @@ class _Desktop:
         if dom['client'] and self.language.startswith('ar') and dom['clientDirection'] != 'rtl':
             message = 'The Arabic web client did not use a right-to-left layout.'
             raise EvidenceError(message)
-        statements = self.target.read_sql()[sql:]
-        for event in self.chrome.parity_events[len(self.activity):]:
-            self.activity.append(event | {'step': name})
+        for event in self.chrome.parity_events[len(self.activity_events):]:
+            self.activity_events.append(event | {'step': name})
         incomplete = _capture_gaps(page)
         if dom['client'] and dom['darkBundle'] != self.dark:
             incomplete.append('The web client did not load the requested color scheme.')
+        state = self._committed()
+        png = self.chrome.screenshot()
+        storage_events = self.chrome.storage_events(since=storage)
+        # Keep native asynchronous SQL through the captured frame and leave no gap between windows.
+        log = self.target.read_sql()
+        statements = log[self.sql_collected:]
+        self.sql_collected = len(log)
         if request and not statements:
             incomplete.append('No server SQL reached the database log window.')
-        self.steps[name] = _Step(page, [_sql_row(row) for row in statements], self._committed(), dom,
-                                 self.chrome.screenshot(), worker, self.chrome.storage_events(since=storage),
-                                 timings, incomplete)
+        self.steps[name] = _Step(page, [_sql_row(row) for row in statements], state, dom, png, worker,
+                                 storage_events, timings, incomplete)
 
     def run(self):
         rep = self.records['action_owners']['delete']
@@ -1161,8 +1567,7 @@ class _Desktop:
         self.step('boot_pipeline', self.pipeline, request=r'/web/dataset/.*/crm\.lead/')
         self.step('switch_team', self.choose_team, request=r'/web/dataset/.*/crm\.lead/')
         self.step('search', self.search, request=r'/web/dataset/.*/crm\.lead/')
-        self.step('load_more', lambda: self.click('.o_kanban_load_more button, .o_kanban_load_more a'),
-                  request=r'/web/dataset/.*/crm\.lead/')
+        self.step('load_more', self.load_more, request=r'/web/dataset/.*/crm\.lead/')
         self.step('progress_filter', self.progress, request=r'/web/dataset/.*/crm\.lead/')
         self.step('progress_clear', lambda: self.click('.o_column_progress .progress-bar-striped'),
                   request=r'/web/dataset/.*/crm\.lead/')
@@ -1171,8 +1576,7 @@ class _Desktop:
         self.step('open_lead', lambda: self.lead('contact'), request=r'/crm\.lead/web_read$')
         self.step('save_contact', self.save_contact, request=r'/crm\.lead/web_save$')
         self.step('open_stage_lead', lambda: self.lead('stage'), request=r'/crm\.lead/web_read$')
-        self.step('statusbar_stage', lambda: self.click('button.o_arrow_button', 'Offline Gate Qualified'),
-                  request=r'/crm\.lead/web_save$')
+        self.step('statusbar_stage', self.save_stage, request=r'/crm\.lead/web_save$')
         self.step('return_to_pipeline', self.pipeline, request=r'/web/dataset/.*/crm\.lead/')
         self.step('single_drag', lambda: self.drag([self.records['selectors']['move']]),
                   request=r'/crm\.lead/web_save$')
@@ -1198,7 +1602,7 @@ class _Desktop:
         self.step('forecast', lambda: self.open('/odoo/action-crm.crm_lead_action_forecast', _KANBAN),
                   request=r'/web/dataset/.*/crm\.lead/')
         self.step('contacts', self.contacts, request=r'/res\.partner/web_read$')
-        self.step('discuss', lambda: self.open('/odoo/action-mail.action_discuss', '.o-mail-Discuss'))
+        self.step('discuss', self.discuss)
         self.step('menu_logout', self.logout, request=r'^/web/session/logout$')
         self.step('admin_login', lambda: self.login('admin'), request=r'^/web/login$')
         self.step('settings', self.settings, request=r'/res\.config\.settings/')
@@ -1253,11 +1657,13 @@ def _observe(target, configuration, arm, *, capture, dark, language):
     background = {'unexpected_page_requests': sum(map(_forbidden, page))}
     if capture:
         events = target.chrome.storage_events()
-        tail = [event | {'step': driver.current} for event in target.chrome.parity_events[len(driver.activity):]]
-        background.update(page=page, worker=[row for row in network if row['target_type'] != 'page'],
-                          events=events, activity=driver.activity + tail, tracking=driver.tracking,
+        tail = [event | {'step': driver.current} for event in target.chrome.parity_events[len(driver.activity_events):]]
+        background.update(feature_assets=target.feature_assets, page=page,
+                          worker=[row for row in network if row['target_type'] != 'page'],
+                          events=events, activity=driver.activity_events + tail, tracking=driver.tracking,
                           compiles=driver.compiles, targets=target.chrome.targets(),
                           step_pages={name: step.page for name, step in driver.steps.items()})
+        _write(target.chrome.run_dir / 'desktop-activity.json', background['activity'])
         if target.cost_probe is not None:
             background['independent_cost_probe'] = _collect_supplemental(target.cost_probe)
     return _Run(driver.steps, driver.timings, facts, background, problem, driver.current if problem else '')
@@ -1278,8 +1684,8 @@ def _finished_at(row):
     return row['wall_time_ms'] + (row['ended'] - row['started']) * 1000
 
 
-def _shell_version(row):
-    if row.get('resource_type') != 'Document' or row.get('status') != 200 or not re.match(r'^/odoo(?:/|$)', _path(row)):
+def _shell_version(row, resource_type='Document'):
+    if row.get('resource_type') != resource_type or row.get('status') != 200 or not re.match(r'^/odoo(?:/|$)', _path(row)):
         return None
     parts = row.get('body', {}).get('parts', ())
     registry = next((part['session'].get('registry_hash') for part in parts if 'session' in part), None)
@@ -1290,8 +1696,9 @@ def _shell_version(row):
 def _shell_trace(run):
     result = defaultdict(list)
     for event in run['activity']:
-        if event['type'] in ('worker-precache', 'worker-precache-ack', 'shell-readiness') and event.get('request'):
-            result[event['request'], event['type']].append(event)
+        kind = event['type']
+        if kind == 'shell-readiness' or (kind in ('worker-precache', 'worker-precache-ack') and event.get('request')):
+            result[event.get('request'), kind].append(event)
     return result
 
 
@@ -1303,7 +1710,9 @@ def _precache_windows(run):
         if _STATIC.fullmatch(_path(row)) and _successful(row):
             observed[document, _json(row['url'])].append(_finished_at(row))
         if version := _shell_version(row):
-            shells[document] = (version, _finished_at(row))
+            icons = {_json({'path': path, 'query': []}) for path in row['body'].get('icons', ())
+                     if _STATIC.fullmatch(path)}
+            shells[document] = (version, _finished_at(row), _json(row['url']), icons)
     windows, versions, invalid = {}, set(), 0
     sessions, owners = {}, Counter()
     trace = _shell_trace(run)
@@ -1322,34 +1731,50 @@ def _precache_windows(run):
             owners[owner] += 1
             invalid += owners[owner] > 1
             continue
+        request = event.get('request')
+        key = (document, epoch, request)
         if message == 'offline_session':
-            key = (document, epoch)
-            invalid += key in sessions
+            invalid += not request or key in sessions
             sessions[key] = event['at']
             continue
-        sent = sessions.pop((document, epoch), None)
-        request = event.get('request')
-        version, finished = shells.get(document, (None, None))
-        urls = {_json(url) for url in resources}
+        version, finished, shell, icons = shells.get(document, (None, None, None, set()))
         received = trace[request, 'worker-precache']
+        acks = trace[request, 'worker-precache-ack']
+        if generation := event.get('generation'):
+            matches = [window for window in windows.values() if not window.get('verification') and window['version'] == version
+                       and window['epoch'] == epoch and window['generation'] == generation and window['ready']]
+            if (request not in windows and len(matches) == len(received) == len(acks) == 1 and _root_worker(received[0])
+                    and _root_worker(acks[0]) and received[0].get('generation') == generation and received[0].get('epoch') == epoch
+                    and acks[0].get('generation') == generation and acks[0].get('epoch') == epoch and acks[0].get('scope') == version[0]
+                    and acks[0].get('success') and received[0]['target_id'] == acks[0]['target_id']
+                    and event['at'] <= received[0]['at'] + 1 <= acks[0]['at'] + 1):
+                windows[request] = {'verification': True, 'step': event['step'], 'document': document,
+                                    'version': version, 'epoch': epoch, 'generation': generation,
+                                    'ready': True, 'start': event['at'], 'end': acks[0]['at']}
+            else:
+                invalid += 1
+            continue
+        sent = sessions.pop(key, None)
+        urls = {_json(url) for url in resources}
         if (sent is None or sent > event['at'] or not request or request in windows or not version
                 or version in versions or finished > event['at'] or not urls or len(urls) != len(resources)
-                or any(not any(start <= event['at'] for start in observed[document, url]) for url in urls)
                 or len(received) != 1 or not _root_worker(received[0]) or received[0].get('epoch') != epoch
                 or received[0]['at'] + 1 < event['at']):
             invalid += 1
             continue
         source = received[0]
-        acks = trace[request, 'worker-precache-ack']
         end = source['at'] + SETTLE_SECONDS * 1000
         if acks and (len(acks) != 1 or not _root_worker(acks[0]) or acks[0]['target_id'] != source['target_id']
                      or acks[0].get('epoch') != epoch or acks[0].get('scope') != version[0]
                      or not source['at'] <= acks[0]['at'] <= end):
             invalid += 1
             continue
+        loaded = {url for url in urls if url in icons or any(at <= event['at'] for at in observed[document, url])}
+        invalid += loaded != urls
         versions.add(version)
-        windows[request] = {'document': document, 'version': version, 'epoch': epoch, 'urls': urls,
+        windows[request] = {'document': document, 'version': version, 'epoch': epoch, 'urls': loaded, 'shell': shell,
                             'worker': source['target_id'], 'start': source['at'], 'end': acks[0]['at'] if acks else end,
+                            'generation': acks[0].get('generation') if acks else None,
                             'ready': bool(acks and acks[0]['success'])}
     return windows, len(versions), invalid + len(sessions)
 
@@ -1367,8 +1792,8 @@ def _worker_lifecycle(run):
 
 
 def _window_workers(windows, row):
-    return {request: window for request, window in windows.items() if window['worker'] == row['target_id']
-            and window['start'] <= row['at'] <= window['end']}
+    return {request: window for request, window in windows.items() if not window.get('verification')
+            and window['worker'] == row['target_id'] and window['start'] <= row['at'] <= window['end']}
 
 
 def _extra_worker(pin, branch, windows, lifecycle):
@@ -1378,31 +1803,45 @@ def _extra_worker(pin, branch, windows, lifecycle):
     baseline = Counter(map(key, pin['worker']))
     origins = defaultdict(list)
     for row in branch['activity']:
-        if row['type'] == 'worker-fetch' and row['precache'] and _root_worker(row):
-            url = _json(row['urls'][0])
-            for request, window in _window_workers(windows, row).items():
-                if url in window['urls']:
-                    origins[row['target_id'], url].append((row['at'], request, window['end']))
-    extra, precache = [], {}
+        if row['type'] != 'worker-fetch' or not _root_worker(row):
+            continue
+        url = _json(row['urls'][0])
+        for request, window in _window_workers(windows, row).items():
+            source = row.get('source')
+            if ((source == 'cacheAsset' and url in window['urls'])
+                    or (source == 'bindShell' and url == window['shell'])):
+                origins[row['target_id'], url].append((row['at'], request, window['end'], source))
+    extra, precache, shell_fetches = [], {}, set()
+    relayed = {tuple(row['relayed_request']) for page in branch['step_pages'].values()
+               for row in page if 'relayed_request' in row}
     install = lifecycle.get('worker-install')
     imports = 0
     for row in branch['worker']:
-        signature = key(row)
-        if baseline[signature]:
-            baseline[signature] -= 1
+        if (row['target'], row['request_id']) in relayed:
             continue
+        signature = key(row)
         url = _json(row['url'])
         valid = _root_worker(row) and row['method'] == 'GET' and row['state'] == 'finished' and row.get('status') == 200
-        matched = ([request for at, request, end in origins[row['target'], url]
+        matched = ([(request, source) for at, request, end, source in origins[row['target'], url]
                     if at <= row['wall_time_ms'] + 1 and _finished_at(row) <= end + 1] if valid else [])
         if (valid and _path(row) == '/web/static/src/core/offline/offline_journal.js' and not imports and install
                 and row['target'] == install['target_id'] and _finished_at(row) <= install['at']):
             imports += 1
-        elif len(matched) == 1 and url not in precache:
-            precache[url] = (matched[0], _finished_at(row))
+        elif len(matched) == 1:
+            request, source = matched[0]
+            if source == 'cacheAsset' and url not in precache:
+                cache_hit = (row.get('from_disk') or row.get('from_memory')) and row.get('encoded_bytes') == 0
+                precache[url] = (request, _finished_at(row), bool(cache_hit))
+            elif (source == 'bindShell' and request not in shell_fetches
+                  and _shell_version(row, 'Fetch') == windows[request]['version']):
+                shell_fetches.add(request)
+            else:
+                extra.append(row)
+        elif baseline[signature]:
+            baseline[signature] -= 1
         else:
             extra.append(row)
-    return extra, precache, imports
+    return extra, precache, len(shell_fetches), imports
 
 
 def _readiness_writes(run, windows):
@@ -1412,19 +1851,29 @@ def _readiness_writes(run, windows):
         if not window['ready']:
             continue
         end = window['end']
-        calls = trace[request, 'shell-readiness']
-        for kind in ('readiness', 'boot'):
-            matching = [row for row in calls if row['kind'] == kind]
-            if len(matching) != 1:
-                break
-            row = matching[0]
-            scope, epoch = window['version'][0], window['epoch']
-            if (not row['success'] or _page_document(row) != window['document'] or row.get('scope') != scope
-                    or row.get('epoch') != epoch or row['start'] + 1 < end or row['at'] < row['start']
-                    or row['at'] > window['end'] + SETTLE_SECONDS * 1000):
-                break
-            ready[window['document'], kind, scope, epoch].append((request, row['start'], row['at']))
-            end = row['at']
+        scope, epoch = window['version'][0], window['epoch']
+        calls = defaultdict(list)
+        verification = window.get('verification')
+        deadline = end + SETTLE_SECONDS * 1000
+        if verification:
+            for other in windows.values():
+                if (other.get('verification') and other['document'] == window['document'] and other['step'] == window['step']
+                        and other['start'] > window['start']):
+                    deadline = min(deadline, other['start'])
+        for row in trace[None if verification else request, 'shell-readiness']:
+            if (row['success'] and _page_document(row) == window['document'] and row.get('scope') == scope
+                    and row.get('epoch') == epoch and row.get('generation') == window['generation']
+                    and (not verification or row['step'] == window['step'])
+                    and end <= row['start'] + 1 and row['start'] <= row['at'] <= deadline):
+                calls[row['kind']].append(row)
+        if len(calls['readiness']) != 1:
+            continue
+        saved, = calls['readiness']
+        ready[window['document'], 'readiness', scope, epoch].append((request, saved['start'], saved['at']))
+        if not verification and len(calls['boot']) == 1:
+            boot, = calls['boot']
+            if boot['start'] <= saved['start'] <= saved['at'] <= boot['at']:
+                ready[window['document'], 'boot', scope, epoch].append((request, saved['at'], boot['at']))
     return ready
 
 
@@ -1433,6 +1882,34 @@ _LOGOUT_STEPS = ('menu_logout', 'identity_logout')
 
 def _is_logout_post(row):
     return row['method'] == 'POST' and _path(row) == '/web/session/logout'
+
+
+def _join_logout_relay(page, worker):
+    posts = [row for row in page if _is_logout_post(row) and row.get('from_worker')]
+    if len(posts) != 1 or not (response := posts[0].get('response_observation')):
+        return page
+    post = posts[0]
+    requests = defaultdict(list)
+    for row in worker:
+        if _root_worker(row):
+            requests[row['target'], row['request_id']].append(row)
+    chains = [chain for chain in requests.values() if len(chain) > 1 and _is_logout_post(chain[0])
+              and chain[0]['url'] == post['url'] and chain[0].get('post') == post.get('post')
+              and post['wall_time_ms'] <= chain[0]['wall_time_ms']
+              and chain[-1].get('response_observation') == response and chain[-1]['status'] == post['status']
+              and chain[-1]['state'] == 'finished' and _successful(chain[-1])
+              and all(row['state'] == 'redirect' and _successful(row) and row.get('location') == following['url']
+                      and row['ended'] == following['started'] and following['method'] == 'GET'
+                      for row, following in pairwise(chain))]
+    if len(chains) != 1:
+        return page
+    chain = [row | {key: post[key] for key in ('target', 'target_type', 'target_url', 'request_id', 'page_document')}
+             | {'relayed_request': [row['target'], row['request_id']]} for row in chains[0]]
+    chain[0]['wall_time_ms'] = post['wall_time_ms']
+    restored = []
+    for row in page:
+        restored.extend(chain if row is post else (row,))
+    return restored
 
 
 def _logout_post(page, document):
@@ -1547,9 +2024,91 @@ def _logout_fences(run):
     return fences, missing
 
 
+def _crm_capture_loads(requests):
+    loads = Counter()
+    lead_model = equality_token('crm.lead')
+    thread_route, messages_route = map(equality_token, ('mail.thread', '/mail/thread/messages'))
+    for request in requests:
+        if not _rpc_completed(request):
+            continue
+        path = _path(request)
+        result = request['body']['value']['result']
+        if path in ('/web/dataset/call_kw/crm.lead/web_read', '/web/dataset/call_kw/crm.lead/web_save'):
+            loads['lead'] += int(isinstance(result, list) and bool(result)
+                                 and all(isinstance(record, dict) and type(record.get('id')) is int for record in result))
+        elif path in ('/web/dataset/call_kw/crm.lead/web_search_read', '/web/dataset/call_kw/crm.lead/web_read_group'):
+            loads['pipeline'] += 1
+        elif path == '/mail/store' and isinstance(result, dict):
+            threads = {record['id'] for record in result.get('mail.thread', ())
+                       if record.get('model') == lead_model and type(record.get('id')) is int
+                       and record.get('hasReadAccess') is not False}
+            replies = {record['id'] for record in result.get('DataResponse', ())
+                       if type(record.get('id')) is int and isinstance(record.get('messages'), list)}
+            for fetch in request.get('post', {}).get('value', {}).get('params', {}).get('fetch_params', ()):
+                if not isinstance(fetch, list) or len(fetch) < 2:
+                    continue
+                name, params, *ident = fetch
+                if not isinstance(params, dict) or params.get('thread_model') != lead_model:
+                    continue
+                if name == thread_route and params.get('thread_id') in threads and params.get('request_list'):
+                    loads['history'] += 1
+                elif name == messages_route and len(ident) == 1 and type(ident[0]) is int and ident[0] in replies:
+                    filters = params.get('fetch_params') or {}
+                    if isinstance(filters, dict) and not (filters.get('search_term') or filters.get('search_filter')):
+                        loads['history'] += 1
+                        loads['history_window'] += 1
+    return loads
+
+
+def _history_window_writes(activity, commits):
+    transactions = defaultdict(list)
+    for index, row in enumerate(activity):
+        if row['type'] != 'idb' or row.get('db') != 'crm_offline' or not row.get('crm_tx'):
+            continue
+        key = _page_document(row), row['crm_tx']
+        if commits.get(key, 0) >= row['at']:
+            transactions[key].append((index, row))
+    windows, proven = defaultdict(set), set()
+    for key in sorted(transactions, key=commits.__getitem__):
+        rows = transactions[key]
+        roots = [(row['historyEpoch'], row['historyScope']) for _, row in rows
+                 if row['kind'] == 'history' and row['op'] == 'put' and row.get('historyScope') and row.get('historyEpoch')]
+        inserts, prior = Counter(), {}
+        for index, row in rows:
+            op, epoch, scope = row['op'], row.get('historyEpoch'), row.get('historyScope')
+            if op == 'clear':
+                windows.clear()
+            if op == 'delete' and row['kind'] == 'crm-owner-prefix' and epoch:
+                for address in [address for address in windows if address[0] == epoch]:
+                    del windows[address]
+            if row['kind'] != 'historyWindow' or not epoch or not scope:
+                continue
+            scope = epoch, scope
+            known = windows[scope]
+            previous = prior.setdefault(scope, len(known))
+            if row.get('historyRange') and op == 'delete':
+                known.clear()
+                continue
+            if not (window := row.get('historyWindow')):
+                continue
+            same_history = roots == [scope]
+            if op == 'put' and window not in known:
+                inserts[scope] += 1
+                # One incoming range can split an existing range at each end.
+                if same_history and inserts[scope] <= previous + 2:
+                    proven.add(index)
+                known.add(window)
+            elif op == 'delete' and window in known:
+                if same_history:
+                    proven.add(index)
+                known.remove(window)
+    return proven
+
+
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
-        fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls')
+        fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls',
+                  'rpcReference')
         source = 'fixture document' if _page_document(row) else row.get('target_url')
         if row.get('db') == 'offline_queue' and row.get('store') == 'scope' and row.get('kind') in _JOURNAL_KEY_SLOTS:
             row = row | {'store': 'keys'}
@@ -1559,36 +2118,133 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
     baseline = Counter(signature(row) for row in pin['activity'] if row['type'] in types and not _shared_cache_event(row))
     paired = _paired_shared_cache_events(pin, branch)
     captures = defaultdict(list)
+    crm_roots = defaultdict(list)
+    crm_writes = defaultdict(Counter)
+    crm_commits = {}
+    rpc_commits = {}
+    journal_commits = {}
+    journal_writes = defaultdict(list)
     owner_idle = {}
     for event in branch['activity']:
         if document := _page_document(event):
             if event['type'] == 'crm-capture':
-                captures[document, event['step'], event['method']].append(event['at'])
+                captures[document, event['step'], event['method']].append(event)
             elif event['type'] == 'owner-idle':
                 owner_idle.setdefault(document, event['at'])
+            elif event['type'] == 'rpc-commit':
+                rpc_commits[document, event['rpc_tx']] = event['at']
+            if journal_tx := event.get('journal_tx'):
+                key = document, journal_tx
+                if event['type'] == 'journal-commit':
+                    journal_commits[key] = event['at']
+                elif event['type'] == 'idb':
+                    journal_writes[key].append(event)
+            if transaction := event.get('crm_tx'):
+                key = document, transaction
+                if event['type'] == 'crm-commit':
+                    crm_commits[key] = event['at']
+                elif event['type'] == 'idb':
+                    op, kind = event['op'], event['kind']
+                    crm_writes[key][op, kind] += 1
+                    if op == 'put' and kind in ('pipeline', 'lead', 'history') and crm_writes[key][op, kind] == 1:
+                        crm_roots[document, event['step'], kind].append(transaction)
     readiness = _readiness_writes(branch, windows)
+    settled = [row for row in branch['activity'] if row['type'] == 'worker-precache-settled' and _root_worker(row)]
     logout_fences, disallowed = _logout_fences(branch)
+    retired_shells = defaultdict(list)
+    for event in branch['activity']:
+        if (event['type'] != 'worker-message' or event['message'] != 'offline_owner' or not event['ended']
+                or event.get('scope') != '/odoo' or [_path({'url': url}) for url in event['urls']] != [_WORKER_SCRIPT]):
+            continue
+        step, document = event['step'], _page_document(event)
+        if (step, document) not in logout_fences or not _before_logout_post(branch['step_pages'][step], document, event['at']):
+            continue
+        for request, window in windows.items():
+            if not window.get('verification') and window['ready'] and window['epoch'] == event.get('epoch'):
+                retired_shells[step, window['epoch'], window['generation']].append((request, document, event['at']))
+    requests_by_document = defaultdict(list)
+    for step, requests in branch['step_pages'].items():
+        for request in requests:
+            if document := _page_document(request):
+                requests_by_document[step, document].append(request)
+    capture_loads = {key: _crm_capture_loads(requests) for key, requests in requests_by_document.items()}
+    rpc_loads = Counter()
+    for (step, document), requests in requests_by_document.items():
+        for request in requests:
+            post = request.get('post', {})
+            if (post.get('kind') == 'json' and isinstance(value := post.get('value'), dict)
+                    and isinstance(params := value.get('params'), dict) and _rpc_completed(request)):
+                rpc_loads[step, document, _path(request), _json(params)] += 1
+    window_writes = _history_window_writes(branch['activity'], crm_commits)
+    window_captures = defaultdict(set)
+    owner_boots = {}
+    for (document, journal_tx), rows in journal_writes.items():
+        end = journal_commits.get((document, journal_tx), 0)
+        start = owner_idle.get(document)
+        if start is None or not all(start <= row['at'] <= end for row in rows):
+            continue
+        by_kind = Counter((row['op'], row['kind']) for row in rows)
+        owners = [row for row in rows if row['kind'] == 'active' and row.get('ownerBoot')]
+        if len(owners) != 1:
+            continue
+        if by_kind == {('put', 'active'): 1}:
+            owner_boots[document, journal_tx] = 'owner_boot'
+        elif owners[0]['ownerBoot']['readKeyAtBoot'] and by_kind == {
+            ('put', 'active'): 1, ('put', 'readKey'): 1, ('put', 'revision'): 1,
+        }:
+            owner_boots[document, journal_tx] = 'owner_read_key'
     budget, accepted = Counter(), Counter()
     fence = None
     for index, row in enumerate(branch['activity']):
         if row['type'] not in types:
             continue
+        if row['type'] == 'cache' and row['op'] == 'delete':
+            if row.get('failed'):
+                disallowed.append(row)
+                continue
+            if row.get('removed') is False:
+                accepted['cache_delete_misses'] += 1
+                continue
         if _shared_cache_event(row):
             if index not in paired:
                 disallowed.append(row)
             continue
         sign = signature(row)
+        step = row['step']
+        if reference := row.get('rpcReference'):
+            document = _page_document(row)
+            load = (step, document, reference['path'], _json(reference['params']))
+            if not rpc_loads[load] or rpc_commits.get((document, row.get('rpc_tx')), 0) < row['at']:
+                disallowed.append(row)
+                continue
+            rpc_loads[load] -= 1
+            if baseline[sign]:
+                baseline[sign] -= 1
+            else:
+                accepted['rpc'] += 1
+                accepted['crm_disk_captures'] += 1
+            continue
         if baseline[sign]:
             baseline[sign] -= 1
             continue
-        step = row['step']
         logout = step in _LOGOUT_STEPS
         page = branch['step_pages'].get(step, ())
         limit, scope = 0, step
         kind, store, db, op = (row.get(key) for key in ('kind', 'store', 'db', 'op'))
-        if row['type'] == 'idb' and (document := _page_document(row)):
-            document_requests = [req for req in page if _page_document(req) == document]
-            boot_write = document in owner_idle and owner_idle[document] <= row['at']
+        if logout and op == 'delete' and row.get('cache') == 'odoo-sw-cache' and row.get('kinds') in (['asset'], ['manifest']):
+            notices = retired_shells[step, row.get('epoch'), row.get('generation')]
+            if len(notices) == 1:
+                request, document, at = notices[0]
+                if (_page_document(row) == document or _root_worker(row)) and 0 <= row['at'] - at <= SETTLE_SECONDS * 1000:
+                    if row['kinds'] == ['manifest']:
+                        limit, scope, sign = 1, request, 'retired manifest'
+                    elif len(row['urls']) == 1:
+                        url = _json(row['urls'][0])
+                        if (download := precache.get(url)) and download[0] == request:
+                            limit, scope, sign = 1, request, ('retired asset', url)
+        elif row['type'] == 'idb' and (document := _page_document(row)):
+            document_requests = requests_by_document[step, document]
+            owner_boot = owner_boots.get((document, row.get('journal_tx')))
             if op == 'put' and (db, store, kind) in (('offline_queue', 'scope', 'boot'),
                                                        ('crm_offline', 'records', 'readiness')):
                 matches = [request for request, start, end in readiness[document, kind, row.get('scope'), row.get('epoch')]
@@ -1598,7 +2254,9 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             elif db == 'offline_queue' and store == 'scope' and kind == 'active' and op == 'put':
                 state, handoff = row.get('state'), row.get('handoff')
                 lineage = step, document, row.get('logout_lineage')
-                limit, scope = int(state == 'active' and boot_write), document
+                limit, scope = int(state == 'active' and owner_boot is not None), document
+                if limit:
+                    sign = (owner_boot, 'active')
                 next_fence = None
                 if state == 'ended' and (proof := logout_fences.get((step, document))) and lineage[-1] == proof[0]:
                     if handoff == 'logout_pending':
@@ -1609,8 +2267,8 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                         response_at = proof[1]
                         limit = int(response_at is not None and response_at <= row['at'])
                 fence = next_fence
-            elif db == 'offline_queue' and store in ('keys', 'scope') and kind in ('readKey', 'revision') and op == 'put':
-                limit, scope = int(boot_write), document
+            elif db == 'offline_queue' and store == 'scope' and kind in ('readKey', 'revision') and op == 'put':
+                limit, scope = int(owner_boot == 'owner_read_key'), document
             elif db == 'offline_queue' and logout and op == 'delete' and (store, kind) == ('scope', 'intake-prefix'):
                 limit = int(fence == (step, document, row.get('logout_lineage')))
             elif db == 'offline_queue' and logout and op == 'delete' and (store, kind) in (
@@ -1624,54 +2282,78 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                 limit = 1
             elif db == 'webclient_menu' and store in ('menu', '__DBVersion__') and op == 'put':
                 limit = 1 if any(_path(req) == _MENU_ROUTE and _successful(req) for req in document_requests) else 0
-            elif db == 'crm_offline' and store == 'records' and op == 'put':
-                loads = Counter('history' if _path(req) == '/mail/store' else 'lead' if _path(req).endswith('/web_read')
-                                else 'pipeline' for req in document_requests if _successful(req) and (
-                                    _path(req) == '/mail/store' or _path(req).startswith('/web/dataset/call_kw/crm.lead/')
-                                ))
+            elif db == 'crm_offline' and store == 'records' and (transaction := row.get('crm_tx')):
+                key = document, transaction
+                if crm_commits.get(key, 0) >= row['at']:
+                    loads = capture_loads.get((step, document), {})
+                    scope = key
 
-                def budget_for(kind, method):
-                    return min(loads[kind], sum(at <= row['at'] for at in captures[document, step, method]))
+                    def receipts_for(kind, method):
+                        roots = [root for root in crm_roots[document, step, kind]
+                                 if (document, root) in crm_commits and crm_writes[document, root]['put', kind] == 1]
+                        receipts = captures[document, step, method]
+                        for root, receipt in zip(roots[:loads.get(kind, 0)], receipts):
+                            if root == transaction and receipt['at'] <= row['at']:
+                                return [receipt]
+                        return []
 
-                pipeline = budget_for('pipeline', 'savePipeline')
-                lead = budget_for('lead', 'saveLead')
-                history = budget_for('history', 'saveHistory')
-                limit = {'pipeline': pipeline, 'latestPipeline': pipeline, 'lead': lead, 'history': history,
-                         'snapshot': lead + history}.get(kind, 0)
+                    pipeline = receipts_for('pipeline', 'savePipeline')
+                    lead = receipts_for('lead', 'saveLead')
+                    history = receipts_for('history', 'saveHistory')
+                    if kind == 'historyWindow' and history and index in window_writes:
+                        used = window_captures[step, document]
+                        if transaction in used or len(used) < loads.get('history_window', 0):
+                            used.add(transaction)
+                            limit, scope = 1, (key, index)
+                    elif op == 'put':
+                        limit = {'pipeline': len(pipeline), 'latestPipeline': len(pipeline),
+                                 'pipelineChoice': len(pipeline), 'pipelineRef': sum(event['refs'] for event in pipeline),
+                                 'lead': len(lead), 'history': len(history), 'historyMeta': len(history),
+                                 'snapshot': len(lead) + len(history)}.get(kind, 0)
+                        if kind in ('lookupKey', 'scope') and (pipeline or lead or history):
+                            limit, scope = 1, document
+                    elif op == 'delete' and kind == 'pipelineRef':
+                        limit = len(pipeline)
         elif _root_worker(row) and row.get('cache') == 'odoo-sw-cache':
             paths = [_path({'url': url}) for url in row.get('urls', ())]
-            stage = {('add', '/odoo/offline'): 'worker-install', ('delete', '/odoo'): 'worker-activate'}
+            stage = {('put', '/odoo/offline'): 'worker-install', ('delete', '/odoo'): 'worker-activate'}
             event = lifecycle.get(stage.get((op, paths[0]))) if len(paths) == 1 else None
             kinds, source = row.get('kinds'), row.get('source')
             matching = {request: window for request, window in _window_workers(windows, row).items()
-                        if row.get('epoch') == window['epoch']}
+                        if row.get('epoch') == window['epoch'] and row.get('generation') == window['generation']}
             if (kinds == ['legacy'] and event and event['target_id'] == row['target_id']
                     and 0 <= row['at'] - event['at'] <= SETTLE_SECONDS * 1000):
                 limit, scope = 1, 'run'
             elif kinds == ['asset'] and op == 'put' and source == 'cacheAsset' and len(row['urls']) == 1:
                 scope = _json(row['urls'][0])
                 download = precache.get(scope)
-                if download and download[0] in matching and download[1] <= row['at'] + 1:
+                if not row.get('failed') and download and download[0] in matching and download[1] <= row['at'] + 1:
                     limit = 1
-            elif kinds == ['boot'] and op == 'put' and source == 'precacheShell':
+            elif kinds in (['manifest'], ['stage']) and op == 'put' and source == 'precacheShell':
                 attempts = [request for request, window in matching.items() if window['ready']]
+                if len(attempts) == 1:
+                    limit, scope = 1, attempts[0]
+            elif kinds == ['stage'] and op == 'delete':
+                attempts = [event['request'] for event in settled if (window := windows.get(event.get('request')))
+                            and not window.get('verification') and window['ready']
+                            and event['target_id'] == row['target_id'] == window['worker']
+                            and event['epoch'] == row['epoch'] == window['epoch']
+                            and event['generation'] == row['generation'] == window['generation']
+                            and window['end'] <= event['at'] <= row['at'] <= event['at'] + SETTLE_SECONDS * 1000]
                 if len(attempts) == 1:
                     limit, scope = 1, attempts[0]
             elif op == 'put' and (kinds, source) in ((['candidate'], 'saveCandidate'), (['client'], 'bindShell')):
                 limit = sum(_shell_version(req) is not None for req in page)
-            elif op == 'delete' and logout:
-                if kinds == ['asset'] and len(row['urls']) == 1:
-                    download = precache.get(_json(row['urls'][0]))
-                    limit = int(bool(download and windows[download[0]]['epoch'] == row.get('epoch')))
-                elif kinds in (['candidate'], ['client'], ['boot']):
-                    limit = 1
+            elif op == 'delete' and logout and kinds in (['candidate'], ['client'], ['boot']):
+                limit = 1
         group = (sign, scope)
-        budget[group] += 1
-        if budget[group] <= limit:
+        if budget[group] < limit:
+            budget[group] += 1
             accepted[db or row['cache']] += 1
             if op == 'put' and kind in ('boot', 'readiness'):
-                accepted[kind] += 1
-            if op == 'put' and row.get('kinds') == ['boot']:
+                cost = 'readiness_refresh' if windows.get(scope, {}).get('verification') else kind
+                accepted[cost] += 1
+            if op == 'put' and row.get('kinds') == ['manifest']:
                 accepted['shell_cache'] += 1
         else:
             disallowed.append(row)
@@ -1701,7 +2383,7 @@ def _unattributed_storage(pin, branch):
 def _background(pin, branch):
     windows, versions, bad_messages = _precache_windows(branch)
     lifecycle, worker_installs, worker_activates, bad_lifecycle = _worker_lifecycle(branch)
-    extra, precache, imports = _extra_worker(pin, branch, windows, lifecycle)
+    extra, precache, shell_fetches, imports = _extra_worker(pin, branch, windows, lifecycle)
     bad_stores, stores = _storage_costs(pin, branch, precache, windows, lifecycle)
     unattributed = _unattributed_storage(pin, branch)
     compiles = {arm: sum(ms for url, ms in run['compiles'] if DEPLOY_BUNDLE.fullmatch(_path({'url': url})))
@@ -1728,11 +2410,15 @@ def _background(pin, branch):
     return {'verdict': verdict, 'unexpected_worker_requests': extra, 'unexpected_storage_events': bad_stores,
             'unattributed_storage_notifications': unattributed,
             'invalid_precache_messages': bad_messages, 'precache_versions': versions,
-            'precache_requests': len(precache), 'worker_script_imports': imports, 'worker_installs': worker_installs,
+            'precache_requests': len(precache), 'precache_http_cache_hits': sum(hit for _, _, hit in precache.values()),
+            'precache_shell_fetches': shell_fetches,
+            'worker_script_imports': imports, 'worker_installs': worker_installs,
             'worker_activates': worker_activates, 'invalid_worker_lifecycle': bad_lifecycle,
             'worker_registration_ms': [row['at'] - row['start'] for row in registrations],
-            'storage_observed': storage_observed, 'allowed_storage_writes': dict(stores), 'unmeasured': missing,
-            'bundle_bytes': {arm: sum(row.get('encoded_bytes', 0) for row in run['page'] if _asset(row))
+            'storage_observed': storage_observed, 'cache_delete_misses': stores.pop('cache_delete_misses', 0),
+            'allowed_storage_writes': dict(stores), 'unmeasured': missing,
+            'bundle_bytes': {arm: sum(row.get('encoded_bytes', 0) for row in run['page']
+                                      if DEPLOY_BUNDLE.fullmatch(_path(row)))
                              for arm, run in (('pin', pin), ('branch', branch))},
             'bundle_parse_ms': compiles, 'marker_property_reads': sum(markers.values()),
             'marker_reads_by_step': [[step, marker, count] for (step, marker), count in sorted(markers.items())],
@@ -1745,7 +2431,7 @@ def _write(path, data, *, mode='x'):
         stream.write('\n')
 
 
-def _compare_step(pin, control, branch, evidence_dir):
+def _compare_step(pin, control, branch, evidence_dir, feature_assets):
     evidence_dir.mkdir(mode=0o700)
     for name, step in zip(('pin', 'aa', 'branch'), (pin, control, branch)):
         (evidence_dir / f'{name}.png').write_bytes(step.png)
@@ -1753,12 +2439,10 @@ def _compare_step(pin, control, branch, evidence_dir):
             'page': step.page, 'worker': step.worker, 'storage': step.storage,
             'sql': _shape(step.sql), 'committed': _shape(step.state), 'dom': _shape(step.dom),
         })
-    bundles, bundle_costs = _bundle_changes(pin.page, control.page, branch.page)
+    bundles, bundle_costs = _bundle_changes(pin.page, control.page, branch.page, feature_assets)
     try:
-        pixel_mask = _pixel_mask(pin.png, control.png)
-        pixel_mask.save(evidence_dir / 'aa-pixels.png')
-        pixel = _pixel_delta(pin.png, branch.png, pixel_mask)
-    except (EvidenceError, OSError, ValueError, Image.DecompressionBombError):
+        pixel = _compare_pixels(pin.png, control.png, branch.png, evidence_dir / 'aa-pixels.png')
+    except (EvidenceError, OSError, ValueError):
         pixel = {}
     rendering = _pixel_verdict(pixel)
     changes = {'pixels': pixel, 'pinned_variable_pixels': pixel.get('masked'), 'bundle_costs': bundle_costs}
@@ -1786,32 +2470,27 @@ def _compare_step(pin, control, branch, evidence_dir):
         lineage['dom'] = [list(path) for path in masks]
         changes['dom'] = not _same(apply_masks(pin.dom, masks), apply_masks(branch.dom, masks))
         bad |= changes['dom']
-    unknown_redirects = _redirect_gaps((pin, control, branch))
+    arms = ('pin', 'aa', 'branch')
+    pages = [[value for row in step.page if (value := _transport(row, bundles)) is not None]
+             for step in (pin, control, branch)]
+    changes['page_counts'] = dict(zip(arms, map(len, pages)))
+    if lost_form := _verify_lost_form(pages):
+        changes['lost_form'] = lost_form
+        bad |= lost_form['verdict'] == 'failed'
+        if lost_form['verdict'] == 'unverified':
+            unknown['lost_form'] = lost_form['reason']
+    changes['page'], changes['page_routes'], unpaired, lineage['page'] = _compare_page_groups(*pages)
+    bad |= any(changes['page'].values())
+    if unpaired:
+        unknown['page'] = unpaired
+        bad |= any(row['pin'] == row['aa'] and row['branch'] != row['pin'] for row in unpaired)
 
-    def transport(row):
-        value = _transport(row, bundles)
-        if value is not None and row['state'] == 'redirect':
-            identity = _page_identity(row)
-            if (identity, None) in unknown_redirects or (identity, _redirect_request(row)) in unknown_redirects:
-                value.pop('body', None)
-        return value
-
-    for kind, project, identity, allowed in (
-        ('page', transport, _page_identity, _page_maskable),
-        ('sql', lambda row: row, _sql_identity, lambda path: len(path) == 2 and path[1] == 1),
-    ):
-        left, right, actual = ([value for row in getattr(step, kind) if (value := project(row)) is not None]
-                               for step in (pin, control, branch))
-        masks = _bag_masks(left, right, identity, allowed)
-        changes[f'{kind}_counts'] = {'pin': len(left), 'aa': len(right), 'branch': len(actual)}
-        if masks is None:
-            unknown[kind] = 'The pinned multisets could not be matched without hiding stable differences.'
-            bad |= len(left) == len(right) and len(actual) != len(left)
-            continue
-        lineage[kind] = [[list(path) for path in fields] for slots in masks.values() for _, fields in slots]
-        delta = _bag_delta(masks, actual, identity)
-        changes[kind] = delta
-        bad |= bool(delta['extra'] or delta['missing'])
+    left, right, actual = pin.sql, control.sql, branch.sql
+    changes['sql_counts'] = dict(zip(arms, map(len, (left, right, actual))))
+    changes['sql_statements'] = []
+    changes['sql'], unknown['sql'], lineage['sql'] = _compare_sql_groups(left, right, actual,
+                                                                        differences=changes['sql_statements'])
+    bad |= any(changes['sql'].values())
     if branch.dom['offline']:
         bad = True
         changes['offline_ui_on_desktop'] = True
@@ -1833,8 +2512,8 @@ def _compare_runs(results, directory):
     if set(pin.steps) != set(aa.steps) or not pin.steps or set(pin.steps) != set(branch.steps):
         return {'verdict': 'failed' if forbidden else 'unverified', 'forbidden_page_requests': forbidden,
                 'reason': 'The runs did not capture the same desktop steps.'}
-    steps = {name: _compare_step(pin.steps[name], aa.steps[name], branch.steps[name], directory / name)
-             for name in pin.steps}
+    steps = {name: _compare_step(pin.steps[name], aa.steps[name], branch.steps[name], directory / name,
+                                 branch.background['feature_assets']) for name in pin.steps}
     background = _background(pin.background, branch.background)
     return {'verdict': _verdict([*(step['verdict'] for step in steps.values()), background['verdict'],
                                 'failed' if forbidden else 'passed']),
@@ -1891,10 +2570,12 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                        'sample_record': str(path), 'comparison': str(directory / 'comparison.json') if capture else None,
                        'phase': 'setup', 'status': 'started'}
             observed = _Run({}, {}, {}, {}, step='setup')
+            target_opened = False
             try:
                 factory_options = {'attempt': attempt} if supports_attempt else {}
                 with open_target(configuration, arm, round_number, index, dark=dark, language=language,
                                  **factory_options) as target:
+                    target_opened = True
                     observed = _observe(target, configuration, arm, capture=capture, dark=dark, language=language)
                 if not observed.problem:
                     key = _environment_key(observed.facts)
@@ -1907,7 +2588,10 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                 observed.problem = observed.problem or type(error).__name__
                 attempt['status'] = 'incomplete'
             except _RUN_FAILURES as error:
-                observed.problem = observed.problem or type(error).__name__
+                reason = type(error).__name__
+                if not target_opened and isinstance(error, OperationalError):
+                    reason = 'PostgreSQL connection or operation failed during parity setup.'
+                observed.problem = observed.problem or reason
                 observed.failed = True
                 attempt['status'] = 'failed'
             finally:
@@ -1990,24 +2674,52 @@ def _configuration(directory, open_target, configuration, plan, seed):
     return result | {'verdict': _verdict([capture['verdict'], comparison['verdict'], speed])}
 
 
+_GUARD_TABLE_LITERALS = {"'crm_offline_journal'", "'crm_offline_operation'"}
+_GUARD_RESERVATION = r'^WITH reserved AS \( INSERT INTO crm_offline_operation\b'
+_GUARD_UPSERT = r'^INSERT INTO crm_offline_journal\b.*\bON CONFLICT \( journal \) DO UPDATE\b'
 _GUARD_SQL = {
-    'readiness_table_checks': r'\bFROM pg_(?:class|tables)\b.*\bcrm_offline_(?:operation|journal)\b',
-    'fence_lock': r'\bSELECT\s+pg_advisory_xact_lock\b|\bSELECT .*\bFROM crm_offline_journal\b.*\bFOR UPDATE\b',
-    'journal_upsert': r'\bINSERT INTO crm_offline_journal\b',
-    'operation_insert': r'\bINSERT INTO crm_offline_operation\b',
-    'record_lock': r'\bFROM (?:crm_lead|res_partner)\b.*\bFOR UPDATE\b',
-    'receipt_lookup': r'\bFROM crm_offline_operation\b.*\bWHERE key\s*=',
-    'receipt_access_reads': r'\bSELECT\b.*\bFROM crm_lead\b',
-    'confirmation_update': r'\bUPDATE crm_offline_operation\s+SET confirmed_date\b',
-    'watermark_update': r'\bUPDATE crm_offline_journal\s+SET settled_through\b',
+    'readiness_table_checks': (r'^SELECT\b.*\bFROM pg_(?:class|tables)\b.*\b(?:relname|tablename) '
+                               r"(?:IN \( |= )'crm_offline_(?:operation|journal)'"),
+    'fence_read': r'^SELECT user_id , settled_through FROM crm_offline_journal WHERE journal =(?!.*\bFOR UPDATE\b)',
+    'fence_lock': r'^SELECT\b.*\bFROM crm_offline_journal\b.*\bFOR UPDATE\b',
+    'reservation_lock': _GUARD_RESERVATION + r'.*\) SELECT id , pg_try_advisory_xact_lock \( .*\) FROM reserved\b',
+    'journal_upsert': _GUARD_UPSERT,
+    'operation_insert': r'^(?:WITH reserved AS \( )?INSERT INTO crm_offline_operation\b',
+    'record_lock': r'^SELECT id FROM (?:crm_lead|res_partner) WHERE\b.*\bFOR UPDATE\b',
+    'receipt_lookup': r'^SELECT\b.*\bFROM crm_offline_operation WHERE key =',
+    'receipt_access_reads': (r'^SELECT (?:crm_lead \. )?id FROM crm_lead\b'
+                             r'(?!.*\bFOR UPDATE\b).*\bWHERE\b.*\bid (?:IN\b|=)'),
+    'duplicate_update': r'^UPDATE crm_offline_operation SET duplicate_count = duplicate_count \+ \? (?:,|WHERE\b)',
+    'confirmation_update': r'^UPDATE crm_offline_operation SET confirmed_date =',
+    'watermark_update': r'^UPDATE crm_offline_journal SET settled_through =|' + _GUARD_UPSERT + r' SET settled_through =',
 }
 _MOBILE = Viewport(375, 667, touch=True)
 
 
-def _guard_costs(statements):
-    normalized = [' '.join(row.replace('"', '').split()) for row in statements]
-    return {name: sum(bool(re.search(pattern, row, re.I)) for row in normalized)
-            for name, pattern in _GUARD_SQL.items()}
+def _guard_statement(statement):
+    tokens = []
+    for kind, token in _sql_row(statement):
+        if kind == 'literal' and token not in _GUARD_TABLE_LITERALS:
+            token = '?'
+        elif token.startswith('"'):
+            identifier = re.fullmatch(r'"([a-z_][\w$]*)"', token, re.I)
+            token = identifier[1] if identifier else '?'
+        tokens.append(token)
+    return ' '.join(tokens)
+
+
+def _guard_costs(statements, *, receipt=True):
+    counts = dict.fromkeys(_GUARD_SQL, 0)
+    if not receipt:
+        del counts['receipt_access_reads']
+    total = 0
+    for statement in statements:
+        row = _guard_statement(statement)
+        matches = [name for name in counts if re.search(_GUARD_SQL[name], row, re.I)]
+        for name in matches:
+            counts[name] += 1
+        total += bool(matches)
+    return counts, total
 
 
 def measure_phone_costs(target, ui):
@@ -2030,10 +2742,10 @@ def measure_phone_costs(target, ui):
             if (ready_count and primed_models.keys() == _PRIME_FIELDS.keys()) or time.monotonic() >= deadline:
                 break
             time.sleep(.05)
+        costs, _ = _guard_costs(target.read_sql()[sql:])
         evidence.update(phone_readiness_requests=len(ready), phone_priming_requests=len(primed),
                         readiness_responses=ready_count, priming_responses=primed_models.total(),
-                        priming_models=dict(primed_models),
-                        readiness_sql=_guard_costs(target.read_sql()[sql:])['readiness_table_checks'])
+                        priming_models=dict(primed_models), readiness_sql=costs['readiness_table_checks'])
 
         def save_name(value):
             ui.edit('.o_form_view [name=name] :is(input, textarea)', value)
@@ -2114,11 +2826,10 @@ def _phone_attempt(driver, action, *, intake=True):
     uid = driver.records['users'][driver.records['action_owners']['default']]
     ledger = [row for row in target.observer.ledger(user_id=uid) if equality_token(row['key']) in operations]
     statements = target.read_sql()[sql:]
-    costs = _guard_costs(statements)
-    if intake:
-        costs.pop('receipt_access_reads')
+    costs, window_total = _guard_costs(statements, receipt=not intake)
     return {'phone_strict_intake_ms': duration, 'guarded_dispatches': len(requests),
             'guarded_responses': acknowledgements, 'window_statements': len(statements),
+            'window_guard_statement_count': window_total,
             'strict_transactions': len(strict), 'phone_guard_statements': costs,
             'committed_outcomes': [row['outcome'] for row in ledger],
             'committed_duplicates': sum(row['duplicate_count'] for row in ledger)}
@@ -2126,10 +2837,40 @@ def _phone_attempt(driver, action, *, intake=True):
 
 class _ThemeDesktop(_Desktop):
     def _settled(self, start):
-        super()._settled(start, background_paths=('/bus/websocket_worker_bundle',))
+        super()._settled(start, background_paths=('/bus/websocket_worker_bundle',),
+                         loading_selector='.o_blockUI, .o_loading_indicator_wrap')
+        self.chrome.evaluate('document.activeElement?.closest("input, textarea, [contenteditable=true]")?.blur()')
+        self._settle_paint(start + SETTLE_SECONDS)
+
+    def click(self, selector, text=None, *, index=0):
+        if selector == '.o_form_view [name=phone] input':
+            x, y = self.pointer(selector, text, index=index)
+            self.chrome._page_call('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': x, 'y': y})
+            field = self._selector(selector, index=index)
+            self._wait(f'Boolean({field}?.closest(".o_field_phone")?.matches(":hover"))')
+        super().click(selector, text, index=index)
+
+    def pipeline(self):
+        super().pipeline()
+        if self.current == 'boot_pipeline':
+            self.visible(_CARD, self.records['selectors']['move'])
+
+    def load_more(self):
+        self._load_more_in_frame('.o_kanban_load_more button, .o_kanban_load_more a')
+
+    def discuss(self):
+        super().discuss()
+        self.click('.o-mail-DiscussApp-sidebar .o-mail-NotificationItem', 'OdooBot')
+        self.visible('.o-mail-DiscussContent .o-mail-Message', 'Try sending me an emoji')
 
     def step(self, name, action, *, request=None):
-        super().step(name, action, request=request)
+        def interact():
+            action()
+            self.chrome._page_call('Input.dispatchMouseEvent', {'type': 'mouseMoved', 'x': -1, 'y': -1})
+            self.chrome.evaluate('document.activeElement?.closest("input, textarea, [contenteditable=true]")?.blur()')
+
+        deadline = time.monotonic() + SETTLE_SECONDS
+        super().step(name, interact, request=request)
         dom = self._dom()
         if dom['client']:
             native = self.chrome.evaluate('''({
@@ -2149,12 +2890,21 @@ class _ThemeDesktop(_Desktop):
             if (dom['clientLang'] or '').replace('-', '_') != self.language or dom['clientDirection'] != direction or dom['offline']:
                 message = 'The healthy client did not use the requested locale or showed offline status.'
                 raise EvidenceError(message)
+            # A green icon can outlive its presence state while the mail store debounces changes.
+            self.chrome.wait_for('''(() => {
+                const store = odoo.__WOWL_DEBUG__?.root.env.services['mail.store'];
+                return store?.self_user?.im_status === 'online' && Boolean(document.querySelector(
+                    '.o_user_menu .o-mail-ImStatus.text-success[data-icon="circle"]'));
+            })()''', timeout=max(0, deadline - time.monotonic()))
         self.steps[name] = self.chrome.screenshot(f'{name}.png')
 
 
-def capture_theme_rendering(target, dark, language):
+def capture_theme_rendering(target, dark, language, *, clock):
     driver = _ThemeDesktop(target, capture=False, dark=dark, language=language)
     driver.palette = {}
+    target.chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {
+        'source': f'Date.now = () => {int(clock.timestamp() * 1000)};',
+    })
     target.chrome._page_call('Network.setCookie', {'url': target.chrome.origin, 'name': 'color_scheme',
                                                    'value': 'dark' if dark else 'light', 'path': '/'})
     problem = None
@@ -2162,23 +2912,23 @@ def capture_theme_rendering(target, dark, language):
         driver.run()
     except (EvidenceError, DevToolsError, LookupError, TimeoutError) as error:
         problem = f'{driver.current}: {error}'
-    if dark and any(sample['scheme'] != 'dark' for sample in driver.palette.values()):
-        problem = ' '.join(filter(None, (problem, 'The dark stylesheet did not render a dark palette.')))
+    palette_missing = dark and (not driver.palette or any(sample['scheme'] != 'dark' for sample in driver.palette.values()))
     _write(target.chrome.run_dir / 'palette.json', driver.palette)
-    return driver.steps, problem
+    return driver.steps, problem, palette_missing
 
 
 def compare_theme_rendering(directory, captures):
-    failures = {arm: problem for arm, (_, problem) in captures.items() if problem}
+    failures = {arm: problem for arm, (_, problem, _) in captures.items() if problem}
+    missing = [arm for arm, (_, _, palette_missing) in captures.items() if palette_missing]
     pin, control, branch = (captures[name][0] for name in ('pin', 'aa', 'branch'))
     steps = {}
     for name in sorted(pin.keys() & control.keys() & branch.keys()):
-        mask = _pixel_mask(pin[name], control[name])
-        mask.save(directory / f'{name}-aa.png')
-        steps[name] = _pixel_delta(pin[name], branch[name], mask)
+        steps[name] = _compare_pixels(pin[name], control[name], branch[name], directory / f'{name}-aa.png')
     complete = bool(steps) and pin.keys() == control.keys() == branch.keys() and not failures
-    verdict = _verdict([*map(_pixel_verdict, steps.values()), 'passed' if complete else 'failed'])
-    return {'verdict': verdict, 'pixels': steps, 'problems': failures}
+    coverage = 'failed' if not complete else 'unverified' if missing else 'passed'
+    verdict = _verdict([*map(_pixel_verdict, steps.values()), coverage])
+    return {'verdict': verdict, 'pixels': steps, 'problems': failures,
+            'dark_palette_unverified': missing}
 
 
 def _menu_measurement(comparison, arm):
@@ -2207,13 +2957,13 @@ def _supplemental(sample, comparison):
                 and type(value) in (float, int) and 0 <= value < math.inf}
     if menu is not None:
         observed.setdefault('first_upgrade_menu_ms', menu)
-    actions = sample.get('actions', {})
-    committed = [actions.get(name, {}) for name in ('contact', 'confirmation')]
-    if all(row.get('committed_name') and row.get('phone_strict_intake_ms') is not None for row in committed):
-        observed.setdefault('phone_strict_intake_ms', statistics.mean(row['phone_strict_intake_ms'] for row in committed))
-        if 'duplicate_receipt' in actions:
-            observed.setdefault('phone_guard_statements', sum(sum(row['phone_guard_statements'].values())
-                                                              for row in actions.values()))
+    actions = sample.get('actions')
+    if isinstance(actions, dict):
+        committed = [actions.get(name) for name in ('contact', 'confirmation')]
+        intakes = [row.get('phone_strict_intake_ms') for row in committed
+                   if isinstance(row, dict) and row.get('committed_name')]
+        if len(intakes) == len(committed) and all(type(ms) in (float, int) and 0 <= ms < math.inf for ms in intakes):
+            observed.setdefault('phone_strict_intake_ms', statistics.mean(intakes))
     return {'first_upgrade_menu_ms': observed.get('first_upgrade_menu_ms'), 'paired_first_upgrade_menu_ms': menu,
             'phone': sample, 'measurements': observed, 'unmeasured': sorted(_SUPPLEMENTAL_FIELDS - observed.keys()),
             'evidence_files': sample.get('evidence_files', {})}

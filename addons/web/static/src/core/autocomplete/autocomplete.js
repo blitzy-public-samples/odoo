@@ -3,8 +3,10 @@ import { isScrollableY, scrollTo } from "@web/core/utils/scrolling";
 import { useDebounced } from "@web/core/utils/timing";
 import { getActiveHotkey } from "@web/core/hotkeys/hotkey_utils";
 import { usePosition } from "@web/core/position/position_hook";
-import { Component, onWillUpdateProps, proxy, signal, t, useListener, useProps } from "@odoo/owl";
+import { Component, onWillDestroy, onWillUpdateProps, proxy, signal, status, t, useListener, useProps } from "@odoo/owl";
 import { mergeClasses } from "@web/core/utils/classname";
+
+export const OPTIONS_LIFETIME = Symbol("autocomplete options lifetime");
 
 export const autoCompleteProps = {
     value: t.string().optional(""),
@@ -53,6 +55,7 @@ export class AutoComplete extends Component {
     }
 
     setup() {
+        onWillDestroy(() => this.optionsWatch?.abort());
         this.nextSourceId = 0;
         this.nextOptionId = 0;
         this.sources = proxy([]);
@@ -183,6 +186,10 @@ export class AutoComplete extends Component {
     }
 
     async loadSources(useInput) {
+        if (this.optionsWatch) {
+            this.optionsWatch.abort();
+            this.optionsWatch = undefined;
+        }
         this.sources.splice(0);
         this.state.activeSourceOption = null;
         const proms = [];
@@ -197,6 +204,11 @@ export class AutoComplete extends Component {
             if (options instanceof Promise) {
                 source.isLoading = true;
                 const prom = options.then((options) => {
+                    const lifetime = options[OPTIONS_LIFETIME];
+                    if (lifetime && !this._watchOptions(source, lifetime)) {
+                        source.isLoading = false;
+                        return;
+                    }
                     source.options = options.map((option) => this.makeOption(option));
                     source.isLoading = false;
                 });
@@ -210,6 +222,21 @@ export class AutoComplete extends Component {
         this.navigate(0);
         this.scroll();
     }
+
+    _watchOptions(source, lifetime) {
+        if (lifetime.aborted || status(this) === "destroyed" || !this.sources.includes(source)) {
+            return false;
+        }
+        this.optionsWatch ??= new AbortController();
+        lifetime.addEventListener("abort", () => {
+            source.options = [];
+            if (this.sources[this.state.activeSourceOption?.[0]] === source) {
+                this.state.activeSourceOption = null;
+            }
+        }, { once: true, signal: this.optionsWatch.signal });
+        return true;
+    }
+
     get displayOptions() {
         return !this.props.dropdown || (this.isOpened && this.hasOptions);
     }

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import wraps
 from ipaddress import ip_address
+from pathlib import Path
 
 import psycopg2
 from psycopg2 import sql
@@ -28,6 +29,9 @@ _UPDATE_QUERY = re.compile(
 )
 
 
+_FK_INSERT_TARGETS = {'crm_stage': 'crm_lead', 'crm_team': 'crm_lead', 'res_partner': 'mail_message'}
+_FK_INSERT = re.compile(r'^\s*INSERT\s+INTO\s+(?:"public"\.|public\.)?"?(crm_lead|mail_message)"?\s*\(', re.IGNORECASE)
+_ACTIVITY_SELECT = re.compile(r'^\s*SELECT id FROM "mail_activity" WHERE id IN \([^)]*\) ORDER BY id FOR UPDATE\b')
 _UPGRADE_MARKER = ':crm:to upgrade'
 
 
@@ -68,6 +72,16 @@ class FixtureLock:
     lead_id: int
 
 
+@dataclass(frozen=True)
+class FixtureRowLock:
+    database_oid: int
+    pid: int
+    xid: str
+    relation_oid: int
+    table: str
+    row_id: int
+
+
 def _relation(table):
     return sql.Identifier('public', table)
 
@@ -97,6 +111,54 @@ def _by_ids(cursor, table, ids, limit, column='id', *, order=('id',)):
 
 def _ids(rows, field='id'):
     return {row[field] for row in rows if row[field] is not None}
+
+
+class AttachmentEvidenceError(RuntimeError):
+    """The observer could not verify a stored attachment."""
+
+
+def _file_payload(root, row):
+    name = Path(row['store_fname'])
+    if name.is_absolute() or '..' in name.parts:
+        raise AttachmentEvidenceError(f'Attachment {row["id"]} has an invalid filestore path.')
+    size, checksum, digest = 0, hashlib.sha1(), hashlib.sha256()
+    try:
+        path = (root / name).resolve(strict=True)
+        if not path.is_relative_to(root) or not path.is_file():
+            raise AttachmentEvidenceError(f'Attachment {row["id"]} does not name a file in the fixture filestore.')
+        with path.open('rb') as stream:
+            while chunk := stream.read(1 << 20):
+                size += len(chunk)
+                checksum.update(chunk)
+                digest.update(chunk)
+    except OSError as error:
+        raise AttachmentEvidenceError(f'Attachment {row["id"]} could not be read from the fixture filestore.') from error
+    return size, checksum.hexdigest(), digest.hexdigest()
+
+
+def _attachment_digest(root, row, db_payloads):
+    payload = _file_payload(root, row) if row['store_fname'] else db_payloads.get(row['id'])
+    if payload is None:
+        if row['file_size'] in (None, 0) and row['checksum'] is None:
+            return None
+        payload = (0, hashlib.sha1(b'').hexdigest(), hashlib.sha256(b'').hexdigest())
+    size, checksum, digest = payload
+    if row['file_size'] != size or row['checksum'] != checksum:
+        raise AttachmentEvidenceError(f'Attachment {row["id"]} payload does not match its stored size or checksum.')
+    return digest
+
+
+def _attachment_payloads(cursor, attachments, filestore):
+    db_payloads = {}
+    if db_ids := [row['id'] for row in attachments if not row['store_fname']]:
+        with cursor.connection.cursor(name='pg_observer_attachment_payloads') as stream:
+            stream.itersize = 1
+            stream.execute('SELECT id, db_datas FROM public.ir_attachment WHERE id = ANY(%s) AND db_datas IS NOT NULL',
+                           (db_ids,))
+            db_payloads = {id_: (len(data), hashlib.sha1(data).hexdigest(), hashlib.sha256(data).hexdigest())
+                           for id_, data in stream}
+    root = Path(filestore).absolute()
+    return [_attachment_digest(root, row, db_payloads) for row in attachments]
 
 
 def _wait(sample, timeout, interval, message):
@@ -152,7 +214,7 @@ class PgObserver:
             return {'ready': all(tables.values()), 'tables': tables}
 
     def ledger(self, *, keys=(), user_id=None, journal=None, limit=10000):
-        """Return matching operations in insertion order, including rejected rows."""
+        """Return matching committed operations by ledger ID, including rejected rows."""
         conditions, args = [], []
         if keys:
             conditions.append(sql.SQL('key = ANY(%s)'))
@@ -186,12 +248,14 @@ class PgObserver:
             return cursor.fetchone()['high_watermark']
 
     def business_snapshot(self, lead_ids=(), *, team_ids=(), partner_ids=(), activity_ids=(),
-                          attachment_ids=(), meeting_ids=(), cron_ids=(), created_after_id=None, limit=10000):
+                          attachment_ids=(), meeting_ids=(), cron_ids=(), created_after_id=None, limit=10000,
+                          filestore=None):
         """Read related rows together, without using operation receipts to choose them.
 
         :param created_after_id: Include later leads from the nominated teams.
         :param meeting_ids: Retain evidence of meetings detached by deletion.
-        :returns: Private rows with exact Decimal values, and counts from one committed snapshot.
+        :param filestore: Owned fixture directory for verifying attachment payloads.
+        :returns: Private rows, counts, and, when requested, payload digests in attachment row order.
         """
         lead_ids, team_ids = set(lead_ids), set(team_ids)
         if created_after_id is not None and not team_ids:
@@ -216,7 +280,10 @@ class PgObserver:
                 len(_TRACKING_VALUE.findall((row['body'] or '').rsplit('<div>', 1)[-1]))
                 for row in rows['mail_message'] if row['message_type'] == 'tracking'
             )
-            return {'rows': rows, 'counts': counts}
+            snapshot = {'rows': rows, 'counts': counts}
+            if filestore is not None:
+                snapshot['attachment_payloads'] = _attachment_payloads(cursor, rows['ir_attachment'], filestore)
+            return snapshot
 
     @staticmethod
     def _leads(cursor, lead_ids, team_ids, created_after_id, limit):
@@ -308,7 +375,7 @@ class PgObserver:
             return [row['name'] for row in cursor.fetchall()]
 
     def committed_rows(self):
-        """Return ordered row multisets for all public tables in one committed snapshot."""
+        """Return row multiplicities for all public tables in one committed snapshot."""
         with self._cursor() as cursor:
             tables = {}
             for table in self._tables(cursor):
@@ -419,9 +486,80 @@ class PgObserver:
         ''').format(_relation(key['child']), partial, present, sql.Identifier(key['parent_schema'], key['parent']), match))
         return cursor.fetchone()['orphans']
 
+    def user_partner(self, user_id):
+        """Return the committed partner ID for a fixture user."""
+        with self._cursor() as cursor:
+            cursor.execute('SELECT partner_id FROM public.res_users WHERE id = %s', (user_id,))
+            row = cursor.fetchone()
+            if not row or not row['partner_id']:
+                message = 'The fixture user has no partner.'
+                raise LookupError(message)
+            return row['partner_id']
+
+    @contextmanager
+    def lock_fixture_row(self, table, row_id):
+        """Hold one fixture row until context exit and return its lock identity."""
+        with self._cursor(readonly=False) as cursor:
+            cursor.execute(sql.SQL('''
+                SELECT tableoid, pg_current_xact_id()::xid::text AS xid
+                  FROM {} WHERE id = %s FOR UPDATE NOWAIT
+            ''').format(_relation(table)), (row_id,))
+            if not (row := cursor.fetchone()):
+                raise LookupError(f'The fixture row {table}({row_id}) does not exist.')
+            yield FixtureRowLock(self._database_oid, cursor.connection.get_backend_pid(), row['xid'],
+                                 row['tableoid'], table, row_id)
+
+    def wait_for_guarded_lock(self, lock, *, operation_key, odoo_pid, timeout, interval=0.05):
+        """Return the guarded transaction waiting directly on the held fixture row."""
+        if lock.database_oid != self._database_oid:
+            message = 'The row lock belongs to another fixture database.'
+            raise ValueError(message)
+
+        def sample():
+            with self._cursor() as cursor:
+                cursor.execute('''
+                    WITH guard AS (SELECT hashtextextended(%s, 0) AS lock_id)
+                    SELECT a.pid, a.backend_start::text, a.application_name, a.backend_xid::text AS xid,
+                           a.wait_event_type, a.wait_event, a.query
+                      FROM pg_stat_activity a CROSS JOIN guard
+                     WHERE a.datid = %s AND a.application_name = %s AND a.state = 'active'
+                       AND a.backend_xid IS NOT NULL AND a.wait_event_type = 'Lock'
+                       AND %s = ANY(pg_blocking_pids(a.pid))
+                       AND EXISTS (SELECT FROM pg_locks l WHERE l.pid = a.pid AND NOT l.granted
+                                   AND l.locktype = 'transactionid' AND l.transactionid = %s::xid)
+                       AND EXISTS (SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.granted
+                                   AND l.database = a.datid AND l.relation = %s)
+                       AND EXISTS (SELECT FROM pg_locks l WHERE l.pid = a.pid AND l.granted
+                                   AND l.database = a.datid AND l.locktype = 'advisory' AND l.mode = 'ExclusiveLock'
+                                   AND l.objsubid = 1 AND ((l.classid::bigint << 32) | l.objid::bigint) = guard.lock_id)
+                ''', (f'crm.offline:{operation_key}', self._database_oid, f'odoo-{odoo_pid}',
+                      lock.pid, lock.xid, lock.relation_oid))
+                matches = []
+                for row in cursor.fetchall():
+                    query = row.pop('query') or ''
+                    if table := _FK_INSERT_TARGETS.get(lock.table):
+                        match = _FK_INSERT.match(query)
+                        if not match or match[1].lower() != table:
+                            continue
+                        statement = f'INSERT INTO {table}'
+                    elif lock.table == 'mail_activity':
+                        if not _ACTIVITY_SELECT.match(query):
+                            continue
+                        statement = 'SELECT FROM mail_activity FOR UPDATE'
+                    else:
+                        statement = None
+                    matches.append(dict(row, blocker_pid=lock.pid, blocker_xid=lock.xid,
+                                        table=lock.table, row_id=lock.row_id, statement=statement))
+                if len(matches) > 1:
+                    message = 'More than one backend matches the guarded request and fixture row lock.'
+                    raise RuntimeError(message)
+                return matches[0] if matches else None
+
+        return _wait(sample, timeout, interval, f'Odoo did not wait in the guarded write on {lock.table}({lock.row_id}).')
+
     @contextmanager
     def lock_lead(self, lead_id):
-        """Keep one fixture lead locked until the caller has taken its separate rollback sample."""
+        """Hold a fixture lead lock until context exit, whether or not the caller samples rollback."""
         with self._cursor(readonly=False) as cursor:
             cursor.execute('SELECT id FROM public.crm_lead WHERE id = %s FOR UPDATE NOWAIT', (lead_id,))
             if not cursor.fetchone():

@@ -1,9 +1,8 @@
-import { markRaw } from "@odoo/owl";
-import { ControlPanel } from "@web/search/control_panel/control_panel";
+import { onWillDestroy, signal, status, useApp } from "@odoo/owl";
 import { ConnectionLostError } from "@web/core/network/rpc";
-import { KeepLast } from "@web/core/utils/concurrency";
-import { clearUncommittedChanges } from "@web/webclient/actions/action_plugin";
+import { ControlPanel } from "@web/search/control_panel/control_panel";
 import { CrmBreadcrumbs } from "@crm/components/breadcrumbs/crm_breadcrumbs"
+import { previousCrmPipeline, recoverCrmPipeline } from "@crm/offline/crm_offline_helper";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 
 export function withCrmPreloadedViewId(getProps) {
@@ -28,6 +27,14 @@ export class CrmControlPanel extends ControlPanel {
         CrmOfflineStatus,
     };
 
+    setup() {
+        super.setup();
+        if (this.isCrmPipeline && this.env.crmOffline?.secureContext === false) {
+            this.app = useApp();
+            onWillDestroy(() => this.insecureSwitchStatus?.destroy());
+        }
+    }
+
     get isCrmPipeline() {
         const { config } = this.env;
         return config.actionXmlId === "crm.crm_lead_action_pipeline" &&
@@ -51,8 +58,37 @@ export class CrmControlPanel extends ControlPanel {
         return super.isViewAvailable(view);
     }
 
+    mobilePipelineChoices = signal(null);
+
+    async prepareMobilePipelineSwitcher() {
+        const request = this.mobilePipelineChoiceRequest = {};
+        this.mobilePipelineChoices.set(null);
+        const { crmOffline, model, config } = this.env;
+        const token = model?.crmLoad;
+        if (!token || !this.crmPipelineSwitcher || !crmOffline.canUseSavedData()) {
+            return;
+        }
+        const controller = this.actionService.currentController;
+        const scope = crmOffline.savedPipelineScope();
+        const isCurrent = () => this.mobilePipelineChoiceRequest === request && status(this) === "mounted" &&
+            this.actionService.currentController === controller && model.crmLoad === token &&
+            crmOffline.savedPipelineScope() === scope && crmOffline.isLoadCurrent(token);
+        const choices = await crmOffline.readSaved("listPipelineChoices", [], token);
+        if (choices && isCurrent()) {
+            const views = choices.filter(({ actionId }) => actionId === config.actionId).map(({ viewType }) => viewType);
+            this.mobilePipelineChoices.set({ isCurrent, views });
+        }
+    }
+
     isSavedPipelineView(viewType) {
-        return Boolean(this.crmPipelineView(viewType) && this.env.crmOffline.canOpenSavedPipelineView(viewType));
+        if (!this.crmPipelineView(viewType) || !this.env.crmOffline.canOpenSavedPipelineView(viewType)) {
+            return false;
+        }
+        if (!this.uiService.isSmall) {
+            return true;
+        }
+        const choices = this.mobilePipelineChoices();
+        return Boolean(choices?.isCurrent() && choices.views.includes(viewType));
     }
 
     isUnsavedPipelineView(viewType) {
@@ -67,69 +103,40 @@ export class CrmControlPanel extends ControlPanel {
                 return;
             }
             if (!this.isSavedPipelineView(viewType)) {
-                crmOffline.announce("not_saved");
+                crmOffline.announce("not_saved", { navigation: true });
                 return;
             }
-        } else if (
-            this.isCrmPipeline && crmOffline?.secureContext === false && !newWindow &&
-            ["kanban", "list"].includes(viewType) &&
-            config.viewSwitcherEntries.some(({ type }) => type === viewType)
-        ) {
-            return this.switchInsecurePipelineView(viewType);
+            const controller = this.actionService.currentController;
+            return recoverCrmPipeline(crmOffline, () => controller === this.actionService.currentController, {
+                previous: previousCrmPipeline(crmOffline, controller.action.controllers[viewType]),
+                choices: crmOffline.state.pipelines.filter(({ actionId, viewType: type }) =>
+                    actionId === config.actionId && type === viewType),
+            });
         }
-        if (!newWindow && crmOffline && config.actionXmlId === "crm.crm_lead_action_pipeline" &&
-            ["kanban", "list"].includes(config.viewType) && ["kanban", "list"].includes(viewType)) {
+        if (!newWindow && crmOffline && this.isCrmPipeline && ["kanban", "list"].includes(viewType)) {
+            if (!crmOffline.secureContext) {
+                return this.actionService.switchView(viewType, {}, { newWindow }).catch((error) => {
+                    if (!(error instanceof ConnectionLostError)) {
+                        throw error;
+                    }
+                    return this.showInsecureSwitchStatus();
+                });
+            }
             const finish = crmOffline.trackPipelineSwitch(config.actionId, viewType);
             return this.actionService.switchView(viewType, {}, { newWindow }).finally(finish);
         }
         return super.switchView(viewType, newWindow);
     }
 
-    async switchInsecurePipelineView(viewType) {
-        const controller = this.actionService.currentController;
-        const isCurrent = () => controller === this.actionService.currentController &&
-            !this.env.crmOffline.isDegraded();
-        this.viewLoads ??= new KeepLast();
-        const canProceed = await this.viewLoads.add(clearUncommittedChanges(this.env.bus));
-        if (!canProceed || !isCurrent()) {
+    showInsecureSwitchStatus() {
+        const panel = this.root();
+        const main = panel?.querySelector(":scope > .o_control_panel_main");
+        if (!main || !panel.isConnected || this.insecureSwitchStatus ||
+            !this.env.crmOffline.isDegraded() || panel.querySelector(".o_crm_offline_status")) {
             return;
         }
-        const { action, config, props: { loadActionMenus, loadIrFilters } } = controller;
-        const options = { actionId: action.id, loadActionMenus, loadIrFilters };
-        if (config.currentEmbeddedActionId) {
-            options.embeddedActionId = config.currentEmbeddedActionId;
-            options.embeddedParentResId = action.context.active_id;
-        }
-        let result;
-        try {
-            result = await this.viewLoads.add(this.env.services.view.loadViews({
-                context: action.context,
-                resModel: action.res_model,
-                views: action.views,
-            }, options));
-        } catch (error) {
-            if (!(error instanceof ConnectionLostError)) {
-                throw error;
-            }
-            return;
-        }
-        if (!isCurrent()) {
-            return;
-        }
-        const view = result.views[viewType];
-        const search = result.views.search;
-        const fields = markRaw(result.fields);
-        return this.actionService.switchView(viewType, {
-            viewId: view.id,
-            crmPreloadedViewId: view.id,
-            arch: view.arch,
-            actionMenus: view.actionMenus ?? {},
-            fields,
-            relatedModels: markRaw(result.relatedModels),
-            searchViewId: search?.id,
-            searchViewArch: search?.arch,
-            searchViewFields: search && fields,
-            irFilters: search?.irFilters ?? [],
-        });
+        // A failed native transition can leave the visible panel unable to render updates.
+        this.insecureSwitchStatus = this.app.createRoot(CrmOfflineStatus, { env: this.env });
+        return this.insecureSwitchStatus.mount(panel, { afterNode: main.nextSibling });
     }
 };

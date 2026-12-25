@@ -1,7 +1,7 @@
 # Part of Odoo. See LICENSE file for full copyright and licensing details.
 
 import json
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from copy import deepcopy
 from datetime import datetime
 from functools import wraps
@@ -12,9 +12,10 @@ from uuid import uuid4
 
 from odoo import Command
 from odoo.exceptions import MissingError, UserError, ValidationError
+from odoo.http import request
 from odoo.tests import HttpCase, tagged
 from odoo.tests.common import new_test_user
-from odoo.tools import mute_logger
+from odoo.tools import SQL, mute_logger
 
 from odoo.addons.base.tests.common import BaseCommon
 from odoo.addons.crm.controllers import offline
@@ -39,7 +40,7 @@ def _requires_paths(*paths):
 def _allow_create_fixture_extensions(test):
     @wraps(test)
     def run(self, *args, **kwargs):
-        extensions = {name for name in ('sms', 'account', 'account_edi_ubl_cii') if self._module_installed(name)}
+        extensions = {name for name in ('account', 'account_edi_ubl_cii') if self._module_installed(name)}
         if not extensions:
             return test(self, *args, **kwargs)
         with patch.object(offline, '_allowed_modules', return_value=offline._allowed_modules() | extensions):
@@ -47,8 +48,72 @@ def _allow_create_fixture_extensions(test):
     return run
 
 
+class OfflineEligibilityAssertions:
+    def _untraced_refusal(self, ready, path, envelope, dispatch, effects):
+        if path not in ready['unsafe_paths']:
+            return None
+        untrusted_method = offline._untrusted_method
+        installed = set(self.env['ir.module.module'].sudo().search([('state', '=', 'installed')]).mapped('name'))
+        untraced = installed - offline._allowed_modules()
+        owners = set()
+
+        def observe_method(cls, name, allowed):
+            unsafe = untrusted_method(cls, name, allowed)
+            if unsafe:
+                owners.update(base.__dict__.get('_module') for base in cls.__mro__
+                              if name in base.__dict__ and not getattr(base, '_is_registry_class', False)
+                              and name not in offline._SMS_NOTIFICATION_HOOKS.get(base.__module__, ()))
+            return unsafe
+
+        with patch.object(offline, '_untrusted_method', observe_method):
+            response = self._assert_unsafe_dispatch(envelope, dispatch, effects)
+        self.assertTrue(owners & untraced, f'{path} is unsafe without an installed untraced hook')
+        return response
+
+    def _assert_unsafe_dispatch(self, envelope, dispatch, effects):
+        insert = offline._Operation.insert
+        rows = []
+
+        def observe_insert(operation, cursor, outcome, code=None, **kwargs):
+            self.assertIsNot(cursor, operation.cr)
+            self.assertEqual(operation.key, envelope['op'])
+            row_id = insert(operation, cursor, outcome, code, **kwargs)
+            # The outer HTTP savepoint rolls back the separate TestCursor's writes.
+            cursor.precommit.add(lambda: rows.append(operation.existing(cursor)))
+            return row_id
+
+        # Flush tracking from fixture writes before taking the snapshot.
+        self.env.cr.flush()
+        before = effects()
+        with patch.object(offline._Operation, 'insert', observe_insert):
+            response = dispatch()
+        self._error(response, f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+        self.assertEqual(response['error']['data']['context'], {
+            'crm_offline_rejection': 'guard',
+            'offline_refusal': {'key': envelope['op'], 'code': 'unsafe', 'replay': False},
+        })
+        self.assertEqual(len(rows), 1)
+        [row] = rows
+        self.assertEqual((row['outcome'], row['rejection_code']), ('rejected', 'OfflineOperationRefused:unsafe'))
+        self.assertEqual((row['user_id'], row['journal'], row['sequence']),
+                         (int(envelope['owner'].rsplit(':', 1)[1]), envelope['journal'], envelope['seq']))
+        self.assertEqual(effects(), before)
+        return response
+
+    def _lead_effects(self, leads):
+        return leads.sudo().exists().read([
+            'name', 'active', 'stage_id', 'date_last_stage_update', 'date_open', 'date_closed', 'lost_reason_id',
+            'probability', 'automated_probability', 'user_id', 'priority', 'expected_revenue', 'tag_ids', 'message_ids',
+            'company_id', 'email_from', 'phone', 'type',
+        ], load=None)
+
+    def _activity_effects(self, activity, leads):
+        fields = ['active', 'date_done', 'feedback', 'res_id', 'summary']
+        return activity.sudo().exists().read(fields, load=None), self._lead_effects(leads)
+
+
 @tagged('post_install', '-at_install')
-class TestCrmOfflineGuard(BaseCommon, HttpCase):
+class TestCrmOfflineGuard(OfflineEligibilityAssertions, BaseCommon, HttpCase):
     _test_user_groups = ('sales_team.group_sale_salesman',)
 
     @classmethod
@@ -82,14 +147,14 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.journal = str(uuid4())
         self.sequence = 0
         self._sign_in(self._test_user)
-        self.ready = self._result(self._rpc('/crm/offline/ready', {}))
+        self.ready = self._ready_report()
         self.assertTrue(self.ready['ready'])
         self.registry_hash = self.ready['registry_hash']
         self.context = dict(_CONTEXT, allowed_company_ids=[self.company.id])
         test = getattr(self, self._testMethodName)
         blocked = set(self.ready['unsafe_paths']).intersection(getattr(test, '_required_paths', ()))
-        if blocked and self._module_installed('sms'):
-            self.skipTest(f'This fixture has SMS and refuses: {", ".join(sorted(blocked))}')
+        if 'crm.lead.web_save' in blocked and self._module_installed('account'):
+            blocked.remove('crm.lead.web_save')
         self.assertFalse(blocked, f'Expected eligible paths: {blocked}')
 
     def _module_installed(self, name):
@@ -99,6 +164,9 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         login = user.sudo().login
         self.authenticate(login, login)
         self.session_user = user
+
+    def _ready_report(self):
+        return self._result(self._rpc('/crm/offline/ready', {'owner': f'{self.env.cr.dbname}:{self.session_user.id}'}))
 
     def _rpc(self, url, params):
         payload = self.build_rpc_payload(params)
@@ -280,14 +348,142 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertFalse(self.lead.tag_ids)
         self.assertEqual(self.lead.stage_id, self.stage)
 
-    def _use_stock_stage_tracking(self):
-        for model in type(self.lead).__mro__:
-            if model.__module__ != 'odoo.addons.sms.models.mail_thread':
-                continue
-            for name in ('message_post', '_notify_thread'):
-                if name in model.__dict__:
-                    self.addCleanup(setattr, model, name, model.__dict__[name])
-                    delattr(model, name)
+    @mute_logger('odoo.http')
+    def test_guard_refuses_unsupported_create_defaults(self):
+        values = {'name': 'Guarded default check'}
+        leads = self.env['crm.lead']
+        for defaults in ({'default_description': 'Not an allowed default'}, {'default_user_id': []},
+                         {'default_tag_ids': 'Not a command list'}):
+            with self.subTest(defaults=defaults), patch.object(dataset, 'call_kw') as parent:
+                envelope = self._envelope(intake='online')
+                context = dict(self.context, default_type='opportunity', default_team_id=self.team.id, **defaults)
+                error = self._error(self._save(envelope, values, lead=leads, context=context),
+                                    f'{_GUARD}.OfflineOperationRefused', 'unsupported')
+                self.assertEqual(error['context']['offline_refusal']['key'], envelope['op'])
+                parent.assert_not_called()
+        self.assertFalse(leads.sudo().search_count([('name', '=', values['name'])]))
+
+    def test_guard_checks_effective_create_default_hooks(self):
+        context = dict(self.context, default_user_id=self.other_user.id, default_phone='12345')
+        env = self.env(user=self.session_user.id, context=context)
+        operation = SimpleNamespace(env=env, args=[[], {'name': 'Guarded default check'}], method='web_save', intake='offline')
+        hooks = set(offline._save_intent_hooks(operation))
+        self.assertIn(('crm.lead', '_inverse_phone'), hooks)
+        self.assertIn(('crm.lead', 'message_notify'), hooks)
+        with (patch.object(offline, '_onchange_fields', return_value=['user_id']),
+              patch.object(offline, '_unsafe_intent', return_value=False)):
+            self.assertEqual(offline._policy_refusal(operation), 'onchange')
+            operation.args = [self.lead.ids, operation.args[1]]
+            self.assertIsNone(offline._policy_refusal(operation))
+        operation.args = [[], dict(operation.args[1], user_id=self.session_user.id)]
+        self.assertNotIn(('crm.lead', 'message_notify'), set(offline._save_intent_hooks(operation)))
+
+    @_allow_create_fixture_extensions
+    @mute_logger('odoo.http')
+    def test_create_refuses_untraced_default_provider(self):
+        leads = self.env['crm.lead']
+        create_path = 'crm.lead.web_save:create'
+        ready = self._ready_report()
+        envelope = self._envelope()
+        values = {'name': 'Opportunity with untraced defaults'}
+        if self._untraced_create_refusal(ready, envelope, values):
+            return
+        self.assertNotIn(create_path, ready['unsafe_paths'])
+        calls = []
+
+        def external_defaults(records, fields):
+            calls.append(fields)
+            return {}
+
+        external_defaults.__module__ = 'odoo.addons.external_sales.models.crm_lead'
+        with patch.object(type(leads), 'default_get', external_defaults):
+            self.assertIn(create_path, self._ready_report()['unsafe_paths'])
+            self._error(self._save(envelope, values, lead=leads), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+        self.assertFalse(calls)
+        self.assertFalse(leads.sudo().search_count([('name', '=', values['name'])]))
+
+    @_allow_create_fixture_extensions
+    @mute_logger('odoo.http')
+    def test_create_refuses_unproved_relational_default(self):
+        leads = self.env['crm.lead']
+        create_path = 'crm.lead.web_save:create'
+        ready = self._ready_report()
+        envelope = self._envelope()
+        values = {'name': 'Opportunity with a tag-creation default'}
+        if self._untraced_create_refusal(ready, envelope, values):
+            return
+        self.assertNotIn(create_path, ready['unsafe_paths'])
+        tag_name = 'Configured opportunity tag'
+        self.env['ir.default'].sudo().set('crm.lead', 'tag_ids', [Command.create({'name': tag_name})])
+        self.assertIn(create_path, self._ready_report()['unsafe_paths'])
+        self._error(self._save(envelope, values, lead=leads), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+        self.assertFalse(leads.sudo().search_count([('name', '=', values['name'])]))
+        self.assertFalse(self.env['crm.tag'].sudo().search_count([('name', '=', tag_name)]))
+
+    @_allow_create_fixture_extensions
+    def test_create_keeps_native_and_column_defaults(self):
+        self.env['ir.default'].sudo().set('crm.lead', 'priority', '2', user_id=self.session_user.id)
+        tag = self.tags[0]
+        context = dict(self.context, default_type='opportunity', default_team_id=self.team.id,
+                       default_stage_id=self.next_stage.id, default_tag_ids=[Command.link(tag.id)])
+        leads = self.env['crm.lead']
+        envelope = self._envelope()
+        values = {'name': 'Opportunity with native defaults'}
+        if self._untraced_create_refusal(self._ready_report(), envelope, values, context=context):
+            return
+        [result] = self._result(self._save(envelope, values, lead=leads, context=context))
+        created = leads.browse(result['id'])
+        self.assertEqual(created.type, 'opportunity')
+        self.assertEqual(created.team_id, self.team)
+        self.assertEqual(created.stage_id, self.next_stage)
+        self.assertEqual(created.tag_ids, tag)
+        self.assertEqual(created.user_id, self.session_user)
+        self.assertEqual(created.priority, '2')
+
+    @mute_logger('odoo.http')
+    def test_guard_refuses_malformed_save_and_move_values(self):
+        leads = (self.lead | self.twin).ids
+        before = self.lead.read(['name', 'stage_id', 'expected_revenue'])
+        for method, args, context in (
+            ('web_save', [self.lead.ids, {'name': []}], self.context),
+            ('web_save', [self.lead.ids, {'expected_revenue': 'not a number'}], self.context),
+            ('web_save', [self.lead.ids, {'user_id': [self.session_user.id]}], self.context),
+            ('web_save', [self.lead.ids, {'phone': False}], dict(self.context, pending_attachment_ids={})),
+            ('web_save', [leads, {'stage_id': {'id': self.next_stage.id}}], self.context),
+            ('web_save_multi', [leads, [{'stage_id': True}, {'stage_id': self.stage.id}]], self.context),
+        ):
+            with self.subTest(method=method, args=args, context=context), patch.object(dataset, 'call_kw') as parent:
+                envelope = self._envelope()
+                response = self._dataset(method, args, envelope, specification={}, context=context)
+                error = self._error(response, f'{_GUARD}.OfflineOperationRefused', 'unsupported')
+                self.assertEqual(error['context']['offline_refusal']['key'], envelope['op'])
+                parent.assert_not_called()
+        self.assertEqual(self.lead.read(['name', 'stage_id', 'expected_revenue']), before)
+
+    @mute_logger('odoo.http')
+    def test_guard_refuses_malformed_note_inputs(self):
+        before = self._messages(self.lead)
+        for data, kwargs in (
+            ({'attachment_ids': 17}, {}),
+            ({'attachment_tokens': {}}, {}),
+            ({'partner_ids': [True]}, {}),
+            ({'partner_emails': [False]}, {}),
+            ({'role_ids': 'not a list'}, {}),
+            ({'partner_ids_mention_token': []}, {}),
+            ({'email_add_signature': 1}, {}),
+            ({}, {'canned_response_ids': None}),
+        ):
+            with self.subTest(data=data, kwargs=kwargs), patch.object(offline.CrmOfflineThreadController, '_apply_offline_note') as parent:
+                envelope = self._envelope(intake='online')
+                response = self._rpc('/crm/offline/message_post', {
+                    'thread_model': 'crm.lead', 'thread_id': self.lead.id,
+                    'post_data': {'subtype_xmlid': 'mail.mt_note', 'body': 'A note', **data},
+                    'context': self.context, 'offline': envelope, **kwargs,
+                })
+                error = self._error(response, f'{_GUARD}.OfflineOperationRefused', 'unsupported')
+                self.assertEqual(error['context']['offline_refusal']['key'], envelope['op'])
+                parent.assert_not_called()
+        self.assertEqual(self._messages(self.lead), before)
 
     def _seed_stage_scoring(self):
         first = self.env['crm.stage'].search([('team_ids', '=', False)], order='sequence, id', limit=1)
@@ -308,52 +504,53 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(result['value'].keys(), expected)
         return {'stage_id': self.next_stage.id, **result['value']}
 
-    @_requires_paths('crm.lead.web_save')
+    def _untraced_create_refusal(self, ready, envelope, values, **options):
+        leads = self.env['crm.lead']
+        return self._untraced_refusal(
+            ready, 'crm.lead.web_save:create', envelope,
+            lambda: self._save(envelope, values, lead=leads, **options),
+            lambda: leads.sudo().search([('name', '=', values['name'])]),
+        )
+
     def test_guard_preserves_stage_onchange_values_and_receipt(self):
-        self._use_stock_stage_tracking()
         self._seed_stage_scoring()
         for manual in (False, True):
             with self.subTest(manual=manual):
-                (self.lead | self.twin).sudo().write({
-                    'stage_id': self.stage.id, 'probability': 17, 'automated_probability': 18 if manual else 17,
+                leads = self.lead | self.twin
+                leads.sudo().write({
+                    'stage_id': self.stage.id, 'probability': 17, 'automated_probability': 17 if manual else 18,
                 })
-                values = self._stage_onchange_values(self.lead, manual=manual)
-                self.assertEqual(values, self._stage_onchange_values(self.twin, manual=manual))
-                kwargs = {'context': self.context, 'specification': {
-                    'stage_id': {}, 'probability': {}, 'automated_probability': {},
-                }}
-                self._result(self._unkeyed('/web/dataset/call_kw/crm.lead/web_save', {
-                    'model': 'crm.lead', 'method': 'web_save', 'args': [self.twin.ids, values], 'kwargs': kwargs,
-                }))
                 envelope = self._envelope(intake='online')
-                self._result(self._save(envelope, values, **kwargs))
-                fields = kwargs['specification']
-                guarded, ordinary = (record.read(list(fields))[0] for record in (self.lead, self.twin))
-                self.assertEqual({field: guarded[field] for field in fields}, {field: ordinary[field] for field in fields})
-                self.assertEqual(self.lead.probability, values.get('probability', 17))
-                self.assertEqual(self.lead.automated_probability, values['automated_probability'])
+                stale_scores = self._stage_onchange_values(self.lead, manual=not manual)
+                leads.sudo().write({'probability': 21 if manual else 18})
+                current_scores = self._stage_onchange_values(self.lead, manual=manual)
+                self.assertNotEqual(stale_scores, current_scores)
+                values = {'stage_id': self.next_stage.id}
+                specification = {'stage_id': {}, 'probability': {}, 'automated_probability': {}}
+                baseline = self._result(self._save(None, values, lead=self.twin, specification=specification))
+                if self._untraced_refusal(self.ready, 'crm.lead.web_save:field:stage_id', envelope,
+                                          lambda: self._save(envelope, values, specification=specification),
+                                          lambda: self._lead_effects(self.lead)):
+                    continue
+                result = self._result(self._save(envelope, values, specification=specification))
+                self.assertEqual(result, [dict(baseline[0], id=self.lead.id)])
+                self.assertEqual(self.lead.probability, current_scores.get('probability', 21))
+                self.assertEqual(self.lead.automated_probability, current_scores['automated_probability'])
                 self._receipt(self._save(dict(envelope, resend=True), values), envelope, {'crm.lead': self.lead.ids})
 
-    @_requires_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
     def test_guard_refuses_unproven_stage_computes(self):
-        self._use_stock_stage_tracking()
-        self._seed_stage_scoring()
         self.lead.sudo().write({'probability': 17, 'automated_probability': 17})
-        values = self._stage_onchange_values(self.lead)
-        for intake, payload, code in (
-            ('online', dict(values, probability=0 if values['probability'] else 100), 'unsupported'),
-            ('online', dict(values, automated_probability=0 if values['automated_probability'] else 100), 'unsupported'),
-            ('online', {'probability': values['probability']}, 'unsupported'),
-            ('offline', values, 'onchange'),
-        ):
-            with self.subTest(intake=intake, payload=payload):
-                envelope = self._envelope(intake=intake)
-                self._error(self._save(envelope, payload), f'{_GUARD}.OfflineOperationRefused', code)
-                self.assertNotEqual(self._operation(envelope).outcome, 'applied')
-                self.assertEqual(self.lead.stage_id, self.stage)
-                self.assertEqual(self.lead.probability, 17)
-                self.assertEqual(self.lead.automated_probability, 17)
+        for intake in ('online', 'offline'):
+            for field in ('probability', 'automated_probability'):
+                with self.subTest(intake=intake, field=field):
+                    envelope = self._envelope(intake=intake)
+                    values = {'stage_id': self.next_stage.id, field: 17}
+                    error = self._error(self._save(envelope, values), f'{_GUARD}.OfflineOperationRefused', 'unsupported')
+                    self.assertEqual(error['context']['offline_refusal']['key'], envelope['op'])
+                    self.assertEqual(self.lead.stage_id, self.stage)
+                    self.assertEqual(self.lead.probability, 17)
+                    self.assertEqual(self.lead.automated_probability, 17)
 
     @_requires_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
@@ -459,7 +656,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         lead_model = type(self.env['crm.lead'])
         methods = dict(lead_model._onchange_methods, name=[lead_model._compute_partner_name])
         with patch.object(lead_model, '_onchange_methods', methods):
-            ready = self._result(self._rpc('/crm/offline/ready', {}))
+            ready = self._ready_report()
             self.assertIn('name', ready['onchange_fields'])
             self._error(self._save(envelope, {'name': 'Not applied'}), f'{_GUARD}.OfflineOperationRefused', 'onchange')
             self.assertEqual(self.lead.name, frozen)
@@ -471,7 +668,7 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
 
         unsafe_write.__module__ = 'odoo.addons.external_sales.models.crm_lead'
         with patch.object(lead_model, 'write', unsafe_write):
-            ready = self._result(self._rpc('/crm/offline/ready', {}))
+            ready = self._ready_report()
             self.assertIn('crm.lead.web_save', ready['unsafe_paths'])
             self._error(self._save(self._envelope(), {'name': 'Not applied'}), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
         self.assertEqual(self.lead.name, 'Online edit')
@@ -492,11 +689,12 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 recorded.append(operation.existing(cursor))
             return row_id
 
-        for intake, resend, fenced in (('online', False, True), ('offline', False, True),
-                                       ('online', True, True), ('online', False, False)):
-            with self.subTest(intake=intake, resend=resend, fenced=fenced):
+        unlink_type = f'{UnlinkBlockedError.__module__}.{UnlinkBlockedError.__name__}'
+        for intake, resend, unlink_blocked in (('online', False, True), ('offline', False, True),
+                                               ('online', True, True), ('online', False, False)):
+            with self.subTest(intake=intake, resend=resend, unlink_blocked=unlink_blocked):
                 envelope = self._envelope(intake=intake, resend=resend)
-                error = UnlinkBlockedError('Blocking record name') if fenced else RuntimeError('Unexpected failure')
+                error = UnlinkBlockedError('Blocking record name') if unlink_blocked else RuntimeError('Unexpected failure')
                 error.context = {
                     'archivable': True, 'model_name': 'Blocking model', 'res_model': 'crm.lead',
                     'res_ids': self.lead.ids, 'blocked_ids': self.lead.ids, 'private': 'Not part of the delete dialog',
@@ -505,42 +703,37 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 def refuse(records):
                     raise error
 
+                name = unlink_type if unlink_blocked else f'{_GUARD}.OfflineOperationRefused'
+                code, reason = ('ValidationError', 'business') if unlink_blocked else ('invalid', 'guard')
                 with (patch.object(lead_type, 'web_unlink', refuse),
                       patch.object(offline._Operation, 'insert', observe_rejection)):
                     response = self._dataset('web_unlink', args, envelope)
                     self.assertEqual(response['error']['code'], 0)
-                    reply = self._error(response, f'{type(error).__module__}.{type(error).__name__}')
-                immediate = fenced and intake == 'online' and not resend
-                self.assertEqual(reply['arguments'], [str(error)] if immediate else [])
+                    reply = self._error(response, name)
+                immediate = unlink_blocked and intake == 'online' and not resend
+                public_arguments = [] if unlink_blocked else [code]
+                self.assertEqual(reply['arguments'], [str(error)] if immediate else public_arguments)
                 expected_context = {key: value for key, value in error.context.items() if key != 'private'} if immediate else {}
-                self.assertEqual({key: value for key, value in reply['context'].items()
-                                  if key not in ('offline_refusal', 'crm_offline_rejection')}, expected_context)
+                self.assertEqual(reply['context'], dict(expected_context, crm_offline_rejection=reason, offline_refusal={
+                    'key': envelope['op'], 'code': code, 'replay': False,
+                }))
                 self.assertFalse(reply['debug'])
+                [row] = recorded
+                recorded.clear()
+                rejection_code = f'ValidationError:{unlink_type}' if unlink_blocked else 'OfflineOperationRefused:invalid'
+                self.assertEqual((row['outcome'], row['rejection_code']), ('rejected', rejection_code))
+                # In HttpCase, rollback to the outer HTTP savepoint undoes the nested rejection commit.
+                # Restore the row that a separate connection would preserve in production.
+                self.assertFalse(self._operation(envelope))
+                self.env['crm.offline.operation'].sudo().create({
+                    **{field: value for field, value in row.items() if field != 'id'}, 'key': envelope['op'],
+                })
+                replay = self._error(self._dataset('web_unlink', args, dict(envelope, resend=True)), name)
+                self.assertEqual(replay['arguments'], public_arguments)
+                self.assertEqual(replay['context'], {'crm_offline_rejection': reason, 'offline_refusal': {
+                    'key': envelope['op'], 'code': code, 'replay': True,
+                }})
                 self.assertTrue(self.lead.exists())
-                repeated = dict(envelope, resend=True)
-                if fenced:
-                    self.assertEqual(reply['context']['offline_refusal'], {
-                        'key': envelope['op'], 'code': 'ValidationError', 'replay': False,
-                    })
-                    [row] = recorded
-                    recorded.clear()
-                    self.assertEqual((row['outcome'], row['rejection_code']), ('rejected', 'ValidationError'))
-                    # HttpCase rolls back the nested cursor with the HTTP failure.
-                    self.assertFalse(self._operation(envelope))
-                    self.env['crm.offline.operation'].sudo().create({
-                        **{field: value for field, value in row.items() if field != 'id'}, 'key': envelope['op'],
-                    })
-                    replay = self._error(self._dataset('web_unlink', args, repeated), 'odoo.exceptions.ValidationError')
-                    self.assertEqual(replay['arguments'], [])
-                    self.assertEqual(replay['context'], {'crm_offline_rejection': 'business', 'offline_refusal': {
-                        'key': envelope['op'], 'code': 'ValidationError', 'replay': True,
-                    }})
-                    self.assertTrue(self.lead.exists())
-                else:
-                    self.assertNotIn('offline_refusal', reply['context'])
-                    self.assertFalse(self._operation(envelope))
-                    self.assertIs(self._result(self._dataset('web_unlink', args, repeated)), True)
-                    self.assertFalse(self.lead.exists())
 
     def test_save_readiness_composes_notification_and_push_hooks(self):
         path = ('call_kw', 'crm.lead', 'web_save')
@@ -588,45 +781,51 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 for ids, values, attachments, notifies, conflicts in cases:
                     with self.subTest(ids=ids, values=values, attachments=attachments):
                         env = self.env(context={offline.PENDING_ATTACHMENTS_KEY: [1]} if attachments else {})
-                        operation = SimpleNamespace(env=env, path=path, method='web_save', args=[ids, values])
+                        operation = SimpleNamespace(env=env, path=path, method='web_save', args=[ids, values],
+                                                    apply=offline.CrmOfflineDataSet().call_kw)
                         self.assertEqual(offline._unsafe_intent(operation), conflicts or (configured and notifies))
 
     @mute_logger('odoo.http')
     def test_sms_registry_refuses_notifying_paths(self):
-        if not self._module_installed('sms'):
-            self.skipTest('The SMS message_post wrapper is not installed.')
         activity = self._activity(self.lead, self.session_user)
-        before = self._messages(self.lead)
-        for path, dispatch in (
-            ('crm.lead.message_post', self._note),
-            ('mail.activity.action_feedback', lambda envelope: self._dataset(
-                'action_feedback', [activity.ids], envelope, model='mail.activity', feedback='Not posted',
-            )),
-        ):
-            with self.subTest(path=path):
-                self.assertIn(path, self.ready['unsafe_paths'])
-                self._error(dispatch(self._envelope()), f'{_GUARD}.OfflineOperationRefused', 'unsafe')
-        for intake in ('online', 'offline'):
-            with self.subTest(intake=intake):
-                self._error(self._save(self._envelope(intake=intake), {'stage_id': self.next_stage.id}),
-                            f'{_GUARD}.OfflineOperationRefused', 'unsafe')
-        self._seed_stage_scoring()
-        self.lead.sudo().write({'probability': 17, 'automated_probability': 17})
-        values = self._stage_onchange_values(self.lead)
-        for intake, code in (('online', 'unsafe'), ('offline', 'onchange')):
-            with self.subTest(intake=intake):
-                self._error(self._save(self._envelope(intake=intake), values),
-                            f'{_GUARD}.OfflineOperationRefused', code)
-        self.assertEqual(self.lead.stage_id, self.stage)
-        self.assertEqual(self._messages(self.lead), before)
-        self.assertTrue(activity.active)
-        self._result(self._note())
+        self.lead.message_subscribe(partner_ids=self.other_user.partner_id.ids, subtype_ids=[self.env.ref('mail.mt_note').id])
+        sms = self.env.registry['sms.sms'] if 'sms.sms' in self.env else None
+        with patch.object(sms, 'send', autospec=True) if sms is not None else nullcontext() as send:
+            before = self._messages(self.lead)
+            envelope = self._envelope()
+            if not self._untraced_refusal(self.ready, 'crm.lead.message_post', envelope, lambda: self._note(envelope),
+                                          lambda: self._lead_effects(self.lead)):
+                note = self._result(self._note(envelope))
+                self.assertIn(note['message_id'], (self._messages(self.lead) - before).ids)
 
-        values = {'name': 'Unsafe SMS create'}
-        context = dict(self.context, default_type='opportunity', default_team_id=self.team.id)
-        self._error(self._save(self._envelope(), values, lead=self.env['crm.lead'], context=context),
-                    f'{_GUARD}.OfflineOperationRefused', 'unsafe')
-        self.assertFalse(self.env['crm.lead'].sudo().search_count([('name', '=', values['name'])]))
+            def complete(attempt):
+                return self._dataset('action_feedback', [activity.ids], attempt, model='mail.activity', feedback='Completed')
+
+            envelope = self._envelope()
+            if not self._untraced_refusal(self.ready, 'mail.activity.action_feedback', envelope, lambda: complete(envelope),
+                                          lambda: self._activity_effects(activity, self.lead)):
+                feedback = self._result(complete(envelope))
+                self.assertIn(feedback, (self._messages(self.lead) - before).ids)
+                self.assertFalse(activity.active)
+            for intake, stage in (('online', self.next_stage), ('offline', self.stage)):
+                with self.subTest(intake=intake):
+                    envelope = self._envelope(intake=intake)
+                    values = {'stage_id': stage.id}
+                    if not self._untraced_refusal(self.ready, 'crm.lead.web_save:field:stage_id', envelope,
+                                                  lambda: self._save(envelope, values), lambda: self._lead_effects(self.lead)):
+                        self._result(self._save(envelope, values))
+                        self.assertEqual(self.lead.stage_id, stage)
+                    before_sms = self._messages(self.lead)
+                    envelope = self._envelope(intake=intake)
+                    reply = self._rpc('/crm/offline/message_post', {
+                        'thread_model': 'crm.lead', 'thread_id': self.lead.id, 'offline': envelope,
+                        'context': self.context,
+                        'post_data': {'body': 'Not sent', 'message_type': 'sms', 'subtype_xmlid': 'mail.mt_note'},
+                    })
+                    self._error(reply, f'{_GUARD}.OfflineOperationRefused', 'unsupported')
+                    self.assertEqual(self._messages(self.lead), before_sms)
+            if send is not None:
+                send.assert_not_called()
 
     @_requires_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
@@ -644,14 +843,14 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self.lead.name, 'Later change')
         self.assertFalse(self._operation(first))
 
-    @_requires_paths('crm.lead.web_save')
     @_allow_create_fixture_extensions
     @mute_logger('odoo.http')
     def test_retry_keeps_intent_and_filters_created_id(self):
         envelope = self._envelope()
         lead_model = self.env['crm.lead']
         values = {'name': 'Guarded new opportunity', 'expected_revenue': 80}
-        context = dict(self.context, default_type='opportunity', default_team_id=self.team.id)
+        context = dict(self.context, default_type='opportunity', default_team_id=self.team.id,
+                       default_team_ids=self.team.ids, default_user_id=self.session_user.id)
         options = {'context': context, 'specification': {'name': {}}, 'next_id': self.twin.id}
         native_call_kw = dataset.call_kw
         calls = []
@@ -661,13 +860,19 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             return native_call_kw(model, method, args, kwargs)
 
         with patch.object(dataset, 'call_kw', side_effect=record_call):
+            if self._untraced_create_refusal(self._ready_report(), envelope, values, **options):
+                self.assertFalse(calls)
+                return
             result = self._result(self._save(envelope, values, lead=lead_model, **options))
-        self.assertEqual(calls, [('crm.lead', 'web_save', [[], values], options)])
+        self.assertEqual(calls, [('crm.lead', 'web_save', [[], values], {'context': context, 'specification': {}})])
         self.assertEqual(result, [{'id': self.twin.id, 'name': self.twin.name}])
         created = lead_model.search([('name', '=', values['name'])])
         self.assertEqual(len(created), 1)
         self.assertNotEqual(created, self.twin)
         self.assertEqual(created.type, 'opportunity')
+        self.assertEqual(created.team_id, self.team)
+        self.assertEqual(created.user_id, self.session_user)
+        self.assertEqual(created.priority, '0')
         self.assertEqual(created.create_uid.id, self.session_user.id)
         self.assertEqual(self._operation(envelope).res_ids, {'crm.lead': created.ids})
         self._error(self._save(envelope, dict(values, expected_revenue=90), lead=lead_model, context=context),
@@ -682,6 +887,12 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self._receipt(self._save(dict(envelope, resend=True), values, lead=lead_model, context=context),
                       envelope, {'crm.lead': []}, withheld=True)
         self.assertEqual(lead_model.sudo().search_count([('name', '=', values['name'])]), 1)
+
+        self.twin.sudo().user_id = self.other_user
+        hidden = {'name': 'Create with unreadable next record'}
+        self._error(self._save(None, hidden, lead=lead_model, **options), 'odoo.exceptions.AccessError')
+        self._error(self._save(self._envelope(), hidden, lead=lead_model, **options), 'odoo.exceptions.AccessError')
+        self.assertFalse(lead_model.sudo().search_count([('name', '=', hidden['name'])]))
 
     @_requires_paths('crm.lead.web_save')
     @mute_logger('odoo.http')
@@ -712,7 +923,38 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             lambda message: message.message_type == 'tracking' and f'<i>({label})</i>' in message.body,
         )
 
-    @_requires_paths('crm.lead.web_save', 'crm.lead.web_save_multi')
+    def test_stage_replay_recomputes_with_current_scoring(self):
+        self._seed_stage_scoring()
+        self._result(self._save(None, {'stage_id': self.next_stage.id}, lead=self.twin))
+        previous = self._stage_onchange_values(self.lead)
+        self.assertEqual(previous, {
+            'stage_id': self.next_stage.id, 'probability': 83.33, 'automated_probability': 83.33,
+        })
+        values = {'stage_id': previous['stage_id']}
+        envelope = self._envelope(intake='online')
+
+        self._sign_in(self.other_user)
+        self._result(self._dataset('action_set_lost', [self.twin.ids]))
+        self._sign_in(self._test_user)
+        fresh = self._stage_onchange_values(self.lead)
+        self.assertEqual(fresh, {
+            'stage_id': self.next_stage.id, 'probability': 76.92, 'automated_probability': 76.92,
+        })
+        self.assertEqual(self.lead.stage_id, self.stage)
+        self.assertFalse(self._operation(envelope))
+
+        resend = dict(envelope, resend=True)
+        if self._untraced_refusal(self.ready, 'crm.lead.web_save:field:stage_id', resend,
+                                  lambda: self._save(resend, values), lambda: self._lead_effects(self.lead)):
+            return
+        self.assertEqual(self._result(self._save(resend, values)), [{'id': self.lead.id}])
+        self.assertEqual(self.lead.read(list(fresh), load=None), [{'id': self.lead.id, **fresh}])
+        entry = self._operation(envelope)
+        self.assertEqual(len(entry), 1)
+        self.assertEqual((entry.outcome, entry.applied_on_resend, entry.res_ids),
+                         ('applied', True, {'crm.lead': self.lead.ids}))
+        self._receipt(self._save(resend, values), envelope, {'crm.lead': self.lead.ids})
+
     def test_form_edits_and_stage_moves_match_online(self):
         initial_messages = self._messages(self.lead | self.twin)
         old_stage_date = datetime(2000, 1, 1)
@@ -721,30 +963,52 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.lead.sudo().partner_id, self.twin.sudo().partner_id = contacts
         stage_values = {'stage_id': self.next_stage.id}
         edit_values = {
-            'name': 'Edited', 'priority': '2', 'expected_revenue': 125,
-            'email_from': 'rep@example.test', 'phone': '0123456789', 'tag_ids': [Command.link(self.tags[0].id)],
+            'name': 'Edited', 'priority': '2', 'expected_revenue': 125, 'tag_ids': [Command.link(self.tags[0].id)],
         }
+        contact_values = {'email_from': 'rep@example.test', 'phone': '0123456789'}
+        with mute_logger('odoo.http'):
+            envelope = self._envelope()
+            contacts_blocked = self._untraced_refusal(
+                self.ready, 'crm.lead.web_save', envelope,
+                lambda: self._save(envelope, dict(edit_values, **contact_values)),
+                lambda: (self._lead_effects(self.lead), contacts.read(['email', 'phone'])),
+            )
+        if contacts_blocked:
+            self.assertFalse(any(contacts.mapped('email') + contacts.mapped('phone')))
+        else:
+            edit_values.update(contact_values)
+        stage_blocked = False
         for values in (stage_values, edit_values):
             with self.subTest(fields=tuple(values)):
                 envelope = self._envelope()
-                result = self._result(self._save(envelope, values, specification={'priority': {}, 'expected_revenue': {}}))
-                baseline = self._result(self._save(
-                    None, values, lead=self.twin, specification={'priority': {}, 'expected_revenue': {}},
-                ))
+                specification = {'priority': {}, 'expected_revenue': {}}
+                if values is stage_values and self._untraced_refusal(
+                    self.ready, 'crm.lead.web_save:field:stage_id', envelope,
+                    lambda: self._save(envelope, values, specification=specification),
+                    lambda: self._lead_effects(self.lead),
+                ):
+                    stage_blocked = True
+                    continue
+                result = self._result(self._save(envelope, values, specification=specification))
+                baseline = self._result(self._save(None, values, lead=self.twin, specification=specification))
                 self.assertEqual(result, [dict(baseline[0], id=self.lead.id)])
                 self._receipt(self._save(envelope, values), envelope, {'crm.lead': self.lead.ids})
-        self.assertEqual(self.lead.stage_id, self.next_stage)
-        self.assertGreater(self.lead.date_last_stage_update, old_stage_date)
+        if not stage_blocked:
+            self.assertEqual(self.lead.stage_id, self.next_stage)
+            self.assertGreater(self.lead.date_last_stage_update, old_stage_date)
         self.assertEqual(self.lead.name, self.twin.name)
         self.assertEqual(self.lead.tag_ids, self.twin.tag_ids)
-        self.assertEqual(contacts.mapped('email'), [edit_values['email_from']] * 2)
-        self.assertEqual(contacts.mapped('phone'), [edit_values['phone']] * 2)
+        self.assertEqual(contacts.mapped('email'), [edit_values.get('email_from', False)] * 2)
+        self.assertEqual(contacts.mapped('phone'), [edit_values.get('phone', False)] * 2)
         for field in ('stage_id', 'expected_revenue'):
             messages = self._tracking(self.lead, field) - initial_messages
-            self.assertEqual(len(messages), 1)
-            self.assertEqual(messages.author_id.id, self._test_user.partner_id.id)
+            self.assertEqual(len(messages), 0 if field == 'stage_id' and stage_blocked else 1)
+            if messages:
+                self.assertEqual(messages.author_id.id, self._test_user.partner_id.id)
 
         leads = self.lead | self.twin
+        if stage_blocked:
+            leads.sudo().stage_id = self.next_stage
         for method, values, stages in (
             ('web_save', {'stage_id': self.stage.id}, [self.stage.id, self.stage.id]),
             ('web_save_multi', [{'stage_id': self.next_stage.id}, {'stage_id': self.won_stage.id}],
@@ -754,7 +1018,13 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 envelope = self._envelope()
                 args = [leads.ids, values]
                 before = self._messages(leads)
+                path = 'crm.lead.web_save:field:stage_id' if method == 'web_save' else 'crm.lead.web_save_multi'
                 with patch.object(dataset, 'call_kw', wraps=dataset.call_kw) as parent:
+                    if self._untraced_refusal(self.ready, path, envelope,
+                                              lambda: self._dataset(method, args, envelope, specification={}),
+                                              lambda: self._lead_effects(leads)):
+                        parent.assert_not_called()
+                        continue
                     self.assertEqual(self._result(self._dataset(method, args, envelope, specification={})),
                                      [{'id': lead_id} for lead_id in leads.ids])
                     after = self._messages(leads)
@@ -765,15 +1035,20 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self.assertEqual(parent.call_args.args[2][0], leads.ids)
                 self.assertEqual(self._messages(leads), after)
                 self.assertEqual([lead.stage_id.id for lead in leads], stages)
-        envelope = self._envelope()
-        self._result(self._save(envelope, {'user_id': False}))
-        self._receipt(self._save(envelope, {'user_id': False}), envelope, {'crm.lead': self.lead.ids})
-        self.assertFalse(self.lead.date_open)
-        envelope = self._envelope()
-        self._result(self._save(envelope, {'user_id': self.session_user.id}))
-        self._receipt(self._save(envelope, {'user_id': self.session_user.id}), envelope, {'crm.lead': self.lead.ids})
-        self.assertEqual(self.lead.user_id, self.session_user)
-        self.assertGreater(self.lead.date_open, old_stage_date)
+        for user_id in (False, self.session_user.id):
+            with self.subTest(user_id=user_id):
+                envelope = self._envelope()
+                values = {'user_id': user_id}
+                if self._untraced_refusal(self.ready, 'crm.lead.web_save:field:user_id', envelope,
+                                          lambda: self._save(envelope, values), lambda: self._lead_effects(self.lead)):
+                    continue
+                self._result(self._save(envelope, values))
+                self._receipt(self._save(envelope, values), envelope, {'crm.lead': self.lead.ids})
+                if user_id:
+                    self.assertEqual(self.lead.user_id, self.session_user)
+                    self.assertGreater(self.lead.date_open, old_stage_date)
+                else:
+                    self.assertFalse(self.lead.date_open)
 
     @_allow_create_fixture_extensions
     def _save_create_fixture(self, envelope, values, **kwargs):
@@ -798,6 +1073,11 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertFalse(leads.sudo().search_count([('name', '=', values['name'])]))
 
     def test_quick_create_reparents_attachment(self):
+        for next_id in (None, self.twin.id):
+            with self.subTest(next_id=next_id):
+                self._check_create_reparents_attachment(next_id)
+
+    def _check_create_reparents_attachment(self, next_id):
         attachment = self.env['ir.attachment'].with_user(self.session_user).create({
             'name': 'Opportunity details', 'raw': b'Opportunity details', 'res_model': 'crm.lead',
         })
@@ -812,8 +1092,8 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             enrichment = [('cron_id', '=', cron.id)]
             before = triggers.search(enrichment)
         envelope = self._envelope(intake='online')
-        values = {'name': 'Quick opportunity', 'priority': '1'}
-        options = {'context': context, 'specification': {'name': {}}}
+        values = {'name': 'Quick opportunity with next record' if next_id else 'Quick opportunity', 'priority': '1'}
+        options = {'context': context, 'specification': {'name': {}}, 'next_id': next_id}
         if self._module_installed('account'):
             self._assert_quick_create_refused(envelope, values, ('ir.attachment', 'write', 'account'), **options)
             self.assertEqual(attachment.res_model, 'crm.lead')
@@ -822,8 +1102,11 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self.assertEqual(triggers.search(enrichment), before)
             return
         [result] = self._result(self._save_create_fixture(envelope, values, **options))
-        created = lead_model.browse(result['id'])
-        self.assertEqual(result['name'], values['name'])
+        created = lead_model.browse(self._operation(envelope).res_ids['crm.lead'])
+        self.assertEqual(len(created), 1)
+        self.assertEqual(created.name, values['name'])
+        expected = self.twin if next_id else created
+        self.assertEqual(result, {'id': expected.id, 'name': expected.name})
         self.assertEqual(created.stage_id, self.next_stage)
         self.assertEqual(created.type, 'opportunity')
         self.assertEqual(attachment.res_model, 'crm.lead')
@@ -852,40 +1135,49 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             self._assert_quick_create_refused(envelope, values, ('res.partner', 'write', 'website_sale'), context=context)
             self.assertEqual(trigger.search(domain), before)
             return
-        if self._module_installed('sms'):
-            self.assertIn('crm.lead.web_save:create', self.ready['unsafe_paths'])
-            self._error(self._save(envelope, values, lead=self.env['crm.lead'], context=context),
-                        f'{_GUARD}.OfflineOperationRefused', 'unsafe')
-            self.assertFalse(self._operation(envelope).filtered(lambda operation: operation.outcome != 'rejected'))
-            self.assertFalse(self.env['crm.lead'].sudo().search_count([('name', '=', values['name'])]))
-            self.assertEqual(trigger.search(domain), before)
-            return
         [created] = self._result(self._save_create_fixture(envelope, values, context=context))
         after = trigger.search(domain) - before
         self.assertEqual(len(after), 1)
         self._receipt(self._save_create_fixture(envelope, values, context=context), envelope, {'crm.lead': [created['id']]})
         self.assertEqual(trigger.search(domain) - before, after)
 
-    @_requires_paths('crm.lead.web_unlink', 'crm.lead.message_post')
     @mute_logger('odoo.http')
     def test_delete_detaches_meetings_and_stale_targets_refuse(self):
         self._sign_in(self.other_user)
+        ready = self._ready_report()
         meeting = self.env['calendar.event'].sudo().create({
             'name': 'CRM meeting', 'start': '2026-02-01 09:00:00', 'stop': '2026-02-01 09:30:00',
             'res_model_id': self.env['ir.model']._get_id('crm.lead'), 'res_id': self.lead.id,
             'user_id': self.other_user.id,
         })
         envelope = self._envelope()
-        self.assertIs(self._result(self._dataset('web_unlink', [self.lead.ids], envelope)), True)
-        self._receipt(self._dataset('web_unlink', [self.lead.ids], envelope), envelope, {'crm.lead': []}, withheld=True)
+
+        def effects():
+            return self._lead_effects(self.lead), meeting.sudo().exists().read(['res_id', 'res_model_id'], load=None)
+
+        def unlink(lead, attempt):
+            return self._dataset('web_unlink', [lead.ids], attempt)
+
+        if self._untraced_refusal(ready, 'crm.lead.web_unlink', envelope, lambda: unlink(self.lead, envelope), effects):
+            self.assertIs(self._result(unlink(self.lead, None)), True)
+        else:
+            self.assertIs(self._result(unlink(self.lead, envelope)), True)
+            self._receipt(unlink(self.lead, envelope), envelope, {'crm.lead': []}, withheld=True)
         self.assertFalse(self.lead.exists())
         self.assertTrue(meeting.exists())
         self.assertFalse(meeting.res_id or meeting.res_model_id)
-        self._error(self._dataset('web_unlink', [self.lead.ids], self._envelope()), 'odoo.exceptions.MissingError')
-        self._error(self._note(self._envelope()), 'werkzeug.exceptions.NotFound')
+
+        def assert_target_refusal(path, send, error):
+            attempt = self._envelope()
+            if not self._untraced_refusal(ready, path, attempt, lambda: send(attempt),
+                                          lambda: self._lead_effects(self.lead | self.twin)):
+                self._error(send(attempt), error)
+
+        assert_target_refusal('crm.lead.web_unlink', lambda attempt: unlink(self.lead, attempt), 'odoo.exceptions.AccessError')
+        assert_target_refusal('crm.lead.message_post', self._note, 'werkzeug.exceptions.NotFound')
         self.twin.sudo().write({'team_id': False, 'company_id': self.other_company.id})
         self.assertEqual(self.twin.sudo().company_id, self.other_company)
-        self._error(self._dataset('web_unlink', [self.twin.ids], self._envelope()), 'odoo.exceptions.AccessError')
+        assert_target_refusal('crm.lead.web_unlink', lambda attempt: unlink(self.twin, attempt), 'odoo.exceptions.AccessError')
         self.assertTrue(self.twin.exists())
 
     def _assert_state_action(self, lead, method, *, outcome, first_result, button=False):
@@ -893,6 +1185,11 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         args = [lead.ids]
         before = (self._messages(lead), self._score('won_count'), self._score('lost_count'))
         with patch.object(dataset, 'call_kw', wraps=dataset.call_kw) as parent:
+            if self._untraced_refusal(self.ready, f'crm.lead.{method}', envelope,
+                                      lambda: self._dataset(method, args, envelope, button=button),
+                                      lambda: (self._lead_effects(lead), self._score('won_count'), self._score('lost_count'))):
+                parent.assert_not_called()
+                return False
             result = self._result(self._dataset(method, args, envelope, button=button))
             if isinstance(first_result, dict):
                 self.assertEqual(result['effect']['type'], first_result['effect']['type'])
@@ -907,16 +1204,13 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             parent.assert_not_called()
             self.assertEqual(after, before)
         self.assertEqual((self._messages(lead), self._score('won_count'), self._score('lost_count')), after)
+        return True
 
     def _score(self, metric):
         return sum(self.env['crm.lead.scoring.frequency'].sudo().search([
             ('team_id', '=', self.team.id), ('variable', '=', 'stage_id'),
         ]).mapped(metric))
 
-    @_requires_paths(
-        'crm.lead.action_set_won_rainbowman', 'crm.lead.action_restore',
-        'crm.lead.action_archive', 'crm.lead.action_unarchive',
-    )
     @mute_logger('odoo.http')
     def test_won_restore_archive_and_unarchive(self):
         won = 'action_set_won_rainbowman'
@@ -929,7 +1223,8 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.twin.sudo().stage_id = self.stage
         self.twin.sudo().action_set_lost(lost_reason_id=self.reason.id)
         score_before = self._score('won_count')
-        self._assert_state_action(self.lead, won, outcome='applied', first_result=baseline, button=True)
+        if not self._assert_state_action(self.lead, won, outcome='applied', first_result=baseline, button=True):
+            self._result(self._dataset(won, [self.lead.ids], button=True))
         self.assertEqual(self.lead.won_status, 'won')
         self.assertTrue(self.lead.stage_id.is_won)
         self.assertEqual(self.lead.probability, 100)
@@ -942,25 +1237,37 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self._score('won_count'), score)
 
         self.twin.sudo().write({'stage_id': self.stage.id, 'type': 'lead'})
-        self._error(self._dataset(won, [self.twin.ids], self._envelope(), button=True),
-                    f'{_GUARD}.OfflineOperationRefused', 'state')
+        envelope = self._envelope()
+        if not self._untraced_refusal(self.ready, f'crm.lead.{won}', envelope,
+                                      lambda: self._dataset(won, [self.twin.ids], envelope, button=True),
+                                      lambda: self._lead_effects(self.twin)):
+            self._error(self._dataset(won, [self.twin.ids], envelope, button=True),
+                        f'{_GUARD}.OfflineOperationRefused', 'state')
         self.assertEqual(self.twin.stage_id, self.stage)
         self.twin.sudo().action_set_lost(lost_reason_id=self.reason.id)
-        self._assert_state_action(self.twin, restore, outcome='applied', first_result=False, button=True)
+        if not self._assert_state_action(self.twin, restore, outcome='applied', first_result=False, button=True):
+            self._result(self._dataset(restore, [self.twin.ids], button=True))
         self.assertTrue(self.twin.active)
         self.assertFalse(self.twin.lost_reason_id)
         self.assertEqual(self.twin.probability, self.twin.automated_probability)
         for method, active in (('action_archive', False), ('action_unarchive', True)):
             with self.subTest(method=method):
-                self._assert_state_action(self.twin, method, outcome='applied', first_result=None)
+                if not self._assert_state_action(self.twin, method, outcome='applied', first_result=None):
+                    self._result(self._dataset(method, [self.twin.ids]))
                 self._assert_state_action(self.twin, method, outcome='noop', first_result=None)
                 self.assertEqual(self.twin.active, active)
         self.twin.sudo().write({'type': 'opportunity', 'user_id': False})
         self.assertEqual(self.twin.won_status, 'pending')
-        self._assert_state_action(self.twin, won, outcome='applied', first_result=False, button=True)
-        self.assertEqual(self.twin.won_status, 'won')
+        if self._assert_state_action(self.twin, won, outcome='applied', first_result=False, button=True):
+            self.assertEqual(self.twin.won_status, 'won')
 
-    @_requires_paths('crm.lead.action_set_lost')
+    def _untraced_lost_refusal(self, envelope, leads):
+        wizard = self.env['crm.lead.lost'].sudo()
+        return self._untraced_refusal(
+            self.ready, 'crm.lead.action_set_lost', envelope, lambda: self._lost(envelope, leads.ids),
+            lambda: (self._lead_effects(leads), wizard.search_count([]), self._score('lost_count')),
+        )
+
     @mute_logger('odoo.http')
     def test_lost_records_closing_note_and_normalizes_lead_set(self):
         leads = self.lead | self.twin
@@ -970,6 +1277,8 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         wizard = self.env['crm.lead.lost'].sudo()
         before = wizard.search_count([])
         envelope = self._envelope(intake='online')
+        if self._untraced_lost_refusal(envelope, leads):
+            return
         self.assertIs(self._result(self._lost(envelope, leads.ids)), False)
         self._receipt(self._lost(envelope, leads.ids[::-1]), envelope, {'crm.lead': leads.ids})
         for changes in (
@@ -984,7 +1293,6 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(new_notes.author_id.id, self.session_user.partner_id.id)
         self.assertTrue(all(leads.mapped('date_closed')))
 
-    @_requires_paths('crm.lead.action_set_lost')
     @mute_logger('odoo.http')
     def test_lost_in_won_stage_matches_native_validation(self):
         envelope = self._envelope()
@@ -1007,9 +1315,9 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
             self.assertEqual(self.lead.won_status, 'pending')
             self._sign_in(self._test_user)
 
-        self._assert_lost_refusal(envelope, ValidationError, before_replay=move_out_of_won)
+        if not self._untraced_lost_refusal(envelope, self.lead):
+            self._assert_lost_refusal(envelope, ValidationError, before_replay=move_out_of_won)
 
-    @_requires_paths('crm.lead.action_set_lost')
     @mute_logger('odoo.http')
     def test_lost_business_failure_rolls_back_wizard_and_effects(self):
         wizard_type = type(self.env['crm.lead.lost'])
@@ -1024,8 +1332,10 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                     self.assertFalse(wizards.lead_ids.active)
                     raise error(refusal)
 
-                injected = patch.object(wizard_type, 'action_lost_reason_apply', fail_after_apply)
-                self._assert_lost_refusal(self._envelope(), error, injected=injected)
+                envelope = self._envelope()
+                if not self._untraced_lost_refusal(envelope, self.lead):
+                    injected = patch.object(wizard_type, 'action_lost_reason_apply', fail_after_apply)
+                    self._assert_lost_refusal(envelope, error, injected=injected)
 
     def _assert_lost_refusal(self, envelope, error, *, injected=None, before_replay=None):
         reject, insert = offline._Operation.reject, offline._Operation.insert
@@ -1077,7 +1387,8 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(recorded[0]['rejection_code'], error.__name__)
         self.assertEqual(effects(), before)
 
-        # HttpCase rolls back the nested cursor with the HTTP failure.
+        # In HttpCase, rollback to the outer HTTP savepoint undoes the nested rejection commit.
+        # Restore the row that a separate connection would preserve in production.
         self.assertFalse(self._operation(envelope))
         row = ledger.create(recorded[0])
         if before_replay is not None:
@@ -1096,7 +1407,6 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(row.duplicate_count, 0)
         self.assertEqual(effects(), before)
 
-    @_requires_paths('crm.lead.message_post', 'mail.activity.action_feedback')
     @mute_logger('odoo.http')
     def test_note_and_feedback_authorship_and_duplication(self):
         leads = self.lead | self.twin
@@ -1108,26 +1418,28 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         message_model = self.env['mail.message'].sudo()
         unguarded = self._result(self._note(lead=self.twin))
         envelope = self._envelope()
-        with self.assertLogs(_GUARD, level='INFO') as logs:
-            result = self._result(self._note(envelope))
-            self.assertEqual(result.keys(), unguarded.keys())
-            for reply, lead in ((result, self.lead), (unguarded, self.twin)):
-                [message] = [row for row in reply['store_data']['mail.message'] if row['id'] == reply['message_id']]
-                self.assertEqual((message['model'], message['res_id']), ('crm.lead', lead.id))
-            self._receipt(self._note(envelope), envelope, {'mail.message': [result['message_id']]})
-        self.assertEqual([record.event for record in logs.records], ['applied', 'duplicate'])
-        for log in logs.records:
-            self.assertEqual(log.trace_id, envelope['trace']['trace_id'])
-            self.assertEqual(log.parent_span_id, envelope['trace']['span_id'])
-            self.assertEqual(log.operation_key, envelope['op'])
-            self.assertNotIn('Rep note', repr(vars(log)))
-        note = message_model.browse(result['message_id'])
-        twin = message_model.browse(unguarded['message_id'])
-        self.assertEqual(note.subtype_id, self.env.ref('mail.mt_note'))
-        self.assertEqual(note.body, twin.body)
-        self.assertEqual(note.notified_partner_ids, twin.notified_partner_ids)
-        self.assertEqual(note.author_id.id, self.session_user.partner_id.id)
-        self.assertEqual(len(self._messages(self.lead).filtered(lambda message: 'Rep note' in message.body)), 1)
+        if not self._untraced_refusal(self.ready, 'crm.lead.message_post', envelope, lambda: self._note(envelope),
+                                      lambda: self._lead_effects(self.lead)):
+            with self.assertLogs(_GUARD, level='INFO') as logs:
+                result = self._result(self._note(envelope))
+                self.assertEqual(result.keys(), unguarded.keys())
+                for reply, lead in ((result, self.lead), (unguarded, self.twin)):
+                    [message] = [row for row in reply['store_data']['mail.message'] if row['id'] == reply['message_id']]
+                    self.assertEqual((message['model'], message['res_id']), ('crm.lead', lead.id))
+                self._receipt(self._note(envelope), envelope, {'mail.message': [result['message_id']]})
+            self.assertEqual([record.event for record in logs.records], ['applied', 'duplicate'])
+            for log in logs.records:
+                self.assertEqual(log.trace_id, envelope['trace']['trace_id'])
+                self.assertEqual(log.parent_span_id, envelope['trace']['span_id'])
+                self.assertEqual(log.operation_key, envelope['op'])
+                self.assertNotIn('Rep note', repr(vars(log)))
+            note = message_model.browse(result['message_id'])
+            twin = message_model.browse(unguarded['message_id'])
+            self.assertEqual(note.subtype_id, self.env.ref('mail.mt_note'))
+            self.assertEqual(note.body, twin.body)
+            self.assertEqual(note.notified_partner_ids, twin.notified_partner_ids)
+            self.assertEqual(note.author_id.id, self.session_user.partner_id.id)
+            self.assertEqual(len(self._messages(self.lead).filtered(lambda message: 'Rep note' in message.body)), 1)
 
         activity = self._activity(self.lead, self.session_user)
         attachment = self.env['ir.attachment'].sudo().create({
@@ -1136,6 +1448,12 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         envelope = self._envelope()
         request = {'model': 'mail.activity', 'feedback': 'Discussion complete'}
         before = self._messages(self.lead)
+        if self._untraced_refusal(
+            self.ready, 'mail.activity.action_feedback', envelope,
+            lambda: self._dataset('action_feedback', [activity.ids], envelope, **request),
+            lambda: (self._activity_effects(activity, self.lead), attachment.read(['res_model', 'res_id'], load=None)),
+        ):
+            return
         with patch.object(dataset, 'call_kw', wraps=dataset.call_kw) as parent:
             message_id = self._result(self._dataset('action_feedback', [activity.ids], envelope, **request))
             after = self._messages(self.lead)
@@ -1163,7 +1481,70 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         self.assertEqual(self._operation(already_done).rejection_code, '_ActivityAlreadyDone')
         self.assertEqual(self._messages(self.lead), messages)
 
-    @_requires_paths('crm.lead.web_unlink', 'crm.lead.message_post', 'mail.activity.action_feedback')
+    def test_feedback_assignee_without_lead_read_reuses_lookups(self):
+        self.twin.sudo().user_id = self.other_user
+        native = self._activity(self.twin, self.session_user)
+        guarded = self._activity(self.twin, self.session_user)
+        self.assertFalse(self.twin.with_user(self.session_user).with_context(self.context).has_access('read'))
+        request = {'model': 'mail.activity', 'feedback': 'Assignee feedback'}
+        native_id = self._result(self._dataset('action_feedback', [native.ids], **request))
+        before = self._messages(self.twin)
+        envelope = self._envelope()
+        if self._untraced_refusal(self.ready, 'mail.activity.action_feedback', envelope,
+                                  lambda: self._dataset('action_feedback', [guarded.ids], envelope, **request),
+                                  lambda: self._activity_effects(guarded, self.twin)):
+            return
+        queries = []
+        with contextmanager(self._patchExecute)(queries):
+            message_id = self._result(self._dataset('action_feedback', [guarded.ids], envelope, **request))
+        for table in ('mail_activity', 'crm_lead'):
+            self.assertEqual(queries.count(f'SELECT "{table}"."id" FROM "{table}" WHERE "{table}"."id" IN %s'), 1)
+        self.assertEqual(queries.count('SELECT id FROM "mail_activity" WHERE id IN %s ORDER BY id FOR UPDATE'), 1)
+        message = self.env['mail.message'].sudo().browse(message_id)
+        native_message = message.browse(native_id)
+        self.assertEqual(self._messages(self.twin) - before, message)
+        self.assertEqual(message.author_id, native_message.author_id)
+        self.assertEqual(message.author_id, self.session_user.partner_id)
+        self.assertIn(request['feedback'], message.body)
+        self.assertFalse(guarded.active)
+        self.assertTrue(guarded.date_done)
+        self.assertEqual(guarded.feedback, native.feedback)
+        row = self._operation(envelope)
+        self.assertEqual((row.outcome, row.res_ids), ('applied', {'mail.message': [message_id]}))
+
+    @mute_logger('odoo.http')
+    def test_guarded_feedback_does_not_commit_unlink_only_effects(self):
+        live = self._activity(self.lead, self.session_user)
+        orphan = self._activity(self.lead, self.session_user)
+        deleted = self.env['crm.lead'].with_context(_CONTEXT).create({'name': 'Removed parent'})
+        deleted.sudo().unlink()
+        orphan.flush_recordset()
+        # ORM lead deletion also removes its activities, so prepare the orphan directly.
+        self.env.cr.execute(SQL('UPDATE mail_activity SET res_id = %s WHERE id = %s', deleted.id, orphan.id))
+        orphan.invalidate_recordset(['res_id'])
+        self.env['ir.access'].sudo().create({
+            'name': 'Prevent writes to feedback fixtures',
+            'model_id': self.env['ir.model']._get_id('mail.activity'),
+            'operation': 'u',
+            'domain': repr([('id', 'not in', (live | orphan).ids)]),
+        })
+        before = self._messages(self.lead)
+        for activity in (live, orphan):
+            with self.subTest(activity=activity.id):
+                self.assertFalse(activity.with_user(self.session_user).has_access('write'))
+                self.assertTrue(activity.with_user(self.session_user).has_access('unlink'))
+                envelope = self._envelope()
+                if self._untraced_refusal(self.ready, 'mail.activity.action_feedback', envelope,
+                                          lambda: self._dataset('action_feedback', [activity.ids], envelope, model='mail.activity'),
+                                          lambda: self._activity_effects(activity, self.lead)):
+                    continue
+                response = self._dataset('action_feedback', [activity.ids], envelope, model='mail.activity')
+                error = self._error(response, 'odoo.exceptions.AccessError')
+                self.assertEqual(error['context']['crm_offline_rejection'], 'target')
+                self.assertTrue(activity.exists())
+                self.assertTrue(activity.active)
+        self.assertEqual(self._messages(self.lead), before)
+
     @mute_logger('odoo.http')
     def test_hidden_targets_cannot_be_changed_or_disclosed(self):
         lead_name = 'HiddenOfflineLeadSentinel4218'
@@ -1171,22 +1552,47 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
         activity = self._activity(self.twin, self.other_user)
         activity.sudo().summary = activity_summary
         self.twin.sudo().write({'name': lead_name, 'user_id': self.other_user.id})
+        deleted_lead = self.env['crm.lead'].with_context(_CONTEXT).create({'name': 'Deleted target'})
+        deleted_activity = self._activity(deleted_lead, self.session_user)
+        deleted_lead.sudo().unlink()
         self.env.cr.flush()
+        self.assertFalse(deleted_activity.exists())
         self.assertFalse(activity.with_user(self.session_user).with_context(self.context).has_access('write'))
         messages = self._messages(self.twin)
         requests = (
-            (self._dataset('web_unlink', [self.twin.ids], self._envelope()), 'odoo.exceptions.AccessError'),
-            (self._note(self._envelope(), lead=self.twin), 'werkzeug.exceptions.NotFound'),
-            (self._dataset('action_feedback', [activity.ids], self._envelope(), model='mail.activity'), 'odoo.exceptions.AccessError'),
+            ('delete', 'crm.lead.web_unlink', lambda target, envelope: self._dataset('web_unlink', [target.ids], envelope),
+             self.twin, deleted_lead, 'odoo.exceptions.AccessError', 'target'),
+            ('note', 'crm.lead.message_post', lambda target, envelope: self._note(envelope, lead=target),
+             self.twin, deleted_lead, 'werkzeug.exceptions.NotFound', 'note'),
+            ('feedback', 'mail.activity.action_feedback',
+             lambda target, envelope: self._dataset('action_feedback', [target.ids], envelope, model='mail.activity'),
+             activity, deleted_activity, 'odoo.exceptions.AccessError', 'target'),
         )
-        for response, name in requests:
-            with self.subTest(error=name):
-                error = self._error(response, name)
-                self.assertEqual(error['arguments'], [])
-                self.assertEqual(error['debug'], '')
-                wire = json.dumps(response)
-                self.assertNotIn(lead_name, wire)
-                self.assertNotIn(activity_summary, wire)
+        for operation, path, send, hidden, deleted, name, reason in requests:
+            with self.subTest(operation=operation):
+                replies = []
+                for target in (hidden, deleted):
+                    envelope = self._envelope()
+                    response = self._untraced_refusal(
+                        self.ready, path, envelope, lambda: send(target, envelope),
+                        lambda: self._activity_effects(activity | deleted_activity, self.twin | deleted_lead),
+                    )
+                    if response is None:
+                        response = send(target, envelope)
+                        error = self._error(response, name)
+                        self.assertEqual(error['arguments'], [])
+                        self.assertEqual(error['context'], {'crm_offline_rejection': reason, 'offline_refusal': {
+                            'key': envelope['op'], 'code': name.rsplit('.', 1)[1], 'replay': False,
+                        }})
+                    error = response['error']['data']
+                    self.assertEqual(error['debug'], '')
+                    wire = json.dumps(response['error'])
+                    self.assertNotIn(lead_name, wire)
+                    self.assertNotIn(activity_summary, wire)
+                    self.assertIs(type(error['timestamp']), int)
+                    comparable = dict(response['error'], data=dict(error, timestamp=0))
+                    replies.append(json.dumps(comparable).replace(envelope['op'], '<operation key>'))
+                self.assertEqual(*replies)
         self.assertEqual(self.twin.sudo().name, lead_name)
         self.assertTrue(activity.active)
         self.assertEqual(activity.sudo().summary, activity_summary)
@@ -1213,7 +1619,9 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                               (self.other_user.partner_id | self.session_user.partner_id).ids)
 
     @_requires_paths('crm.lead.web_save')
+    @mute_logger('odoo.http')
     def test_augmented_fields_sync_only_when_partner_comparison_is_available(self):
+        account_installed = self._module_installed('account')
         values = {'email_from': 'lead@example.test', 'phone': '12345678'}
         partner = self.env['res.partner'].create({'name': 'Partner to synchronize'})
         self.lead.write({'partner_id': partner.id, **values})
@@ -1223,9 +1631,14 @@ class TestCrmOfflineGuard(BaseCommon, HttpCase):
                 self.assertTrue(self.lead.partner_email_update and self.lead.partner_phone_update)
                 expect = {'partner_id': partner.id, **values, **dict.fromkeys(available, '')}
                 envelope = self._envelope(expect=expect)
-                self._result(self._save(envelope, {'name': 'Other edit', **values}))
-                self.assertEqual(partner.email, values['email_from'] if 'partner_email' in available else False)
-                self.assertEqual(partner.phone, values['phone'])
+                reply = self._save(envelope, {'name': 'Other edit', **values})
+                if account_installed:
+                    self._error(reply, f'{_GUARD}.OfflineOperationRefused', 'unsafe')
+                    self.assertFalse(partner.email or partner.phone)
+                else:
+                    self._result(reply)
+                    self.assertEqual(partner.email, values['email_from'] if 'partner_email' in available else False)
+                    self.assertEqual(partner.phone, values['phone'])
 
     @_requires_paths('crm.lead.web_save')
     def test_augmented_fields_do_not_overwrite_new_partner_data(self):
@@ -1288,9 +1701,19 @@ class TestCrmOfflineDeletedActivity(BaseCommon):
     def test_deleted_activity_has_durable_refusal(self):
         controller = offline.CrmOfflineDataSet()
         with self.debug_mode():
-            ready = controller.offline_ready()
-        if 'mail.activity.action_feedback' in ready['unsafe_paths']:
-            self.skipTest('This registry does not support protected activity feedback.')
+            http = request.env['ir.http']
+            request.env = http.with_context(host_id=http._get_host_id_from_domain(request.httprequest.host)).env
+            ready = controller.offline_ready(owner=f'{self.env.cr.dbname}:{self.env.uid}')
+        unsafe = 'mailing.mailing' in self.env or ('rating.rating' in self.env and 'sms.sms' in self.env)
+        self.assertEqual('mail.activity.action_feedback' in ready['unsafe_paths'], unsafe)
+        if unsafe:
+            error, kind, code = offline.OfflineOperationRefused, 'guard', 'unsafe'
+            stored_code = 'OfflineOperationRefused:unsafe'
+            events = ['refused:unsafe', 'refused:unsafe']
+        else:
+            error, kind, code = MissingError, 'target', 'MissingError'
+            stored_code = 'MissingError'
+            events = ['rejected:MissingError', 'refused:invalid']
         lead = self.env['crm.lead'].create({'name': 'Opportunity with canceled activity', 'user_id': self.env.uid})
         activity = self.env['mail.activity'].create({
             'res_model_id': self.env['ir.model']._get_id('crm.lead'), 'res_id': lead.id,
@@ -1312,15 +1735,18 @@ class TestCrmOfflineDeletedActivity(BaseCommon):
         with self.registry_test_mode(), self.debug_mode(), self.assertLogs(_GUARD, level='INFO') as logs:
             for resend in (False, True):
                 with self.subTest(resend=resend):
-                    with TestCase.assertRaises(self, MissingError) as caught:
+                    with TestCase.assertRaises(self, error) as caught:
                         controller.offline_call_kw('mail.activity', 'action_feedback', args, kwargs,
                                                    offline=dict(envelope, resend=resend))
-                    self.assertEqual(caught.exception._crm_offline_rejection, 'target')
+                    if unsafe:
+                        self.assertEqual(caught.exception.args, (code,))
+                    self.assertEqual(caught.exception._crm_offline_rejection, kind)
                     self.assertEqual(caught.exception._crm_offline_proof, {
-                        'key': key, 'code': 'MissingError', 'replay': resend,
+                        'key': key, 'code': code, 'replay': resend,
                     })
                     row = ledger.search([('key', '=', key)])
                     self.assertEqual(len(row), 1)
-                    self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('rejected', 'MissingError', 0))
-        self.assertEqual([record.event for record in logs.records], ['rejected:MissingError', 'replayed_rejection:MissingError'])
+                    self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('rejected', stored_code, 0))
+        self.assertEqual([record.event for record in logs.records], events)
+        self.assertFalse(activity.exists())
         self.assertEqual(messages.search(domain), before)

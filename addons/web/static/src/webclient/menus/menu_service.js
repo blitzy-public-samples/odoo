@@ -162,11 +162,15 @@ export const menuService = {
             if (!entry || ended || !version) {
                 return;
             }
+            const cache = await saved;
             const previousVersion = await cacheVersion;
             if (ended || pending !== entry) {
                 return;
             }
             pending = undefined;
+            if (cache?.menus && cache.payload === entry) {
+                return;
+            }
             await scope.run(captured, () => {
                 if (!ended) {
                     const menuDB = new OfflineMenuDB(version, {
@@ -285,11 +289,14 @@ export const menuService = {
                     return;
                 }
                 const menus = await fetchMenus(true);
-                await publish(() => {
+                const published = await publish(() => {
                     menusData.set(menus);
                     publishedPayload = JSON.stringify(menus);
-                    env.bus.trigger("MENUS:APP-CHANGED");
                 }, await capturePublishedOwner());
+                if (!published || ended) {
+                    return;
+                }
+                env.bus.trigger("MENUS:APP-CHANGED");
             },
             async selectMenu(menu) {
                 menu = typeof menu === "number" ? getMenu(menu) : menu;

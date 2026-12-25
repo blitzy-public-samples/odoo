@@ -726,17 +726,13 @@ function watchMenuWrites(OfflineMenuDB) {
     return done.promise;
 }
 
-function menuVersion({ db, uid }, registryHash = session.registry_hash) {
-    return JSON.stringify([registryHash, db, uid]);
-}
-
-function menuStore(version) {
+function menuStore(version = session.registry_hash) {
     return new NativeIndexedDB("webclient_menu", version);
 }
 
 async function setupMenuStores(identity) {
     setupStores(identity);
-    await menuStore(menuVersion(identity)).write(TABLE, []);
+    await menuStore().write(TABLE, []);
     after(async () => {
         const db = await requestDone(browser.indexedDB.open("webclient_menu"));
         try {
@@ -765,7 +761,7 @@ async function storeMenus(store, key, owner, value, registryHash) {
 }
 
 async function expectStoredMenus(store, key, owner, value) {
-    expect(await store.read(VERSION_TABLE, VERSION_KEY)).toBe(menuVersion(owner));
+    expect(await store.read(VERSION_TABLE, VERSION_KEY)).toBe(session.registry_hash);
     expect(await store.read(VERSION_TABLE, key)).toEqual(menuStamp(owner));
     expect(await store.read(TABLE, key)).toBe(JSON.stringify(value));
 }
@@ -825,7 +821,7 @@ for (const [index, identity] of OWNERS.entries()) {
         const scope = menuPage();
         await openJournal(scope);
         const owner = await scope.registerOnlineOwner();
-        const store = menuStore(menuVersion(owner));
+        const store = menuStore();
         const key = menuKey(owner, debug);
         const otherKey = menuKey(owner, !debug);
         const cached = menus(identity.label);
@@ -858,6 +854,49 @@ for (const [index, identity] of OWNERS.entries()) {
     });
 }
 
+for (const changed of [false, true]) {
+    test(`A network-first warm boot ${changed ? "updates changed" : "does not rewrite matching"} menus`, async () => {
+        const [identity] = OWNERS;
+        await setupMenuStores(identity);
+        const scope = menuPage();
+        await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        const store = menuStore();
+        const key = menuKey(owner);
+        const cached = menus(identity.label);
+        const fresh = changed ? menus("Refreshed") : cached;
+        await storeMenus(store, key, owner, cached);
+
+        const reading = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(() => release.resolve());
+        patchWithCleanup(scope.OfflineMenuDB.prototype, {
+            async read(...args) {
+                reading.resolve();
+                await release.promise;
+                return super.read(...args);
+            },
+        });
+        const fetch = holdMenuFetch();
+        const written = watchMenuWrites(scope.OfflineMenuDB);
+        const mounting = makeTestApp();
+        await Promise.all([fetch.requested, reading.promise]);
+        fetch.reply(fresh);
+        const app = await mounting;
+        expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+        app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
+
+        release.resolve();
+        if (changed) {
+            await written;
+        } else {
+            await animationFrame();
+        }
+        await expectStoredMenus(store, key, owner, fresh);
+        expect.verifySteps(changed ? ["fetch menus", "store menus"] : ["fetch menus"]);
+    });
+}
+
 for (const [label, foreign, debug, oldRegistry] of [
     ["another user", OWNERS[1], false],
     ["another database", OWNERS[2], false],
@@ -879,23 +918,18 @@ for (const [label, foreign, debug, oldRegistry] of [
         const scope = menuPage();
         await openJournal(scope);
         const owner = await scope.registerOnlineOwner();
-        const previousVersion = foreignOwner ? menuVersion(foreignOwner, registryHash) : session.registry_hash;
-        const store = menuStore(previousVersion);
+        const store = menuStore(registryHash);
         const key = menuKey(owner);
         const foreignKey = foreign ? menuKey(foreign, debug) : JSON.stringify({ debug });
         const wrong = menus("Other partition");
-        const otherModeKey = menuKey(foreign ?? owner, true);
+        const otherModeOwner = foreignOwner ?? owner;
+        const otherModeKey = menuKey(otherModeOwner, true);
         if (foreignOwner) {
             await storeMenus(store, foreignKey, foreignOwner, wrong, registryHash);
         } else {
             await store.write(TABLE, foreignKey, JSON.stringify(wrong));
         }
-        const replaceVersion = previousVersion !== menuVersion(owner);
-        if (replaceVersion && foreignOwner) {
-            await storeMenus(store, otherModeKey, foreignOwner, wrong, registryHash);
-        } else if (replaceVersion) {
-            await store.write(TABLE, otherModeKey, JSON.stringify(wrong));
-        }
+        await storeMenus(store, otherModeKey, otherModeOwner, wrong, registryHash);
         const reads = [];
         patchWithCleanup(IDBObjectStore.prototype, {
             get(key) {
@@ -927,11 +961,11 @@ for (const [label, foreign, debug, oldRegistry] of [
         await stored;
         expect(getService("menu").getApps()).toEqual([online[RECORD]]);
         await expectStoredMenus(store, key, owner, online);
-        if (replaceVersion) {
+        if (oldRegistry) {
             expect(await store.read(TABLE, otherModeKey)).toBe(undefined);
             expect(await store.read(VERSION_TABLE, otherModeKey)).toBe(undefined);
-        } else if (debug) {
-            await expectStoredMenus(store, foreignKey, owner, wrong);
+        } else {
+            await expectStoredMenus(store, otherModeKey, otherModeOwner, wrong);
         }
         expect.verifySteps(["fetch menus", "store menus"]);
     });
@@ -948,7 +982,7 @@ for (const [label, otherKey] of [
         const scope = menuPage();
         await openJournal(scope);
         const owner = await scope.registerOnlineOwner();
-        const store = menuStore(menuVersion(owner));
+        const store = menuStore();
         const wrong = menus("Wrong menu key");
         await storeMenus(store, otherKey, owner, wrong);
         const check = scope.offlineBootChecks.get("web.menus");
@@ -980,7 +1014,7 @@ test("Menu purge uses the ended owner's keys and leaves other epochs alone", asy
     const scope = menuPage();
     await openJournal(scope);
     const owner = await scope.registerOnlineOwner();
-    const store = menuStore(menuVersion(owner));
+    const store = menuStore();
     const outgoing = menuKey(owner);
     const newer = menuKey(owner, true);
     const foreign = menuKey(otherIdentity);
@@ -1028,7 +1062,7 @@ test("A prebound menu is withheld before its pending refresh answers", async () 
     const owner = await writer.registerOnlineOwner();
     const scope = menuPage();
     await openJournal(scope);
-    const store = menuStore(menuVersion(owner));
+    const store = menuStore();
     const cached = menus("Previous owner");
     await storeMenus(store, menuKey(owner), owner, cached);
     const fetch = holdMenuFetch();
@@ -1097,7 +1131,7 @@ test("A menu reload cannot publish after its captured owner ends", async () => {
     expect(await journal.endOwner(owner.epoch)).toBe(true);
     const { owner: successor } = await journal.activateOwner({ ...identity, registryHash: session.registry_hash });
     const current = menus("Successor epoch");
-    const store = menuStore(menuVersion(successor));
+    const store = menuStore();
     const key = menuKey(successor);
     await storeMenus(store, key, successor, current);
     fetch.reply(menus("Late reload"));
@@ -1115,7 +1149,7 @@ for (const cached of [true, false]) {
         const scope = menuPage();
         const journal = await openJournal(scope);
         const owner = await scope.registerOnlineOwner();
-        const store = menuStore(menuVersion(owner));
+        const store = menuStore();
         const key = menuKey(owner);
         const initial = menus("Previous epoch");
         if (cached) {

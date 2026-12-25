@@ -5,10 +5,19 @@ import json
 import re
 import subprocess
 from collections import Counter
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
+
+if __name__ == '__main__':
+    import sys
+
+    options = 'For gate options, run:\n  python addons/crm/tests/offline_gate/run_gate.py --help'
+    if sys.argv[1:] == ['--help']:
+        sys.stdout.write(f'usage: python addons/crm/tests/offline_gate/upgrade_check.py --help\n\n{options}\n')
+        raise SystemExit(0)
+    raise SystemExit(f'upgrade_check.py cannot run the gate directly.\n{options}')
 
 from cdp_client import DevToolsError
 from fixtures import PIN
@@ -71,6 +80,9 @@ _STAMP = re.compile(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?')
 _SIGNAL_TIMES = {'orm_signaling_' + name: {'date'}
                  for name in ('registry', 'default', 'assets', 'stable', 'templates', 'routing', 'groups')}
 _CLOCK_COLUMNS = _SIGNAL_TIMES | {'ir_cron_trigger': {'call_at'}}
+_VACUUM_DELAY = timedelta(minutes=1)
+_LOST_FORM_OPENING = re.compile(r'^(\s*<form string="[^"]*")>')
+_LOST_FORM_CLASS = 'crm_lead_lost_form'
 
 
 def _write(directory, name, result):
@@ -119,20 +131,27 @@ def _different_columns(left, right):
                         if column not in a or column not in b or _canonical(a[column]) != _canonical(b[column])))
 
 
-def _compare_rows(left, control, branch, *, table=None, windows=(None, None, None)):
+def _compare_rows(left, control, branch, *, table=None, windows=(None, None, None), vacuum_cron_id=None):
     masks = {}
     ids = [row.get('id') for row in left]
     timestamp_columns = {'create_date', 'write_date'} | _CLOCK_COLUMNS.get(table, set())
+
+    def in_window(row, column, window):
+        if (window and column == 'call_at' and table == 'ir_cron_trigger'
+                and vacuum_cron_id is not None and row.get('cron_id') == vacuum_cron_id):
+            window = tuple((datetime.fromisoformat(edge) + _VACUUM_DELAY).isoformat() for edge in window)
+        return _in_window(row.get(column), window)
+
     if ids and None not in ids and len(ids) == len(set(ids)) and ids == [row.get('id') for row in control]:
         masks = {path: marker for path, marker in derive_aa_masks(left, control).items()
                  if len(path) == 2 and path[1] in timestamp_columns and
-                 all(_in_window(rows[path[0]][path[1]], window) for rows, window in zip((left, control), windows))}
+                 all(in_window(rows[path[0]], path[1], window) for rows, window in zip((left, control), windows))}
     mask_by_id = {(ids[index], column): marker for (index, column), marker in masks.items()}
     sums, normalized = [], []
     for rows, window in zip((left, control, branch), windows):
         projected = {(index, column): mask_by_id[row.get('id'), column] for index, row in enumerate(rows)
                      for column in sorted(timestamp_columns) if (row.get('id'), column) in mask_by_id
-                     and _in_window(row.get(column), window)}
+                     and in_window(row, column, window)}
         masked = apply_masks(rows, projected)
         for position in projected:
             index, column = position
@@ -145,7 +164,19 @@ def _compare_rows(left, control, branch, *, table=None, windows=(None, None, Non
                                          'branch_columns': _different_columns(normalized[0], normalized[2])}))
 
 
-def _data(observers, checksums, windows):
+def _lost_wizard_change(arms, view_id):
+    left, control, branch = arms
+    before, other, after = (next((row['arch_db'] for row in rows if row['id'] == view_id), None) for rows in arms)
+    if not before or before != other:
+        return arms, False
+    expected = {lang: _LOST_FORM_OPENING.sub(rf'\1 js_class="{_LOST_FORM_CLASS}">', arch, count=1)
+                for lang, arch in before.items()}
+    if after != expected or any(before[lang] == arch for lang, arch in expected.items()):
+        return arms, False
+    return (left, control, [dict(row, arch_db=before) if row['id'] == view_id else row for row in branch]), True
+
+
+def _data(observers, checksums, windows, *, vacuum_cron_id, lost_view_id):
     left, control, branch = checksums
     tables = set(left) - set(_METADATA)
     missing = sorted((set(left) - set(control)) | (set(left) - set(branch)))
@@ -153,13 +184,19 @@ def _data(observers, checksums, windows):
     comparisons = {}
     for table in sorted(tables & control.keys() & branch.keys()):
         values = [sample[table] for sample in checksums]
-        if values[0] == values[1] == values[2]:
+        if table != 'ir_ui_view' and values[0] == values[1] == values[2]:
             comparisons[table] = _check(True, checksums=values, masks=[])
         elif len({value['rows'] for value in values}) != 1:
             comparisons[table] = _check(False, checksums=values, masks=[])
         else:
             rows = [observer.table_rows(table, limit=value['rows']) for observer, value in zip(observers, values)]
-            comparisons[table] = _compare_rows(*rows, table=table, windows=windows)
+            if table == 'ir_ui_view':
+                rows, verified = _lost_wizard_change(rows, lost_view_id)
+            result = comparisons[table] = _compare_rows(*rows, table=table, windows=windows, vacuum_cron_id=vacuum_cron_id)
+            if table == 'ir_ui_view':
+                result['lost_wizard'] = _check(verified, id=lost_view_id, js_class=_LOST_FORM_CLASS)
+                if not verified:
+                    result['verdict'] = 'failed'
     changed = [table for table, result in comparisons.items() if result['verdict'] != 'passed']
     populated = [table for table in sorted(_MODELS.keys() & branch.keys()) if branch[table]['rows']]
     return _check(bool(comparisons) and not (changed or missing or unexpected or populated),
@@ -305,58 +342,139 @@ def _registry_rows(observers, checksums):
             for instance, counts in zip(observers, checksums)]
 
 
-def _model_additions(table, new, group_id, module_id):
+_REFLECTED_MODEL_INFO = (
+    'Main super-class for regular database-persisted Odoo models.\n\n'
+    'Odoo models are created by inheriting from this class::\n\n'
+    '    class ResUsers(Model):\n        ...\n\n'
+    'The system will later instantiate the class once per database (on\n'
+    "which the class' module is installed).\n"
+)
+_REFLECTION_CLOCKS = ('create_date', 'write_date')
+_REFLECTION_UNLOGGED = dict.fromkeys((*_REFLECTION_CLOCKS, 'create_uid', 'write_uid'))
+_REFLECTED_FIELD_DEFAULTS = _REFLECTION_UNLOGGED | dict.fromkeys((
+    'column1', 'column2', 'compute', 'currency_field', 'depends', 'domain', 'group_expand', 'help', 'index',
+    'related', 'related_field_id', 'relation_field', 'relation_field_id', 'relation_model_field', 'relation_table',
+    'sanitize', 'sanitize_attributes', 'sanitize_form', 'sanitize_overridable', 'sanitize_style', 'sanitize_tags',
+    'strip_classes', 'strip_style', 'tracking', 'translate',
+))
+_REFLECTED_FIELD_TYPES = {
+    'id': 'integer', 'sequence': 'integer', 'duplicate_count': 'integer', 'settled_through': 'integer',
+    'user_id': 'many2one', 'create_uid': 'many2one', 'write_uid': 'many2one',
+    'create_date': 'datetime', 'write_date': 'datetime', 'client_time': 'datetime',
+    'last_duplicate_date': 'datetime', 'confirmed_date': 'datetime',
+    'route_kind': 'selection', 'outcome': 'selection', 'res_ids': 'json', 'applied_on_resend': 'boolean',
+}
+_REFLECTED_CONSTRAINT_MESSAGES = {
+    _OPERATION: 'This operation key already exists.',
+    _JOURNAL: 'The offline journal ID must be unique.',
+}
+
+
+def _reflected_fields(table, model, model_id):
+    columns = _COLUMNS[table] | {'display_name': (_CHAR, 'Display Name')}
+    return {
+        name: _REFLECTED_FIELD_DEFAULTS | {
+            'name': name, 'model': model, 'model_id': model_id, 'state': 'base',
+            'field_description': {'en_US': label or 'ID'}, 'ttype': _REFLECTED_FIELD_TYPES.get(name, 'char'),
+            'size': int(sql_type[len(_CHAR) + 1:-1]) if sql_type.startswith(f'{_CHAR}(') else None,
+            'required': name == 'user_id' or (table == _JOURNAL and name == 'journal'),
+            'relation': 'res.users' if name in _FKS else None,
+            'on_delete': _FKS[name].lower() if name in _FKS else None,
+            'readonly': name in {'id', 'display_name'} or name in _AUDIT_USERS or name in _AUDIT_DATES,
+            'store': name != 'display_name', 'copied': name != 'display_name',
+            'selectable': True, 'company_dependent': False,
+        }
+        for name, (sql_type, label) in columns.items()
+    }
+
+
+def _reflected_constraints(table, model_id, module_id):
+    unique = _UNIQUE[table]
+    objects = {f'{unique}_unique': ('u', f'UNIQUE({unique})', _REFLECTED_CONSTRAINT_MESSAGES[table])}
+    if table == _OPERATION:
+        objects.update({name: ('i', f'INDEX ({columns})', None) for name, columns in _INDEXES.items()})
+    objects.update({f'{field}_fkey': ('f', None, None) for field in _FKS})
+    return {
+        f'{table}_{name}': {'name': f'{table}_{name}', 'model': model_id, 'module': module_id, 'type': kind,
+                           'definition': definition, 'message': {'en_US': message}, 'create_uid': 1, 'write_uid': 1}
+        for name, (kind, definition, message) in objects.items()
+    }
+
+
+def _match_reflection(rows, expected, *, key=lambda row: row['name'], clocked=False, optional=None, window=None):
+    matched = {}
+    for row in rows:
+        name = key(row)
+        if name not in expected:
+            continue
+        attributes = {column: value for column, value in row.items() if column != 'id'}
+        if clocked and not all(_in_window(attributes.pop(column, None), window) for column in _REFLECTION_CLOCKS):
+            continue
+        wanted = expected[name] | {column: value for column, value in (optional or {}).items() if column in attributes}
+        if _canonical(attributes) == _canonical(wanted):
+            matched[name] = row['id']
+    return len(matched) == len(rows) == len(expected), matched
+
+
+def _model_additions(table, new, group_id, module_id, *, window=None):
     model = table.replace('_', '.')
     models = [row for row in new['ir_model'] if row['model'] == model]
     if len(models) != 1:
         return {'model': False}, {}
-    model_row, = models
-    model_id = model_row['id']
-    fields = {row['name']: row for row in new['ir_model_fields'] if row['model_id'] == model_id}
-    constraints = {row['name']: row for row in new['ir_model_constraint'] if row['model'] == model_id}
-    grants = [row for row in new['ir_access'] if row['model_id'] == model_id]
-    choice_fields = _CHOICES if table == _OPERATION else {}
-    choices = {(row['field_id'], row['value']): row for row in new['ir_model_fields_selection']
-               if row['field_id'] in {field['id'] for field in fields.values()}}
-    allowed_constraints = {f'{table}_{_UNIQUE[table]}_unique': 'u', f'{table}_user_id_fkey': 'f'}
-    if table == _OPERATION:
-        allowed_constraints.update({f'{table}_{key}': 'i' for key in _INDEXES})
-    for name in ('create_uid', 'write_uid'):
-        key = f'{table}_{name}_fkey'
-        if key in constraints:
-            allowed_constraints[key] = 'f'
-    expected_choices = {(fields[field]['id'], value): ({'en_US': label}, position)
-                        for field, values in choice_fields.items() if field in fields
-                        for position, (value, label) in enumerate(values.items())}
-    model_xids = {f'model_{table}': ('ir.model', model_id)}
-    model_xids.update({f'field_{table}__{name}': ('ir.model.fields', row['id']) for name, row in fields.items()})
-    model_xids.update({f'constraint_{name}': ('ir.model.constraint', row['id'])
-                       for name, row in constraints.items() if row['type'] != 'f'})
-    model_xids.update({f'selection__{table}__{field}__{value}': ('ir.model.fields.selection', row['id'])
-                       for field, values in choice_fields.items() if field in fields for value in values
-                       if (row := choices.get((fields[field]['id'], value))) is not None})
-    if len(grants) == 1:
-        model_xids[f'access_{table}_system'] = ('ir.access', grants[0]['id'])
-    checked = {
-        'model': model_row['state'] == 'base' and model_row['name'].get('en_US') == _MODELS[table],
-        'fields': (fields.keys() == _COLUMNS[table].keys() | {'display_name'} and
-                   all(row['model'] == model and row['state'] == 'base' and row['store'] == (name != 'display_name')
-                       for name, row in fields.items())),
-        'constraints': {name: row['type'] for name, row in constraints.items()} == allowed_constraints and
-                       all(row['module'] == module_id for name, row in constraints.items()
-                           if not name.endswith(('_create_uid_fkey', '_write_uid_fkey'))),
-        'selections': {key: (row['name'], row['sequence']) for key, row in choices.items()} == expected_choices,
-        'access': len(grants) == 1 and group_id is not None and
-                  (grants[0]['name'], grants[0]['group_id'], grants[0]['active'], grants[0]['operation'], grants[0]['domain'])
-                  == (f'{model} system', group_id, True, 'r', None),
+    model_id = models[0]['id']
+    checked, ids = {}, {}
+
+    def compare(check, kind, rows, expected, **options):
+        checked[check], matched = _match_reflection(rows, expected, window=window, **options)
+        ids[kind] = set(matched.values())
+        return matched
+
+    model_row = _REFLECTION_UNLOGGED | {
+        'model': model, 'state': 'base', 'name': {'en_US': _MODELS[table]}, 'order': 'id', 'fold_name': 'fold',
+        'info': _REFLECTED_MODEL_INFO, 'explanation': 'false', 'abstract': False, 'transient': False,
+        'is_mail_thread': False, 'is_mail_activity': False, 'is_mail_blacklist': False,
     }
-    ids = {'ir_model': {model_id}, 'ir_model_fields': {row['id'] for row in fields.values()},
-           'ir_model_constraint': {row['id'] for row in constraints.values()},
-           'ir_model_fields_selection': {row['id'] for row in choices.values()},
-           'ir_access': {row['id'] for row in grants}}
-    xids = {row['name']: row for row in new['ir_model_data'] if row['module'] == 'crm' and row['name'] in model_xids}
-    checked['xmlids'] = {name: (row['model'], row['res_id']) for name, row in xids.items()} == model_xids
-    return checked, ids | {'ir_model_data': {row['id'] for row in xids.values()}}
+    model_ids = compare('model', 'ir_model', models, {model: model_row}, key=lambda row: row['model'],
+                        optional=dict.fromkeys(('website_form_access', 'website_form_default_field_id',
+                                                'website_form_label', 'website_form_key')))
+    fields = [row for row in new['ir_model_fields'] if row['model_id'] == model_id]
+    field_ids = compare('fields', 'ir_model_fields', fields, _reflected_fields(table, model, model_id),
+                        optional={'website_form_blacklisted': True})
+    field_names = {row['id']: row['name'] for row in fields}
+    choice_rows = [row for row in new['ir_model_fields_selection'] if row['field_id'] in field_names]
+    choices = {
+        (field_ids[field], value): _REFLECTION_UNLOGGED | {
+            'field_id': field_ids[field], 'value': value, 'name': {'en_US': label}, 'sequence': position,
+        }
+        for field, values in (_CHOICES.items() if table == _OPERATION else ()) if field in field_ids
+        for position, (value, label) in enumerate(values.items())
+    }
+    choice_ids = compare('selections', 'ir_model_fields_selection', choice_rows, choices,
+                         key=lambda row: (row['field_id'], row['value']))
+    constraints = [row for row in new['ir_model_constraint'] if row['model'] == model_id]
+    expected_constraints = _reflected_constraints(table, model_id, module_id)
+    constraint_ids = compare('constraints', 'ir_model_constraint', constraints, expected_constraints, clocked=True)
+    grants = [row for row in new['ir_access'] if row['model_id'] == model_id]
+    access_name = f'{model} system'
+    access = {access_name: {'name': access_name, 'model_id': model_id, 'group_id': group_id, 'active': True,
+                            'operation': 'r', 'domain': None, 'note': None, 'create_uid': 1, 'write_uid': 1}}
+    grant_ids = compare('access', 'ir_access', grants, access if group_id is not None else {}, clocked=True)
+    checked['access'] &= group_id is not None
+
+    targets = {f'model_{table}': ('ir.model', model_ids[model])} if model in model_ids else {}
+    targets.update({f'field_{table}__{name}': ('ir.model.fields', record) for name, record in field_ids.items()})
+    targets.update({f'constraint_{name}': ('ir.model.constraint', record) for name, record in constraint_ids.items()
+                    if expected_constraints[name]['type'] != 'f'})
+    targets.update({f'selection__{table}__{field_names[field]}__{value}': ('ir.model.fields.selection', record)
+                    for (field, value), record in choice_ids.items()})
+    if access_name in grant_ids:
+        targets[f'access_{table}_system'] = ('ir.access', grant_ids[access_name])
+    xmlids = {name: {'name': name, 'module': 'crm', 'noupdate': False, 'model': kind, 'res_id': record,
+                     'create_uid': None, 'write_uid': None}
+              for name, (kind, record) in targets.items()}
+    rows = [row for row in new['ir_model_data'] if row['module'] == 'crm' and row['name'] in targets]
+    compare('xmlids', 'ir_model_data', rows, xmlids, clocked=True)
+    return checked, ids
 
 
 def _metadata(rows, module_id, *, windows=(None, None, None)):
@@ -367,7 +485,7 @@ def _metadata(rows, module_id, *, windows=(None, None, None)):
     new = {table: [row for row in branch[table] if row['id'] not in live_ids[table]] for table in _METADATA}
     mapping, allowed = {}, {table: set() for table in _METADATA}
     for table in _MODELS:
-        checks, ids = _model_additions(table, new, group_id, module_id)
+        checks, ids = _model_additions(table, new, group_id, module_id, window=windows[2])
         mapping[table.replace('_', '.')] = {'checks': checks, 'row_ids': {kind: sorted(values) for kind, values in ids.items()}}
         for kind, values in ids.items():
             allowed[kind].update(values)
@@ -496,7 +614,7 @@ def _run_upgrade(fixtures, database, source, revision, directory, arm):
             process.kill()
             process.wait()
             timeout['timeout_seconds'] = _UPGRADE_TIMEOUT
-    finished = datetime.now(UTC).replace(tzinfo=None).isoformat()
+    finished = datetime.now(UTC).replace(tzinfo=None).isoformat(timespec='microseconds')
     with path.open(encoding='utf-8', errors='replace') as log:
         version = next((match[1] for line in log if (match := re.search(r'\bOdoo version ([\w.+~-]+)', line))), None)
     return {'database': database.name, 'revision': revision, 'command': _command_record(command),
@@ -522,11 +640,12 @@ def _smoke(fixtures, database, directory, open_smoke):
             login, password = fixtures.credentials(records['action_owners']['default'])
             query = urlencode({'db': database.name, 'redirect': records['pipeline']})
             chrome.navigate(f'/web/login?{query}')
-            chrome.wait_for('Boolean(document.querySelector("form input[name=password]")?.getBoundingClientRect().width)')
+            form = '.oe_login_form'
+            chrome.wait_for(f'Boolean(document.querySelector("{form} input[name=password]")?.getBoundingClientRect().width)')
             for name, value in (('login', login), ('password', password)):
-                chrome.click(f'input[name={name}]')
+                chrome.click(f'{form} input[name={name}]')
                 chrome.type_text(value)
-            chrome.click('form button[type=submit]')
+            chrome.click(f'{form} button[type=submit]')
             facts['pipeline'] = chrome.wait_for("!!document.querySelector('.o_kanban_renderer .o_kanban_record')")
             facts['session'] = chrome.evaluate('''(async () => {
                 const response = await fetch('/web/session/get_session_info', {method: 'POST',
@@ -539,16 +658,17 @@ def _smoke(fixtures, database, directory, open_smoke):
             name = json.dumps(records['selectors']['history'])
             facts['lead'] = chrome.wait_for(f'document.querySelector(".o_form_view [name=name] :is(input, textarea)")?.value === {name}')
             facts['history'] = chrome.wait_for("document.querySelector('.o-mail-Chatter')?.innerText.includes('Fixture note with attachment')")
-            facts['readiness'] = chrome.evaluate('''(async () => {
-                const response = await fetch('/crm/offline/ready', {method: 'POST',
-                    headers: {'Content-Type': 'application/json'},
-                    body: JSON.stringify({jsonrpc: '2.0', method: 'call', id: 1, params: {}})});
-                const {result, error} = await response.json();
-                return {status: response.status, ready: result?.ready === true, version: result?.v,
-                        registry_hash: result?.registry_hash, error: error?.data?.name};
-            })()''')
-            ready = facts['readiness']
             owner = records['action_owners']['default']
+            subject = json.dumps(f'{database.name}:{records["users"][owner]}')
+            facts['readiness'] = chrome.evaluate(f'''(async () => {{
+                const response = await fetch('/crm/offline/ready', {{method: 'POST',
+                    headers: {{'Content-Type': 'application/json'}},
+                    body: JSON.stringify({{jsonrpc: '2.0', method: 'call', id: 1, params: {{owner: {subject}}}}})}});
+                const {{result, error}} = await response.json();
+                return {{status: response.status, ready: result?.ready === true, version: result?.v,
+                        registry_hash: result?.registry_hash, error: error?.data?.name}};
+            }})()''')
+            ready = facts['readiness']
             correct_session = facts['session'] == {'db': database.name, 'uid': records['users'][owner]}
             return _check(correct_session and ready['status'] == 200 and ready['ready'] and ready.get('version') == 1
                           and bool(ready.get('registry_hash')), **facts)
@@ -577,8 +697,14 @@ def _compare(fixtures, databases, observers, directory, checks, windows):
     rows = _registry_rows(observers, checksums)
     module_lists = [observer.table_rows('ir_module_module') for observer in observers]
     crm_id = next(row['id'] for row in module_lists[0] if row['name'] == 'crm')
+
+    def xmlid(module, name, model):
+        return next((row['res_id'] for row in rows[0]['ir_model_data']
+                     if (row['module'], row['name'], row['model']) == (module, name, model)), None)
+
     operations = {
-        'data': lambda: _data(observers, checksums, windows),
+        'data': lambda: _data(observers, checksums, windows, vacuum_cron_id=xmlid('base', 'autovacuum_job', 'ir.cron'),
+                              lost_view_id=xmlid('crm', 'crm_lead_lost_view_form', 'ir.ui.view')),
         'metadata': lambda: _metadata(rows, crm_id, windows=windows),
         'relationships': lambda: _relationships([observer.foreign_keys() for observer in observers], checksums,
                                                  rows[0]['ir_model_fields']),
@@ -634,7 +760,7 @@ def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None, smoke_prerequ
     :param seeds: Mapping of crm and dependents to pinned fixture databases.
     :param observer: Factory for a committed PostgreSQL observer for each restore.
     :param open_smoke: Context manager factory taking a branch restore and evidence directory and yielding Chrome.
-    :return: The P2 verdict and separate check results for each fixture.
+    :return: The overall upgrade verdict and separate results for each fixture.
     """
     directory = Path(run_dir).resolve()
     if directory.is_relative_to(fixtures.repository) or set(seeds) != set(_PRESETS):
@@ -653,7 +779,8 @@ def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None, smoke_prerequ
                                            cwd=fixtures.run_dir, env=fixtures.environment, text=True).strip()
     _write(directory, 'plan.json', {'pin': PIN, 'revision': revision, 'postgres': postgres, 'pg_dump': dump_version,
                                     'upgrade_timeout_seconds': _UPGRADE_TIMEOUT,
-                                    'mask_scope': 'Matching row IDs and observed audit and engine clock cells within each upgrade window.'})
+                                    'mask_scope': 'Matching row IDs and observed clock cells within each upgrade window, '
+                                                  'shifted by one minute for the autovacuum schedule.'})
     configurations = {preset: _fixture(directory / preset, fixtures, seeds[preset], observer, open_smoke, revision,
                                        smoke_prerequisite) for preset in _PRESETS}
     result = {'verdict': _verdict(configurations.values()), 'configurations': configurations,

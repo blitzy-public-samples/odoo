@@ -2,6 +2,7 @@
 
 import json
 from datetime import timedelta
+from functools import wraps
 from time import monotonic
 from unittest.mock import patch
 from urllib.parse import urlsplit
@@ -58,6 +59,17 @@ _UI = (
 
 _BROWSER_OBSERVERS = """(config) => {
     const evidence = window.crmOfflineTest = { intakes: 0, sends: [], active: new Set(), offlineUI: false };
+    if (!config.desktop) {
+        // Chrome reports offline on loopback even while the test server is reachable.
+        let online = true;
+        Object.defineProperty(navigator, 'onLine', { get: () => online });
+        evidence.setLinkOnline = (connected) => {
+            if (online !== connected) {
+                online = connected;
+                window.dispatchEvent(new Event(online ? 'online' : 'offline'));
+            }
+        };
+    }
     const committed = new Map();
     const intake = new WeakMap();
     const transaction = IDBDatabase.prototype.transaction;
@@ -92,6 +104,15 @@ _BROWSER_OBSERVERS = """(config) => {
     };
     XMLHttpRequest.prototype.send = function (body) {
         const path = paths.get(this);
+        if (!config.desktop && path === '/web/dataset/call_kw/crm.team/get_team_switcher_data') {
+            this.addEventListener('load', () => {
+                const data = this.status === 200 && JSON.parse(this.response).result;
+                evidence.teamSwitcher = {
+                    status: this.status, available: data?.available,
+                    teams: data?.teams?.map(({ id, name }) => ({ id, name })),
+                };
+            }, { once: true });
+        }
         if (path === config.guardedSave) {
             const { args: [ids, values], offline: { op, resend } } = JSON.parse(body).params;
             evidence.sends.push({ op, resend, strict: committed.get(op) === true });
@@ -160,6 +181,55 @@ _BROWSER_OBSERVERS = """(config) => {
             db.close();
         }
     };
+}"""
+
+_MOBILE_STARTUP = """async (teamId, teamName, run) => {
+    const evidence = crmOfflineTest;
+    const crm = await evidence.waitFor(() => window.odoo?.__WOWL_DEBUG__?.root?.env?.crmOffline,
+        'The CRM client did not start.');
+    const menu = crm.env.services.menu;
+    const picker = () => document.querySelector('.o_cp_team_switcher');
+    const choices = () => [...document.querySelectorAll('.crm_team_switcher_dropdown .dropdown-item')];
+    const wait = async (predicate, message, timeout) => {
+        try {
+            return await evidence.waitFor(predicate, message, timeout);
+        } catch (error) {
+            const { action, config } = crm.action.currentController ?? {};
+            throw new Error(`${error.message} ${JSON.stringify({
+                path: location.pathname, action: action?.xml_id, view: config?.viewType,
+                ownerActive: crm.ownerActive, ready: !!crm.getOfflineIntake()?.ready, degraded: crm.isDegraded(),
+                teams: evidence.teamSwitcher, picker: picker()?.outerHTML, options: choices().map((el) => el.textContent.trim()),
+            })}`);
+        }
+    };
+    const select = async (xmlid) => {
+        const item = menu.getAll().find((entry) => entry.xmlid === xmlid);
+        if (!item?.actionID) {
+            throw new Error(`The mobile menu does not offer ${xmlid}.`);
+        }
+        await menu.selectMenu(item);
+    };
+    const startupDeadline = performance.now() + 60_000;
+    const waitForStartup = (predicate, message) => wait(predicate, message, startupDeadline - performance.now());
+    await waitForStartup(() => crm.action.currentController && menu.getCurrentApp(),
+        'The first mobile action did not load.');
+    await waitForStartup(() => crm.ownerActive && crm.canCapture() && crm.getOfflineIntake()?.ready &&
+        crm.offline.getKeyedReadiness('crm')?.ready, 'The mobile CRM owner and offline guard did not become ready.');
+    evidence.openPipeline = async (savedSince = 0) => {
+        await select('crm.menu_crm_opportunities');
+        const switcher = await wait(() => picker()?.matches('.o-dropdown-caret') && picker(),
+            'The pipeline did not show the team picker.');
+        if (switcher.textContent.trim() !== teamName) {
+            switcher.click();
+            const team = await wait(() => choices().find((item) => item.textContent.trim() === teamName),
+                `The team picker did not offer ${teamName} (${teamId}).`);
+            team.click();
+        }
+        await wait(() => picker()?.textContent.trim() === teamName && crm.state.pipelines.some((entry) =>
+            entry.teamId === teamId && entry.viewType === 'kanban' && entry.savedAt >= savedSince),
+            `The client did not save the ${teamName} pipeline.`);
+    };
+    await run(crm, wait, select);
 }"""
 
 
@@ -266,8 +336,8 @@ class _CrmOfflineBrowser(ChromeBrowser):
 
     def _set_link(self, online):
         self.link_down = not online
-        self._websocket_send('Network.overrideNetworkState', params={
-            'offline': not online, 'latency': 0, 'downloadThroughput': -1, 'uploadThroughput': -1,
+        self._websocket_send('Runtime.evaluate', params={
+            'expression': f'window.crmOfflineTest?.setLinkOnline({json.dumps(online)})',
         })
 
     def _handle_console(self, type, args=None, **kwargs):
@@ -534,6 +604,10 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
         self.assertFalse(self.evidence['sends'], 'Returning to the pipeline sent a guarded write.')
 
     def test_pending_preview_space_and_touch(self):
+        blocked = self._blocked_mobile_writes()
+        if 'create' in blocked:
+            self._check_mobile_write_controls('412x915', blocked)
+            return
         self._start_mobile_tour('412x915', _PREVIEW_TOUR)
         self.assertEqual(self.cuts, [_CUT_PREVIEW])
         self.assertFalse(self.evidence['keys'], 'The pending create did not settle after reconnection.')
@@ -542,134 +616,142 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
         self.assertEqual(created.stage_id, self.stage_new)
 
     def test_sms_blocks_offline_stage_and_quick_create_controls(self):
-        if 'crm_sms' not in self.env.registry._init_modules:
-            self.skipTest('Requires crm_sms with its SMS dependency')
-        self.browser_size = '375x667'
-        self.uncached_id = self.uncached_lead.id
-        self.edit_id = self.edit_lead.id
-        self.browser_js('/odoo/action-crm.crm_lead_action_pipeline', """(async () => {
-            const wait = crmOfflineTest.waitFor;
-            const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
-            const startupDeadline = performance.now() + 60_000;
-            const waitForStartup = (predicate, message) =>
-                wait(predicate, message, startupDeadline - performance.now());
-            const switcher = await waitForStartup(() => document.querySelector('.o_cp_team_switcher.o-dropdown-caret'),
-                'The pipeline did not show the team picker.');
-            switcher.click();
-            const team = await waitForStartup(
-                () => [...document.querySelectorAll('.crm_team_switcher_dropdown .dropdown-item')]
-                    .find((item) => item.textContent.trim() === 'Mobile CRM Team'),
-                'The team picker did not show the team.'
-            );
-            team.click();
-            await waitForStartup(
-                () => document.querySelector('.o_cp_team_switcher')?.textContent.trim() === 'Mobile CRM Team',
-                'The pipeline did not select the CRM team.'
-            );
-            const { unsafe_paths: unsafePaths } = await waitForStartup(() => crm.offline.getKeyedReadiness('crm'),
-                'CRM readiness did not arrive after selecting the team.');
-            if (!unsafePaths.includes('crm.lead.web_save:field:stage_id')) {
-                throw new Error('Readiness did not report the unsafe stage change.');
+        blocked = {'stage', 'create'}
+        if self._blocked_mobile_writes() == blocked:
+            self._check_mobile_write_controls('375x667', blocked)
+            return
+        lead_model = type(self.drag_lead)
+        message_post = lead_model.message_post
+
+        @wraps(message_post)
+        def untraced_message_post(records, *args, **kwargs):
+            return message_post(records, *args, **kwargs)
+
+        untraced_message_post.__module__ = 'odoo.addons.offline_ui_test_extension.models.crm_lead'
+        with patch.object(lead_model, 'message_post', untraced_message_post):
+            self.assertEqual(self._blocked_mobile_writes(), blocked)
+            self._check_mobile_write_controls('375x667', blocked)
+
+    def _blocked_mobile_writes(self):
+        login = self.salesperson.login
+        self.authenticate(login, login)
+        payload = self.build_rpc_payload({'owner': f'{self.env.cr.dbname}:{self.salesperson.id}'})
+        response = self.url_open('/crm/offline/ready', json=payload)
+        self.assertEqual(response.status_code, 200)
+        reply = response.json()
+        self.assertNotIn('error', reply)
+        report = reply['result']
+        self.assertTrue(report['ready'])
+        unsafe = set(report['unsafe_paths'])
+        path = 'crm.lead.web_save'
+        return {action for action, suffix in (('stage', 'field:stage_id'), ('create', 'create'))
+                if path in unsafe or f'{path}:{suffix}' in unsafe}
+
+    def _check_mobile_write_controls(self, viewport, blocked):
+        leads = self.env['crm.lead']
+        team_domain = [('team_id', '=', self.team.id)]
+        original_ids = leads.search(team_domain).ids
+        self._run_mobile(viewport, """
+            const blocked = %s;
+            await crmOfflineTest.openPipeline();
+            const dragCard = () => [...document.querySelectorAll('.o_opportunity_kanban .o_kanban_record')]
+                .find((node) => node.textContent.includes('Mobile Drag Lead'));
+            const quickAddButton = () => dragCard()?.closest('.o_kanban_group')?.querySelector('.o_kanban_quick_add');
+            if (!blocked.includes('create')) {
+                (await wait(quickAddButton, 'The stage did not show quick add online.')).click();
+                (await wait(() => document.querySelector('.o_kanban_quick_create .o_kanban_cancel'),
+                    'Quick create did not open online.')).click();
             }
-            if (!unsafePaths.includes('crm.lead.web_save:create')) {
-                throw new Error('Readiness did not report the unsafe quick create.');
-            }
-            await waitForStartup(() => crm.state.pipelines.some((entry) => entry.teamId === %d) && crm.state.keyAvailable &&
-                crm.state.lists.stages?.length && crm.getOfflineIntake()?.ready,
-                'The selected pipeline did not finish preparing for offline use.');
+            await wait(() => crm.state.keyAvailable && crm.state.lists.stages?.length &&
+                crm.getOfflineIntake()?.ready && !document.querySelector('.o_kanban_quick_create') &&
+                !crmOfflineTest.active.size, 'The selected pipeline did not finish preparing for offline use.');
             console.log(%s);
-            const quickAdd = await wait(() => document.querySelector('.o_kanban_quick_add.o_disabled_offline'),
-                'Quick add was not disabled on the saved pipeline.');
-            const card = await wait(() => [...document.querySelectorAll('.o_kanban_record')]
-                .find((node) => node.textContent.includes('Mobile Drag Lead')), 'The saved lead did not render.');
+            await wait(() => !navigator.onLine && crm.isDegraded(), 'CRM did not detect the offline connection.');
+            const card = await wait(dragCard, 'The saved lead did not render.');
+            const quickAdd = await wait(() => {
+                const button = quickAddButton();
+                return (blocked.includes('create')
+                    ? button?.classList.contains('o_disabled_offline')
+                    : button?.hasAttribute('data-available-offline') && !button.classList.contains('o_disabled_offline'))
+                    && button;
+            }, 'Quick add did not match the guard eligibility.');
+            const reason = 'This change has to be made while connected.';
             const why = await wait(() => [...document.querySelectorAll('.o_crm_offline_status button')]
                 .find((button) => button.textContent.includes('Why are some actions unavailable?')),
                 'The pipeline did not offer to explain unavailable actions.');
             why.click();
-            const reason = 'This change has to be made while connected.';
-            await wait(() => {
-                const rows = [...document.querySelectorAll('.o_crm_offline_status_reasons li')];
-                return ['Move to another stage:', 'Quick Create:'].every((label) =>
-                    rows.some((row) => row.textContent.includes(label) && row.textContent.includes(reason)));
-            }, 'The reasons did not explain why stage moves and quick create were unavailable.');
-            if (card.hasAttribute('data-crm-stage-drag')) {
-                throw new Error('The saved lead can still be dragged offline.');
+            await wait(() => Object.entries({ stage: 'Move to another stage:', create: 'Quick Create:' })
+                .every(([action, label]) => [...document.querySelectorAll('.o_crm_offline_status_reasons li')]
+                    .some((row) => row.textContent.includes(label) && row.textContent.includes(reason))
+                    === blocked.includes(action)), 'The reasons did not match the guard eligibility.');
+            if (card.hasAttribute('data-crm-stage-drag') === blocked.includes('stage')) {
+                throw new Error('Stage dragging did not match the guard eligibility.');
             }
-            const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-            if (card.dispatchEvent(space)) {
-                throw new Error('The gate did not refuse the stage drag shortcut.');
+            if (blocked.includes('stage')) {
+                const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
+                if (card.dispatchEvent(space)) {
+                    throw new Error('The gate did not refuse the stage drag shortcut.');
+                }
+                await wait(() => document.querySelector('.o_crm_offline_status [role="status"][aria-live="polite"]')
+                    ?.textContent.includes(reason), 'Pressing Space did not announce the stage move reason.');
             }
-            await wait(() => document.querySelector('.o_crm_offline_status [role="status"][aria-live="polite"]')
-                ?.textContent.includes(reason), 'Pressing Space did not announce the stage move reason.');
-            quickAdd.click();
+            if (blocked.includes('create')) {
+                quickAdd.click();
+            }
+            await new Promise(requestAnimationFrame);
             if (document.querySelector('.o_kanban_quick_create') || !card.isConnected || !crm.isDegraded()) {
                 throw new Error('An unsafe control opened or left the pipeline.');
             }
             console.log('test successful');
-        })()""" % (self.team.id, json.dumps(_CUT_UNSAFE)),
-            ready="Boolean(window.odoo?.__WOWL_DEBUG__?.root?.env?.crmOffline && "
-                  "document.querySelector('.o_opportunity_kanban .o_kanban_renderer'))",
-            login=self.salesperson.login, timeout=120,
-        )
+        """ % (json.dumps(sorted(blocked)), json.dumps(_CUT_UNSAFE)))
         self.assertEqual(self.cuts, [_CUT_UNSAFE])
-        self.assertEqual(self.evidence['viewport'], [375, 667])
-        self.assertGreater(self.evidence['touch'], 0)
         self.assertEqual(self.evidence['intakes'], 0)
         self.assertFalse(self.evidence['keys'])
         self.assertFalse([path for path, _blocked in self.traffic if path in {
             _SAVE, _GUARDED_SAVE, f'{_SAVE}_multi', f'{_GUARDED_SAVE}_multi',
         }])
         self.assertEqual(self.drag_lead.stage_id, self.stage_new)
+        self.assertEqual(self.edit_lead.name, 'Mobile Edit Lead')
+        self.assertEqual(leads.search(team_domain).ids, original_ids)
+        self.assertFalse(self.env['crm.offline.operation'].search_count([('user_id', '=', self.salesperson.id)]))
 
     def _start_mobile_tour(self, viewport, tour):
-        if tour != _HELPER_TOUR and 'sms' in self.env.registry._init_modules:
-            self.skipTest(
-                'The SMS notification hook blocks guarded stage moves and quick create. '
-                'Run on a CRM database initialized with --skip-auto-install.',
-            )
+        self._run_mobile(viewport, f"""
+            const tour = '{tour}';
+            if (tour === '{_TOUR}') {{
+                await select('mail.menu_root_discuss');
+                if (crm.env.services.menu.getCurrentApp()?.xmlid !== 'mail.menu_root_discuss') {{
+                    throw new Error('Install eligibility must be tested outside CRM.');
+                }}
+            }} else {{
+                await crmOfflineTest.openPipeline();
+            }}
+            odoo.startTour(tour, {{ debug: false }});
+        """, tour=tour)
+
+    def _run_mobile(self, viewport, code, *, tour=None):
         self.browser_size = viewport
         self.uncached_id = self.uncached_lead.id
         self.edit_id = self.edit_lead.id
         self.pending_cards = []
-        self.start_tour('/odoo', tour, login=self.salesperson.login, timeout=120, code=f"""
-            (async () => {{
-                const wait = crmOfflineTest.waitFor;
-                const crm = await wait(() => odoo.__WOWL_DEBUG__?.root.env.crmOffline,
-                    'The CRM client did not start.');
-                await wait(() => crm.offline.getKeyedReadiness('crm')?.ready,
-                    'The guarded route did not become ready.');
-                const menu = crm.env.services.menu;
-                const select = (xmlid) => menu.selectMenu(menu.getAll().find((item) => item.xmlid === xmlid));
-                crmOfflineTest.openPipeline = async (savedSince = 0) => {{
-                    await select('crm.menu_crm_opportunities');
-                    const switcher = await wait(() => document.querySelector('.o_cp_team_switcher.o-dropdown-caret'),
-                        'The pipeline did not show the team picker.');
-                    switcher.click();
-                    const team = await wait(() => [...document.querySelectorAll('.crm_team_switcher_dropdown .dropdown-item')]
-                        .find((item) => item.textContent.trim() === 'Mobile CRM Team'), 'The team picker did not show the team.');
-                    team.click();
-                    await wait(() => crm.state.pipelines.some((entry) =>
-                        entry.teamId === {self.team.id} && entry.viewType === 'kanban' && entry.savedAt >= savedSince),
-                        'The client did not save the selected team pipeline.');
-                }};
-                const tour = '{tour}';
-                if (tour === '{_TOUR}') {{
-                    await select('mail.menu_root_discuss');
-                    if (menu.getCurrentApp()?.xmlid !== 'mail.menu_root_discuss') {{
-                        throw new Error('Install eligibility must be tested outside CRM.');
-                    }}
-                }} else {{
-                    await crmOfflineTest.openPipeline();
-                }}
-                odoo.startTour(tour, {{ debug: false }});
-            }})()
-        """)
+        script = f"""({_MOBILE_STARTUP})({self.team.id}, {json.dumps(self.team.name)}, async (crm, wait, select) => {{
+            {code}
+        }});"""
+        if tour:
+            self.start_tour('/odoo', tour, login=self.salesperson.login, timeout=120, code=script)
+        else:
+            self.browser_js('/odoo', script, login=self.salesperson.login, timeout=120,
+                            ready='Boolean(window.odoo?.__WOWL_DEBUG__?.root?.env?.crmOffline)')
         self.assertEqual(self.evidence['viewport'], [int(size) for size in viewport.split('x')])
         self.assertGreater(self.evidence['touch'], 0, 'Chrome did not enable touch.')
 
     def _check_mobile(self, viewport):
         self.assertTrue(self.rotting_lead.is_rotting)
         self.assertFalse(self.edit_lead.is_rotting)
+        blocked = self._blocked_mobile_writes()
+        if blocked:
+            self._check_mobile_write_controls(viewport, blocked)
+            return
         self._start_mobile_tour(viewport, _TOUR)
         self.assertEqual(self.cuts, [*_CUT_READS, _CUT_SAVE])
         self.assertEqual(self.pending_cards, [(True, 1)],

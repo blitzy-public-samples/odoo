@@ -52,9 +52,19 @@
     </t>
 
     <t t-name="crm.OfflineHistoryGap">
-        <p class="o_crm_offline_helper o_crm_offline_history_gap card m-2 mb-0 p-3 text-start" role="status">
+        <p class="o_crm_offline_helper o_crm_offline_history_gap card mt-2 ms-5 me-2 p-3 text-start" role="status">
             Older messages aren't saved on this device.
         </p>
+    </t>
+
+    <t t-inherit="mail.Message" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-Message-content')]" position="attributes">
+            <attribute name="t-att-class">{
+                'w-100': this.isEditing,
+                'opacity-50': this.message.isPending and !this.message.crmOfflineNoteState,
+                'o-mail-Message-pollContent flex-grow-1': this.message.poll,
+            }</attribute>
+        </xpath>
     </t>
 
     <t t-inherit="mail.Message.pendingStatus" t-inherit-mode="extension">

@@ -15,7 +15,8 @@
     </t>
     <t t-name="crm.LostOfflineDialog">
         <t t-set="formId" t-value="'o_crm_lost_offline_' + this.env.dialogData.id"/>
-        <CrmLostDialog title.translate="Lost Lead" size="'md'" contentClass="'o_crm_lost_offline_dialog'"
+        <CrmLostDialog t-if="this.hasAuthority" title.translate="Lost Lead" size="'md'"
+                       contentClass="'o_crm_lost_offline_dialog'"
                        modalRef="this.modalRef" isPending="() => this.state.pending">
             <form t-att-id="formId" class="d-flex flex-column gap-3" t-on-submit.prevent="this.submit"
                   t-att-aria-busy="this.state.pending ? 'true' : 'false'"
@@ -38,7 +39,8 @@
                     <label t-att-for="formId + '_note'" class="form-label"
                            data-available-offline="" data-crm-offline-action="lost">Closing Note</label>
                     <textarea t-att-id="formId + '_note'" name="lost_feedback" class="form-control"
-                              rows="3" dir="auto" placeholder="What went wrong?"
+                              rows="3" t-att-dir="this.state.feedback.trim() ? 'auto' : undefined"
+                              placeholder="What went wrong?"
                               t-model.proxy="this.state.feedback" t-att-disabled="this.state.pending"
                               data-available-offline="" data-crm-offline-action="lost"/>
                 </div>

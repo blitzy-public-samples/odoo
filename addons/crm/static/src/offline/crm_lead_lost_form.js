@@ -4,7 +4,8 @@ import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { formView } from "@web/views/form/form_view";
-import { getCrmRefusalMessage, submitCrmOperation } from "./crm_keyed_orm";
+import { getCrmRefusalMessage, handleUnprotectedCrmReply, submitCrmOperation } from "./crm_keyed_orm";
+import { buildCrmLostOperation } from "./crm_offline_operations";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 import { useCrmChoiceResponses } from "./crm_offline_service";
 
@@ -16,19 +17,6 @@ function isLeadFormOrigin(controller, context) {
         Boolean(context.active_id) &&
         context.active_id === controller.currentState?.resId
     );
-}
-
-function lostIntent(record, context) {
-    const { lead_ids, lost_reason_id, lost_feedback } = record.data;
-    return {
-        kind: "lost",
-        params: {
-            lead_ids: [...lead_ids.currentIds],
-            lost_reason_id: lost_reason_id?.id || false,
-            lost_feedback: String(lost_feedback || "") || false,
-            context,
-        },
-    };
 }
 
 function refusalAction(message) {
@@ -104,7 +92,13 @@ class CrmLeadLostFormController extends formView.Controller {
                     }
                     return rpc(url, { ...params, args: [[record.resId], ...params.args.slice(1)] });
                 };
-                const op = lostIntent(record, params.kwargs.context);
+                const { lead_ids, lost_reason_id, lost_feedback } = record.data;
+                const op = buildCrmLostOperation({
+                    leadIds: [...lead_ids.currentIds],
+                    reasonId: lost_reason_id?.id,
+                    feedback: lost_feedback,
+                    context: params.kwargs.context,
+                });
                 const answer = await submitCrmOperation(crmOffline, this.offlinePlugin, op, { send });
                 return answer.refused ? refusalAction(getCrmRefusalMessage(answer)) : answer.result;
             };
@@ -115,7 +109,11 @@ class CrmLeadLostFormController extends formView.Controller {
                 getCrmOfflineReason(fromLeadForm ? "change_not_saved" : "list_write")
             );
         }
-        return super.beforeExecuteActionButton(clickParams);
+        const saved = await super.beforeExecuteActionButton(clickParams);
+        if (saved !== false) {
+            clickParams.buttonRpc = (url, params) => handleUnprotectedCrmReply(rpc(url, params), refusalAction);
+        }
+        return saved;
     }
 
     refuseLost(message) {

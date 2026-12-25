@@ -496,10 +496,12 @@ registry.category("web_tour.tours").add("crm_offline_mobile_helper_back_tour", {
                 async run() {
                     const { active, waitFor } = window.crmOfflineTest;
                     const crm = window.odoo.__WOWL_DEBUG__.root.env.crmOffline;
-                    const column = await waitFor(() =>
-                        !active.size && crm.canCapture() && queryFirst(TARGET),
-                        "The pipeline did not finish its online refresh."
-                    );
+                    const column = await waitFor(() => {
+                        const column = queryFirst(TARGET);
+                        if (!active.size && crm.canCapture() && column && column.scrollHeight > column.clientHeight) {
+                            return column;
+                        }
+                    }, "The refreshed Mobile Review column did not become scrollable.");
                     const pipeline = column.closest(PIPELINE);
                     column.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
                     column.scrollTop = 80;

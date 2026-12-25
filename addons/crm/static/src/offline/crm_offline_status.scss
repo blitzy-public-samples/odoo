@@ -4,8 +4,32 @@
 }
 
 .o_crm_offline_status_reasons_container.overflow-auto {
-    max-block-size: 25vh;
-    max-block-size: 25svb;
+    max-block-size: $o-dropdown-max-height * .5;
+}
+
+@include media-breakpoint-up(md) {
+    .o_form_view_container > .o_control_panel > .o_control_panel_main:has(.o_crm_offline_status_reasons_container) {
+        flex-wrap: wrap !important;
+
+        .o_control_panel_breadcrumbs {
+            display: contents !important;
+        }
+
+        .o_crm_offline_status {
+            flex-basis: 100%;
+            order: 3;
+        }
+
+        .o_crm_offline_status_reasons {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+}
+
+@include media-breakpoint-down(md) {
+    .o_form_view_container > .o_control_panel.o_mobile_sticky:has(.o_crm_offline_status) {
+        position: static;
+    }
 }
 
 .o_action .o_crm_offline_refused_native[aria-disabled="true"] {
@@ -13,19 +37,58 @@
     opacity: $o-opacity-disabled;
 }
 
+.o_crm_offline_refused_overlay_entry[aria-disabled="true"]:focus-visible {
+    outline: $focus-ring-width solid var(--body-color);
+    outline-offset: calc(-#{$focus-ring-width} - #{$border-width});
+
+    &.o_disabled_offline {
+        opacity: $o-opacity-muted !important;
+    }
+}
+
 .o_crm_offline_note_status {
+    color: var(--body-color);
+}
+
+.o_crm_lost_offline_dialog textarea[name="lost_feedback"]::placeholder {
     color: var(--body-color);
 }
 
 .o_crm_offline_review_input {
     white-space: pre-wrap;
+    overflow-wrap: anywhere;
 }
 
-.o_crm_offline_review_menu {
-    max-inline-size: unquote("min(100%, #{$o-modal-sm})");
+.o_crm_offline_review_menu.mw-100 {
+    max-inline-size: unquote("min(100%, #{$o-modal-sm})") !important;
+}
+
+.modal-body.o_crm_offline_review:focus-visible {
+    outline: $focus-ring-width * .5 solid var(--body-color);
+    outline-offset: $focus-ring-width * -.5;
+}
+
+.o_kanban_renderer.o_kanban_grouped.o_crm_touch_stage_drag {
+    scroll-snap-type: none;
 }
 
 .o_kanban_record[data-crm-stage-drag].o_dragged,
 .o_kanban_record[data-crm-stage-drag].o_dragged * {
     pointer-events: none !important;
+}
+
+.o_content:has(> .o_crm_kanban_empty_columns) {
+    display: flex;
+    flex-direction: column;
+    background: $o-kanban-background;
+
+    > .o_crm_kanban_empty_columns {
+        flex: 0 0 auto;
+        height: auto;
+    }
+
+    > .o_crm_kanban_empty_columns + .o_view_nocontent {
+        position: static;
+        flex: 1 0 auto;
+    }
 }

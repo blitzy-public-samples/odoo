@@ -66,6 +66,13 @@ export class CrmColumnProgress extends RottingColumnProgress {
         return crmOfflineReasons.progress_filter;
     }
 
+    getOfflineProgressSegmentLabel(bar) {
+        return _t("%(filter)s unavailable: %(segment)s", {
+            filter: this.offlineProgressFilterLabel,
+            segment: this.getColumnProgressTooltip(bar),
+        });
+    }
+
     _refuseOfflineFilter() {
         if (!this.crmProgressFilterBlocked) {
             return false;

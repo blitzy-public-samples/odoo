@@ -3,6 +3,7 @@ import {
     CRM_OFFLINE_ACTIONS as A,
     CRM_OFFLINE_STATUS as S,
 } from "@crm/offline/crm_offline_capabilities";
+import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
 import {
     CrmQueuedError,
     makeCrmButtonRpc,
@@ -14,13 +15,15 @@ import {
     crmOfflineOperations,
     projectCrmSaveValues,
 } from "@crm/offline/crm_offline_operations";
+import { crmOfflineReasons } from "@crm/offline/crm_offline_reasons";
 import { CrmOfflineReview } from "@crm/offline/crm_offline_review";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import {
     after, animationFrame, beforeEach, expect, getFixture, globals, mockLocation, mockSendBeacon, resize, test, unload, waitFor, waitUntil,
 } from "@odoo/hoot";
-import { Resource } from "@odoo/owl";
+import { App, EventBus, Resource } from "@odoo/owl";
 import {
+    allowTranslations,
     contains,
     defineActions,
     defineModels,
@@ -28,6 +31,7 @@ import {
     fields,
     findComponent,
     getService,
+    makeMockServer,
     makeTestApp,
     mockOffline,
     MockServer,
@@ -44,10 +48,11 @@ import {
 import { browser } from "@web/core/browser/browser";
 import { router } from "@web/core/browser/router";
 import { ConnectionLostError, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
+import { RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import * as offlineScope from "@web/core/offline/offline_scope";
 import { ORM, x2ManyCommands } from "@web/core/orm_plugin";
-import { Registry } from "@web/core/registry";
+import { Registry, registry } from "@web/core/registry";
 import { services } from "@web/core/services";
 import { user } from "@web/core/user";
 import { Mutex } from "@web/core/utils/concurrency";
@@ -108,56 +113,58 @@ async function closeStorage({ journal, channels, connections, databases, factory
 
 after(() => storage && closeStorage(storage));
 
-function makeCrmOfflineTestPage() {
+function makeCrmOfflineTestPage({ peer = false } = {}) {
     const { loader } = odoo;
-    const modules = {
-        "@web/core/registry": { registry: new Registry() },
-        "@web/core/services": { services: new Resource() },
-    };
-    const load = (name, imports = {}) => (modules[name] = loader.factories.get(name).fn((dependency) =>
-        imports[dependency] ?? modules[dependency] ?? loader.require(dependency)
-    ));
-    load("@web/core/network/rpc");
-    const scope = load("@web/core/offline/offline_scope", {
-        "@web/core/browser/browser": {
-            browser: new Proxy(browser, {
-                get(target, key) {
-                    if (["addEventListener", "requestIdleCallback", "setTimeout"].includes(key)) {
-                        return Reflect.get(target, key, target)?.bind(target);
-                    }
-                    return key === "location" ? mockLocation : Reflect.get(target, key, target);
-                },
-            }),
+    const ModuleLoader = Object.getPrototypeOf(loader.constructor);
+    const page = new ModuleLoader();
+    page.factories = new Map(loader.factories);
+    page.modules = new Map(loader.modules);
+    page.modules.set("@web/core/registry", { registry: new Registry() });
+    const plugins = new Resource();
+    page.modules.set("@web/core/services", { services: plugins });
+
+    const browserModule = "@web/core/browser/browser";
+    const scopeModule = "@web/core/offline/offline_scope";
+    const pageBrowser = new Proxy(browser, {
+        get(target, key) {
+            if (key === "location") {
+                return mockLocation;
+            }
+            const value = Reflect.get(target, key, target);
+            return ["addEventListener", "requestIdleCallback", "setTimeout"].includes(key)
+                ? value?.bind(target)
+                : value;
         },
     });
-    const { OfflinePlugin } = load("@web/core/offline/offline_plugin");
-    load("@crm/offline/crm_offline_store");
-    const { crmOfflineService } = load("@crm/offline/crm_offline_service");
+    const scopeFactory = page.factories.get(scopeModule);
+    page.factories.set(scopeModule, {
+        ...scopeFactory,
+        fn: (require) => scopeFactory.fn((name) => name === browserModule
+            ? { browser: pageBrowser, location: mockLocation }
+            : require(name)),
+    });
+    page.startModule("@web/core/network/rpc");
+    const scope = page.startModule(scopeModule);
+    const { OfflinePlugin } = page.startModule("@web/core/offline/offline_plugin");
+    page.startModule("@crm/offline/crm_offline_store");
+    const { crmOfflineService } = page.startModule("@crm/offline/crm_offline_service");
     OfflinePlugin.id = "IsolatedCrmTestOfflinePlugin";
-    services.add(OfflinePlugin);
-    after(() => services.delete(OfflinePlugin));
-    return { scope, crmOfflineService, OfflinePlugin };
-}
-
-function makeExpiryTestPage() {
-    const factory = odoo.loader.factories.get("@web/core/offline/offline_scope");
-    const { fn } = factory;
-    factory.fn = (require) => fn((name) => name === "@web/core/browser/browser"
-        ? { ...require(name), location: mockLocation }
-        : require(name));
-    try {
-        return makeCrmOfflineTestPage();
-    } finally {
-        factory.fn = fn;
+    if (!peer) {
+        services.add(OfflinePlugin);
+        after(() => services.delete(OfflinePlugin));
     }
+    return { scope, crmOfflineService, OfflinePlugin, plugins };
 }
 
-async function startReadyCrm({ phone = true, ready = true, onchangeFields = [], mount, freshPage = false } = {}) {
+async function startReadyCrm({
+    phone = true, ready = true, onchangeFields = [], mount, freshPage = false, nativeRpcCache = false,
+} = {}) {
     const crypto = Reflect.get(globals, "crypto", window);
     const NativeBroadcastChannel = globals.BroadcastChannel;
     const factory = Reflect.get(globals, "indexedDB", window);
     const locks = Reflect.get(globals, "navigator", window).locks;
     const open = factory.open.bind(factory);
+    const deleteDatabase = factory.deleteDatabase.bind(factory);
     const makeStorage = () => ({
         factory,
         prefix: `hoot-crm-key-${crypto.randomUUID()}-`,
@@ -187,9 +194,10 @@ async function startReadyCrm({ phone = true, ready = true, onchangeFields = [], 
             return locks.request(pageStorage.prefix + name, ...args);
         },
     });
+    const stores = ["offline_queue", "crm_offline", "webclient_menu", ...(nativeRpcCache ? ["rpc"] : [])];
     patchWithCleanup(factory, {
         open(name, ...args) {
-            if (!["offline_queue", "crm_offline", "webclient_menu"].includes(name)) {
+            if (!stores.includes(name)) {
                 return open(name, ...args);
             }
             const request = open(pageStorage.prefix + name, ...args);
@@ -199,10 +207,17 @@ async function startReadyCrm({ phone = true, ready = true, onchangeFields = [], 
             });
             return request;
         },
+        ...(nativeRpcCache && { deleteDatabase: (name) => deleteDatabase(name === "rpc" ? pageStorage.prefix + name : name) }),
     });
-    const page = freshPage ? makeExpiryTestPage() : null;
+    const page = freshPage ? makeCrmOfflineTestPage() : null;
+    let rpcCache;
     after(async () => {
         destroyApp();
+        if (rpcCache) {
+            rpcCache.retire();
+            setRPCCache(null);
+            await rpcCache.indexedDB.mutex.getUnlockedDef();
+        }
         await legacySync.getUnlockedDef();
         if (page) {
             await closeStorage(pageStorage);
@@ -225,7 +240,7 @@ async function startReadyCrm({ phone = true, ready = true, onchangeFields = [], 
         ready,
         v: 1,
         registry_hash: session.registry_hash,
-        access_signature: "test-access",
+        access_signature: "a1".repeat(32),
         onchange_fields: onchangeFields,
         unsafe_paths: [],
         wrap_key: WRAP_KEY,
@@ -254,6 +269,13 @@ async function startReadyCrm({ phone = true, ready = true, onchangeFields = [], 
         patchWithCleanup(crm, device);
         return crm;
     } : device);
+    if (nativeRpcCache) {
+        await makeMockServer();
+        const { registry_hash: version, browser_cache_secret: secret } = session;
+        rpcCache = new RPCCache("rpc", version, secret);
+        rpcCache.indexedDB = new IndexedDB("rpc", rpcCache.diskVersion);
+        setRPCCache(rpcCache);
+    }
     await (mount ? mount() : makeTestApp());
     const crm = getService("crm_offline");
     await crm.initialization;
@@ -597,7 +619,7 @@ for (const purge of ["clearReadData", "purgeRevokedCompanies"]) {
         const store = await crm.getStore();
         const signature = report.access_signature;
         if (purge === "clearReadData") {
-            report.access_signature = "changed-access";
+            report.access_signature = "b2".repeat(32);
         }
         patchWithCleanup(store, {
             [purge]: async () => false,
@@ -652,6 +674,54 @@ test("CRM reconnect checks pipeline-only IDs in bounded pages across ordered com
     finish();
     expect(crm.canUseSavedData()).toBe(false);
 });
+
+for (const [device, phone, batchSizes] of [
+    ["Phone", true, [300, 5]], ["Desktop", false, [100, 100, 100, 5]],
+]) {
+    test(`${device} online boot checks the entire saved extent before releasing data`, async () => {
+        const { crm, report } = await startReadyCrm();
+        const store = await crm.getStore();
+        const companyIds = crm.companySelection;
+        const other = [...companyIds, Math.max(...companyIds) + 1];
+        const otherStore = await store.forCompanyScope(other);
+        const ids = Array.from({ length: 305 }, (_, i) => i + 1);
+        expect(await store.savePipeline(savedExtent(1, ids))).toBe(true);
+        expect(await otherStore.savePipeline(savedExtent(2, [1001]))).toBe(true);
+        const started = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(release.resolve);
+        const requests = [];
+        patchWithCleanup(crm, { isPhoneOrApp: () => phone });
+        patchWithCleanup(crm.orm, {
+            async search(model, [[field, operator, ids]], { context }) {
+                expect([model, field, operator, context.active_test]).toEqual([LEAD, "id", "in", false]);
+                requests.push({ companies: context.allowed_company_ids, ids });
+                if (requests.length === 1) {
+                    started.resolve();
+                    await release.promise;
+                }
+                return ids.filter((id) => id !== 1001);
+            },
+        });
+        crm.beginRevalidation({ onlineBoot: true });
+        expect(crm.state.checkingOnlineBoot).toBe(true);
+        crm.state.crmLost = true;
+        const checking = crm.revalidateData(store, {
+            companyIds, allowedCompanyIds: other, revokedCompanyIds: [], registryHash: report.registry_hash,
+        }, report, () => true);
+        await started.promise;
+        expect(crm.canUseSavedData()).toBe(false);
+        release.resolve();
+        expect((await checking).scopes).toHaveLength(2);
+        expect(requests.map(({ companies, ids }) => [companies, ids.length])).toEqual([
+            ...batchSizes.map((size) => [companyIds, size]), [other, 1],
+        ]);
+        expect(requests.slice(0, -1).flatMap(({ ids }) => ids).sort((a, b) => a - b)).toEqual(ids);
+        expect(await store.getPipeline(null)).toMatchObject({ leadIds: ids });
+        expect(await otherStore.getPipeline(null)).toBe(undefined);
+        crm.finishRevalidation();
+    });
+}
 
 test("CRM reconnect withholds company data added after the scope catalog read", async () => {
     const [company] = serverState.companies;
@@ -908,6 +978,16 @@ test("Unsafe prepared save intents never enter the CRM journal", async () => {
     offline.setOffline(true);
     const placeholder = browser.crypto.randomUUID();
     const dependent = { ...leadCall("web_save", [[placeholder], { stage_id: 2 }]), dependency: placeholder };
+    expect(crmOfflineOperations.prepare(dependent)).toMatchObject({ dependency: placeholder });
+    for (const [ids, values, output] of [
+        [[RECORD_ID], { stage_id: 2 }],
+        [[placeholder, RECORD_ID], { stage_id: 2 }],
+        [[placeholder], { stage_id: 2, name: "Harbor" }],
+        [[placeholder], { stage_id: 2 }, { next_id: RECORD_ID }],
+    ]) {
+        const bad = leadCall("web_save", [ids, values], output);
+        expect(crmOfflineOperations.prepare({ ...bad, dependency: placeholder })).toBe(undefined);
+    }
     for (const op of [...blocked, dependent]) {
         const answer = await offline.submit(HANDLER, { ...op, intake: "offline" });
         expect(answer.refused).toBe(true);
@@ -967,6 +1047,37 @@ test("CRM internal cache clear retires source tokens without cancelling its reco
     onSource({ source: "disk", savedAt: Date.now() });
     expect(crm.state.ages).toEqual({});
 });
+
+for (const failure of ["odoo.exceptions.AccessError", "odoo.exceptions.UserError"]) {
+    test(`A cache-cleared mounted lead ignores a detached ${failure} reply`, async () => {
+        const { crm } = await startReadyCrm();
+        const { Model } = registry.category("views").get("crm_form");
+        const model = Object.assign(Object.create(Model.prototype), {
+            crmOffline: crm,
+            crmFormState: {},
+            crmIsAlive: () => true,
+            notify() {},
+        });
+        const load = model.startCrmFormLoad(RECORD_ID);
+        expect(load.isCurrentRead()).toBe(true);
+        const request = Promise.withResolvers();
+        expect(await model.loadSavedCrmLead(load, request.promise)).toEqual({});
+        const helper = model.crmFormState.helper;
+        expect(helper.reason).toBe("held_read");
+        crm.internalClear = true;
+        rpcBus.trigger("CLEAR-CACHES");
+        crm.internalClear = false;
+        expect(model.crmFormLoad).toBe(load);
+        expect(crm.isLoadCurrent(load.token)).toBe(false);
+        expect(load.isCurrentRead()).toBe(false);
+        request.reject(Object.assign(new Error("Private server detail"), { exceptionName: failure }));
+        await animationFrame();
+        expect(crm.isLeadRevoked(RECORD_ID)).toBe(false);
+        expect(crm.state.ages).toEqual({});
+        expect(model.crmFormState.helper).toBe(helper);
+        expect(load.readFailed).toBe(undefined);
+    });
+}
 
 function leadCall(method, args, kwargs = {}, kind = "call_kw") {
     return {
@@ -1033,6 +1144,7 @@ function writesTo(...routes) {
                 url: new URL(request.url).pathname,
                 params,
                 respond: response.resolve,
+                disconnect: () => response.reject(new TypeError("Failed to fetch")),
                 reply,
                 succeed: (result) => reply({ result }),
                 reject,
@@ -1076,6 +1188,18 @@ async function settle(offline, reply) {
     const revision = offline.keyedRevision();
     reply();
     await waitUntil(() => offline.keyedRevision() > revision);
+}
+
+async function reconnect(offline, { interrupt = false } = {}) {
+    const ping = "/web/webclient/version_info";
+    if (interrupt) {
+        onRpc(ping, () => new Response("Bad gateway", { status: 502 }));
+        await offline.checkConnection();
+        expect(offline.isOffline()).toBe(true);
+    }
+    onRpc(ping, () => ({}));
+    await offline.checkConnection();
+    expect(offline.isOffline()).toBe(false);
 }
 
 test("Desktop replay retires the last queue key without requesting readiness again", async () => {
@@ -1148,7 +1272,7 @@ test("A transient CRM scope error only blocks saved reads and replay", async () 
     expect(offline.getKeyedReadiness(HANDLER)).toBe(null);
     const { visible, reason } = crm.getStatus({ onCrmView: true });
     expect(visible).toBe(true);
-    expect(String(reason)).toBe("Odoo couldn't check your saved CRM data. Use CRM while connected to check again.");
+    expect(String(reason)).toBe("Odoo couldn't check your saved CRM data. Reopen CRM online.");
 });
 
 for (const [label, params] of [
@@ -1364,6 +1488,41 @@ for (const [label, method, effect] of [
     });
 }
 
+for (const phone of [true, false]) {
+    test(`Won shows a ${phone ? "safe protected" : "native desktop"} refusal`, async () => {
+        const method = "action_set_won_rainbowman";
+        const baseline = `/web/dataset/call_button/${LEAD}/${method}`;
+        const wire = writesTo(WON, baseline);
+        const { crm } = await startReadyCrm({ phone });
+        const pending = getService("action").doActionButton({
+            type: "object", name: method, resId: RECORD_ID, resModel: LEAD,
+            context: user.context, buttonRpc: makeCrmButtonRpc(crm, crm.offline),
+        }).catch((error) => error);
+        const request = await wire.at(0);
+        const name = "odoo.exceptions.ValidationError";
+        const message = "Synthetic business detail";
+        const context = { diagnostic: "Synthetic diagnostic" };
+        expect(request.url).toBe(phone ? WON : baseline);
+        if (phone) {
+            request.refuse(name, message, { code: "ValidationError", context });
+            const error = await pending;
+            expect(error).toBeInstanceOf(OfflineUnavailableError);
+            expect(error.message).toBe(refused);
+            expect(error.exceptionName).toBe(undefined);
+            expect(error.data).toBe(undefined);
+            expect(error.cause).toBe(undefined);
+        } else {
+            request.reject(name, message, { context });
+            const error = await pending;
+            expect(error).toBeInstanceOf(RPCError);
+            expect(error.exceptionName).toBe(name);
+            expect(error.data).toMatchObject({ message, context });
+        }
+        expect(wire.calls).toHaveLength(1);
+        expect(await crm.offline.keyedEntries(HANDLER)).toEqual([]);
+    });
+}
+
 const noteRow = { id: 72, model: LEAD, res_id: RECORD_ID, body: ["markup", "<p>Call next week</p>"] };
 const noteResult = { store_data: { "mail.message": [noteRow] }, message_id: noteRow.id };
 for (const [label, route, makeIntent, result] of [
@@ -1432,18 +1591,19 @@ test("Offline intake refuses online-only note and Lost inputs before journaling"
     expect(wire.calls).toHaveLength(0);
 });
 
-for (const [label, raw, guardCode] of [
-    ["Connection loss", () => Response.error()],
-    ["HTTP 502", () => new Response("Bad gateway", { status: 502 })],
-    ["Non-JSON reply", () => new Response("No JSON")],
-    ["HTTP 404", () => new Response("Not found", { status: 404 }), "not_ready"],
-    ["Guard not ready", null, "not_ready"],
-    ["Registry changed", null, "changed"],
+for (const [label, reply, outcome, acknowledged = false] of [
+    ["Connection loss", (request) => request.disconnect(), "connection_lost"],
+    ["HTTP 502", (request) => request.respond(new Response("Bad gateway", { status: 502 })), "connection_lost"],
+    ["Non-JSON reply", (request) => request.respond(new Response("No JSON")), "connection_lost"],
+    ["HTTP 404", (request) => request.respond(new Response("Not found", { status: 404 })), "not_ready"],
+    ["Guard not ready", (request) => request.reject(`${GUARD_ERROR}OfflineGuardUnavailable`, "not_ready"), "not_ready", true],
+    ["Registry changed", (request) => request.reject(`${GUARD_ERROR}OfflineGuardUnavailable`, "changed"), "changed", true],
 ]) {
     test(`${label} keeps the entry for a guarded resend`, async () => {
         const wire = writesTo(SAVE, BASELINE);
-        const { crm, report } = await startReadyCrm();
-        const { offline } = crm;
+        const { crm, journal, report } = await startReadyCrm();
+        const { offline, owner } = crm;
+        const guardCode = ["not_ready", "changed"].includes(outcome) ? outcome : null;
         forbidLegacyQueue(offline);
         const context = { ...user.context, default_team_id: 11, pending_attachment_ids: [13] };
         const orm = makeCrmKeyedOrm(getService(ORM), { offlinePlugin: offline }, { crmOffline: crm });
@@ -1458,12 +1618,11 @@ for (const [label, raw, guardCode] of [
         if (guardCode) {
             report.ready = false;
         }
-        if (raw) {
-            initial.respond(raw());
-        } else {
-            initial.reject(`${GUARD_ERROR}OfflineGuardUnavailable`, guardCode);
-        }
+        reply(initial);
         expect(await pending).toBeInstanceOf(CrmQueuedError);
+        expect(await journal.listTraces(owner)).toMatchObject([{
+            key: initial.params.offline.op, outcome, acknowledged,
+        }]);
         expect(await offline.keyedEntries(HANDLER)).toMatchObject([
             { key: initial.params.offline.op, state: "pending" },
         ]);
@@ -1476,18 +1635,26 @@ for (const [label, raw, guardCode] of [
         if (guardCode) {
             await offline.revalidateKeyed(HANDLER);
             expect(offline.getKeyedReadiness(HANDLER)).toBe(null);
-        } else {
-            expect(offline.isOffline()).toBe(true);
         }
+        const connectionLost = outcome === "connection_lost";
+        expect(offline.isOffline()).toBe(connectionLost);
+        expect(crm.isDegraded()).toBe(connectionLost);
         await animationFrame();
-        expect(wire.calls).toHaveLength(1);
+        expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
         report.ready = true;
         if (guardCode === "changed") {
             report.registry_hash += "-updated";
         }
-        offline.setOffline(false);
-        await offline.revalidateKeyed(HANDLER);
+        if (guardCode) {
+            const read = "/web/dataset/call_kw/crm.lead/web_read";
+            onRpc(read, () => [{ id: RECORD_ID }]);
+            expect(await rpc(read, leadCall("web_read", [[RECORD_ID]]).params)).toEqual([{ id: RECORD_ID }]);
+            expect(offline.isOffline()).toBe(false);
+        } else {
+            await reconnect(offline);
+        }
         const retry = await wire.at(1);
+        expect(offline.getKeyedReadiness(HANDLER)).toMatchObject({ ready: true });
         expect(retry.url).toBe(SAVE);
         expect(retry.params.kwargs).toEqual({ context, specification: {} });
         expect(retry.params.args).toEqual(initial.params.args);
@@ -1587,7 +1754,7 @@ test("A superseded guarded failure does not leave CRM degraded", async () => {
     const retry = await wire.at(1);
     expect(retry.params.offline.op).toBe(first.params.offline.op);
     await settle(offline, () => retry.succeed([{ id: RECORD_ID }]));
-    first.respond(Response.error());
+    first.disconnect();
     await waitUntil(async () => (await journal.listTraces(crm.owner)).some(
         ({ outcome }) => outcome === "connection_lost"
     ));
@@ -1657,19 +1824,37 @@ test("Save and next does not treat the next lead as the created lead", () => {
     })).toEqual({ state: "retired", resId: 56 });
 });
 
-test("A waiting note caller gets the native guard error", async () => {
+test("A waiting note keeps the native sender refusal but gives Chatter a safe error", async () => {
     const wire = writesTo(NOTE, "/mail/message/post");
     const { crm } = await startReadyCrm();
+    let senderAnswer;
+    patchWithCleanup(crm.offline, {
+        async submit(handler, op) {
+            const answer = await super.submit(handler, op);
+            if (handler === HANDLER && op.kind === "message_post") {
+                senderAnswer = answer;
+            }
+            return answer;
+        },
+    });
     const posting = crm.mail.doMessagePost(note().params).catch((error) => error);
     const attempt = await wire.at(0);
     const name = "werkzeug.exceptions.NotFound";
     const detail = "404 Not Found: The requested thread could not be found.";
     attempt.refuse(name, detail, { code: "NotFound", args: [] });
     const error = await posting;
-    expect(error).toBeInstanceOf(RPCError);
-    expect(error.exceptionName).toBe(name);
-    expect(error.message).toBe("404: Not Found");
-    expect(error.data.message).toBe(detail);
+    expect(senderAnswer).toMatchObject({ refused: true });
+    const nativeError = senderAnswer.error;
+    expect(nativeError).toBeInstanceOf(RPCError);
+    expect(nativeError.exceptionName).toBe(name);
+    expect(nativeError.message).toBe("404: Not Found");
+    expect(nativeError.data.message).toBe(detail);
+    expect(nativeError.data.context.offline_refusal.key).toBe(attempt.params.offline.op);
+    expect(error).toBeInstanceOf(OfflineUnavailableError);
+    expect(error.message).toBe(leadUnavailable);
+    expect(error.exceptionName).toBe(undefined);
+    expect(error.data).toBe(undefined);
+    expect(error.cause).toBe(undefined);
     expect(await crm.offline.keyedEntries(HANDLER)).toEqual([]);
     expect(wire.calls.map(({ url }) => url)).toEqual([NOTE]);
 });
@@ -1817,15 +2002,16 @@ for (const error of ["builtins.RuntimeError", "odoo.exceptions.ValidationError"]
         const { op: key } = first.params.offline;
         await settle(offline, () => first.reject(error, "Private lead name"));
         expect(await waiting).toEqual({ queued: true });
+        expect(offline.isOffline()).toBe(false);
+        expect(crm.isDegraded()).toBe(false);
         expect(await offline.keyedEntries(HANDLER)).toMatchObject([{ key, state: "pending" }]);
         expect(await journal.listTraces(crm.owner)).toMatchObject([
             { key, outcome: "server_error", acknowledged: true },
         ]);
         expect((await offline.retryKeyed(HANDLER, key)).refused).toBe(true);
-        expect(wire.calls).toHaveLength(1);
+        expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
 
-        offline.setOffline(false);
-        await offline.revalidateKeyed(HANDLER);
+        expect(await offline.revalidateKeyed(HANDLER)).toMatchObject({ ready: true });
         const resend = await wire.at(1);
         expect(resend.params.offline).toMatchObject({ op: key, resend: true });
         await settle(offline, () => resend.succeed({ offline_applied: {
@@ -1896,16 +2082,16 @@ for (const code of ["unsafe", "onchange"]) {
         expect(await offline.submit(HANDLER, leadCall("action_archive", [[NEXT_ID]]))).toEqual({ queued: true });
         const [, dependent, independent] = await offline.keyedEntries(HANDLER);
         expect(wire.calls).toHaveLength(1);
-        await settle(offline, () => first.respond(Response.error()));
+        await settle(offline, first.disconnect);
         expect(await sending).toEqual({ queued: true });
+        expect(offline.isOffline()).toBe(true);
 
         if (code === "unsafe") {
             report.unsafe_paths = ["crm.lead.web_save"];
         } else {
             report.onchange_fields = ["name"];
         }
-        offline.setOffline(false);
-        await offline.revalidateKeyed(HANDLER);
+        await reconnect(offline);
         const retry = await wire.at(1);
         expect(retry.params.args).toEqual(first.params.args);
         expect(retry.params.offline).toMatchObject({ op: key, journal: journalId, seq: 1, resend: true });
@@ -1923,36 +2109,46 @@ for (const code of ["unsafe", "onchange"]) {
         expect((await offline.retryKeyed(HANDLER, key)).refused).toBe(true);
         expect((await offline.retryKeyed(HANDLER, dependent.key)).refused).toBe(true);
         expect(await journal.listTraces(crm.owner)).toMatchObject([
-            { outcome: "connection_lost", acknowledged: false },
-            { outcome: "policy_settled", acknowledged: true },
-            { outcome: "retired", acknowledged: true },
+            { key, outcome: "connection_lost", acknowledged: false },
+            { key, outcome: "policy_settled", acknowledged: true },
+            { key: independent.key, outcome: "retired", acknowledged: true },
         ]);
         expect(wire.calls.map(({ url }) => url)).toEqual([SAVE, SAVE, archive]);
     });
 }
 
-test("A recorded unsafe head does not hold back a later independent change", async () => {
-    const archive = `${GUARD}/call_kw/${LEAD}/action_archive`;
-    const wire = writesTo(SAVE, archive, BASELINE);
-    const { crm, journal } = await startReadyCrm();
-    const { offline } = crm;
-    expect(await offline.submit(HANDLER, { ...edit(), intake: "offline" })).toEqual({ queued: true });
-    const head = await wire.at(0);
-    const key = head.params.offline.op;
-    const next = leadCall("action_archive", [[NEXT_ID]]);
-    expect(await offline.submit(HANDLER, { ...next, intake: "offline" })).toEqual({ queued: true });
+for (const [code, copy, retryable] of [
+    ["unsafe", connected, true],
+    ["mismatch", "This change could not be matched with the one already recorded.", false],
+    ["invalid", "The server could not process this change.", false],
+]) {
+    test(`A recorded ${code} head does not hold back a later independent change`, async () => {
+        const archive = `${GUARD}/call_kw/${LEAD}/action_archive`;
+        const wire = writesTo(SAVE, archive, BASELINE);
+        const { crm, journal } = await startReadyCrm();
+        const { offline } = crm;
+        expect(await offline.submit(HANDLER, { ...edit(), intake: "offline" })).toEqual({ queued: true });
+        const head = await wire.at(0);
+        const key = head.params.offline.op;
+        const next = leadCall("action_archive", [[NEXT_ID]]);
+        expect(await offline.submit(HANDLER, { ...next, intake: "offline" })).toEqual({ queued: true });
 
-    await settle(offline, () => head.refuse(`${GUARD_ERROR}OfflineOperationRefused`, "unsafe"));
-    const tail = await wire.at(1);
-    expect(tail.params.offline).toMatchObject({ seq: 2, settled: 0, resend: false });
-    await settle(offline, () => tail.succeed(null));
-    expect(await offline.keyedEntries(HANDLER)).toMatchObject([{ key, state: "rejected", reason: "unsafe" }]);
-    expect(await journal.listTraces(crm.owner)).toMatchObject([
-        { outcome: "unsafe", acknowledged: true },
-        { outcome: "retired", acknowledged: true },
-    ]);
-    expect(wire.calls.map(({ url }) => url)).toEqual([SAVE, archive]);
-});
+        await settle(offline, () => head.refuse(`${GUARD_ERROR}OfflineOperationRefused`, code));
+        const tail = await wire.at(1);
+        expect(tail.params.offline).toMatchObject({ seq: 2, settled: 0, resend: false });
+        expect(tail.params.offline.op).not.toBe(key);
+        await settle(offline, () => tail.succeed(null));
+        const entries = await offline.keyedEntries(HANDLER);
+        expect(entries).toMatchObject([{ key, state: "rejected", reason: code }]);
+        expect(crmOfflineOperations.canRetry(entries[0])).toBe(retryable);
+        expect(String(crmOfflineOperations.reason(code))).toBe(copy);
+        expect(await journal.listTraces(crm.owner)).toMatchObject([
+            { outcome: code, acknowledged: true },
+            { outcome: "retired", acknowledged: true },
+        ]);
+        expect(wire.calls.map(({ url }) => url)).toEqual([SAVE, archive]);
+    });
+}
 
 for (const [label, name, reason, copy] of [
     ["Session expired", "odoo.http.session.SessionExpiredException", "session_expired", "Sign in again to send your changes."],
@@ -1962,7 +2158,8 @@ for (const [label, name, reason, copy] of [
     test(`${label} pauses work without an unkeyed retry`, async () => {
         const wire = writesTo(SAVE, BASELINE);
         const endsPage = reason === "session_expired";
-        const { crm, journal, database, scope } = await startReadyCrm({ freshPage: endsPage });
+        const ownerMismatch = reason === "owner_mismatch";
+        const { crm, journal, database, scope } = await startReadyCrm({ freshPage: endsPage || ownerMismatch });
         const { offline, owner } = crm;
         const message = "Sign in again to send your changes";
         const guidance = endsPage ? "Reconnectez-vous pour envoyer vos modifications" : copy;
@@ -1988,7 +2185,7 @@ for (const [label, name, reason, copy] of [
             endsPage ? { key: entries[1].key, state: "paused", reason } : { key: entries[1].key, state: "pending" },
         ];
         const signIn = endsPage && scope.navigateAfterOfflineSignOut(message);
-        const responseId = reason === "owner_mismatch" ? request.id : null;
+        const responseId = ownerMismatch ? request.id : null;
         await settle(offline, () => request.reject(name, "Sign in", { responseId }));
         let traces;
         if (endsPage) {
@@ -1996,7 +2193,7 @@ for (const [label, name, reason, copy] of [
             await signIn;
             const login = new URL(mockLocation.href);
             expect(login.pathname).toBe("/web/login");
-            expect([...login.searchParams]).toEqual([["message", message]]);
+            expect([...login.searchParams]).toEqual([["db", owner.db], ["message", message]]);
             const paused = await readRows(database, "queue");
             expect(paused.sort((a, b) => a.seq - b.seq)).toMatchObject(expected);
             traces = await readRows(database, "trace");
@@ -2018,10 +2215,19 @@ for (const [label, name, reason, copy] of [
         expect(status).toHaveText(guidance);
         expect('.o_crm_offline_status button:text("Review")').toHaveCount(0);
         expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
-        if (!endsPage) {
-            const readiness = await (reason === "check_identity"
-                ? crm.resumeAfterIdentityCheck()
-                : offline.revalidateKeyed(HANDLER));
+        if (ownerMismatch) {
+            const read = "/web/dataset/call_kw/crm.lead/web_read";
+            onRpc(read, () => [{ id: RECORD_ID }]);
+            const hold = await journal.senderHold(owner);
+            expect(hold.reason).toBe("owner_mismatch");
+            expect(await rpc(read, leadCall("web_read", [[RECORD_ID]]).params)).toEqual([{ id: RECORD_ID }]);
+            expect(await offline.revalidateKeyed(HANDLER)).toBe(null);
+            expect(await journal.senderHold(owner)).toEqual(hold);
+            expect(await journal.list(owner)).toMatchObject(expected);
+            expect(status).toHaveText(guidance);
+            expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
+        } else if (!endsPage) {
+            const readiness = await crm.resumeAfterIdentityCheck();
             expect(readiness).toMatchObject({ ready: true, owner });
             for (const [index, entry] of entries.entries()) {
                 const replay = await wire.at(index + 1);
@@ -2169,8 +2375,8 @@ for (const [label, reply, makeOperation = edit, url = SAVE] of [
     test(`${label} leaves work pending for a same-key resend`, async () => {
         const baseline = url === NOTE ? "/mail/message/post" : BASELINE;
         const wire = writesTo(url, baseline);
-        const { crm } = await startReadyCrm();
-        const { offline } = crm;
+        const { crm, journal } = await startReadyCrm();
+        const { offline, owner } = crm;
         forbidLegacyQueue(offline);
         const operation = makeOperation();
         const sending = submitCrmOperation(crm, offline, operation, { send: () => rpc(baseline, operation.params) });
@@ -2179,14 +2385,16 @@ for (const [label, reply, makeOperation = edit, url = SAVE] of [
         expect(request.params).toEqual({ ...operation.params, offline: request.params.offline });
         reply(request, key);
         expect(await sending).toMatchObject({ queued: true, entry: { key } });
-        await waitUntil(() => offline.isOffline());
+        expect(offline.isOffline()).toBe(false);
+        expect(crm.isDegraded()).toBe(false);
         expect(await offline.keyedEntries(HANDLER)).toMatchObject([{ key, state: "pending" }]);
         expect((await offline.retryKeyed(HANDLER, key)).refused).toBe(true);
+        expect(await offline.discardKeyed(HANDLER, key)).toBe(false);
         expect(wire.calls.map(({ url }) => url)).toEqual([url]);
 
-        offline.setOffline(false);
-        await offline.revalidateKeyed(HANDLER);
+        await reconnect(offline, { interrupt: true });
         const resend = await wire.at(1);
+        expect(offline.getKeyedReadiness(HANDLER)).toMatchObject({ ready: true });
         expect(resend.params.offline).toMatchObject({ op: key, resend: true });
         if (url === SAVE) {
             expect(resend.params.args).toEqual(request.params.args);
@@ -2196,28 +2404,37 @@ for (const [label, reply, makeOperation = edit, url = SAVE] of [
         }
         await settle(offline, () => resend.succeed(url === NOTE ? noteResult : [{ id: RECORD_ID }]));
         expect(await offline.keyedEntries(HANDLER)).toEqual([]);
+        expect(await journal.listTraces(owner)).toMatchObject([
+            { key, span_id: request.params.offline.trace.span_id },
+            { key, span_id: resend.params.offline.trace.span_id, outcome: "retired", acknowledged: true },
+        ]);
         expect(wire.calls.map(({ url }) => url)).toEqual([url, url]);
         expect.verifySteps([]);
     });
 }
 
-for (const replay of [false, true]) {
-    test(replay ? "Replayed unlink refusal stays safe in Review" : "First unlink refusal preserves the native error", async () => {
-        const url = `${GUARD}/call_kw/${LEAD}/web_unlink`;
-        const wire = writesTo(url, `/web/dataset/call_kw/${LEAD}/web_unlink`);
-        const { crm } = await startReadyCrm();
+for (const [label, phone, replay] of [
+    ["First protected unlink refusal exposes only the safe reason", true, false],
+    ["Replayed unlink refusal stays safe in Review", true, true],
+    ["Baseline unlink refusal preserves the native error", false, false],
+]) {
+    test(label, async () => {
+        const guarded = `${GUARD}/call_kw/${LEAD}/web_unlink`;
+        const baseline = `/web/dataset/call_kw/${LEAD}/web_unlink`;
+        const url = phone ? guarded : baseline;
+        const wire = writesTo(guarded, baseline);
+        const { crm } = await startReadyCrm({ phone });
         const { offline } = crm;
         const orm = makeCrmKeyedOrm(getService(ORM), { offlinePlugin: offline }, { crmOffline: crm });
         const sending = orm.call(LEAD, "web_unlink", [[RECORD_ID]]).catch((error) => error);
         const first = await wire.at(0);
         expect(first.params).toMatchObject({ model: LEAD, method: "web_unlink", args: [[RECORD_ID]] });
-        const key = first.params.offline.op;
         if (replay) {
-            first.respond(Response.error());
+            const key = first.params.offline.op;
+            first.disconnect();
             expect(await sending).toBe(true);
             await waitUntil(() => offline.isOffline());
-            offline.setOffline(false);
-            await offline.revalidateKeyed(HANDLER);
+            await reconnect(offline);
             const resend = await wire.at(1);
             expect(resend.params.offline).toMatchObject({ op: key, resend: true });
             await settle(offline, () => resend.refuse("odoo.exceptions.ValidationError", "", {
@@ -2234,18 +2451,23 @@ for (const replay of [false, true]) {
                 archivable: true, model_name: "Calendar Event", res_model: LEAD,
                 res_ids: [RECORD_ID], blocked_ids: [RECORD_ID],
             };
-            first.refuse(name, message, { code: "ValidationError", context });
-            const error = await sending;
-            expect(error).toBeInstanceOf(RPCError);
-            expect(error.exceptionName).toBe(name);
-            expect(error.code).toBe(0);
-            expect(error.message).toBe("Odoo Server Error");
-            expect(error.data).toMatchObject({
-                name, message, arguments: [message], context: {
-                    ...context, crm_offline_rejection: "business",
-                    offline_refusal: { key, code: "ValidationError", replay: false },
-                },
-            });
+            if (phone) {
+                first.refuse(name, message, { code: "ValidationError", context });
+                const error = await sending;
+                expect(error).toBeInstanceOf(OfflineUnavailableError);
+                expect(error.message).toBe(refused);
+                expect(error.exceptionName).toBe(undefined);
+                expect(error.data).toBe(undefined);
+                expect(error.cause).toBe(undefined);
+            } else {
+                first.reject(name, message, { context });
+                const error = await sending;
+                expect(error).toBeInstanceOf(RPCError);
+                expect(error.exceptionName).toBe(name);
+                expect(error.code).toBe(0);
+                expect(error.message).toBe("Odoo Server Error");
+                expect(error.data).toMatchObject({ name, message, arguments: [message], context });
+            }
             expect(await offline.keyedEntries(HANDLER)).toEqual([]);
         }
         expect(wire.calls.map(({ url }) => url)).toEqual(replay ? [url, url] : [url]);
@@ -2316,7 +2538,9 @@ for (const mismatch of [null, "values", "context", "epoch", "owner", "companies"
             hooks: { onWillSaveRecord() {} },
             offlinePlugin: {
                 async submit(name, op) {
-                    entry = { ...owner, key: "accepted", state: "pending", value: structuredClone(crmOfflineOperations.prepare(op)) };
+                    const prepared = crmOfflineOperations.prepare(op);
+                    op.onPrepared(prepared);
+                    entry = { ...owner, key: "accepted", state: "pending", value: structuredClone(prepared) };
                     const params = entry.value.request.params;
                     if (mismatch === "values") {
                         params.args[1].name = "A different edit";
@@ -2534,8 +2758,10 @@ const contact = {
     partner_id: { id: partner.id, display_name: partner.display_name },
 };
 
-async function mountContactForm({ phone = true, readPartner } = {}) {
-    onRpc(LEAD, "web_read", () => [structuredClone(contact)]);
+async function mountContactForm({ phone = true, readPartner, partnerSync = true } = {}) {
+    onRpc(LEAD, "web_read", () => [{
+        ...structuredClone(contact), partner_email_update: partnerSync, partner_phone_update: partnerSync,
+    }]);
     onRpc("res.partner", "read", ({ args, kwargs }) => {
         if (args[0].includes(partner.id)) {
             return readPartner
@@ -2573,6 +2799,90 @@ async function mountContactForm({ phone = true, readPartner } = {}) {
     return { crm, record: model.root, model };
 }
 
+test("Quick Back keeps the authorized lead snapshot without repainting the retired form", async () => {
+    const { crm, model } = await mountContactForm();
+    const store = await crm.getStore();
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const stored = Promise.withResolvers();
+    after(() => release.resolve());
+    const next = { ...contact, id: NEXT_ID, name: "Pier" };
+    onRpc(LEAD, "web_read", ({ args: [[id]] }) => [id === NEXT_ID ? next : contact]);
+    patchWithCleanup(store, {
+        async saveLead(id, data, options) {
+            if (id !== NEXT_ID) {
+                return super.saveLead(id, data, options);
+            }
+            entered.resolve();
+            await release.promise;
+            const saved = await super.saveLead(id, data, options);
+            stored.resolve(saved);
+            return saved;
+        },
+    });
+    patchWithCleanup(model.hooks, {
+        onRootLoaded(root) {
+            if (root.resId === NEXT_ID) {
+                crm.beginLoad("view");
+            }
+            return super.onRootLoaded(root);
+        },
+    });
+
+    await model.load({ resId: NEXT_ID });
+    expect(model.root.data.name).toBe("Pier");
+    expect(await store.getLead(NEXT_ID)).toBe(undefined);
+    const token = model.crmFormLoad.token;
+    await model.load({ resId: RECORD_ID });
+    await entered.promise;
+    expect(crm.isLoadCurrent(token)).toBe(false);
+    release.resolve();
+
+    expect(await stored.promise).toBe(true);
+    expect((await store.getLead(NEXT_ID)).data.records).toEqual([next]);
+    expect(model.root.data.name).toBe("Harbor");
+});
+
+for (const fence of ["retired load", "read revision", "access version", "newer response"]) {
+    test(`Lead capture honors the ${fence} fence`, async () => {
+        const { crm } = await startReadyCrm();
+        const store = await crm.getStore();
+        const token = crm.beginLoad();
+        const access = await token.access;
+        const old = { specification: { name: {} }, records: [{ id: RECORD_ID, name: "Harbor" }] };
+        const newer = { ...old, records: [{ id: RECORD_ID, name: "Pier" }] };
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(() => release.resolve());
+        patchWithCleanup(store, {
+            async saveLead(id, data, options) {
+                if (options.savedAt === 1) {
+                    entered.resolve();
+                    await release.promise;
+                }
+                return super.saveLead(id, data, options);
+            },
+        });
+        if (fence === "retired load") {
+            crm.beginLoad();
+        }
+        const capture = crm.capture("saveLead", [RECORD_ID, old], token, 1);
+        if (fence !== "retired load") {
+            await entered.promise;
+            if (fence === "read revision") {
+                crm.invalidateReads();
+            } else if (fence === "access version") {
+                await store.clearReadData({ allCompanies: true, nextAccessVersion: "next-version" });
+            } else {
+                await store.saveLead(RECORD_ID, newer, { accessVersion: access.version, savedAt: 2 });
+            }
+            release.resolve();
+        }
+        expect(await capture).toBe(false);
+        expect((await store.getLead(RECORD_ID))?.data).toEqual(fence === "newer response" ? newer : undefined);
+    });
+}
+
 for (const missing of [false, true]) {
     test(`Reconnect refreshes a mounted form only from a current network read (${missing ? "missing" : "authorized"})`, async () => {
         const nameInput = '.o_field_widget[name="name"] input';
@@ -2600,7 +2910,7 @@ for (const missing of [false, true]) {
             return read.promise;
         });
         crm.state.crmLost = true;
-        report.access_signature = "new-access";
+        report.access_signature = "c3".repeat(32);
         expect(await crm.offline.revalidateKeyed(HANDLER)).toMatchObject({ ready: true });
         await waitUntil(() => reads > 0);
         expect(crm.isLoadCurrent(previous.token)).toBe(false);
@@ -2625,6 +2935,41 @@ for (const missing of [false, true]) {
         }
     });
 }
+
+test("Two mounted CRM forms do not pass a retired reload back and forth", async () => {
+    const { crm, model: first } = await mountContactForm({ phone: false });
+    const older = Promise.withResolvers();
+    const current = Promise.withResolvers();
+    after(() => { older.resolve([]); current.resolve([]); });
+    const reads = [];
+    onRpc(LEAD, "web_read", ({ args: [[id]] }) => {
+        reads.push(id);
+        if (id === RECORD_ID) {
+            return older.promise;
+        }
+        return reads.length === 2 ? [{ id, name: "Current lead" }] : current.promise;
+    });
+    crm.env.bus.trigger("CRM_OFFLINE:REVALIDATED", { onlineBoot: true });
+    await waitUntil(() => reads.length === 1);
+    const view = await mountView({
+        type: "form", resModel: LEAD, resId: NEXT_ID,
+        arch: '<form js_class="crm_form"><field name="name"/></form>',
+        config: { cache: false },
+    });
+    const { model: second } = findComponent(view, (component) => component.model?.root?.resModel === LEAD);
+    expect(first.crmIsActive()).toBe(false);
+    expect(second.crmIsActive()).toBe(true);
+    crm.env.bus.trigger("CRM_OFFLINE:REVALIDATED", { onlineBoot: true });
+    await waitUntil(() => reads.length === 3);
+    older.resolve([{ id: RECORD_ID, name: "Retired reply" }]);
+    current.resolve([{ id: NEXT_ID, name: "Current replacement" }]);
+    await Promise.all([first.mutex.getUnlockedDef(), second.mutex.getUnlockedDef()]);
+    await animationFrame();
+    expect(reads).toEqual([RECORD_ID, NEXT_ID, NEXT_ID]);
+    expect(first.root.data.name).toBe(contact.name);
+    expect(second.root.data.name).toBe("Current replacement");
+    expect(crm.isLoadCurrent(second.crmFormLoad.token)).toBe(true);
+});
 
 for (const receipt of [true, false]) {
     test(`The native sender updates a mounted form after ${receipt ? "a receipt" : "a MissingError resend"}`, async () => {
@@ -2656,10 +3001,9 @@ for (const receipt of [true, false]) {
             expect(nameInput).toHaveValue(name);
             expect(await offline.keyedEntries(HANDLER)).toEqual([]);
         } else {
-            first.respond(Response.error());
+            first.disconnect();
             expect(await sending).toMatchObject({ queued: true });
-            offline.setOffline(false);
-            await offline.revalidateKeyed(HANDLER);
+            await reconnect(offline);
             const resend = await wire.at(1);
             expect(resend.params.offline).toMatchObject({ op: key, resend: true });
             resend.refuse("odoo.exceptions.MissingError", "", { code: "MissingError", args: [] });
@@ -2699,10 +3043,26 @@ for (const mode of ["protected", "partner unreadable", "degrades while waiting",
                 return super.onWillSaveRecord(...args);
             },
         });
+        for (const handler of new Set([crmOfflineOperations, crm.offline._keyedHandlers.get(HANDLER)])) {
+            patchWithCleanup(handler, {
+                prepare(op) {
+                    expect.step("prepare intent");
+                    return super.prepare(op);
+                },
+            });
+        }
         patchWithCleanup(crm.offline, {
-            submit(...args) {
+            submit(name, op) {
                 expect.step("journal intake");
-                return super.submit(...args);
+                return super.submit(name, {
+                    ...op,
+                    onPrepared(intent) {
+                        const { args, kwargs } = intent.request.params;
+                        expect([intent, args[1], kwargs.context, intent.expect].every(Object.isFrozen)).toBe(true);
+                        expect(Object.hasOwn(kwargs, "next_id")).toBe(false);
+                        op.onPrepared(intent);
+                    },
+                });
             },
         });
         await record.update({ name: "Renewal" });
@@ -2716,7 +3076,7 @@ for (const mode of ["protected", "partner unreadable", "degrades while waiting",
         if (mode === "degrades while waiting") {
             crm.offline.setOffline(true);
             expect(await saving).toBe(true);
-            expect.verifySteps(["journal intake"]);
+            expect.verifySteps(["journal intake", "prepare intent"]);
             const [entry] = await crm.offline.keyedEntries(HANDLER);
             expect(entry.value).toMatchObject({ intake: "offline", expect: {
                 partner_id: partner.id, email_from: contact.email_from, phone: contact.phone,
@@ -2745,7 +3105,7 @@ for (const mode of ["protected", "partner unreadable", "degrades while waiting",
         }
         request.succeed([{ ...contact, name: "Renewal" }]);
         expect(await saving).toBe(true);
-        expect.verifySteps(phone ? ["journal intake"] : ["save started"]);
+        expect.verifySteps(phone ? ["journal intake", "prepare intent"] : ["save started"]);
         expect(wire.calls).toHaveLength(1);
     });
 }
@@ -2762,10 +3122,101 @@ class StageLead extends models.Model {
     automated_probability = fields.Float({ readonly: true });
 }
 
-const computedStage = { stage_id: 2, probability: 50, automated_probability: 50 };
-for (const [label, phone, extraEdit, route, values, onchangeFields] of [
-    ["ready phone", true, {}, SAVE, computedStage],
-    ["ready phone with another supported edit", true, { name: "Rep title" }, SAVE, { ...computedStage, name: "Rep title" }],
+test("A captured direct form accepts a stage change without reopening after the cut", async () => {
+    defineModels([Stage, StageLead]);
+    const setOffline = mockOffline();
+    const stages = [{ id: 1, display_name: "New" }, { id: 2, display_name: "Qualified" }];
+    const lead = { id: RECORD_ID, name: "Harbor", active: true, type: "opportunity", won_status: "pending", stage_id: stages[0] };
+    onRpc(LEAD, "web_read", () => [lead]);
+    onRpc("crm.stage", "search_read", () => stages);
+    let view;
+    const { crm, journal } = await startReadyCrm({
+        async mount() {
+            view = await mountView({
+                type: "form", resModel: LEAD, resId: RECORD_ID,
+                arch: `<form js_class="crm_form">
+                    <header><field name="stage_id" widget="statusbar" options="{'clickable': True}"/></header>
+                    <field name="name"/><field name="active" invisible="1"/>
+                    <field name="type" invisible="1"/><field name="won_status" invisible="1"/>
+                </form>`,
+            });
+        },
+    });
+    const { model } = findComponent(view, (component) => component.model?.root?.resModel === LEAD);
+    const { root: record } = model;
+    await waitUntil(() => crm.state.leadIds.has(RECORD_ID) && record.crmStageIds?.includes(2));
+    patchWithCleanup(crm, { isCrmLeadAction: () => true });
+    const committed = Promise.withResolvers();
+    patchWithCleanup(journal, {
+        async intake(...args) {
+            const entry = await super.intake(...args);
+            committed.resolve();
+            return entry;
+        },
+    });
+    let target = '.o_statusbar_status button[data-value="2"][data-available-offline]';
+    if (getService("ui").isSmall) {
+        await contains(".o_statusbar_status .dropdown-toggle:visible").click();
+        await waitFor('.o-dropdown-item:text("Qualified")');
+        target = `.o-dropdown-item[data-crm-offline-action="${A.STATUSBAR_STAGE}"]:text("Qualified")`;
+    }
+    crm.state.leadIds.delete(RECORD_ID);
+    await setOffline(true);
+    await waitFor(target);
+    await contains(target).click();
+    expect(model.root).toBe(record);
+    expect(record.data.stage_id.id).toBe(2);
+    await contains(".o_form_button_save").click();
+    await committed.promise;
+    expect(await journal.list(crm.owner)).toMatchObject([{ state: "pending", value: { request: {
+        params: { args: [[RECORD_ID], { stage_id: 2 }] },
+    } } }]);
+});
+
+for (const outcome of ["missing", "unavailable", "invalidated"]) {
+    test(`Known leads stay navigable during a pipeline lookup that ends ${outcome}`, async () => {
+        const { crm } = await startReadyCrm();
+        const store = await crm.getStore();
+        const snapshot = (id) => ({ specification: { name: {} }, records: [{ id, name: `Lead ${id}` }] });
+        await store.saveLead(RECORD_ID, snapshot(RECORD_ID));
+        await store.saveLead(NEXT_ID, snapshot(NEXT_ID));
+        crm.state.crmLost = true;
+
+        await crm.refreshVisibleLeadIds([RECORD_ID, NEXT_ID], crm.beginPipelineLoad());
+        const form = crm.beginLoad();
+        expect((await crm.readSaved("getLead", [RECORD_ID], form)).data).toEqual(snapshot(RECORD_ID));
+        expect(await crm.readSaved("getLead", [NEXT_ID + 1], form)).toBe(undefined);
+        expect(crm.isLeadSaved(NEXT_ID)).toBe(true);
+
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(() => release.resolve());
+        patchWithCleanup(store, {
+            async getSnapshotMembership(ids) {
+                expect(ids).toEqual([NEXT_ID]);
+                entered.resolve();
+                return release.promise;
+            },
+        });
+        const refresh = crm.refreshVisibleLeadIds([NEXT_ID], crm.beginPipelineLoad());
+        await entered.promise;
+        expect(crm.getCapability(A.LEAD, { saved: crm.isLeadSaved(NEXT_ID) }).status).toBe(S.SUPPORTED_READ);
+        if (outcome === "invalidated") {
+            crm.invalidateReads();
+        }
+        release.resolve(outcome === "missing" ? [] : outcome === "invalidated" ? [NEXT_ID] : undefined);
+        await refresh;
+        expect(crm.isLeadSaved(RECORD_ID)).toBe(outcome !== "invalidated");
+        expect(crm.isLeadSaved(NEXT_ID)).toBe(outcome === "unavailable");
+    });
+}
+
+const stageChange = { stage_id: 2 };
+const computedStage = { ...stageChange, probability: 50, automated_probability: 50 };
+for (const [label, phone, extraEdit, route, values, onchangeFields, replay] of [
+    ["ready phone", true, {}, SAVE, stageChange],
+    ["ready phone after a lost reply", true, {}, SAVE, stageChange, [], true],
+    ["ready phone with another supported edit", true, { name: "Rep title" }, SAVE, { ...stageChange, name: "Rep title" }],
     ["ready phone with an explicit probability edit", true, { probability: 42 }, BASELINE, { ...computedStage, probability: 42 }],
     ["healthy phone with a registered stage onchange", true, {}, BASELINE, computedStage, ["stage_id"]],
     ["healthy desktop", false, {}, BASELINE, computedStage],
@@ -2828,7 +3279,7 @@ for (const [label, phone, extraEdit, route, values, onchangeFields] of [
             expect(wire.calls).toEqual([]);
             return;
         }
-        const saving = record.save({ onError: () => false });
+        const saving = record.save({ onError: () => false }).catch((error) => error);
         const request = await wire.at(0);
         expect(request.url).toBe(route);
         expect(request.params.args).toEqual([[RECORD_ID], values]);
@@ -2837,12 +3288,59 @@ for (const [label, phone, extraEdit, route, values, onchangeFields] of [
         if (route === SAVE) {
             expect(entries[0].value.request.params.args).toEqual([[RECORD_ID], values]);
             expect(entries[0].value.stageComputes).toEqual(["automated_probability", "probability"]);
+            expect(Object.hasOwn(request.params, "stageComputes")).toBe(false);
+            if (replay) {
+                request.disconnect();
+                expect(await saving).toBe(true);
+                expect(await record.isDirty()).toBe(false);
+                await reconnect(crm.offline);
+                const resend = await wire.at(1);
+                expect(resend.url).toBe(SAVE);
+                expect(resend.params.offline).toMatchObject({ op: request.params.offline.op, resend: true });
+                expect(resend.params.args).toEqual([[RECORD_ID], values]);
+                await settle(crm.offline, () => resend.succeed([{ id: RECORD_ID }]));
+                expect(await crm.offline.keyedEntries(HANDLER)).toEqual([]);
+                expect(wire.calls).toHaveLength(2);
+                return;
+            }
             request.refuse("odoo.exceptions.ValidationError", "Cannot save", { code: "ValidationError" });
+            const error = await saving;
+            expect(error).toBeInstanceOf(OfflineUnavailableError);
+            expect(error.message).toBe(refused);
+            expect(await record.isDirty()).toBe(true);
         } else {
             request.reject("odoo.exceptions.ValidationError", "Cannot save");
+            expect(await saving).toBe(false);
         }
-        expect(await saving).toBe(false);
         expect(wire.calls).toHaveLength(1);
+    });
+}
+
+const stageWithExtraScore = { ...computedStage, x_extra_score: 25 };
+const scoresWithoutStage = { automated_probability: 50, probability: 50 };
+for (const [label, method, ids, values, stageComputes, expected] of [
+    ["a stage edit without provenance", "web_save", [RECORD_ID], computedStage, undefined, computedStage],
+    ["a stage edit with one derived score", "web_save", [RECORD_ID], computedStage,
+        ["automated_probability"], { ...stageChange, probability: 50 }],
+    ["a stage edit with an extension score", "web_save", [RECORD_ID], stageWithExtraScore,
+        ["automated_probability", "probability", "x_extra_score"], { ...stageChange, x_extra_score: 25 }],
+    ["a save without a stage edit", "web_save", [RECORD_ID], scoresWithoutStage,
+        ["automated_probability", "probability"], scoresWithoutStage],
+    ["a create", "web_save", [], computedStage, ["automated_probability", "probability"], computedStage],
+    ["a multi-lead save", "web_save", [RECORD_ID, RECORD_ID + 1], computedStage,
+        ["automated_probability", "probability"], computedStage],
+    ["a positional save", "web_save_multi", [RECORD_ID], [computedStage],
+        ["automated_probability", "probability"], [computedStage]],
+]) {
+    test(`Protected stage normalization preserves unsupported input in ${label}`, () => {
+        allowTranslations();
+        const op = { ...leadCall(method, [ids, Object.freeze(values)]), stageComputes };
+        const prepared = crmOfflineOperations.prepare(op);
+        expect(prepared.request.params.args).toEqual([ids, expected]);
+        expect(prepared.request.params.kwargs).toBe(op.params.kwargs);
+        expect(op.params.args[1]).toBe(values);
+        const reason = crmOfflineOperations.checkEligibility(prepared, { unsafe_paths: [], onchange_fields: [] }, "online");
+        expect(String(reason)).toBe("This updates other information. Change it when connected.");
     });
 }
 
@@ -2875,7 +3373,7 @@ for (const [label, phone, changed, route, values] of [
         const { root: record } = model;
         expect(record.data.automated_probability).toBe(50);
         await record.update({ name: "New harbor", ...changed });
-        const saving = record.save({ onError: () => false });
+        const saving = record.save({ onError: () => false }).catch((error) => error);
         const request = await wire.at(0);
         expect(request.url).toBe(route);
         expect(request.params.args).toEqual([[], values]);
@@ -2883,10 +3381,14 @@ for (const [label, phone, changed, route, values] of [
         expect(await crm.offline.keyedEntries(HANDLER)).toHaveLength(route === SAVE ? 1 : 0);
         if (route === SAVE) {
             request.refuse("odoo.exceptions.ValidationError", "Cannot save", { code: "ValidationError" });
+            const error = await saving;
+            expect(error).toBeInstanceOf(OfflineUnavailableError);
+            expect(error.message).toBe(refused);
+            expect(record.isNew).toBe(true);
         } else {
             request.reject("odoo.exceptions.ValidationError", "Cannot save");
+            expect(await saving).toBe(false);
         }
-        expect(await saving).toBe(false);
         expect(wire.calls).toHaveLength(1);
     });
 }
@@ -2917,7 +3419,7 @@ for (const edited of ["email_from", "phone"]) {
         const value = edited === "email_from" ? "new@example.invalid" : "5550138";
         await record.update({ [edited]: value });
         expect(await record.isDirty()).toBe(true);
-        const pending = record.save({ onError: () => false });
+        const pending = record.save().catch((error) => error);
         const request = await wire.at(0);
         const synced = edited === "email_from" ? "phone" : "email_from";
         const partnerField = synced === "phone" ? "phone" : "email";
@@ -2929,7 +3431,9 @@ for (const edited of ["email_from", "phone"]) {
             [`partner_${partnerField}`]: partner[partnerField],
         });
         request.refuse("odoo.exceptions.ValidationError", "Cannot save", { code: "ValidationError" });
-        expect(await pending).toBe(false);
+        const error = await pending;
+        expect(error).toBeInstanceOf(OfflineUnavailableError);
+        expect(error.message).toBe(refused);
         expect(await record.isDirty()).toBe(true);
         expect(await record.getChanges()).toEqual({ [edited]: value });
         expect(await crm.offline.keyedEntries(HANDLER)).toEqual([]);
@@ -2937,12 +3441,17 @@ for (const edited of ["email_from", "phone"]) {
     });
 }
 
-for (const [label, dirty, degraded, busy, blocked] of [
+for (const [label, dirty, degraded, busy, blocked, preBind] of [
     ["degraded", true, true, null, true],
     ["current owner busy", true, false, "current", true],
     ["other owner busy", true, false, "other", false],
     ["healthy", true, false, null, false],
     ["clean phone form with partner sync", false, false, null, false],
+    ["current owner busy before desktop binding", true, false, "current", true, true],
+    ["other user busy before desktop binding", true, false, "other", false, true],
+    ["other database busy before desktop binding", true, false, "other db", false, true],
+    ["no busy flag before desktop binding", true, false, null, false, true],
+    ["clean form with current owner busy before desktop binding", false, false, "current", false, true],
 ]) {
     test(`CRM form beforeunload: ${label}`, async () => {
         const beacons = [];
@@ -2951,11 +3460,16 @@ for (const [label, dirty, degraded, busy, blocked] of [
             return true;
         });
         const wire = writesTo(SAVE, BASELINE);
-        const { crm, record } = await mountContactForm();
+        const partnerSync = !preBind || dirty;
+        const { crm, record } = await mountContactForm({ phone: !preBind, partnerSync });
         forbidLegacyQueue(crm.offline);
-        const { db, uid } = crm.owner;
-        const busyKey = `crm_offline_busy:${db}:${busy === "other" ? uid + 1 : uid}`;
-        expect(browser.localStorage.getItem(`crm_offline_busy:${db}:${uid}`)).toBe(null);
+        const { db } = session;
+        const { userId: uid } = user;
+        const busyKey = offlineScope.offlineBusyKey({
+            db: busy === "other db" ? `${db}-other` : db,
+            uid: busy === "other" ? uid + 1 : uid,
+        });
+        expect(browser.localStorage.getItem(offlineScope.offlineBusyKey({ db, uid }))).toBe(null);
         if (busy) {
             browser.localStorage.setItem(busyKey, "1");
             after(() => browser.localStorage.removeItem(busyKey));
@@ -2965,9 +3479,13 @@ for (const [label, dirty, degraded, busy, blocked] of [
         }
         expect(record.isNew).toBe(false);
         expect(record.dirty).toBe(dirty);
-        expect(record.data).toMatchObject({ partner_email_update: true, partner_phone_update: true });
+        expect(record.data).toMatchObject({ partner_email_update: partnerSync, partner_phone_update: partnerSync });
         crm.state.crmLost = degraded;
         expect(crm.offline.isOffline()).toBe(false);
+        if (preBind) {
+            patchWithCleanup(crm, { owner: undefined });
+            expect(crm.ownerActive).toBe(false);
+        }
 
         const [event] = await unload();
         await animationFrame();
@@ -3035,6 +3553,88 @@ test("Form save commits locally only after the journal accepts it", async () => 
     await animationFrame();
     expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
     expect.verifySteps([]);
+});
+
+test("Committed form feedback replaces a refusal before queue reconciliation finishes", async () => {
+    const wire = writesTo(SAVE, BASELINE);
+    const { crm, record } = await mountContactForm();
+    await crm.refreshEntries(crm.offline.keyedRevision());
+    const reconcile = Promise.withResolvers();
+    after(reconcile.resolve);
+    patchWithCleanup(crm.offline, {
+        async keyedProjection(revision) {
+            await reconcile.promise;
+            return super.keyedProjection(revision);
+        },
+    });
+    crm.announce("not_available");
+    await record.update({ name: "Renewal" });
+    const saving = record.save();
+    const request = await wire.at(0);
+    expect(crm.getEntries(RECORD_ID)).toEqual([]);
+    request.respond(new Response("Bad gateway", { status: 502 }));
+    expect(await saving).toBe(true);
+    const expected = [{ key: request.params.offline.op, state: "pending", fields: [["name"]] }];
+    expect(crm.getEntries(RECORD_ID)).toMatchObject(expected);
+    expect(crm.getStatus().reason).not.toBe(crmOfflineReasons.not_available);
+    reconcile.resolve();
+    await crm.refreshEntries(crm.offline.keyedRevision());
+    expect(crm.getEntries(RECORD_ID)).toHaveLength(1);
+    expect(crm.getEntries(RECORD_ID)).toMatchObject(expected);
+});
+
+test("Form save projects pending state once and reuses the serialized title edit", async () => {
+    const wire = writesTo(SAVE, BASELINE);
+    const { crm, model, record } = await mountContactForm();
+    let checkingRoute = false;
+    let preparingSave = false;
+    let pendingChecks = 0;
+    let extraSerializations = 0;
+    patchWithCleanup(crm, {
+        getWriteDecision(...args) {
+            checkingRoute = true;
+            try {
+                return super.getWriteDecision(...args);
+            } finally {
+                checkingRoute = false;
+            }
+        },
+        hasPendingStateAction(ids) {
+            if (checkingRoute) {
+                pendingChecks++;
+            }
+            return super.hasPendingStateAction(ids);
+        },
+    });
+    patchWithCleanup(model, {
+        prepareCrmFormSave(...args) {
+            preparingSave = true;
+            try {
+                return super.prepareCrmFormSave(...args);
+            } finally {
+                preparingSave = false;
+            }
+        },
+    });
+    patchWithCleanup(record, {
+        _getChanges(...args) {
+            if (preparingSave) {
+                extraSerializations++;
+            }
+            return super._getChanges(...args);
+        },
+    });
+    await record.update({ name: "Renewal" });
+    const saving = record.save();
+    const request = await wire.at(0);
+    expect(pendingChecks).toBe(1);
+    expect(extraSerializations).toBe(0);
+    expect(request.params.args).toEqual([[RECORD_ID], {
+        name: "Renewal", email_from: contact.email_from, phone: contact.phone,
+    }]);
+    request.respond(new Response("Bad gateway", { status: 502 }));
+    expect(await saving).toBe(true);
+    expect(record.dirty).toBe(false);
 });
 
 test("Form save keeps its draft when acceptance describes a different edit", async () => {
@@ -3152,12 +3752,21 @@ test("A phone full-form create with a lost reply returns to its pending pipeline
     after(() => rpcBus.removeEventListener("RPC:REQUEST", inspectLeadRpc));
     const wire = writesTo(SAVE, BASELINE);
     let client;
-    const { crm, journal } = await startReadyCrm({ phone: null, async mount() { client = await mountWebClient(); } });
+    const { crm, journal } = await startReadyCrm({
+        phone: null,
+        nativeRpcCache: true,
+        async mount() { client = await mountWebClient(); },
+    });
     forbidLegacyQueue(crm.offline);
     expect(crm.isPhoneOrApp()).toBe(true);
     const action = getService("action");
     await action.doAction(actionId);
-    await waitUntil(() => crm.state.pipelines.some((pipeline) => pipeline.actionId === actionId));
+    const readKey = await offlineScope.getReadKey();
+    await waitUntil(async () => {
+        const choice = crm.state.pipelines.find((pipeline) => pipeline.actionId === actionId);
+        const saved = choice && await crm.readSaved("getPipeline", [choice]);
+        return saved?.bootData?.length && crm.pipelineDataAvailable(saved.bootData, session.registry_hash, readKey);
+    }, { message: "The pipeline's grouped read did not reach the native RPC cache" });
     await contains(".o-kanban-button-new").click();
     await waitFor(".o_lead_opportunity_form");
     const form = findComponent(client, (component) => component.model?.root?.resModel === LEAD && component.model.root.isNew);
@@ -3181,7 +3790,7 @@ test("A phone full-form create with a lost reply returns to its pending pipeline
     const preview = '[data-crm-offline-action="pending_lead"]';
     expect(preview).toHaveCount(0);
     const offline = setOffline(true);
-    request.respond(Response.error());
+    request.disconnect();
     await Promise.all([offline, saving]);
 
     await waitFor(preview);
@@ -3190,8 +3799,12 @@ test("A phone full-form create with a lost reply returns to its pending pipeline
     expect(`.o_kanban_record:has(${preview}) .o_crm_offline_card_status`).toHaveText("Waiting to send");
     expect(".o_lead_opportunity_form").toHaveCount(0);
     expect(action.currentController.view.type).toBe("kanban");
-    const pipeline = findComponent(client, (component) => component.model?.root?.isGrouped)?.model.root;
-    const pending = pipeline.records.find((lead) => lead.crmPlaceholder === key);
+    const pending = await waitUntil(() => {
+        const card = getFixture().querySelector(preview)?.closest(".o_kanban_record");
+        return card && findComponent(client, (component) =>
+            component instanceof CrmKanbanRecord && component.rootRef() === card
+        )?.props.record;
+    }, { message: "Could not find the record for the rendered pending card" });
     expect(pending.id).toBe(key);
     expect(Number.isInteger(pending.resId)).toBe(false);
     expect(record.resId).toBe(false);
@@ -3245,20 +3858,132 @@ test("A phone full-form create with a lost reply returns to its pending pipeline
     expect.verifySteps([]);
 });
 
+for (const outcome of ["applied", "withheld", "unrelated", "other companies"]) {
+    test(`Peer queue revision fences the mounted form only for a relevant ${outcome} settlement`, async () => {
+        const wire = writesTo(SAVE);
+        const { crm, model } = await mountContactForm();
+        const peer = makeCrmOfflineTestPage({ peer: true });
+        const app = new App({ plugins: peer.plugins, config: { env: { bus: new EventBus() } } });
+        await app.pluginManager.ready;
+        after(() => destroyApp(app));
+        const sender = app.pluginManager.getPlugin(peer.OfflinePlugin);
+        const owner = await peer.scope.registerOnlineOwner();
+        expect(owner.epoch).toBe(crm.owner.epoch);
+        sender.configureKeyed(HANDLER, {
+            readinessRoute: "/crm/offline/ready",
+            revalidate: ({ registryHash, companyIds }) => ({ ready: true, registryHash, companyIds }),
+            prepareQueueKey: () => peer.scope.prepareQueueKey(WRAP_KEY),
+            settlementNotice: (...args) => crm.makeLeadSettlementNotice(...args),
+        });
+        await sender.bootKeyed(HANDLER, owner, { eager: true });
+
+        const held = Promise.withResolvers();
+        const replacement = Promise.withResolvers();
+        after(() => { held.resolve([]); replacement.resolve([]); });
+        let reads = 0;
+        onRpc(LEAD, "web_read", () => ++reads === 1 ? held.promise : replacement.promise);
+        crm.beginRevalidation();
+        crm.state.savedScopeBlocked = false;
+        crm.finishRevalidation();
+        await waitUntil(() => reads === 1);
+        const load = model.crmFormLoad;
+        const token = load.refreshToken;
+        const revision = crm.offline.keyedRevision();
+        const received = Promise.withResolvers();
+        const unseal = Promise.withResolvers();
+        let receivedCount = 0;
+        after(() => unseal.resolve());
+        patchWithCleanup(crm, {
+            async onPeerLeadSettlement(owner, notice) {
+                receivedCount++;
+                received.resolve(notice);
+                await unseal.promise;
+                return super.onPeerLeadSettlement(owner, notice);
+            },
+        });
+        const id = outcome === "unrelated" ? NEXT_ID : RECORD_ID;
+        const context = outcome === "other companies"
+            ? { ...user.context, allowed_company_ids: [...user.context.allowed_company_ids, 98765] }
+            : user.context;
+        const sending = sender.submit(HANDLER, leadCall("web_save", [[id], { name: "Settled name" }], { context }));
+        const request = await wire.at(0);
+        const { op: key } = request.params.offline;
+        request.succeed({ offline_applied: {
+            key, res_ids: { [LEAD]: outcome === "withheld" ? [] : [id] }, withheld: outcome === "withheld",
+        } });
+        expect(await sending).toEqual({ queued: true });
+        const notice = await received.promise;
+        await waitUntil(() => crm.offline.keyedRevision() > revision);
+        const stale = { id: RECORD_ID, name: "Old network name", display_name: "Old network name" };
+        if (outcome !== "withheld") {
+            held.resolve([stale]);
+        }
+        await animationFrame();
+        expect(".o_crm_offline_helper").toHaveCount(1);
+        expect(model.root.data.name).not.toBe(stale.name);
+        unseal.resolve();
+        if (outcome === "unrelated" || outcome === "other companies") {
+            await model.mutex.getUnlockedDef();
+            expect(reads).toBe(1);
+            expect(model.root.data.name).toBe(stale.name);
+        } else {
+            await waitUntil(() => reads === 2);
+            expect(crm.isLoadCurrent(token)).toBe(false);
+            expect(".o_crm_offline_helper").toHaveCount(1);
+            expect(model.root.data.name).not.toBe(stale.name);
+            held.resolve([stale]);
+            replacement.resolve(outcome === "withheld" ? [] : [{
+                ...stale, name: "Settled name", display_name: "Settled name",
+            }]);
+            await model.mutex.getUnlockedDef();
+            if (outcome === "withheld") {
+                expect(crm.isLeadRevoked(RECORD_ID)).toBe(true);
+                expect(model.root.data.name).toBe("");
+            } else {
+                expect(model.root.data.name).toBe("Settled name");
+                expect(crm.isLeadRevoked(RECORD_ID)).toBe(false);
+            }
+            expect(reads).toBe(2);
+        }
+        expect(receivedCount).toBe(1);
+        if (outcome === "applied") {
+            const channel = new browser.BroadcastChannel("odoo-offline-scope");
+            const witness = new browser.BroadcastChannel("odoo-offline-scope");
+            after(() => { channel.close(); witness.close(); });
+            const observed = Promise.withResolvers();
+            const epoch = browser.crypto.randomUUID();
+            witness.addEventListener("message", ({ data }) => {
+                if (data.epoch === epoch) {
+                    observed.resolve();
+                }
+            });
+            channel.postMessage({ type: "offline_keyed_sender", kind: "revision", epoch,
+                token: { name: HANDLER, payload: notice } });
+            await observed.promise;
+            await animationFrame();
+            expect(receivedCount).toBe(1);
+            expect(reads).toBe(2);
+        }
+        const journal = await peer.scope.getOfflineJournal();
+        expect(await journal.list(owner)).toEqual([]);
+        expect(await journal.listTraces(owner)).toMatchObject([{ key, acknowledged: true }]);
+        expect(wire.calls).toHaveLength(1);
+    });
+}
+
 async function prepareSavedForm() {
     const wire = writesTo(SAVE, BASELINE);
     const { crm, model } = await mountContactForm();
     const mail = getService("mail.store");
     await Promise.all([mail.isReadyPromise, mail.messagingMenu.initializeCountersFetcher.fetch()]);
     const store = await crm.getStore();
-    await store.saveLead(RECORD_ID, {
-        specification: model.crmFormLoad.specification,
-        records: [contact],
+    await waitUntil(async () => (await store.getLead(RECORD_ID))?.data.specification?.name, {
+        message: "The authorized form read did not save its field specification",
     });
     const saving = crm.offline.submit(HANDLER, edit("Harbor North"));
     const first = await wire.at(0);
     onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }), { pure: true });
-    first.respond(Response.error());
+    first.disconnect();
     expect(await saving).toEqual({ queued: true });
     const read = Promise.withResolvers();
     after(() => read.resolve([structuredClone(contact)]));
@@ -3280,6 +4005,49 @@ test("Reopening a saved lead shows its pending edits in intake order without dir
     expect((await store.getLead(RECORD_ID)).data.records[0].name).toBe(contact.name);
     expect(wire.calls.map(({ url }) => url)).toEqual([SAVE]);
 });
+
+for (const lastReply of ["applied", "refused"]) {
+    test(`An open form refreshes once after its replayed edits when the last edit is ${lastReply}`, async () => {
+        const wire = writesTo(SAVE);
+        const { crm, model, record } = await mountContactForm();
+        const { offline } = crm;
+        const unrelated = offline.submit(HANDLER, leadCall("web_save", [[NEXT_ID], { name: "Other lead" }]));
+        const first = await wire.at(0);
+        expect(await offline.submit(HANDLER, edit("Harbor North"))).toEqual({ queued: true });
+        expect(await offline.submit(HANDLER, edit("Harbor West"))).toEqual({ queued: true });
+        await crm.refreshEntries(offline.keyedRevision());
+
+        let reads = 0;
+        let name = contact.name;
+        onRpc(LEAD, "web_read", () => {
+            reads++;
+            return [{ ...structuredClone(contact), name }];
+        });
+        first.succeed([{ id: NEXT_ID, name: "Other lead" }]);
+        expect(await unrelated).toMatchObject({ applied: true });
+        const north = await wire.at(1);
+        name = "Harbor North";
+        await settle(offline, () => north.succeed([{ ...contact, name }]));
+        const west = await wire.at(2);
+        await animationFrame();
+        expect(reads).toBe(0);
+        expect(model.root).toBe(record);
+
+        await settle(offline, () => {
+            if (lastReply === "refused") {
+                west.refuse("odoo.exceptions.ValidationError", "Invalid lead name", { code: "ValidationError", replay: true });
+            } else {
+                name = "Harbor West";
+                west.succeed([{ ...contact, name }]);
+            }
+        });
+        await waitUntil(() => model.root.data.name === name && model.crmFormLoad.authorized, {
+            message: "The mounted form did not refresh from the authorized settlement response",
+        });
+        expect(reads).toBe(1);
+        expect(model.root).toBe(record);
+    });
+}
 
 test("Reopening a saved lead includes an edit queued during its overlay read", async () => {
     const { crm, model } = await prepareSavedForm();
