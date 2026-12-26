@@ -36,9 +36,9 @@ System ownership follows [ARC-03](target-state-architecture.md#arc-03).
 | Campaign reference | Odoo campaign, medium and source | Odoo master; read-only Salesforce attribution mapping. |
 | Team or queue | `crm.team`, membership and assignment | Salesforce: Lead queue and deal team; opportunity owner is a user. Odoo sellers/teams are mapped. |
 | Selling company | `res.company` | Odoo master; Salesforce maps it to both workflows. |
-| Quote request | None | Salesforce: intent with an optional buyer Contact. |
+| Quote request | None | Salesforce: binds one buyer Account and optional Contact. |
 | Order summary | `sale.order` and CRM indicators | Salesforce: private read-only projection; Odoo owns orders and lines. |
-| Applied-confirmation log | Confirmation hook | Salesforce: records application of immutable Odoo confirmation snapshots to the opportunity. |
+| Applied-confirmation log | Confirmation hook | Salesforce: would log how each immutable Odoo confirmation snapshot was applied. |
 
 ```mermaid
 ---
@@ -46,45 +46,51 @@ config:
   layout: dagre
 ---
 erDiagram
-    SF_LEAD["Lead (Salesforce)"]
-    SF_OPP["Opportunity (Salesforce)"]
-    SF_REQUEST["Quote request (Salesforce)"]
-    SF_ACCOUNT["Account (Salesforce)"]
-    SF_CONTACT["Contact (Salesforce)"]
     ODOO_CONTACT["Contact copy (Odoo)"]
-    SF_ACTIVITY["Activity (Salesforce)"]
-    SF_CAMPAIGN["Campaign reference (Salesforce copy; Odoo master)"]
-    SF_TEAM["Team or queue (Salesforce)"]
     ODOO_COMPANY["Selling company (Odoo master; Salesforce copy)"]
-    ODOO_ORDER["Quotation or order (Odoo Sales)"]
-    SF_SUMMARY["Private order summary (Salesforce)"]
+    SF_OPP["Opportunity (Salesforce)"]
     SF_CONFIRM["Applied-confirmation log (Salesforce)"]
-    SF_LEAD }o..o| SF_OPP : converts_into_or_attaches_to
-    SF_LEAD }o..o| SF_ACCOUNT : resolves_on_conversion
-    SF_LEAD }o..o| SF_CONTACT : resolves_on_conversion
-    SF_ACCOUNT ||..o{ SF_CONTACT : contains
-    SF_ACCOUNT |o..o{ SF_OPP : buyer_for
+    SF_ACCOUNT["Account (Salesforce)"]
+    SF_SUMMARY["Private order summary (Salesforce)"]
+    SF_CAMPAIGN["Campaign reference (Salesforce copy; Odoo master)"]
+    SF_CONTACT["Contact (Salesforce)"]
+    SF_TEAM["Team or queue (Salesforce)"]
+    SF_ACTIVITY["Activity (Salesforce)"]
+    SF_LEAD["Lead (Salesforce)"]
+    ODOO_ACCOUNT["Account copy (Odoo)"]
+    ODOO_ORDER["Quotation or order (Odoo Sales)"]
+    SF_REQUEST["Quote request (Salesforce)"]
+    ODOO_ACCOUNT ||..o{ ODOO_CONTACT : contains
+    ODOO_CONTACT |o..o{ ODOO_ORDER : named_contact_for
     SF_ACCOUNT |o..o{ SF_OPP : assigned_partner_for
-    SF_OPP ||..o{ SF_REQUEST : has_quote_requests
-    SF_REQUEST }o..o| SF_CONTACT : selects_buyer_contact
-    SF_CONTACT ||..o| ODOO_CONTACT : synchronizes_identity
     SF_REQUEST |o..o| ODOO_ORDER : creates_draft
     SF_LEAD |o..o{ SF_ACTIVITY : records
     SF_OPP |o..o{ SF_ACTIVITY : records
-    SF_CAMPAIGN |o..o{ SF_LEAD : attributes
-    SF_CAMPAIGN |o..o{ SF_OPP : attributes
-    SF_TEAM |o..o{ SF_LEAD : routes
-    SF_TEAM |o..o{ SF_OPP : supports
-    ODOO_COMPANY ||..o{ SF_LEAD : scopes
-    ODOO_COMPANY ||..o{ SF_OPP : scopes
-    SF_OPP |o..o{ ODOO_ORDER : linked_by_salesforce_id
     SF_OPP ||..o{ SF_SUMMARY : displays
     ODOO_ORDER ||..o| SF_SUMMARY : supplies
+    SF_OPP |o..o{ SF_CONFIRM : records_application
+    SF_TEAM |o..o{ SF_OPP : supports
+    ODOO_ACCOUNT |o..o{ ODOO_ORDER : mapped_buyer_for
+    SF_CONTACT ||..o| ODOO_CONTACT : synchronizes_identity
+    ODOO_COMPANY ||..o{ SF_LEAD : scopes
+    SF_CAMPAIGN |o..o{ SF_OPP : attributes
+    SF_ACCOUNT ||..o{ SF_CONTACT : contains
+    SF_REQUEST }o..|| SF_ACCOUNT : binds_buyer_account
+    SF_OPP |o..o{ ODOO_ORDER : linked_by_salesforce_id
+    SF_ACCOUNT ||..o| ODOO_ACCOUNT : synchronizes_identity
+    SF_CAMPAIGN |o..o{ SF_LEAD : attributes
+    SF_LEAD }o..o| SF_OPP : converts_into_or_attaches_to
+    SF_TEAM |o..o{ SF_LEAD : routes
+    SF_LEAD }o..o| SF_ACCOUNT : resolves_on_conversion
+    ODOO_COMPANY ||..o{ SF_OPP : scopes
     ODOO_ORDER ||..o{ SF_CONFIRM : supplies_snapshot
-    SF_OPP ||..o{ SF_CONFIRM : records_application
+    SF_OPP ||..o{ SF_REQUEST : has_quote_requests
+    SF_LEAD }o..o| SF_CONTACT : resolves_on_conversion
+    SF_REQUEST }o..o| SF_CONTACT : selects_buyer_contact
+    SF_ACCOUNT |o..o{ SF_OPP : buyer_for
 ```
 
-*Each Salesforce request could name its own buyer contact. Odoo would use its copy and own the draft. The assigned partner is not the buyer.*
+*Requests would bind buyers, not assigned partners. Odoo would own drafts and use the mapped Account alone when no Contact is selected.*
 
 ## Lifecycle states
 
@@ -102,7 +108,7 @@ Automated intake would create Leads, not Opportunities.
 | Partner submission | Create an Opportunity only if [DEC-11](target-state-architecture.md#dec-11) retains the channel. |
 | Odoo order screen | No CRM creation under [DEC-16](target-state-architecture.md#dec-16). |
 
-Lead intake would fill missing last name or prospect Company with `Not provided`; conversion would require real values. Intake would require **Selling company** from a [source mapping](#intake-policy) approved before launch, never guessed. Opportunities require name, stage and close date. Flow (declarative automation) would default the first stage and a close date using the Sales Operations Manager's offset; the converter would confirm both ([DEC-03](target-state-architecture.md#dec-03)).
+Lead intake would fill missing last name or prospect Company with `Not provided`; conversion would require real values. Creation would require Selling company from a [mapping](#intake-policy) approved before launch and enforce [record currency](#record-currency). Opportunities require name, stage and close date. Flow (declarative automation) would default the first stage and a close date a set number of days ahead. The Sales Operations Manager would set that number under pending [DEC-03](target-state-architecture.md#dec-03).
 
 Under the [channel intake policy](#intake-policy), [INT-06](target-integration-architecture.md#int-06) would create one Lead per active registration for a listed event if its state is eligible when read, not per legacy rule or group booking. An eligible state entered and left between reads would not itself create a Lead ([GAP-LEAD-013](current-to-future-state-gap-analysis.md#gap-lead-013)).
 
@@ -136,18 +142,18 @@ Shared Odoo conversion can reassign skipped records ([CRM-BR-389](current-state/
 | Path | Recorded customer effect | Proposal |
 | --- | --- | --- |
 | Direct | Keeps/matches/creates even if type unchanged ([CRM-BR-081](current-state/business-rules-catalog.md#crm-br-081)). | Standard after qualification ([GAP-CONV-03](current-to-future-state-gap-analysis.md#gap-conv-03)). |
-| Mass | Match/create and owner overwrite are separate options, both shipped off ([CRM-BR-084](current-state/business-rules-catalog.md#crm-br-084), [CRM-BR-390](current-state/business-rules-catalog.md#crm-br-390)). | Retire multi-select; consider [custom batch conversion](#batch-conversion) only if regular use is confirmed. |
+| Mass | Match/create and owner overwrite are separate options, both shipped off ([CRM-BR-084](current-state/business-rules-catalog.md#crm-br-084), [CRM-BR-390](current-state/business-rules-catalog.md#crm-br-390)). | Retire plain multi-select; propose a [custom action](#batch-conversion) if [INP-05](target-state-architecture.md#inp-05) confirms regular use. |
 | Partner acceptance | Keeps customer ([CRM-BR-085](current-state/business-rules-catalog.md#crm-br-085)). | If retained, record interest only; no conversion, new Contact or deal, or change to buyer or owner. An authorized internal seller would convert separately ([GAP-CONV-07](current-to-future-state-gap-analysis.md#gap-conv-07)). |
 | Signed link | Keeps customer under caller's rights ([CRM-BR-086](current-state/business-rules-catalog.md#crm-br-086)). | Retire with [INT-25](target-integration-architecture.md#int-25). |
 
 1. **Match.** Select the [confirmed buyer's](current-to-future-state-gap-analysis.md#gap-cust-01) existing readable Account and Contact without rematching. Without a confirmed buyer, Flow would store [protected normalized-email matches](current-to-future-state-gap-analysis.md#gap-cust-19) at Qualified. Choose among readable pairs; conceal unreadable matches without blocking selection. Never auto-link. **New** requires authorized absence verification beyond seller visibility. No authorized outcome: generic steward notice; stay unconverted. Conversion skips cross-object duplicate rules.
-2. **Validate.** Enable **Require Validation for Converted Leads**. Check real last name, prospect Company, current match decision, eligible owner and Selling company on every path.
-3. **Convert.** Create/link Account and Contact; create an Opportunity. Attachment stays Pending under [DEC-03](target-state-architecture.md#dec-03) until every permitted path proves pre-conversion server checks: open Opportunity, same Account and Selling company, matching Lead and Opportunity record currencies if multicurrency ([INP-06](target-state-architecture.md#inp-06)). Failure leaves the Lead unconverted; explain currency mismatch without identifying records. Conversion closes the Lead.
+2. **Validate.** Enable **Require Validation for Converted Leads**. On every path check real last name, prospect Company, current match decision, eligible owner, Selling company and [record currency](#record-currency).
+3. **Convert.** Create or link Account and Contact, then create an Opportunity. Attachment stays pending under [DEC-03](target-state-architecture.md#dec-03) until every permitted path proves pre-conversion server checks: open Opportunity, same Account and Selling company, [compatible record currency](#record-currency). Close the Lead only on success.
 
 | Conversion result | New opportunity | Existing opportunity |
 | --- | --- | --- |
 | <a id="queue-conversion"></a>Owner | Lead owner or, for a queued Lead, an eligible user selected by the authorized internal user who converts it. The resulting owner also owns new Accounts/Contacts. | Unchanged; same eligible-user selection if queued. |
-| Deal values | Confirm name, stage and close date. Map custom Lead Estimated amount to a custom Opportunity field; Flow sets `Amount` only on creation. | Keep name, stage, close date, `Amount` and currency; show the estimate. |
+| Deal values | Confirm name, stage and close date. Map custom Lead **Estimated amount** to a custom Opportunity field, then Flow copies it to `Amount`. | Keep name, stage, close date, `Amount` and currency; show the estimate. |
 | History | Associate eligible activities and Salesforce Files. | Add eligible associations without replacing history. |
 
 Sales Engagement cadence activities are excluded. Standard conversion [does not transfer the Lead's Chatter feed](https://help.salesforce.com/s/articleView?id=000385450&language=en_US&type=1); separate history access is nonblocking.
@@ -160,28 +166,30 @@ Close mistaken new Opportunities as `Converted in error`; replace the Lead. Leav
 
 Salesforce would request Odoo drafts without changing deal stage or outcome.
 
-**Recorded path.** The form [hides New Quotation](current-to-future-state-gap-analysis.md#gap-quote-09) for Leads or inactive 0% records; the action checks only buyer linkage. The wizard offers [create](current-to-future-state-gap-analysis.md#gap-quote-11), [link](current-to-future-state-gap-analysis.md#gap-quote-12) or [no buyer](current-to-future-state-gap-analysis.md#gap-quote-13). The picker allows company-less records; saving requires a buyer and [rejects cross-company links](current-to-future-state-gap-analysis.md#gap-quote-03). Despite the manifest, opening the form saves nothing and leaves stage and outcome unchanged.
+**Recorded path.** [New Quotation](current-to-future-state-gap-analysis.md#gap-quote-09) is hidden for Leads and inactive 0% records; the server routes by buyer linkage, not eligibility. Wizard [Create](current-to-future-state-gap-analysis.md#gap-quote-11) or [Link](current-to-future-state-gap-analysis.md#gap-quote-12) saves the buyer before opening; [No link](current-to-future-state-gap-analysis.md#gap-quote-13) leaves it unchanged. Despite the manifest, opening the [prefilled form](#quotation-prefill) saves no quotation and leaves stage and outcome unchanged.
 
-**Proposed preflight.** Server-side, exclude Leads and Closed Lost; allow Closed Won pending [INP-10](target-state-architecture.md#inp-10). Require a buyer Account (linked or new); its Contact is optional. Before calls/writes, check operation and record/field rights on the Opportunity and selected buyer records. Use the Opportunity's Selling company; require an active mapped Odoo actor authorized there. Recheck actor, company and target rights at lookup, link, replay and disclosure, including order/project access ([access contract](target-integration-architecture.md#quotation-path-operations)).
+**Proposed preflight.** Check current eligibility server-side at submission and every create-capable dispatch (first attempt or replay): no Leads or Closed Lost; Closed Won stays eligible pending [INP-10](target-state-architecture.md#inp-10). Enforce [quotation access checks](#quotation-access) before calls or writes.
 
-1. [INT-15](target-integration-architecture.md#int-15) would synchronize the Account and any selected Contact. [INT-16](target-integration-architecture.md#int-16) would verify current buyer sync and the Opportunity owner's eligible same-company seller mapping before saving one draft; no actor or seller fallback. Odoo would price and confirm. If installed, Event Sales rejects orders at confirmation, not draft creation, when event-tracked lines lack events ([CRM-BR-637](current-state/business-rules-catalog.md#crm-br-637), [GAP-QUOTE-08](current-to-future-state-gap-analysis.md#gap-quote-08)); separate approval remains unverified ([INP-10](target-state-architecture.md#inp-10)).
-2. Private read-only [INT-18](target-integration-architecture.md#int-18) summaries may lag Odoo; [INT-17](target-integration-architecture.md#int-17) handles confirmations under [DEC-13](target-state-architecture.md#dec-13).
-3. [INT-19](target-integration-architecture.md#int-19) would set or verify an existing order link, never transfer it or create Opportunities; [INT-20](target-integration-architecture.md#int-20) would link an existing project. Neither triggers the independent [draft-only effects](target-integration-architecture.md#quotation-path-operations): default the last linked project or fill empty reinvoiced-order links (for rebilling project costs). Skip only denied or ineligible optional effects; report each without exposing unavailable projects ([DEC-14](target-state-architecture.md#dec-14), [DEC-16](target-state-architecture.md#dec-16), [GATE-03](target-state-architecture.md#gate-03)).
+**Proposed sequence.** Use a valid linked or new buyer Account; its Contact is optional. **Existing** requires an explicit, server-validated lookup selection before [INT-15](target-integration-architecture.md#int-15). An optional [suggestion](current-to-future-state-gap-analysis.md#gap-quote-02) is not a selection. [Replacement](current-to-future-state-gap-analysis.md#gap-quote-12) requires separate authorization and explicit confirmation. Invalid selection or denied replacement preserves the current buyer and sends nothing ([DEC-05](target-state-architecture.md#dec-05), [DEC-14](target-state-architecture.md#dec-14), [GAP-QUOTE-20](current-to-future-state-gap-analysis.md#gap-quote-20)).
 
-Per request, authorized viewers would see **Requested** awaiting a result; **Created** with the verified number; **Needs attention** after confirmed refusal or exhausted retries (safe reason and correlation ID only).
+1. [INT-15](target-integration-architecture.md#int-15) would synchronize the selected Account and optional Contact; [Odoo matching](target-integration-architecture.md#customer-matching-and-versioning) is separate. [INT-16](target-integration-architecture.md#int-16) would verify buyer sync and the owner's eligible same-company seller mapping before saving one draft; no actor or seller fallback. Odoo would price and confirm, applying [Event Sales validation](#quotation-confirmation) only at confirmation.
+2. Private read-only [INT-18](target-integration-architecture.md#int-18) summaries may lag Odoo; [INT-17](target-integration-architecture.md#int-17) would handle confirmations under [DEC-13](target-state-architecture.md#dec-13).
+3. [INT-19](target-integration-architecture.md#int-19) would set or verify order links without transferring them or creating Opportunities; [INT-20](target-integration-architecture.md#int-20) would link existing projects. Neither triggers the independent [draft-only effects](target-integration-architecture.md#quotation-path-operations): default the last linked project; fill empty reinvoiced-order links (for rebilling project costs). Skip denied or ineligible optional effects individually; report each without exposing unavailable projects ([DEC-14](target-state-architecture.md#dec-14), [DEC-16](target-state-architecture.md#dec-16), [GATE-03](target-state-architecture.md#gate-03)).
+
+Authorized viewers would see **Requested** while waiting, **Created** with the verified number, or **Needs attention** after confirmed refusal, exhausted retries or a recovery hold (safe reason and correlation ID only).
 
 | Exception | Proposed outcome |
 | --- | --- |
 | Missing buyer data | Complete the Account; no call. |
-| Unconfirmed match | No write or draft ([ERR-04](target-integration-architecture.md#err-04)). On confirmed refusal, Customer Data Steward resolves; user reauthorizes and resubmits the decision. |
+| Unconfirmed Odoo match | No Odoo write or draft ([ERR-04](target-integration-architecture.md#err-04)). After confirmed refusal, the Customer Data Steward resolves it; the user reauthorizes and resubmits. |
 | Wrong company | Refuse; flag for authorized Sales Order Process Owner review ([ERR-08](target-integration-architecture.md#err-08)). |
 | Actor or seller denied | Refuse and log; Security and Access Owner ([ERR-02](target-integration-architecture.md#err-02)). |
 | Required mapping missing | Hold for Integration Owner repair ([ERR-03](target-integration-architecture.md#err-03)). |
 | Confirmed draft refusal after customer save | Keep customer; **Needs attention**. The user corrects, reauthorizes and resubmits. |
-| Uncertain result ([ERR-06](target-integration-architecture.md#err-06)) | Reauthorize; reconcile or replay unchanged under the original ID. Recover any committed draft number and project results; hold unresolved requests for the Integration Owner. |
+| Uncertain result ([ERR-06](target-integration-architecture.md#err-06)) | If now ineligible, reconcile the original intent read-only. Replay unchanged under the original ID only when eligible and reauthorized. Preserve committed results; disclose recovered draft numbers and project results only after access checks. Hold unresolved intents for the Integration Owner. |
 | Confirmed order edited/cancelled | Update private summaries; notify authorized readers only. Never lower `Amount`. |
 
-[INT-16 recovery](target-integration-architecture.md#recovery-and-reconciliation-detail) permits replacement IDs for resubmission only after blocking further dispatch, accounting for in-flight attempts and proving noncommit. Deliberate additional drafts use separate IDs.
+Hold resubmission until [INT-16 recovery](target-integration-architecture.md#recovery-and-reconciliation-detail) permits a replacement ID. Deliberate additional drafts use separate IDs.
 
 ## Permissions and sharing
 
@@ -203,20 +211,20 @@ Propose access-scoped reports, dashboards and forecasts. The [reporting policy](
 
 | Legacy measure | Proposed Salesforce treatment |
 | --- | --- |
-| Opportunity expected revenue | `Amount` in selling-company currency. Editable without products; products derive it from lines. Product pricing stays in Odoo. |
-| Lead expected revenue | Estimated amount; copied only to a new opportunity. |
+| Opportunity expected revenue | `Amount` in Selling company currency. Editable without products; otherwise derived from lines. Pricing stays in Odoo. |
+| Lead expected revenue | **Estimated amount** in Selling company currency; copied to `Amount` only on new-deal conversion. |
 | Weighted forecast | Salesforce calculates `ExpectedRevenue` = `Amount` × `Probability`; never write it. |
 | Displayed probability | Stage resets `Probability`; authorized users may override. |
 | Automatic estimate | Einstein if entitled; separate guidance, never forecast probability ([DEC-08](target-state-architecture.md#dec-08)). |
 | Recurring revenue | Define custom fields after [INP-12](target-state-architecture.md#inp-12). |
 
-[INT-17](target-integration-architecture.md#int-17) would raise `Amount` once to a higher untaxed confirmation amount only when the snapshot's company equals the Opportunity's Selling company and its currency matches both the Opportunity and company currencies. Hold mismatches, missing/invalid amounts or noneditable `Amount`; never convert ([GAP-QUOTE-05](current-to-future-state-gap-analysis.md#gap-quote-05)). [Diagnostics](target-state-architecture.md#dec-14) require order access. Irreversible multicurrency requires different selling currencies ([INP-06](target-state-architecture.md#inp-06)).
+Under pending [DEC-13](target-state-architecture.md#dec-13), [INT-17](target-integration-architecture.md#int-17) would raise `Amount` once per higher untaxed confirmation only if its company matches the Selling company and its currency matches both mapped and record currencies. Hold mismatches, missing/invalid amounts or noneditable `Amount`; never convert ([GAP-QUOTE-05](current-to-future-state-gap-analysis.md#gap-quote-05)). [Diagnostics](target-state-architecture.md#dec-14) require order access. See [record currency](#record-currency).
 
 ## Evidence appendix
 
 This appendix separates recorded Odoo behavior from proposed design and outstanding decisions.
 
-**Recorded quotation prefill.** Customer wizard defaults precede email matching ([GAP-QUOTE-02](current-to-future-state-gap-analysis.md#gap-quote-02)). Creation or linking saves the buyer before the form opens. Prefill passes opportunity, customer, campaign, medium, source, tracking reference, title as origin, company (current company fallback), tags and any team or seller. See the [integration evidence](target-integration-architecture.md#legacy-interface-evidence) for the source locators and the manifest discrepancy.
+<a id="quotation-prefill"></a>**Recorded quotation prefill.** Customer wizard defaults precede email matching ([GAP-QUOTE-02](current-to-future-state-gap-analysis.md#gap-quote-02)). Prefill passes opportunity, customer, campaign, medium, source, tracking reference, title as origin, company (current company fallback), tags and any team or seller. The picker accepts company-less opportunities; saving requires a buyer and [rejects cross-company links](current-to-future-state-gap-analysis.md#gap-quote-03). See the [integration evidence](target-integration-architecture.md#legacy-interface-evidence) for the source locators and manifest discrepancy.
 
 ### Recorded behavior and source locators
 
@@ -234,7 +242,11 @@ The [legacy catalog](current-state/business-rules-catalog.md) and [rule inventor
 
 ### Proposed model and platform references
 
-The conceptual figure splits the catalog's two-type CRM record, separates partner from buyer and derives object ownership from [ARC-03](target-state-architecture.md#arc-03). The activity links represent attachment to the relevant record, not mandatory dual attachment. [INT-16](target-integration-architecture.md#int-16) allows multiple requests per Opportunity, each with at most one draft and its own optional buyer Contact; [INT-15](target-integration-architecture.md#int-15) synchronizes Salesforce identity to the Odoo copy. Links to orders use the Salesforce opportunity identifier; the summary and applied-confirmation log are different records and neither is an order master. Company and campaign references are mappings, not authority transfers. No record counts are inferred from the figure.
+The conceptual figure splits the catalog's two-type CRM record, separates partner from buyer and derives object ownership from [ARC-03](target-state-architecture.md#arc-03). The activity links represent attachment to the relevant record, not mandatory dual attachment. [INT-16](target-integration-architecture.md#int-16) would allow multiple requests per Opportunity, each bound to one Salesforce buyer Account and at most one Contact of that Account, and producing at most one draft. [INT-15](target-integration-architecture.md#int-15) would synchronize Account and optional Contact copies. Drafts requested by Salesforce would use the mapped Account, alone when no Contact is selected; pre-existing Odoo orders would not need Salesforce identity mappings. Links to orders use the Salesforce opportunity identifier; the summary and applied-confirmation log are different records and neither is an order master. Under [INT-17](target-integration-architecture.md#confirmation-dispositions), an order unlinked at confirmation would leave a log entry with no Opportunity and no `Amount` effect. Company and campaign references are mappings, not authority transfers. No record counts are inferred from the figure.
+
+<a id="quotation-access"></a>**Proposed quotation access.** Before a call or write, Salesforce would check the operation and record and field rights on the Opportunity and selected buyer records. It would use the Opportunity's Selling company and require an active mapped Odoo actor authorized there. Recheck actor, company and target rights at lookup, link, dispatch (including replay) and disclosure, including order and project access; see the [access contract](target-integration-architecture.md#quotation-path-operations). An authorized Existing replacement would only change the Opportunity's buyer link, not create a Contact or rewrite prior orders.
+
+<a id="quotation-confirmation"></a>**Proposed quotation confirmation.** If Event Sales is installed, Odoo would block confirmation, but not drafting, when an event-tracked line lacks an event ([CRM-BR-637](current-state/business-rules-catalog.md#crm-br-637), [GAP-QUOTE-08](current-to-future-state-gap-analysis.md#gap-quote-08)). A separate approval process remains unverified ([INP-10](target-state-architecture.md#inp-10)).
 
 For channel changes, compare the website form ([GAP-LEAD-008](current-to-future-state-gap-analysis.md#gap-lead-008)), chat ([GAP-LEAD-009](current-to-future-state-gap-analysis.md#gap-lead-009)), survey ([GAP-LEAD-012](current-to-future-state-gap-analysis.md#gap-lead-012)), reveal ([GAP-LEAD-018](current-to-future-state-gap-analysis.md#gap-lead-018)), enrichment ([GAP-CUST-10](current-to-future-state-gap-analysis.md#gap-cust-10)), geocoding ([GAP-CUST-14](current-to-future-state-gap-analysis.md#gap-cust-14)), and order-side creation ([GAP-LEAD-100](current-to-future-state-gap-analysis.md#gap-lead-100)).
 
@@ -249,6 +261,15 @@ The supplied Salesforce reference baseline is Winter ’27/API 68.0, verified 20
 | Access and calendar | [Sharing model](https://help.salesforce.com/s/articleView?id=sf.managing_the_sharing_model.htm&language=en_US&type=0), [Restriction rules](https://help.salesforce.com/s/articleView?id=platform.security_restriction_rule.htm&language=en_US&type=5), [Lookup sharing](https://help.salesforce.com/s/articleView?id=000395996&language=en_US&type=1), [Partner licences](https://help.salesforce.com/s/articleView?id=users_license_types_communities.htm&language=en_US&type=0), [Outlook](https://help.salesforce.com/s/articleView?id=000388711&language=en_US&type=1), [Activity capture](https://help.salesforce.com/s/articleView?id=sf.eac_email_activity.htm&language=en_US&type=5). |
 | Amount and scoring | [Opportunity amount and probability](https://help.salesforce.com/s/articleView?id=sales.opp_fields.htm&language=en_US&type=5), [Multiple currencies](https://help.salesforce.com/s/articleView?id=admin_enable_multicurrency_implications.htm&language=en_US&type=5). Use the org-specific setup counts for planning, not as proof of eligibility: 1,000 Leads and 120 conversions in 200 days per segment ([Lead scoring setup](https://help.salesforce.com/s/articleView?id=sf.einstein_sales_els_setup_considerations.htm&language=en_US&type=5)); 200 Won and 200 Lost Opportunities in 24 months ([Opportunity scoring setup](https://help.salesforce.com/s/articleView?id=sf.einstein_sales_setup_opportunity_scoring_considerations.htm&language=en_US&type=5)). Confirm entitlement, [actual Lead segment eligibility](https://help.salesforce.com/s/articleView?id=005459331&language=en_US&type=1) and [Opportunity history quality](https://help.salesforce.com/s/articleView?id=000394217&language=en_US&type=1) (lifespan, open-stage history and update activity) under [INP-01](target-state-architecture.md#inp-01) and [INP-05](target-state-architecture.md#inp-05). An ineligible Lead segment may be unscored. Global scoring is not guaranteed, and a global model is not trained on this business's data. Under [DEC-08](target-state-architecture.md#dec-08), Einstein would be optional guidance, separate from stage probability and forecasts. |
 | Reporting | [Lightning report subscriptions](https://help.salesforce.com/s/articleView?id=analytics.reports_subscribe_lex.htm&language=en_US&type=5), [dashboard subscriptions](https://help.salesforce.com/s/articleView?id=sf.dashboards_subscribe_lex.htm&language=en_US&type=5) and [pipeline forecast types](https://help.salesforce.com/s/articleView?id=sf.forecasts3_forecast_types_overview.htm&language=en_US&type=5). Entitlement remains pending under [INP-01](target-state-architecture.md#inp-01); activation is unverified. |
+
+<a id="record-currency"></a>
+### Record currency
+
+Use single currency only when the org currency matches all Selling company currencies confirmed by [INP-06](target-state-architecture.md#inp-06). Consider irreversible multicurrency only if that input confirms different company currencies; activation remains pending ([GAP-SCORE-44](current-to-future-state-gap-analysis.md#gap-score-44)).
+
+In multicurrency, derive, set and validate the actual record currency (`CurrencyIsoCode`) server-side from the active Selling company mapping maintained through [INT-26](target-integration-architecture.md#int-26) on every Lead or Opportunity creation: internal user entry, partner submission, automated or channel intake, and imports. Denominate the Lead **Estimated amount** and Opportunity `Amount` in that currency ([GAP-SCORE-19](current-to-future-state-gap-analysis.md#gap-score-19)). Reject the save or hold the intake item if the mapping is missing, inactive or ambiguous, or if the supplied currency or an amount's denomination conflicts with the mapping or cannot be verified. Do not use a default currency or relabel or convert amounts to make them pass.
+
+In multicurrency, before either conversion branch, validate the Lead's stored record currency and estimate against its Selling company mapping. For a new Opportunity, set and validate its record currency from that mapping before Flow copies the mapped estimate to `Amount`. Before attaching, verify that the existing Opportunity is open, on the same Account and in the same Selling company, and that both actual record currencies match the mapped currency. Attachment would preserve the existing Opportunity's currency and `Amount`. An invalid mapping or mismatch would stop conversion before any records change and report the reason without identifying inaccessible records ([GAP-PLAT-12](current-to-future-state-gap-analysis.md#gap-plat-12)).
 
 <a id="activity-actions-and-relationships"></a>
 ### Activity actions and relationships
@@ -271,7 +292,7 @@ These policies define the proposed rules for Salesforce entry, administration an
 
 <a id="stage-setup"></a>**Stage setup (HLD-02).** Under [DEC-03](target-state-architecture.md#dec-03), authorized administrators would give every stage a required name and explicit position; adding one would not change the configured starting stage. They would rename stages only in setup, retaining existing deal associations. Before reclassifying a used stage retroactively, review an impact report listing affected deals and require separate authorization before altering their values; unused stages need no existing-deal review. Retire stages from active selection without deleting references or changing historical labels; remap open deals only by explicit, authorized change. Where team-specific processes are adopted, retain a compatible stage when the team/process changes. Otherwise require an explicit compatible replacement and save the team/process and stage together, or save neither. Stage cannot be cleared ([GAP-STAGE-13](current-to-future-state-gap-analysis.md#gap-stage-13), [GAP-STAGE-17](current-to-future-state-gap-analysis.md#gap-stage-17), [GAP-STAGE-18](current-to-future-state-gap-analysis.md#gap-stage-18), [GAP-STAGE-19](current-to-future-state-gap-analysis.md#gap-stage-19), [GAP-STAGE-22](current-to-future-state-gap-analysis.md#gap-stage-22)).
 
-<a id="routing-policy"></a>**Assignment and roster (HLD-04).** Odoo ships scheduled allocation disabled. When enabled, it weights teams by member capacity and can merge normalized-email duplicates; rotation invokes conversion except for archived or Won records it assigns ([CRM-BR-049](current-state/business-rules-catalog.md#crm-br-049), [CRM-BR-053](current-state/business-rules-catalog.md#crm-br-053)). Under [DEC-07](target-state-architecture.md#dec-07) the allocator and interval editor would retire; any backlog schedule would need separate approval and change ownership only ([GAP-ASGN-08](current-to-future-state-gap-analysis.md#gap-asgn-08), [GAP-ASGN-10](current-to-future-state-gap-analysis.md#gap-asgn-10), [GAP-ASGN-36](current-to-future-state-gap-analysis.md#gap-asgn-36)).
+<a id="routing-policy"></a>**Assignment and roster (HLD-04).** Odoo ships scheduled allocation disabled. When enabled, it weights teams by member capacity and can merge normalized-email duplicates; rotation invokes conversion except for archived or Won records it assigns ([CRM-BR-049](current-state/business-rules-catalog.md#crm-br-049), [CRM-BR-053](current-state/business-rules-catalog.md#crm-br-053)). Under [DEC-07](target-state-architecture.md#dec-07), the legacy allocator and interval editor would retire ([GAP-ASGN-08](current-to-future-state-gap-analysis.md#gap-asgn-08)), and routing would neither merge ([GAP-ASGN-10](current-to-future-state-gap-analysis.md#gap-asgn-10)) nor convert ([GAP-ASGN-36](current-to-future-state-gap-analysis.md#gap-asgn-36)). The Sales Operations Manager's separate DEC-07 decision on scheduled backlog routing ([GAP-ASGN-67](current-to-future-state-gap-analysis.md#gap-asgn-67)) is Pending and does not block implementation. If adopted, a backlog run would change only the owner of each eligible Lead, without capacity weighting; otherwise, no backlog run would be scheduled.
 
 | Proposed policy | Application and acceptance evidence |
 | --- | --- |
@@ -281,7 +302,7 @@ These policies define the proposed rules for Salesforce entry, administration an
 
 <a id="duplicate-review"></a>**Duplicate review (HLD-06).** Lead and Contact matching would flag duplicates for steward review. Merge up to three Leads per pass; the steward would confirm the survivor and retained values. Legacy ranking and value precedence remain pending with the steward ([GAP-DUPE-05](current-to-future-state-gap-analysis.md#gap-dupe-05), [GAP-DUPE-06](current-to-future-state-gap-analysis.md#gap-dupe-06)). Duplicate Opportunities would be closed and linked manually, not merged.
 
-<a id="batch-conversion"></a>**Batch conversion (HLD-07).** Native conversion is individual; declarative matching and validation would support that path but do not provide a coordinated batch with independent authorization, buyer and owner decisions, and a result for each Lead. Individual review takes longer at volume but isolates errors and leaves unselected Leads unchanged. Propose retiring multi-select conversion unless [INP-05](target-state-architecture.md#inp-05) shows regular use; then the Sales Operations Manager would evaluate a custom action under [DEC-03](target-state-architecture.md#dec-03) without relaxing per-record checks ([GAP-CONV-05](current-to-future-state-gap-analysis.md#gap-conv-05)).
+<a id="batch-conversion"></a>**Batch conversion (HLD-07).** Standard individual conversion remains the proposed baseline; plain multi-select would retire. Declarative matching and validation would support individual conversion but would not coordinate a batch with independent checks and results. Individual review takes longer at volume but isolates errors and leaves unselected Leads unchanged. If [INP-05](target-state-architecture.md#inp-05) confirms regular use, propose a custom batch action that would apply all conversion checks independently to each selected Lead, including authorization and buyer and owner decisions, and report each Lead's result. The decision remains pending with the Sales Operations Manager under [DEC-03](target-state-architecture.md#dec-03) ([GAP-CONV-05](current-to-future-state-gap-analysis.md#gap-conv-05)).
 
 <a id="company-access"></a>**Company access (HLD-09).** Seller grants would allow create, read and edit within owned scope and, for authorized intake staff, permitted same-company Lead queues. Those grants would not allow deletion or editing a colleague's private record. After transfer the former owner would retain access only through another grant ([GAP-VIS-001](current-to-future-state-gap-analysis.md#gap-vis-001)). The Security and Access Owner would settle the scope of legacy records without a Selling company and the named senior staff and administrators who may see all companies. Accounts and Contacts would be private and shared only with companies selling to them; prove that access does not expose another company's Opportunities. Manual sharing remains unresolved: sharing and the mandatory standard-object hierarchy only add access, and restriction rules do not cover Leads or Opportunities. Fields and reports cannot prevent disclosure. [DEC-10](target-state-architecture.md#dec-10) requires proven prevention or the owner's written risk acceptance on each path; otherwise [DEC-01](target-state-architecture.md#dec-01) would use one org per company.
 
