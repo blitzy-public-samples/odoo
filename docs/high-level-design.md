@@ -132,7 +132,7 @@ Shared Odoo conversion can reassign skipped records ([CRM-BR-389](current-state/
 | Partner acceptance | Keeps customer ([CRM-BR-085](current-state/business-rules-catalog.md#crm-br-085)). | Internal user converts if retained. |
 | Signed link | Keeps customer under caller's rights ([CRM-BR-086](current-state/business-rules-catalog.md#crm-br-086)). | Retire with [INT-25](target-integration-architecture.md#int-25). |
 
-1. **Match.** At Qualified, Flow saves a protected email-match result; cross-object duplicate rules do not run during conversion. **Confirm** a readable Contact and its Account. **New** requires authorized verification of absence beyond seller visibility. For unresolved or inaccessible results, leave the Lead unconverted and show only a generic steward-review message.
+1. **Match.** Select the [confirmed buyer's](current-to-future-state-gap-analysis.md#gap-cust-01) existing readable Account and Contact without rematching. Without a confirmed buyer, Flow would store [protected normalized-email matches](current-to-future-state-gap-analysis.md#gap-cust-19) at Qualified. Choose among readable pairs; conceal unreadable matches without blocking selection. Never auto-link. **New** requires authorized absence verification beyond seller visibility. No authorized outcome: generic steward notice; stay unconverted. Conversion skips cross-object duplicate rules.
 2. **Validate.** Enable **Require Validation for Converted Leads**. Check real last name, prospect Company, current match decision, eligible owner and Selling company on every path.
 3. **Convert.** Create/link Account and Contact; create an Opportunity. Attachment stays Pending under [DEC-03](target-state-architecture.md#dec-03) until every permitted path proves pre-conversion server checks: open Opportunity, same Account and Selling company, matching Lead and Opportunity record currencies if multicurrency ([INP-06](target-state-architecture.md#inp-06)). Failure leaves the Lead unconverted; explain currency mismatch without identifying records. Conversion closes the Lead.
 
@@ -144,7 +144,7 @@ Shared Odoo conversion can reassign skipped records ([CRM-BR-389](current-state/
 
 Sales Engagement cadence activities are excluded. Standard conversion [does not transfer the Lead's Chatter feed](https://help.salesforce.com/s/articleView?id=000385450&language=en_US&type=1); separate history access is nonblocking.
 
-Stop and name missing fields. Without a chosen user, Leads stay queued. Choose among readable matches; the steward handles duplicates and owner access requests. Merge more than three duplicate Leads in reviewed passes. Reopen Disqualified Leads before qualifying; Converted is final.
+Stop and name missing fields. Without a chosen user, Leads stay queued. The steward handles duplicates and owner access requests. Merge more than three duplicate Leads in reviewed passes. Reopen Disqualified Leads before qualifying; Converted is final.
 
 Close mistaken new Opportunities as `Converted in error`; replace the Lead. Leave wrongly attached Opportunities open; an authorized owner corrects associations without deleting shared records before replacing the Lead. The steward merges or marks mistaken Accounts/Contacts unused.
 
@@ -186,7 +186,7 @@ Propose tasks, events, logged email and Chatter; follower notices remain unconfi
 
 Use access-scoped reports, dashboards, forecasts and subscriptions; CRM-dependent Odoo digest metrics/goals end ([INT-29](target-integration-architecture.md#int-29)).
 
-<a id="team-counts"></a>Team triage would count only queue-owned Leads. Team opportunity reports would count user-owned Opportunities separately ([GAP-ASGN-34](current-to-future-state-gap-analysis.md#gap-asgn-34)).
+<a id="team-counts"></a>Team triage would count only queue-owned Leads ([GAP-ASGN-34](current-to-future-state-gap-analysis.md#gap-asgn-34)). Team opportunity reports would count user-owned Opportunities ([GAP-ASGN-65](current-to-future-state-gap-analysis.md#gap-asgn-65)).
 
 | Legacy measure | Proposed Salesforce treatment |
 | --- | --- |
