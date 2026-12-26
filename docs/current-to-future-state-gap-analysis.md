@@ -158,7 +158,7 @@ Part 2
 | <a id="gap-lead-077"></a>GAP-LEAD-077 | Saving both team modes off clears the inbox name | Change | Custom | Proposed |
 | <a id="gap-lead-078"></a>GAP-LEAD-078 | Turning both team modes off clears the draft inbox name | Retire | Configure | Proposed |
 | <a id="gap-lead-079"></a>GAP-LEAD-079 | Settings Leads change propagates to team intake | Retire | Configure | Proposed |
-| <a id="gap-lead-080"></a>GAP-LEAD-080 | Spreadsheet import rejects an External ID from another model | Change | Configure | Proposed |
+| <a id="gap-lead-080"></a>GAP-LEAD-080 | Legacy Odoo spreadsheet import rejects an External ID from another model | Change | Configure | Proposed |
 | <a id="gap-lead-081"></a>GAP-LEAD-081 | Import partial completion | Change | Standard | Proposed |
 | <a id="gap-lead-082"></a>GAP-LEAD-082 | Spreadsheet Test rolls back CRM writes | Pending review | Pending review | Pending |
 | <a id="gap-lead-083"></a>GAP-LEAD-083 | Import remembers successful header mappings even after Test | Pending review | Pending review | Pending |
