@@ -2,23 +2,23 @@
 
 ## Executive summary
 
-This assessment traces 730 Odoo rules from lead capture through quotation handoff, including the connected systems that affect those workflows. The largest proposed changes are one-way conversion, simpler assignment, company-scoped access and a cross-system quotation request to retained Odoo Sales in place of the in-database opportunity link and shared customer record. The [CSV assessment](current-to-future-state-gap-analysis.csv) contains 713 decisions: 27 Keep, 191 Change, 74 Retire and 421 Pending review. Delivery fits are 35 Standard, 229 Configure, 8 Custom, 43 Retain/Integrate and 398 Pending review. Status is 267 Proposed and 446 Pending; no choice or retirement is approved. The evidence covers shipped behavior and documented product capabilities, not customer configuration, use or entitlements.
+This assessment traces 730 Odoo rules from lead capture through quotation handoff, including the connected systems that affect those workflows. The largest proposed changes are one-way conversion, simpler assignment, company-scoped access and a cross-system quotation request to retained Odoo Sales in place of the in-database opportunity link and shared customer record. The [CSV assessment](current-to-future-state-gap-analysis.csv) contains 714 decisions: 27 Keep, 192 Change, 74 Retire and 421 Pending review. Delivery fits are 35 Standard, 229 Configure, 8 Custom, 43 Retain/Integrate and 399 Pending review. Status is 267 Proposed and 447 Pending; no choice or retirement is approved. The evidence covers shipped behavior and documented product capabilities, not customer configuration, use or entitlements.
 
 ## Material differences and business impacts
 
-A gap is material unless it is both Keep and Standard. These changes most affect how teams work and what they must approve.
+A gap is material unless it is both Keep and Standard.
 
 | Decision | Consequence and alternative |
 | --- | --- |
-| One-way conversion and required data ([GAP-CONV-02](#gap-conv-02), [GAP-LEAD-072](#gap-lead-072)) | The Lead would close and link to new or existing records; keeping one mutable record would give up standard conversion. Intake would save missing last name or Company as `Not provided`; sellers must complete them before conversion. An opportunity needs a name, stage and close date. |
-| Ownership and routing ([GAP-LEAD-020](#gap-lead-020), [GAP-ASGN-09](#gap-asgn-09), [GAP-ASGN-10](#gap-asgn-10), [GAP-ASGN-36](#gap-asgn-36)) | Leads can wait in queues; Opportunities must have a user owner. Round robin would neither weight capacity, merge duplicates nor convert leads. Custom routing could preserve those effects at higher cost. The legacy scheduled job ships off. |
-| Duplicates and outcomes ([GAP-DUPE-03](#gap-dupe-03), [GAP-DUPE-15](#gap-dupe-15), [GAP-OUTC-07](#gap-outc-07)) | Close and link duplicate deals manually rather than build a merge with survivor risk. Standard lead merge takes up to three per pass. Closed Lost would remain visible with a reason instead of archiving; leads would be Disqualified. |
-| Company isolation ([GAP-VIS-002](#gap-vis-002), [GAP-PLAT-04](#gap-plat-04)) | Selling company alone cannot deny access that sharing grants. Under [DEC-10](target-state-architecture.md#dec-10), the Security and Access Owner must verify a preventive control or accept the residual risk in writing for each access path. If any path meets neither condition, [DEC-01](target-state-architecture.md#dec-01) calls for separate orgs, with separate administration and reporting. |
-| Buyer identity and draft ([GAP-QUOTE-02](#gap-quote-02), [GAP-QUOTE-20](#gap-quote-20), [GAP-QUOTE-01](#gap-quote-01), [GAP-QUOTE-18](#gap-quote-18)) | Salesforce would own buyer identity and sync it to Odoo; leaving Odoo as customer master would shift stewardship. Confirm the buyer before requesting a draft; exclude Closed Lost. Closed Won would remain eligible in the proposal, pending a decision. The request would not change stage or outcome. |
-| Status and expected amount ([GAP-QUOTE-04](#gap-quote-04), [GAP-QUOTE-05](#gap-quote-05), [GAP-PLAT-10](#gap-plat-10)) | Odoo would still price and confirm. Status may lag. At collection, apply a higher untaxed confirmation amount once, treating blank `Amount` as zero and requiring the snapshot currency to match both the Opportunity and its selling company. Current-state polling alone could miss intervening changes. |
-| Projects ([GAP-QUOTE-06](#gap-quote-06), [GAP-QUOTE-07](#gap-quote-07), [GAP-QUOTE-17](#gap-quote-17)) | Default selection, the first reinvoiced-order write and project linking are separate choices. A readable, company-compatible project could default; the reinvoiced-order write would also require record and field permission. Skipping either optional step would leave the draft saved. |
-| Retained channels ([GAP-LEAD-035](#gap-lead-035), [GAP-LEAD-009](#gap-lead-009), [GAP-LEAD-013](#gap-lead-013), [GAP-LEAD-012](#gap-lead-012), [GAP-LEAD-016](#gap-lead-016), [GAP-ACT-09](#gap-act-09)) | Website, chat, event, survey, mailbox and SMS CRM bridges do not carry over. For [INT-01](target-integration-architecture.md#int-01), standard Web-to-Lead avoids a custom website connector but cannot carry files. Retained [event intake](target-integration-architecture.md#int-06) would create one Lead per eligible registration rather than one per booking; [survey intake](target-integration-architecture.md#int-07) would create Leads rather than Opportunities for eligible survey responses. |
-| Outbound channel effects ([GAP-ACT-11](#gap-act-11), [GAP-ACT-76](#gap-act-76), [GAP-LEAD-095](#gap-lead-095), [GAP-CUST-47](#gap-cust-47), [GAP-ACT-16](#gap-act-16), [GAP-CUST-70](#gap-cust-70)) | Under [DEC-12](target-state-architecture.md#dec-12) and the proposed retirements of [INT-22](target-integration-architecture.md#int-22) and [INT-29](target-integration-architecture.md#int-29), Odoo screens and digests would lose their CRM counts; users would consult Salesforce reports or subscriptions instead. A/B tests that use CRM counts would need a different winner criterion. Retirement of [INT-32](target-integration-architecture.md#int-32) removes CRM-derived visitor email/mobile fallback; retirement of [INT-33](target-integration-architecture.md#int-33) removes the chat backlink; retirement of [INT-34](target-integration-architecture.md#int-34) removes the CRM count and drill-down in Odoo Contacts. Rebuilding any of these would send CRM data back to Odoo and require new access checks. |
+| One-way conversion and required data ([GAP-CONV-02](#gap-conv-02), [GAP-LEAD-072](#gap-lead-072)) | [HLD-07](high-level-design.md#hld-07) conversion would close the Lead, create or link Account and Contact, and optionally create an Opportunity. Existing Opportunity attachment stays pending ([DEC-03](target-state-architecture.md#dec-03), [GAP-PLAT-12](#gap-plat-12)) until all paths prove pre-conversion checks: open stage, matching Account, company and applicable currency. One mutable record would forgo standard conversion. Intake would save missing last name or prospect Company as `Not provided`; conversion requires real values. Opportunities need name, stage and close date. |
+| Ownership and routing ([GAP-LEAD-020](#gap-lead-020), [GAP-ASGN-09](#gap-asgn-09), [GAP-ASGN-10](#gap-asgn-10), [GAP-ASGN-36](#gap-asgn-36)) | Leads could queue; Opportunities would need user owners. Round robin (rotating owner assignment) would omit capacity weighting, duplicate merges and conversion; custom routing could retain them at higher cost. Legacy scheduling ships off. |
+| Duplicates and outcomes ([GAP-DUPE-03](#gap-dupe-03), [GAP-DUPE-15](#gap-dupe-15), [GAP-OUTC-07](#gap-outc-07)) | Sellers would close and link duplicate deals manually; custom merge risks the survivor. Standard Lead merge handles up to three per pass. Closed Lost would stay visible with a reason, not archived; Leads would be Disqualified. |
+| Company isolation ([GAP-VIS-002](#gap-vis-002), [GAP-PLAT-04](#gap-plat-04)) | Selling company (the company responsible for a sale) cannot block sharing grants. Under [DEC-10](target-state-architecture.md#dec-10), the Security and Access Owner would verify preventive controls or accept residual risk in writing for each access path. Otherwise [DEC-01](target-state-architecture.md#dec-01) proposes separate orgs, duplicating administration and reporting. |
+| Buyer identity and draft | [ARC-03](target-state-architecture.md#arc-03)/[DEC-05](target-state-architecture.md#dec-05): Salesforce would own buyer identity and copy it to Odoo; an Odoo master would shift stewardship. Quoting ([HLD-10](high-level-design.md#hld-10)) would require a confirmed buyer Account ([GAP-QUOTE-13](#gap-quote-13)) and exclude Closed Lost server-side ([GAP-QUOTE-09](#gap-quote-09)). Closed Won would remain provisionally eligible ([GAP-QUOTE-18](#gap-quote-18)); [INT-16](target-integration-architecture.md#int-16) drafts would leave stage and outcome unchanged ([GAP-QUOTE-01](#gap-quote-01)). An optional suggestion ([GAP-QUOTE-02](#gap-quote-02)) would not satisfy explicit Existing selection ([GAP-QUOTE-20](#gap-quote-20)). |
+| Status and expected amount ([GAP-QUOTE-04](#gap-quote-04), [GAP-QUOTE-05](#gap-quote-05), [GAP-PLAT-10](#gap-plat-10)) | Odoo would price and confirm; Salesforce status could lag ([INT-18](target-integration-architecture.md#int-18)). At collection, a higher untaxed total could raise `Amount` once per confirmation ([INT-17](target-integration-architecture.md#int-17)); current-state polling could miss confirmations. |
+| Projects ([GAP-QUOTE-06](#gap-quote-06), [GAP-QUOTE-17](#gap-quote-17)) | [INT-20](target-integration-architecture.md#int-20) would link projects separately. In [INT-16](target-integration-architecture.md#int-16), an eligible, company-compatible project could default only if the actor can read it and set the draft field. A separate authorized write could fill an empty reinvoiced-order field ([GAP-QUOTE-07](#gap-quote-07)); skipping either effect would not block a valid draft. |
+| Retained channels ([GAP-LEAD-035](#gap-lead-035), [GAP-LEAD-009](#gap-lead-009), [GAP-LEAD-013](#gap-lead-013), [GAP-LEAD-012](#gap-lead-012), [GAP-LEAD-016](#gap-lead-016), [GAP-ACT-09](#gap-act-09)) | Removing Odoo CRM would stop website, chat, event, survey, mailbox and SMS bridges. Web-to-Lead ([INT-01](target-integration-architecture.md#int-01)) could avoid custom integration but cannot carry files. Legacy event rules create per attendee or booking. [INT-06](target-integration-architecture.md#int-06) would create one Lead per registration observed in an eligible state, risking missed between-poll transitions. [INT-07](target-integration-architecture.md#int-07) would create Leads, not Opportunities, from eligible responses. |
+| Outbound channel effects ([GAP-ACT-11](#gap-act-11), [GAP-ACT-76](#gap-act-76), [GAP-ACT-95](#gap-act-95), [GAP-LEAD-095](#gap-lead-095), [GAP-CUST-47](#gap-cust-47), [GAP-ACT-16](#gap-act-16), [GAP-CUST-70](#gap-cust-70), [GAP-CUST-09](#gap-cust-09)) | Under [DEC-12](target-state-architecture.md#dec-12), retiring [INT-22](target-integration-architecture.md#int-22) would move CRM counts from Odoo channel screens to Salesforce reports. Only email/SMS A/B tests (comparisons of two variants) selecting winners by CRM counts would need a new criterion; other criteria and manual choice would remain. Under the Sales Operations Manager’s [INT-29](target-integration-architecture.md#int-29) proposal, CRM digest metrics and the seller-goal feed would end. Report subscriptions could replace digest metrics; proposed goal reports await [INP-12](target-state-architecture.md#inp-12) measures and targets. Proposed retirements would remove CRM-derived visitor email/mobile fallback ([INT-32](target-integration-architecture.md#int-32)), the chat backlink ([INT-33](target-integration-architecture.md#int-33)), and Odoo Contacts counts and drill-down ([INT-34](target-integration-architecture.md#int-34) under [DEC-05](target-state-architecture.md#dec-05)). Rebuilding would require a CRM feed to Odoo and new access checks. |
 
 See [retained systems](target-state-architecture.md#arc-02) for the bridge losses, [workflow design](high-level-design.md#workflow-map) for the proposed user paths and the [interface register](target-integration-architecture.md#interface-register) for the exchanges.
 
@@ -28,15 +28,15 @@ The architecture's gates hold only the work named in a decision or in a CSV row 
 
 | Approver | Blocking work and representative gap decisions |
 | --- | --- |
-| Enterprise Architect | [GATE-01](target-state-architecture.md#gate-01): conditional single org and Enterprise minimum ([DEC-01](target-state-architecture.md#dec-01), [DEC-02](target-state-architecture.md#dec-02); [GAP-PLAT-04](#gap-plat-04), [GAP-PLAT-05](#gap-plat-05)). Check entitlements and capacity. Inventory deployed add-ons with the CRM System Administrator ([GAP-PLAT-11](#gap-plat-11), [INP-03](target-state-architecture.md#inp-03)); hold only the work that depends on a confirmed required add-on behavior. |
-| Security and Access Owner | Org isolation and quotation actor, seller and summary access ([DEC-10](target-state-architecture.md#dec-10), [DEC-14](target-state-architecture.md#dec-14); [GAP-VIS-002](#gap-vis-002), [GAP-PLAT-09](#gap-plat-09)). Confirm audit needs and required automation ([GAP-PLAT-06](#gap-plat-06), [GAP-VIS-010](#gap-vis-010)). Approve [INT-04](target-integration-architecture.md#int-04) two-way calendar sync and private-meeting exclusion ([GAP-PLAT-01](#gap-plat-01)); review rights for mailbox search, contact resolution and files, and approve email capture access and retention ([GAP-PLAT-03](#gap-plat-03)). Decide retained-chat access through [INT-35](target-integration-architecture.md#int-35) ([GAP-VIS-032](#gap-vis-032)). Holds apply to the affected operations only. |
-| Sales Operations Manager | [GATE-02](target-state-architecture.md#gate-02): lifecycle, assignment and scoring ([DEC-03](target-state-architecture.md#dec-03), [DEC-07](target-state-architecture.md#dec-07), [DEC-08](target-state-architecture.md#dec-08); [GAP-CONV-02](#gap-conv-02), [GAP-ASGN-09](#gap-asgn-09), [GAP-SCORE-01](#gap-score-01)). [INP-12](target-state-architecture.md#inp-12) holds recurring-value defaults and calculation and report definitions only ([GAP-LEAD-071](#gap-lead-071), [GAP-SCORE-18](#gap-score-18)). Settle [INT-14](target-integration-architecture.md#int-14) import keys and update scope ([GAP-LEAD-005](#gap-lead-005)) separately from batch failure handling ([GAP-LEAD-081](#gap-lead-081)). For [INT-03](target-integration-architecture.md#int-03), settle Lead creation ([GAP-LEAD-016](#gap-lead-016)), search of readable records ([GAP-VIS-128](#gap-vis-128)) and handling selected or denied files ([GAP-LEAD-094](#gap-lead-094)) as separate operations. The [INT-04](target-integration-architecture.md#int-04) email product and address-matching choice holds capture only ([GAP-PLAT-03](#gap-plat-03)). Partner and CRM SMS choices hold only their channels ([DEC-11](target-state-architecture.md#dec-11); [GAP-LEAD-019](#gap-lead-019), [GAP-ACT-09](#gap-act-09)). The reveal shortage notice decision holds only [INT-36](target-integration-architecture.md#int-36) ([GAP-ACT-17](#gap-act-17)). |
-| Customer Data Steward | Duplicate handling and customer identity authority ([DEC-09](target-state-architecture.md#dec-09), [DEC-05](target-state-architecture.md#dec-05); [GAP-DUPE-03](#gap-dupe-03), [GAP-QUOTE-02](#gap-quote-02)). Existing Contact matching ([GAP-CUST-67](#gap-cust-67)) and confirmation before creating a Contact ([GAP-CUST-74](#gap-cust-74)) hold only their respective [INT-03](target-integration-architecture.md#int-03) operations, subject to access review. Enrichment holds only its own interface ([GAP-CUST-10](#gap-cust-10)). The Contacts count retirement decision holds only [INT-34](target-integration-architecture.md#int-34) ([GAP-CUST-70](#gap-cust-70)). |
-| Sales Order Process Owner | [GATE-03](target-state-architecture.md#gate-03): Odoo quotation authority, confirmation timing and distinct order and project choices ([DEC-04](target-state-architecture.md#dec-04), [DEC-13](target-state-architecture.md#dec-13), [DEC-16](target-state-architecture.md#dec-16); [GAP-QUOTE-01](#gap-quote-01), [GAP-QUOTE-05](#gap-quote-05), [GAP-QUOTE-17](#gap-quote-17)). Closed Won eligibility is a separate decision. |
-| Integration Owner | Direct calls versus middleware, keys, retries and reconciliation ([DEC-06](target-state-architecture.md#dec-06), [DEC-15](target-state-architecture.md#dec-15); [GAP-PLAT-07](#gap-plat-07), [GAP-PLAT-08](#gap-plat-08)). For [INT-02](target-integration-architecture.md#int-02), [INP-09](target-state-architecture.md#inp-09) informs new-message defaults ([GAP-LEAD-006](#gap-lead-006)), inbox-to-company and team routing ([GAP-LEAD-007](#gap-lead-007)) default routing and unmapped inboxes ([GAP-ACT-28](#gap-act-28)), and sender admission on mapped inboxes ([GAP-ACT-89](#gap-act-89)); these hold inbox intake only. Reply threading ([GAP-ACT-02](#gap-act-02)) and retries are separate choices. A required inbound or outbound webhook holds only its own exchange ([GAP-VIS-154](#gap-vis-154), [GAP-PLAT-02](#gap-plat-02)). |
+| Enterprise Architect | [GATE-01](target-state-architecture.md#gate-01): conditional single org and Enterprise minimum ([DEC-01](target-state-architecture.md#dec-01), [DEC-02](target-state-architecture.md#dec-02); [GAP-PLAT-04](#gap-plat-04), [GAP-PLAT-05](#gap-plat-05)). Check entitlements and capacity. Inventory deployed add-ons with the CRM System Administrator ([GAP-PLAT-11](#gap-plat-11), [INP-03](target-state-architecture.md#inp-03)). The owning process or interface approver decides whether to replace or retire a confirmed required behavior; hold only the affected operation. |
+| Security and Access Owner | Org isolation and quotation service grants, actor and seller checks, and summary access ([DEC-10](target-state-architecture.md#dec-10), [DEC-14](target-state-architecture.md#dec-14); [GAP-VIS-002](#gap-vis-002), [GAP-PLAT-09](#gap-plat-09)). Confirm audit coverage and access ([GAP-PLAT-06](#gap-plat-06)); the Enterprise Architect approves edition and licence implications under [DEC-02](target-state-architecture.md#dec-02). Confirm required automation ([GAP-VIS-010](#gap-vis-010)). Approve [INT-04](target-integration-architecture.md#int-04) two-way calendar sync and private-meeting exclusion ([GAP-PLAT-01](#gap-plat-01)); review rights for mailbox search, contact resolution and files, and approve email capture access and retention ([GAP-PLAT-03](#gap-plat-03)). Decide retained-chat access through [INT-35](target-integration-architecture.md#int-35) ([GAP-VIS-032](#gap-vis-032)). Holds apply to the affected operations only. |
+| Sales Operations Manager | [GATE-02](target-state-architecture.md#gate-02): lead, opportunity and conversion build ([DEC-03](target-state-architecture.md#dec-03); [GAP-CONV-02](#gap-conv-02)); assignment only ([DEC-07](target-state-architecture.md#dec-07); [GAP-ASGN-36](#gap-asgn-36)); scoring only ([DEC-08](target-state-architecture.md#dec-08); [GAP-SCORE-01](#gap-score-01)). Pending proof of pre-conversion checks, [GAP-PLAT-12](#gap-plat-12) holds only attachment to an existing Opportunity; the Customer Data Steward reviews Account matching and the Security and Access Owner reviews company access. [INP-12](target-state-architecture.md#inp-12) holds recurring-value defaults and calculation and report definitions only ([GAP-LEAD-071](#gap-lead-071), [GAP-SCORE-18](#gap-score-18)). Settle [INT-14](target-integration-architecture.md#int-14) import keys and update scope ([GAP-LEAD-005](#gap-lead-005)) separately from batch failure handling ([GAP-LEAD-081](#gap-lead-081)). For [INT-03](target-integration-architecture.md#int-03), settle Lead creation ([GAP-LEAD-016](#gap-lead-016)), search of readable records ([GAP-VIS-128](#gap-vis-128)) and handling selected or denied files ([GAP-LEAD-094](#gap-lead-094)) as separate operations. The [INT-04](target-integration-architecture.md#int-04) email product and address-matching choice holds capture only ([GAP-PLAT-03](#gap-plat-03)). Under [GATE-04](target-state-architecture.md#gate-04), [GAP-LEAD-128](#gap-lead-128) holds only [INT-13](target-integration-architecture.md#int-13) desktop upload onto an existing record, not shortcut retirement. Confirm file policy, eligible clients and enforceability with [INP-04](target-state-architecture.md#inp-04); the Security and Access Owner approves company/file access with [INP-06](target-state-architecture.md#inp-06). [DEC-11](target-state-architecture.md#dec-11) holds only partner operations ([INT-10](target-integration-architecture.md#int-10), [INT-11](target-integration-architecture.md#int-11), [INT-12](target-integration-architecture.md#int-12); [GAP-LEAD-019](#gap-lead-019)). The CRM SMS choice holds only [INT-23](target-integration-architecture.md#int-23) ([GAP-ACT-09](#gap-act-09)). Only if Marketing retains [INT-30](target-integration-architecture.md#int-30) does the shortage notice decision hold [INT-36](target-integration-architecture.md#int-36) ([GAP-ACT-17](#gap-act-17)). |
+| Customer Data Steward | [GATE-02](target-state-architecture.md#gate-02): [DEC-09](target-state-architecture.md#dec-09) holds duplicate detection, matching and merge ([GAP-DUPE-01](#gap-dupe-01), [GAP-DUPE-02](#gap-dupe-02), [GAP-DUPE-03](#gap-dupe-03)) and, with [DEC-05](target-state-architecture.md#dec-05), conversion identity checks ([GAP-CONV-03](#gap-conv-03)). The [GATE-03](target-state-architecture.md#gate-03) quotation path awaits identity and billing authority decisions ([ARC-03](target-state-architecture.md#arc-03)/[DEC-05](target-state-architecture.md#dec-05)). [GAP-QUOTE-20](#gap-quote-20) holds only [INT-15](target-integration-architecture.md#int-15) Existing buyer selection; the Security and Access Owner reviews lookup access. Optional suggestion ([GAP-QUOTE-02](#gap-quote-02)): nonblocking. Existing Contact matching ([GAP-CUST-67](#gap-cust-67)) and confirmation before Contact creation ([GAP-CUST-74](#gap-cust-74)) hold only their [INT-03](target-integration-architecture.md#int-03) operations, subject to access review. Enrichment holds only its interface ([GAP-CUST-10](#gap-cust-10)). Proposed Contacts count and drill-down retirement (DEC-05) holds only [INT-34](target-integration-architecture.md#int-34) ([GAP-CUST-70](#gap-cust-70), [GAP-CUST-09](#gap-cust-09)). |
+| Sales Order Process Owner | Under [GATE-03](target-state-architecture.md#gate-03), [DEC-04](target-state-architecture.md#dec-04) holds the full quotation path (INT-15–20) pending the choice of quotation authority ([GAP-QUOTE-01](#gap-quote-01)). Confirmation timing holds only [INT-17](target-integration-architecture.md#int-17) ([DEC-13](target-state-architecture.md#dec-13); [GAP-QUOTE-05](#gap-quote-05)). [DEC-16](target-state-architecture.md#dec-16) holds only [INT-19](target-integration-architecture.md#int-19) order-side choices, [INT-20](target-integration-architecture.md#int-20) project linking ([GAP-QUOTE-17](#gap-quote-17)) and [INT-16](target-integration-architecture.md#int-16) project steps: project default ([GAP-QUOTE-06](#gap-quote-06)) and the reinvoiced-order write ([GAP-QUOTE-07](#gap-quote-07)); neither holds draft creation. The Security and Access Owner approves project rights under [DEC-14](target-state-architecture.md#dec-14). The Closed Won decision holds only after-Won eligibility ([GAP-QUOTE-18](#gap-quote-18); [INP-10](target-state-architecture.md#inp-10)). The pending tracking-reference choice with the Integration Owner under [DEC-15](target-state-architecture.md#dec-15) holds only that mapping ([GAP-QUOTE-19](#gap-quote-19)). |
+| Integration Owner | Direct calls versus middleware, keys, retries and reconciliation hold the quotation path and affected collections ([GAP-PLAT-07](#gap-plat-07)). Under [DEC-06](target-state-architecture.md#dec-06) and [DEC-15](target-state-architecture.md#dec-15), the read-only Odoo identity ([GAP-PLAT-15](#gap-plat-15)) is pending approval by the Integration Owner and holds only affected read-only collections ([INT-05/06/07/21/26](target-integration-architecture.md#service-rights)) under [GATE-04](target-state-architecture.md#gate-04); the Security and Access Owner reviews its grants. Reference mapping ([GAP-PLAT-08](#gap-plat-08)) holds only [INT-26](target-integration-architecture.md#int-26); the Security and Access Owner approves scope and verifies effective grants under [DEC-14](target-state-architecture.md#dec-14). For [INT-02](target-integration-architecture.md#int-02), [INP-09](target-state-architecture.md#inp-09) informs new-message defaults ([GAP-LEAD-006](#gap-lead-006)), company/team mapping and controlled refresh ([GAP-LEAD-007](#gap-lead-007)), refusal when no route is mapped ([GAP-ACT-28](#gap-act-28)), and sender admission ([GAP-ACT-89](#gap-act-89)) for mapped inboxes; these hold only new-mail intake. Reply threading ([GAP-ACT-02](#gap-act-02)) and retries are separate choices. A required inbound or outbound webhook holds only its own exchange ([GAP-VIS-154](#gap-vis-154), [GAP-PLAT-02](#gap-plat-02)). |
 | Marketing Operations Manager | [GATE-04](target-state-architecture.md#gate-04): channel retention, payload and reporting under [DEC-12](target-state-architecture.md#dec-12); settle each affected interface, including the website file choice and separate visitor and chat retirements ([GAP-LEAD-035](#gap-lead-035), [GAP-CUST-47](#gap-cust-47), [GAP-ACT-16](#gap-act-16)). Marketing approves the channel design; Sales Operations owns the chat-notice rule. Mining retirement or replacement holds only [INT-08](target-integration-architecture.md#int-08) ([GAP-LEAD-017](#gap-lead-017)); website reveal is a separate choice holding only [INT-30](target-integration-architecture.md#int-30) ([GAP-LEAD-018](#gap-lead-018)), with Security and Access Owner approval for visitor data. |
 
-**Open but nonblocking.** Standard conversion does not transfer the Lead’s Chatter feed. The Sales Operations Manager’s decision on separate history access ([GAP-PLAT-14](#gap-plat-14)), with Security and Access Owner review, does not hold conversion. A kiosk-specific default ([GAP-ASGN-33](#gap-asgn-33)) does not hold ordinary routing. The [input register](target-state-architecture.md#outstanding-inputs-approvals-and-gates) and [pending interface decisions](target-integration-architecture.md#pending-interface-decisions) identify the evidence and approvals still needed; no product or middleware is selected.
+**Open but nonblocking.** Standard conversion does not transfer the Lead’s Chatter feed (its discussion feed). The Sales Operations Manager’s decision on separate history access ([GAP-PLAT-14](#gap-plat-14)), with Security and Access Owner review, does not hold conversion. A kiosk-specific default ([GAP-ASGN-33](#gap-asgn-33)) does not hold ordinary routing. The [input register](target-state-architecture.md#outstanding-inputs-approvals-and-gates) and [pending interface decisions](target-integration-architecture.md#pending-interface-decisions) identify the evidence and approvals still needed; no product or middleware is selected.
 
 ## Assessment by capability
 
@@ -44,7 +44,7 @@ The summary preserves catalog capability order. Full assessment and trace tables
 
 | Capability | Active rules | Gap rows | Direct fits | Appendix detail |
 | --- | --- | --- | --- | --- |
-| Lead and opportunity creation | 121 | 114 | 0 | [Assessment](#assessment-lead); [trace](#trace-lead) |
+| Lead and opportunity creation | 121 | 115 | 0 | [Assessment](#assessment-lead); [trace](#trace-lead) |
 | Stage transitions | 21 | 22 | 1 | [Assessment](#assessment-stage); [trace](#trace-stage) |
 | Won and lost outcomes | 25 | 21 | 0 | [Assessment](#assessment-outc); [trace](#trace-outc) |
 | Assignment and reassignment | 80 | 65 | 0 | [Assessment](#assessment-asgn); [trace](#trace-asgn) |
@@ -59,12 +59,16 @@ The summary preserves catalog capability order. Full assessment and trace tables
 
 ## Evidence appendix
 
+The appendix pairs the full assessment with design references and catalog evidence, explains the counts and assumptions, and points to open decisions and the companion CSV.
+
 ### Full assessment by capability
 
 Material decisions are listed by capability. Direct fits follow separately; the dispositions, fits and statuses match the CSV.
 
 <a id="assessment-lead"></a>
 #### Lead and opportunity creation
+
+Compare proposed defaults, intake channels, and import options, including choices still open for file handling and attribution.
 
 Part 1
 
@@ -194,9 +198,12 @@ Part 3
 | <a id="gap-lead-125"></a>GAP-LEAD-125 | Website supplemental text and metadata | Pending review | Pending review | Pending |
 | <a id="gap-lead-126"></a>GAP-LEAD-126 | Website submission and visitor correlation | Pending review | Pending review | Pending |
 | <a id="gap-lead-127"></a>GAP-LEAD-127 | Signed-in chat contact linkage | Pending review | Pending review | Pending |
+| <a id="gap-lead-128"></a>GAP-LEAD-128 | Desktop file upload to an existing record | Change | Pending review | Pending |
 
 <a id="assessment-stage"></a>
 #### Stage transitions
+
+Review proposals for who can move records between stages, how stage changes are tracked, and how teams maintain stage lists.
 
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
@@ -225,6 +232,8 @@ Part 3
 <a id="assessment-outc"></a>
 #### Won and lost outcomes
 
+Compare proposals for closing and reopening deals, disqualifying leads, and recording and reporting outcomes.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-outc-01"></a>GAP-OUTC-01 | Use standard Closed Won for Opportunities only | Change | Standard | Proposed |
@@ -251,6 +260,8 @@ Part 3
 
 <a id="assessment-asgn"></a>
 #### Assignment and reassignment
+
+Compare proposals for owner defaults and team routing, including whether assignment should also merge duplicates or convert leads.
 
 Part 1
 
@@ -330,6 +341,8 @@ Part 2
 <a id="assessment-score"></a>
 #### Scoring and probability
 
+Review proposals for stage probability and overrides, model-based scoring, and how recurring revenue is reported.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-score-01"></a>GAP-SCORE-01 | Stage probability and overrides | Change | Standard | Proposed |
@@ -379,6 +392,8 @@ Part 2
 <a id="assessment-dupe"></a>
 #### Duplicate detection and merge
 
+Review proposals for finding duplicates, choosing what a lead merge retains, and handling duplicate opportunities without merging them.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-dupe-01"></a>GAP-DUPE-01 | Read-scoped duplicate indicators | Change | Configure | Proposed |
@@ -424,6 +439,8 @@ Part 2
 <a id="assessment-conv"></a>
 #### Conversion
 
+Compare the proposed path for qualified leads with decisions on batch conversion, partner actions, and legacy signed links.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-conv-01"></a>GAP-CONV-01 | Qualified Lead conversion entry | Change | Configure | Proposed |
@@ -453,6 +470,8 @@ Part 2
 
 <a id="assessment-cust"></a>
 #### Customer linkage
+
+Review choices for matching or creating buyers, maintaining shared contact details, and handling enrichment and visitor history.
 
 Part 1
 
@@ -540,6 +559,8 @@ Part 2
 
 <a id="assessment-vis"></a>
 #### Record visibility
+
+Review proposed and pending access decisions for CRM records, order summaries, partner and channel data, and administrative actions.
 
 Part 1
 
@@ -743,13 +764,15 @@ Part 4
 <a id="assessment-quote"></a>
 #### Quotation handoff
 
+Compare the choices for requesting a draft, linking orders and projects, and reflecting order status and confirmations on opportunities.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-quote-01"></a>GAP-QUOTE-01 | Save one draft without changing the deal | Pending review | Retain/Integrate | Pending |
 | <a id="gap-quote-02"></a>GAP-QUOTE-02 | Optional buyer suggestion | Pending review | Pending review | Pending |
 | <a id="gap-quote-03"></a>GAP-QUOTE-03 | Authorized existing-order link | Change | Retain/Integrate | Proposed |
 | <a id="gap-quote-04"></a>GAP-QUOTE-04 | Viewer-scoped quotation count | Change | Retain/Integrate | Proposed |
-| <a id="gap-quote-05"></a>GAP-QUOTE-05 | One forecast update per confirmation | Change | Retain/Integrate | Proposed |
+| <a id="gap-quote-05"></a>GAP-QUOTE-05 | Confirmation snapshot and conditional Amount increase | Change | Retain/Integrate | Proposed |
 | <a id="gap-quote-06"></a>GAP-QUOTE-06 | Readable default project on a draft | Change | Retain/Integrate | Proposed |
 | <a id="gap-quote-07"></a>GAP-QUOTE-07 | Write or skip the project reinvoiced order | Change | Retain/Integrate | Proposed |
 | <a id="gap-quote-08"></a>GAP-QUOTE-08 | Event Sales confirmation guard | Keep | Retain/Integrate | Proposed |
@@ -771,6 +794,8 @@ Part 4
 
 <a id="assessment-act"></a>
 #### Mail, activities and meetings
+
+Review proposals and open choices for email routing, notices, tasks, meetings, texting, and report subscriptions.
 
 Part 1
 
@@ -875,6 +900,8 @@ Part 2
 <a id="assessment-plat"></a>
 #### Platform and uncataloged
 
+Review choices beyond individual catalog rules, including org setup, audit and retention, add-ons, and cross-system access.
+
 | Gap ID | Topic | Business disposition | Delivery fit | Decision status |
 | --- | --- | --- | --- | --- |
 | <a id="gap-plat-01"></a>GAP-PLAT-01 | CRM calendar capture and privacy | Pending review | Pending review | Pending |
@@ -911,6 +938,8 @@ Follow the gap ID to its assessment and the design or rule ID to the owning docu
 
 <a id="trace-lead"></a>
 #### Lead and opportunity creation trace
+
+Compare catalog rules for entry defaults, channel intake, and imports with the corresponding workflow and contract proposals.
 
 Part 1
 
@@ -1040,9 +1069,12 @@ Part 3
 | [GAP-LEAD-125](#gap-lead-125) | [INT-01](target-integration-architecture.md#int-01); [HLD-01](high-level-design.md#hld-01); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-150](current-state/business-rules-catalog.md#crm-br-150) |
 | [GAP-LEAD-126](#gap-lead-126) | [INT-01](target-integration-architecture.md#int-01); [INT-21](target-integration-architecture.md#int-21) | See [GAP-LEAD-008](#gap-lead-008) |
 | [GAP-LEAD-127](#gap-lead-127) | [INT-05](target-integration-architecture.md#int-05); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-154](current-state/business-rules-catalog.md#crm-br-154) |
+| [GAP-LEAD-128](#gap-lead-128) | [INT-13](target-integration-architecture.md#int-13); [HLD-01](high-level-design.md#hld-01) | See [GAP-LEAD-088](#gap-lead-088) |
 
 <a id="trace-stage"></a>
 #### Stage transitions trace
+
+Use the linked rules to check stage setup, time in stage, and partner changes against the proposed workflow and access checks.
 
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
@@ -1072,6 +1104,8 @@ Part 3
 <a id="trace-outc"></a>
 #### Won and lost outcomes trace
 
+Follow the links from legacy closure and loss-reason rules to the proposed lifecycle, outcome reports, and handling of signed shortcuts.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-OUTC-01](#gap-outc-01) | [HLD-03](high-level-design.md#hld-03) | [CRM-BR-030](current-state/business-rules-catalog.md#crm-br-030) |
@@ -1098,6 +1132,8 @@ Part 3
 
 <a id="trace-asgn"></a>
 #### Assignment and reassignment trace
+
+Trace team membership, automatic allocation, and partner assignment rules to the proposed routing and access design.
 
 Part 1
 
@@ -1177,6 +1213,8 @@ Part 2
 <a id="trace-score"></a>
 #### Scoring and probability trace
 
+Check the legacy scoring inputs, probability rules, and recurring revenue calculations against the proposed scoring and reporting design.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-SCORE-01](#gap-score-01) | [HLD-05](high-level-design.md#hld-05); [HLD-12](high-level-design.md#hld-12) | [CRM-BR-061](current-state/business-rules-catalog.md#crm-br-061) |
@@ -1228,6 +1266,8 @@ Part 2
 <a id="trace-dupe"></a>
 #### Duplicate detection and merge trace
 
+Trace duplicate matching and merge rules to the proposed design, including decisions on retained field values and related records.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-DUPE-01](#gap-dupe-01) | [HLD-06](high-level-design.md#hld-06); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-070](current-state/business-rules-catalog.md#crm-br-070); [CRM-BR-356](current-state/business-rules-catalog.md#crm-br-356) |
@@ -1274,6 +1314,8 @@ Part 2
 <a id="trace-conv"></a>
 #### Conversion trace
 
+Follow the legacy rules for direct, batch, and signed-link conversion and partner acceptance to the proposed workflow or interface decisions.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-CONV-01](#gap-conv-01) | [HLD-07](high-level-design.md#hld-07); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-079](current-state/business-rules-catalog.md#crm-br-079) |
@@ -1303,6 +1345,8 @@ Part 2
 
 <a id="trace-cust"></a>
 #### Customer linkage trace
+
+Trace buyer matching, contact updates, and enrichment rules to the owning workflow and interfaces.
 
 Part 1
 
@@ -1390,6 +1434,8 @@ Part 2
 
 <a id="trace-vis"></a>
 #### Record visibility trace
+
+Trace legacy grants and restrictions to the proposed sharing, reporting, and interface designs that govern access.
 
 Part 1
 
@@ -1593,6 +1639,8 @@ Part 4
 <a id="trace-quote"></a>
 #### Quotation handoff trace
 
+Trace the legacy buyer, draft, confirmation, order, and project rules to the proposed handoff workflow and interface contracts.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-QUOTE-01](#gap-quote-01) | [INT-16](target-integration-architecture.md#int-16); [HLD-10](high-level-design.md#hld-10) | [CRM-BR-111](current-state/business-rules-catalog.md#crm-br-111) |
@@ -1621,6 +1669,8 @@ Part 4
 
 <a id="trace-act"></a>
 #### Mail, activities and meetings trace
+
+Use the catalog links to check legacy threading, notices, and follow-up against the proposed activity design and messaging interfaces.
 
 Part 1
 
@@ -1726,6 +1776,8 @@ Part 2
 <a id="trace-plat"></a>
 #### Platform and uncataloged trace
 
+The rule column distinguishes uncataloged legacy behavior from target-only choices; the design links show where each is addressed.
+
 | Gap ID | Target design references | Legacy rule IDs |
 | --- | --- | --- |
 | [GAP-PLAT-01](#gap-plat-01) | [INT-04](target-integration-architecture.md#int-04); [HLD-11](high-level-design.md#hld-11) | Uncataloged |
@@ -1746,13 +1798,13 @@ Part 2
 
 ### Baseline and evidence limits
 
-**Recorded behavior.** The [catalog](current-state/business-rules-catalog.md) and its [rule inventory](current-state/business-rules-catalog.csv) describe Odoo 20.0 at `ee8c13eaa57177845e36b2aee2d8717d013310dd`. Catalog IDs lead to conditions, exceptions and source locators (`path::Symbol::Lx-Ly`). A configured or installed branch is conditional; shipped defaults do not establish a deployment. The [prior project guide](../blitzy/documentation/Project%20Guide%20-%20cb0b789d-33c2-482b-aa88-c6a3760c9c62.md) (§§1.4 and 8) gives review context, not approval.
+**Recorded behavior.** The [catalog](current-state/business-rules-catalog.md) and its [rule inventory](current-state/business-rules-catalog.csv) describe Odoo 20.0 at `ee8c13eaa57177845e36b2aee2d8717d013310dd`. Catalog IDs lead to conditions, exceptions and source locators (`path::Symbol::Lx-Ly`). A configured or installed branch is conditional; shipped defaults do not establish a deployment. The prior project guide ([`blitzy/documentation/Project Guide - cb0b789d-33c2-482b-aa88-c6a3760c9c62.md::Critical Unresolved Issues::L31-L39`; `blitzy/documentation/Project Guide - cb0b789d-33c2-482b-aa88-c6a3760c9c62.md::Summary & Recommendations::L196-L202`](../blitzy/documentation/Project%20Guide%20-%20cb0b789d-33c2-482b-aa88-c6a3760c9c62.md)) gives review context, not approval.
 
 **Uncertainty carried forward.** The [ten classification and wording issues](current-state/business-rules-catalog.md#issues-for-owner-review), 31 policy flags and 609 missing-evidence questions remain visible through the CSV. In particular, **Link to matching customers** ([GAP-CONV-06](#gap-conv-06)), **Even if assigned** ([GAP-CONV-12](#gap-conv-12)) and **Notify Recipients** ([GAP-ACT-79](#gap-act-79)) ship off despite default-enforced labels. [GAP-VIS-010](#gap-vis-010) keeps the deployed automation rule Unverified, with the Security and Access Owner deciding and the CRM System Administrator supplying definitions and bindings under [INP-03](target-state-architecture.md#inp-03).
 
 **Evidence conflict reconciliation.** The [catalog's validation summary](current-state/business-rules-catalog.md#catalog-and-register-checks) reports 37 conflict notes. Its evidence tables contain 32 explicit `Conflicting source` notes across 31 rules; those rules can be traced to their primary gap rows. The five unidentified notes remain pending reconciliation by the CRM System Administrator with the relevant rule owners; the aggregate does not identify any further notes or rule IDs.
 
-**Quotation conflict.** [GAP-QUOTE-01](#gap-quote-01) follows the catalog and `addons/sale_crm/models/crm_lead.py::CrmLead.action_new_quotation::L35-L39`: the action opens a form for one opportunity without creating an order or closing the opportunity. The module description (`addons/sale_crm/__manifest__.py::description::L7-L12`) instead describes batch generation and closing the case. The gap stays pending with the Sales Order Process Owner; neither catalog form is corrected here. The [DEC-04 platform evidence](target-state-architecture.md#dec-04-platform-evidence) explains why Salesforce Quotes or Revenue Management would also move product and price data.
+**Quotation conflict.** [GAP-QUOTE-01](#gap-quote-01) follows the catalog and `addons/sale_crm/models/crm_lead.py::CrmLead.action_new_quotation::L35-L39`: the action opens a form for one opportunity without creating an order or closing the opportunity. The module description (`addons/sale_crm/__manifest__.py::description::L7-L12`) instead describes batch generation and closing the case. The gap stays pending with the Sales Order Process Owner. The [DEC-04 platform evidence](target-state-architecture.md#dec-04-platform-evidence) explains why Salesforce Quotes or Revenue Management would also move product and price data.
 
 **Salesforce references.** Research baseline: Winter ’27, API 68.0; verification date 2026-12-25. Product documentation informs the design, not what the customer has bought or configured:
 
@@ -1763,12 +1815,12 @@ Part 2
 
 ### How the counts were derived
 
-Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 9 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 2 rows are `Uncataloged` and 14 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order.
+Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 10 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 2 rows are `Uncataloged` and 14 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order.
 
 ### Assumptions and open decisions
 
 **Approved intent and proposed design.** The request establishes scope and constraints only. No disposition, architecture decision or product is approved. Keep, Change and Retire are recommendations; Pending review is a disposition or fit awaiting evidence or an owner decision. A row is Pending when either field reads Pending review, otherwise Proposed. A design link identifies the proposal; it does not close an open decision. Uncataloged rows remain pending catalog and business-owner review.
 
-**Unverified expectations and open decisions.** Salesforce edition, licences and limits in this org ([INP-01](target-state-architecture.md#inp-01)), deployment settings and history ([INP-03](target-state-architecture.md#inp-03), [INP-04](target-state-architecture.md#inp-04), [INP-05](target-state-architecture.md#inp-05)), company sharing and access ([INP-06](target-state-architecture.md#inp-06)) and quotation practice ([INP-10](target-state-architecture.md#inp-10)) are unverified. Whether standard Salesforce retains an Opportunity's existing close date on reopening remains unverified ([GAP-OUTC-08](#gap-outc-08)). The Sales Operations Manager supplies that evidence under [INP-05](target-state-architecture.md#inp-05); the evidence item does not hold implementation because the proposed [reopening workflow](high-level-design.md#hld-03) requires the user to confirm the close date explicitly. See the [decision and approver register](target-state-architecture.md#key-decisions) and [input-to-approver routing](target-state-architecture.md#input-routing) for all remaining decisions and suppliers.
+**Unverified expectations and open decisions.** Salesforce edition, licences and limits in this org ([INP-01](target-state-architecture.md#inp-01)), deployment settings and history ([INP-03](target-state-architecture.md#inp-03), [INP-04](target-state-architecture.md#inp-04), [INP-05](target-state-architecture.md#inp-05)), company sharing and access ([INP-06](target-state-architecture.md#inp-06)) and quotation practice ([INP-10](target-state-architecture.md#inp-10)) are unverified. Whether Salesforce retains an Opportunity's existing close date on reopening without custom behavior remains unverified ([GAP-OUTC-08](#gap-outc-08)). Checking native behavior during permitted target validation is nonblocking because the proposed [reopening workflow](high-level-design.md#hld-03) requires the user to confirm the close date explicitly either way. See the [decision and approver register](target-state-architecture.md#key-decisions) and [input-to-approver routing](target-state-architecture.md#input-routing) for all remaining decisions and suppliers.
 
 Compare the [target architecture](target-state-architecture.md), [high-level design](high-level-design.md) and [integration architecture](target-integration-architecture.md) for the designs under review. [Download the CSV assessment](current-to-future-state-gap-analysis.csv) for the source of the dispositions, fits, statuses and grouped rules, as well as the evidence, rationale, risks and future acceptance checks behind the tables.
