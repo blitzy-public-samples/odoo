@@ -722,6 +722,7 @@ class ChromeSession:
         self._input_results = {}
         self._held_touches = {}
         self.parity_capture = False
+        self.response_body_filter = None
         self._parity_probe = ''
         self.parity_events = []
         self._trace_complete = False
@@ -1196,7 +1197,9 @@ class ChromeSession:
                     self._font_keys[request] = key
             elif method == 'Network.loadingFinished':
                 row.update(state='finished', ended=params['timestamp'], encoded_bytes=params['encodedDataLength'])
-                if not {'other_origin', 'inline'}.intersection(row['url']) and row.get('status') not in (204, 205, 304) and row['method'] != 'HEAD':
+                if (not {'other_origin', 'inline'}.intersection(row['url'])
+                        and row.get('status') not in (204, 205, 304) and row['method'] != 'HEAD'
+                        and (self.response_body_filter is None or self.response_body_filter(row))):
                     self._network_body('Network.getResponseBody', request, row, 'body', 'body')
             elif method == 'Network.loadingFailed':
                 self._font_keys.pop(request, None)

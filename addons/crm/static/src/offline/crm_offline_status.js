@@ -99,7 +99,7 @@ export class CrmOfflineStatus extends Component {
         if (!projected?.visible) {
             return { visible: false };
         }
-        const { ownerActive, paused, pending, rejected, sending, waiting, reason, age, guardUnavailable } =
+        const { ownerActive, paused, pending, rejected, sending, reason, age, guardUnavailable } =
             projected;
         if (!ownerActive || paused) {
             return { visible: true, messages: formatQueueStatus({ ownerActive, paused }) };
@@ -107,7 +107,7 @@ export class CrmOfflineStatus extends Component {
         return {
             visible: true,
             messages: formatQueueStatus({ ownerActive, pending, rejected, sending }),
-            reason: reason || (waiting && !guardUnavailable ? this.labels.connection_lost : ""),
+            reason,
             guardUnavailable,
             age,
             pendingFields: pending && this.props.leadId ? this.pendingFields(sending?.key) : "",

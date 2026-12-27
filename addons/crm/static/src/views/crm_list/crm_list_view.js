@@ -3,6 +3,7 @@ import { makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
 import { openCrmBootPipelineLead } from "@crm/offline/crm_offline_boot_check";
 import { CRM_OFFLINE_ACTIONS as A } from "@crm/offline/crm_offline_capabilities";
 import {
+    cacheCrmMany2XChoices,
     canPreviewCrmPipeline,
     CrmOfflineHelper,
     crmPipelineReadErrorPolicy,
@@ -11,9 +12,12 @@ import {
     isCrmReadRetired,
     useCrmReadPresentation,
 } from "@crm/offline/crm_offline_helper";
+import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { CrmControlPanel, withCrmPreloadedViewId } from "@crm/views/crm_control_panel";
 import { CrmSearchBar, CrmSearchRefusal } from "@crm/views/crm_kanban/crm_kanban_view";
 import { CrmSearchModel } from "@crm/views/crm_search_model";
+import { router } from "@web/core/browser/router";
+import { getActiveHotkey } from "@web/core/hotkeys/hotkey_utils";
 import { ConnectionLostError } from "@web/core/network/rpc";
 import { rpcWithReadScope } from "@web/core/network/rpc_cache";
 import { markKeyedRevalidationRequest } from "@web/core/offline/offline_plugin";
@@ -402,6 +406,10 @@ class CrmListModel extends BaseModel {
         };
     }
 
+    _cacheMany2X(config, data) {
+        cacheCrmMany2XChoices(this.crmOffline, this.offlinePlugin, () => super._cacheMany2X(config, data));
+    }
+
     async refreshRoot(config, rootLoadProm, token, result, changed, attempt) {
         const current = () => this.mayPublish(token) && token.attempt === attempt;
         if (!current()) {
@@ -445,16 +453,17 @@ class CrmListModel extends BaseModel {
         if (!this.mayPublish(token) || this.useSampleModel || token.reason) {
             return;
         }
-        if (this.crmRendered?.token === token && this.crmRendered.source?.source === "network" &&
-            source?.source !== "network") {
+        const root = this.root;
+        const rendered = this.crmRendered;
+        if (rendered?.token === token && ((rendered.root === root && rendered.source === source) ||
+            (rendered.source?.source === "network" && source?.source !== "network"))) {
             return;
         }
         if (source) {
             this.crmOffline.cacheOptions(token).onSource(source);
         }
-        this.readState.rendered = markRaw({ token, root: this.root, source });
+        this.readState.rendered = markRaw({ token, root, source });
         token.held.set(false);
-        this.notify();
     }
 
     async load(params) {
@@ -829,12 +838,17 @@ class CrmListController extends BaseController {
         let release;
         onMounted(() => {
             release = crmOffline.setViewContext({
-                controlFacts: (action, { target }) => this.crmControlFacts(action, target),
+                controlFacts: (action, { target, event }) => this.crmControlFacts(action, target, event),
             });
             this.afterListRender();
         });
         onPatched(() => this.afterListRender());
         onWillUnmount(() => release?.());
+        useEffect(() => {
+            if (this.model.crmRendered?.source?.source === "network" && this.rootRef()) {
+                untrack(() => this.captureListRender());
+            }
+        });
         useEffect(() => {
             const rendered = this.model.crmRendered;
             if (crmOffline.canUseSavedData() && rendered && !this.model.hideList()) {
@@ -938,37 +952,93 @@ class CrmListController extends BaseController {
         return confirmed && this.model.allowListWrite();
     }
 
+    crmLeadReadToken(root) {
+        const { crmRendered } = this.model;
+        if (crmRendered && crmRendered.root === root && this.model.root === root &&
+            this.model.isReady() && !this.model.useSampleModel && this.model.mayPublish(crmRendered.token)) {
+            return crmRendered.token;
+        }
+    }
+
     async openRecord(record, options) {
         if (!this.model.listReadonly()) {
+            this.crmLeadActivation = undefined;
             return super.openRecord(...arguments);
         }
+        const activation = this.crmLeadActivation = Symbol();
         const { crmOffline } = this.env;
         const { root } = this.model;
-        if (!this.model.isReady() || this.model.useSampleModel ||
-            !root.records.some((row) => row.id === record.id) || !crmOffline.isLeadSaved(record.resId)) {
+        const { resId } = record;
+        const token = this.crmLeadReadToken(root);
+        const controller = crmOffline.action.currentController;
+        const action = controller?.action;
+        const route = router.current;
+        const { href } = location;
+        const isSelectionCurrent = () => this.crmLeadActivation === activation &&
+            crmOffline.action.currentController === controller && controller?.action === action &&
+            router.current === route && location.href === href && token && this.crmLeadReadToken(root) === token &&
+            crmOffline.canUseSavedData() && !crmOffline.isLeadRevoked(resId) &&
+            record.resId === resId && root.records.includes(record);
+        if (!isSelectionCurrent()) {
+            crmOffline.announce("not_saved", { navigation: true });
+            return false;
+        }
+        let saved = crmOffline.isLeadSaved(resId);
+        if (!saved && crmOffline.isLeadMembershipUnresolved(resId, token)) {
+            if (crmOffline.state.navigationReason === getCrmOfflineReason("not_saved")) {
+                crmOffline.state.navigationReason = "";
+            }
+            saved = await crmOffline.hasSavedLeadSnapshot(resId, token);
+            if (!isSelectionCurrent()) {
+                return false;
+            }
+            if (saved === undefined) {
+                if (!crmOffline.state.reason && !crmOffline.state.navigationReason) {
+                    crmOffline.announce("held_read", { navigation: true });
+                }
+                return false;
+            }
+        }
+        if (!saved) {
             crmOffline.announce("not_saved", { navigation: true });
             return false;
         }
         const selection = { ...options, activeIds: root.records.map(({ resId }) => resId) };
-        const opening = openCrmBootPipelineLead(crmOffline, record.resId, selection);
-        if (opening) {
-            return opening;
+        const opening = openCrmBootPipelineLead(crmOffline, resId, { ...selection, isSelectionCurrent });
+        if (!opening || (await opening === false && isSelectionCurrent())) {
+            this.props.selectRecord(resId, selection);
         }
-        this.props.selectRecord(record.resId, selection);
     }
 
-    crmControlFacts(action, target) {
+    crmControlFacts(action, target, event) {
         if (action !== A.LEAD || !this.model.isReady() || this.model.useSampleModel ||
             !this.rootRef()?.contains(target)) {
             return;
         }
+        const { root } = this.model;
         const rowId = target.closest(".o_data_row[data-id]")?.dataset.id;
-        const record = rowId && this.model.root.records.find(({ id }) => id === rowId);
-        return record && { leadId: record.resId };
+        const record = rowId && root.records.find(({ id }) => id === rowId);
+        if (!record) {
+            return;
+        }
+        const inspection = !event || event.type === "focusin";
+        const opener = ".o_data_cell:is([data-column-id], .o_list_button)";
+        const opensLead = !this.archInfo.noOpen && !root.editedRecord &&
+            !(this.model.multiEdit && record.selected) && (target.matches(opener) ||
+                (inspection && target.matches(".o_data_row") && target.querySelector(`:scope > ${opener}`)));
+        const activates = event?.type === "keydown" ? getActiveHotkey(event) === "enter" :
+            ((event?.type === "click" && event.button === 0) || (event?.type === "auxclick" && event.button === 1)) &&
+            !event.target.special_click;
+        if (opensLead && activates) {
+            this.crmLeadActivation = undefined;
+        }
+        const checkLeadMembership = opensLead && (inspection || activates) &&
+            this.env.crmOffline.isLeadMembershipUnresolved(record.resId, this.crmLeadReadToken(root));
+        return { leadId: record.resId, ...(checkLeadMembership && { checkLeadMembership }) };
     }
 
     afterListRender() {
-        const { crmOffline, crmRendered } = this.model;
+        const { crmOffline } = this.model;
         const discard = this.rootRef()?.querySelector(".o_list_button_discard");
         if (discard && crmOffline.isDegraded()) {
             discard.dataset.crmOfflineAction = A.RECOVERY;
@@ -977,6 +1047,11 @@ class CrmListController extends BaseController {
             delete discard.dataset.crmOfflineAction;
             discard.removeAttribute("data-available-offline");
         }
+        this.captureListRender();
+    }
+
+    captureListRender() {
+        const { crmOffline, crmRendered } = this.model;
         const root = crmRendered?.root;
         if (!this.model.isReady() || !root || this.lastCapture === crmRendered ||
             (this.model.useSampleModel ? root.count !== 0 : root.id !== this.model.root.id) ||
@@ -1000,8 +1075,12 @@ class CrmListController extends BaseController {
 
 class CrmListRenderer extends listView.Renderer {
     isRecordAvailable(record) {
-        const { crmOffline } = this.props.list.model;
-        return crmOffline?.isDegraded() ? crmOffline.isLeadSaved(record.resId) : super.isRecordAvailable(record);
+        const { model } = this.props.list;
+        const { crmOffline } = model;
+        return crmOffline?.isDegraded()
+            ? crmOffline.isLeadSaved(record.resId) || (!this.props.archInfo.noOpen &&
+                crmOffline.isLeadMembershipUnresolved(record.resId, model.crmRendered?.token))
+            : super.isRecordAvailable(record);
     }
 
     get showNoContentHelper() {

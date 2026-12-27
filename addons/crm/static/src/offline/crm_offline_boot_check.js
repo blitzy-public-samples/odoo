@@ -3,7 +3,7 @@ import { browser, location } from "@web/core/browser/browser";
 import { router, startRouter } from "@web/core/browser/router";
 import { makeContext } from "@web/core/context";
 import { ConnectionLostError } from "@web/core/network/rpc";
-import { getRPCDiskReference, setRPCDiskViewRead } from "@web/core/network/rpc_cache";
+import { getRPCDiskReference, getRPCReadToken, setRPCDiskViewRead } from "@web/core/network/rpc_cache";
 import {
     CRM_OFFLINE_SCOPE,
     getBoundOfflineOwner,
@@ -20,14 +20,18 @@ import {
 import { user } from "@web/core/user";
 import { session } from "@web/session";
 import { CRM_MENU_XML_ID } from "./crm_offline_capabilities";
-import { isCrmPipelineAction } from "./crm_offline_helper";
+import {
+    isCrmPipelineAction, PIPELINE_VIEWS_URL, previousCrmPipeline, readRecoverableCrmPipeline,
+    savedCrmPipelineSearchState, savedCrmPipelineViewReader,
+} from "./crm_offline_helper";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 import { openCrmOfflineStore } from "./crm_offline_store";
+
+export { PIPELINE_VIEWS_URL };
 
 const PIPELINE_PATH = "/odoo/crm";
 export const PIPELINE_XML_ID = "crm.crm_lead_action_pipeline";
 export const PIPELINE_ACTION_URL = "/web/action/load";
-export const PIPELINE_VIEWS_URL = "/web/dataset/call_kw/crm.lead/get_views";
 const BOOT_QUERY_KEYS = ["db", "debug", "lang", "cache"];
 const PIPELINE_VIEWS = ["kanban", "list"];
 const sameCompanies = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
@@ -181,21 +185,36 @@ export function bindCrmOfflineBootRoute(action, offline) {
     };
 }
 
-export function openCrmBootPipelineLead(crm, leadId, { activeIds, newWindow, readonly } = {}) {
+export function openCrmBootPipelineLead(crm, leadId, { activeIds, newWindow, readonly, isSelectionCurrent } = {}) {
     const controller = crm.action.currentController;
-    const route = mixedViewportBoards.get(controller);
-    if (route && crm.state.bootOffline && !newWindow) {
-        return openSavedBootLead(crm, controller, route, leadId, activeIds, readonly);
+    const route = crm.state.bootOffline && mixedViewportBoards.get(controller);
+    const description = controller?.action;
+    if (newWindow || !crm.canUseSavedData() || (!route && (!isSelectionCurrent || controller?.virtual ||
+        !PIPELINE_VIEWS.includes(controller?.view?.type) || !isExactPipelineAction(description, description?.id) ||
+        description.target === "new" || controller.currentEmbeddedActionId || !crm.isLeadSaved(leadId)))) {
+        return;
     }
+    return openSavedPipelineLead(crm, controller, route, leadId, activeIds, readonly, isSelectionCurrent);
 }
 
-async function openSavedBootLead(crm, controller, route, leadId, activeIds, readonly) {
-    const { action } = crm;
-    const generation = crm.generation;
+async function openSavedPipelineLead(crm, controller, bootRoute, leadId, activeIds, readonly, isSelectionCurrent) {
+    const { action, owner, generation } = crm;
+    const { action: description, view, state: pipelineState } = controller;
+    const { href } = location;
+    const registryHash = session.registry_hash;
+    const access = getRPCReadToken("rpc");
+    const companies = [...user.context.allowed_company_ids];
     const scope = crm.savedPipelineScope();
-    const isScoped = () => crm.state.bootOffline && crm.owner?.epoch === route.owner.epoch &&
-        route.isCurrent() && crm.isCurrent(generation) && crm.savedPipelineScope() === scope && crm.canUseSavedData();
-    const isCurrent = () => action.currentController === controller && isScoped() && !crm.isLeadRevoked(leadId);
+    const route = { owner, companies, actionId: description.id, viewType: view.type, viewSelection: bootRoute?.viewSelection };
+    const isScoped = () => crm.owner === owner && session.registry_hash === registryHash && getRPCReadToken("rpc") === access &&
+        sameCompanies(user.context.allowed_company_ids, companies) && crm.savedPipelineScope() === scope &&
+        crm.isCurrent(generation) && crm.canUseSavedData() && controller.action === description && controller.view === view &&
+        description.id === route.actionId && view.type === route.viewType &&
+        (!bootRoute || (crm.state.bootOffline && owner.epoch === bootRoute.owner.epoch && bootRoute.isCurrent()));
+    const membershipIsCurrent = crm.leadMembershipFence(leadId);
+    const isCurrent = () => action.currentController === controller && location.href === href && isScoped() &&
+        membershipIsCurrent() && (bootRoute ? !crm.isLeadRevoked(leadId) : crm.isLeadSaved(leadId)) &&
+        (!isSelectionCurrent || isSelectionCurrent());
     if (!isCurrent()) {
         return;
     }
@@ -203,70 +222,76 @@ async function openSavedBootLead(crm, controller, route, leadId, activeIds, read
     if (!isCurrent()) {
         return;
     }
-    if (!snapshot?.data.records.some(({ id }) => id === leadId)) {
-        return crm.announce("missing_lead");
-    }
-    const props = await readMixedViewportProps(crm, controller, route, "form", isCurrent);
-    if (!props || !isCurrent()) {
+    if (!snapshot?.data?.records.some(({ id }) => id === leadId)) {
+        crm.announce("missing_lead");
         return;
     }
-    const { href } = location;
-    const boardState = controller.state;
+    const props = await readSavedPipelineProps(crm, description, route, "form", isCurrent);
+    if (!isCurrent()) {
+        return;
+    }
+    if (!props) {
+        return props;
+    }
     const searchModel = controller.getGlobalState()?.searchModel;
     let form;
     let returning;
     const crmBootPipelineBack = (jsId, state) => {
-        if (!form || jsId !== controller.jsId || action.currentController !== form ||
-            !crm.state.bootOffline || !crm.isDegraded()) {
+        if (!form || jsId !== controller.jsId || action.currentController !== form || !isScoped()) {
             return;
         }
         const returnURL = location.href;
-        const entry = state?.actionStack?.at(-1);
-        if (state && (state !== router.current || returnURL !== href || state.resId ||
-            entry?.action !== boardState.action || entry.view_type !== controller.view.type)) {
+        const entry = state && (state.actionStack?.at(-1) ?? state);
+        const viewType = entry?.view_type ?? state?.view_type ?? description.views[0][1];
+        if (state && (state !== router.current || returnURL !== href || entry.resId ||
+            entry.action !== pipelineState.action || viewType !== route.viewType)) {
             return;
         }
-        const isReturnCurrent = () => action.currentController === form && isScoped() && location.href === returnURL;
+        const isReturnCurrent = () => action.currentController === form && form.action === description &&
+            isScoped() && location.href === returnURL && (!state || state === router.current);
         const canReadBoard = () => isScoped() && (action.currentController === controller || isReturnCurrent());
-        return returning ??= restoreMixedViewportBoard(crm, controller, form, route, searchModel, isReturnCurrent, canReadBoard)
+        return returning ??= restoreSavedPipelineBoard(crm, controller, form, route, searchModel, isReturnCurrent, canReadBoard)
             .finally(() => { returning = undefined; });
     };
     await action.switchView("form", {
         ...props, resId: leadId, resIds: activeIds, readonly, crmBootPipelineBack,
     });
     const current = action.currentController;
-    if (current?.props.crmBootPipelineBack === crmBootPipelineBack) {
+    if (isScoped() && current?.action === description && current.props.crmBootPipelineBack === crmBootPipelineBack) {
         form = current;
     }
 }
 
-async function readMixedViewportProps(crm, controller, route, type, isCurrent) {
+async function readSavedPipelineProps(crm, description, route, type, isCurrent) {
     if (!isCurrent()) {
         return;
     }
-    const { requested, saved } = route.viewSelection;
-    const stop = setRPCDiskViewRead((key, read) => {
-        if (key === requested || key === saved) {
-            return read(saved);
-        }
-        throw new ConnectionLostError(PIPELINE_VIEWS_URL);
-    });
+    const { owner, viewSelection } = route;
+    const readView = savedCrmPipelineViewReader({ ...route, isCurrent });
     let loading;
+    let result;
     try {
-        loading = crm.loadPipelineViews(controller.action);
-    } finally {
-        stop();
-    }
-    const result = await loading.catch((error) => {
+        const stop = viewSelection && setRPCDiskViewRead(readView);
+        try {
+            loading = crm.loadPipelineViews(description, viewSelection ? undefined : readView);
+        } finally {
+            stop?.();
+        }
+        result = await loading;
+    } catch (error) {
         if (!(error instanceof ConnectionLostError)) {
             throw error;
         }
-    });
-    if (!(isCurrent() && await isOwnerActive(route.owner) && isCurrent())) {
+    }
+    if (!(isCurrent() && await isOwnerActive(owner) && isCurrent())) {
         return;
     }
+    if (!loading && !viewSelection) {
+        return false;
+    }
     const { [type]: view, search } = result?.views ?? {};
-    if (!result?.fields || !view?.arch || !search?.arch) {
+    const expectedViewId = description.views.find(([, viewType]) => viewType === type)?.[0];
+    if (!result?.fields || !view?.arch || !search?.arch || (expectedViewId && view.id !== expectedViewId)) {
         crm.announce("held_read");
         return;
     }
@@ -279,12 +304,26 @@ async function readMixedViewportProps(crm, controller, route, type, isCurrent) {
     };
 }
 
-async function restoreMixedViewportBoard(crm, board, form, route, searchModel, isCurrent, canReadBoard) {
-    const props = await readMixedViewportProps(crm, board, route, route.viewType, isCurrent);
+async function restoreSavedPipelineBoard(crm, board, form, route, searchModel, isCurrent, canReadBoard) {
+    const props = await readSavedPipelineProps(crm, board.action, route, route.viewType, isCurrent);
     if (!props || !isCurrent()) {
         return;
     }
-    props.crmSavedBoardRead = canReadBoard;
+    if (route.viewType === "list") {
+        const previous = previousCrmPipeline(crm, board);
+        const saved = previous?.destination && await readRecoverableCrmPipeline(crm, previous.destination, isCurrent, previous);
+        if (!isCurrent()) {
+            return;
+        }
+        if (!saved) {
+            crm.announce("not_saved", { navigation: true });
+            return;
+        }
+        searchModel = savedCrmPipelineSearchState(saved, previous.readState);
+    }
+    if (crm.state.bootOffline) {
+        props.crmSavedBoardRead = canReadBoard;
+    }
     const previousProps = board.props;
     const getFormState = form.getGlobalState;
     board.props = { ...previousProps, ...props };

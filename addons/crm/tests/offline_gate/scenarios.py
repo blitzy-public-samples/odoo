@@ -3613,8 +3613,13 @@ async def _f2_held_read(target, viewport=MOBILE):
         proxy.restore()
 
 
+def _wait_chatter(ui, expression):
+    busy = ui._find('.o-mail-Thread[aria-busy=true]')
+    return ui.wait(f'!{busy} && ({expression})')
+
+
 def _history_view(ui):
-    return ui.evaluate('''(() => {
+    return _wait_chatter(ui, '''(() => {
         const text = node => node?.innerText.trim().replace(/\\s+/g, ' ') ?? '';
         const fields = ['name', 'email_from', 'phone', 'expected_revenue'];
         return {
@@ -3886,7 +3891,7 @@ async def _f4_backlog(target, viewport=MOBILE):
         await asyncio.to_thread(chrome.screenshot, 'pending-review.png')
 
         async def open_lead():
-            await asyncio.to_thread(ui.click, f'{_REVIEW_ENTRY} button', 'Open', index=len(entries) - 1)
+            await asyncio.to_thread(ui._choose_node, ui._find(f'{_REVIEW_ENTRY} button', 'Open', index=len(entries) - 1))
             await asyncio.to_thread(ui.wait, f'!{ui._find(_F4_REVIEW)}')
             await asyncio.to_thread(ui.wait, f'''[...document.querySelectorAll('.o_form_view [name=name]')].some(node =>
                 (node.querySelector('input,textarea')?.value ?? node.textContent).trim() === {json.dumps(labels[-1])})''')
@@ -3895,7 +3900,7 @@ async def _f4_backlog(target, viewport=MOBILE):
         open_result = await _collect(open_lead)
         await asyncio.to_thread(chrome.screenshot, 'review-open.png')
         if await asyncio.to_thread(ui.evaluate, f'Boolean({ui._find(_F4_REVIEW)})'):
-            await asyncio.to_thread(ui.click, f'{_F4_REVIEW} button, .modal-footer button', 'Close')
+            await asyncio.to_thread(ui._choose_node, ui._find(f'{_F4_REVIEW} button, .modal-footer button', 'Close'))
             await asyncio.to_thread(ui.wait, f'!{ui._find(_F4_REVIEW)}')
         routes = dict.fromkeys(_keys(entries), VARIANTS[0].route)
         with _pause_pending_writes(proxy, routes) as mark:
@@ -5238,7 +5243,12 @@ def _f10_geometry(ui, container, item):
 def _f10_capture(ui, screen, css, expected, terms):
     tab = ui.tab
     ui.chrome._page_call('Page.bringToFront', target=tab)
-    ui.visible(css)
+    if screen == 'history-helper':
+        # The empty thread can show the gap before the first message patch sets aria-busy.
+        _wait_chatter(ui, f'''Boolean({ui._find(css)}?.closest('.o-mail-Thread')
+            ?.querySelector('.o-mail-Message-body'))''')
+    else:
+        ui.visible(css)
     paint = ui.evaluate(f'{_F10_PAINT}({json.dumps(css)})')
     ui.chrome.screenshot(f'{screen}.png', target=tab)
     view = ui.evaluate(f'''[...document.querySelectorAll({json.dumps(css)})]

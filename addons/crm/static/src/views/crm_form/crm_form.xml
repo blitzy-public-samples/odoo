@@ -61,16 +61,21 @@
             <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
         </xpath>
         <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
-            <CrmOfflineStatus leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
+            <CrmOfflineStatus t-if="this.shouldMountCrmOfflineStatus()"
+                              leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
         </xpath>
         <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">
-            <div t-if="offlineLeadHelper" class="o_crm_form_helper">
-                <CrmOfflineHelper reason="offlineLeadHelper.reason"
-                                  token="offlineLeadHelper.token"
-                                  onBack.bind="this.onOfflineHelperBack"/>
-            </div>
+            <t t-if="offlineLeadHelper" t-call="crm.FormOfflineLeadHelper"/>
             <t t-else="">$0</t>
         </xpath>
+    </t>
+
+    <t t-name="crm.FormOfflineLeadHelper">
+        <div class="o_crm_form_helper">
+            <CrmOfflineHelper reason="offlineLeadHelper.reason"
+                              token="offlineLeadHelper.token"
+                              onBack.bind="this.onOfflineHelperBack"/>
+        </div>
     </t>
 
     <t t-inherit="web.Breadcrumb.Name" t-inherit-mode="extension">

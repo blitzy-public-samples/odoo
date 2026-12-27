@@ -280,7 +280,7 @@ export function registerKeyedListener(listener) {
     return () => keyedListeners.delete(listener);
 }
 
-export function postKeyedSignal(expectedOwner, kind, token, startedAt) {
+export function postKeyedSignal(expectedOwner, kind, token, startedAt, details) {
     if (!expectedOwner || expectedOwner !== getBoundOfflineOwner()) {
         return;
     }
@@ -288,6 +288,7 @@ export function postKeyedSignal(expectedOwner, kind, token, startedAt) {
         channel?.postMessage({
             type: KEYED_SENDER, epoch: expectedOwner.epoch, kind, token,
             ...(startedAt !== undefined && { startedAt }),
+            ...(details !== undefined && { details }),
         });
     } catch (error) {
         if (error.name !== "InvalidStateError") {
@@ -296,7 +297,7 @@ export function postKeyedSignal(expectedOwner, kind, token, startedAt) {
     }
 }
 
-function observeKeyedSignal({ epoch, kind, token, startedAt }) {
+function observeKeyedSignal({ epoch, kind, token, startedAt, details }) {
     const bound = getBoundOfflineOwner();
     const hasToken = typeof token === "string" && token.length === 36;
     const known = KEYED_TIMED_PROOFS.has(kind)
@@ -304,7 +305,7 @@ function observeKeyedSignal({ epoch, kind, token, startedAt }) {
         : startedAt === undefined && (kind === "watch_end" ? hasToken : KEYED_NOTICES.has(kind));
     if (bound && epoch === bound.epoch && known) {
         for (const listener of keyedListeners) {
-            listener(bound, kind, token, startedAt);
+            listener(bound, kind, token, startedAt, details);
         }
     }
 }

@@ -1336,6 +1336,43 @@ test("A scoped denial fences a reply held at the disk receipt check", async () =
     expect(await peer.readRecord()).toBe(undefined);
 });
 
+test("A scoped denial withholds peer RAM and cold-boot reads before disk cleanup", async () => {
+    const { origin, peer } = sharedAccessCaches();
+    const stored = await seedDisk(peer);
+    const { name } = origin.cache.indexedDB;
+    const cold = RPCCache.forOfflineBoot(name, 1, "00".repeat(32));
+    cold.indexedDB = new IndexedDB(name, 1 + CRYPTO_ALGO);
+    const decryption = holdResult(cold.crypto, "decrypt");
+    const coldRead = cold.readDiskOnly(TABLE, KEY, { type: "disk" }).catch((error) => error);
+    await decryption.captured;
+
+    const locked = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const lock = withRPCDiskAccess(name, () => {
+        locked.resolve();
+        return release.promise;
+    });
+    after(release.resolve);
+    await locked.promise;
+
+    const denial = new Error("Read denied");
+    const refused = origin.read(() => Promise.reject(denial), {
+        type: "disk", noCache: true, errorPolicy: { discard: (error) => error === denial },
+    });
+    expect(await refused.catch((error) => error)).toBe(denial);
+    expect(await peer.readRecord()).toEqual(stored);
+
+    decryption.release();
+    expect(await coldRead).toBeInstanceOf(ConnectionLostError);
+    const cut = () => Promise.reject(new ConnectionLostError(TABLE));
+    expect(await peer.read(cut, { type: "ram" }).catch((error) => error)).toBeInstanceOf(ConnectionLostError);
+
+    release.resolve();
+    await lock;
+    await withRPCDiskAccess(name, () => {}, "exclusive");
+    expect(await peer.readRecord()).toBe(undefined);
+});
+
 test("A denial from before access revocation leaves the new disk copy intact", async () => {
     const { peer } = sharedAccessCaches();
     const old = holdNetwork();

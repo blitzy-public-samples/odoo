@@ -44,12 +44,18 @@ export const menuService = {
 
         function readTimingOwner(cutoff) {
             // Updating only CRM leaves the old bootstrap template in the database.
-            const entries = window.performance.getEntriesByType("resource").filter(({ name }) => {
-                const { origin, pathname } = new URL(name);
-                return origin === window.location.origin && pathname === loadMenusUrl;
-            });
-            const [entry] = entries;
-            if (entries.length !== 1 || entry.startTime > cutoff) {
+            const resource = `${window.location.origin}${loadMenusUrl}`;
+            let entry;
+            for (const candidate of window.performance.getEntriesByType("resource")) {
+                const { name } = candidate;
+                if (name === resource || name.startsWith(`${resource}?`) || name.startsWith(`${resource}#`)) {
+                    if (entry) {
+                        return null;
+                    }
+                    entry = candidate;
+                }
+            }
+            if (!entry || entry.startTime > cutoff) {
                 return null;
             }
             return parseMenuReplyOwner(entry.serverTiming?.find(({ name }) => name === "menu-owner")?.description);

@@ -59,7 +59,7 @@ export class CrmColumnProgress extends RottingColumnProgress {
 
     get crmProgressFilterBlocked() {
         const offline = this.env.crmOffline;
-        return offline?.isCrmAction() && offline.isDegraded();
+        return offline?.isDegraded() && offline.isCrmAction();
     }
 
     get offlineProgressFilterLabel() {

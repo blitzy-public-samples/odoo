@@ -20,6 +20,10 @@ class CrmKanbanHeader extends RottingKanbanHeader {
         ...RottingKanbanHeader.components,
         ColumnProgress: CrmColumnProgress,
     };
+
+    get hasTooltip() {
+        return !this.env.crmOffline?.isDegraded() && super.hasTooltip;
+    }
 }
 
 export class CrmKanbanRenderer extends RottingKanbanRenderer {
@@ -120,11 +124,12 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         const { crmOffline, crmKanbanController } = this.env;
         const { list } = this.props;
         if (crmKanbanController && list.isGrouped && this.isCrmPipeline() &&
-            !crmKanbanController.props.state?.modelState) {
+            !crmKanbanController.props.state?.modelState &&
+            (crmOffline.isPhoneOrApp() || crmOffline.isReadDegraded())) {
             const loaded = crmKanbanController.crmLoaded();
             const source = loaded?.token?.loadedSource?.source;
             if (loaded?.root.id === list.id && source &&
-                (crmOffline.isPhoneOrApp() || (crmOffline.isReadDegraded() && source !== "network"))) {
+                (source !== "network" || crmOffline.isPhoneOrApp())) {
                 return this.crmCardLimit();
             }
         }
@@ -252,17 +257,13 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
     }
 
     get savedCrmColumnNotices() {
+        const crm = this.env.crmOffline;
+        if (!crm?.isDegraded() || !crm.canUseSavedData()) {
+            return;
+        }
         const { list } = this.props;
         const { crmLoad } = list.model;
-        const crm = this.env.crmOffline;
-        if (
-            !list.isGrouped ||
-            list !== list.model.root ||
-            !crm?.isDegraded() ||
-            !crm.canUseSavedData() ||
-            !crmLoad ||
-            !crm.isLoadCurrent(crmLoad)
-        ) {
+        if (!list.isGrouped || list !== list.model.root || !crmLoad || !crm.isLoadCurrent(crmLoad)) {
             return;
         }
         const extent = crmLoad.savedExtent ?? this.env.searchModel?.getSavedPipeline?.()?.extent;
@@ -283,11 +284,14 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
             return false;
         }
         const { list } = this.props;
-        const { crmLoad, crmOffline } = list.model;
-        if (!list.hasData && list === list.model.root && crmLoad?.savedExtent &&
-            crmOffline.canUseSavedData() && crmOffline.isLoadCurrent(crmLoad) &&
-            (!list.isGrouped || list.groups.length || !this.canCreateGroup())) {
-            return true;
+        const { crmOffline } = list.model;
+        if (crmOffline?.isDegraded() && !list.hasData && crmOffline.canUseSavedData() &&
+            list === list.model.root) {
+            const { crmLoad } = list.model;
+            if (crmLoad?.savedExtent && crmOffline.isLoadCurrent(crmLoad) &&
+                (!list.isGrouped || list.groups.length || !this.canCreateGroup())) {
+                return true;
+            }
         }
         return super.showNoContentHelper;
     }

@@ -1869,7 +1869,7 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
         }
         let body, mime;
         if (url.href === asset || webResponse?.resources?.[url.href]) {
-            body = "/* saved asset */";
+            body = webResponse?.resourceBodies?.[url.href] ?? "/* saved asset */";
             mime = webResponse?.resources?.[url.href] ?? "text/javascript";
             const assetRequest = new Request(url, options);
             assetRequests.push({ url: url.href, cache: assetRequest.cache, credentials: assetRequest.credentials, redirect: assetRequest.redirect });
@@ -2325,6 +2325,85 @@ test("Worker handlers bind a boot without resultingClientId and restore cache-fi
     expect(await resumed("fetch", { clientId: offline.id, request: image })).toMatchObject({ mime: "image/svg+xml", network: [] });
     expect(await resumed("fetch", { clientId: "healthy-client", request: image })).toMatchObject({ intercepted: false, network: [] });
 });
+
+for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
+    const artwork = "/web/static/img/smiling_face.svg";
+    test(`An observed stock illustration at ${path} is required for offline readiness`, async () => {
+        const f = await workerFixture(path);
+        const url = new URL(artwork, f.origin).href;
+        const stock = await globals.fetch(url);
+        expect(stock.ok).toBe(true);
+        const svg = await stock.text();
+        const observed = { url, kind: "css" };
+        const { ack, assetRequests, network } = await f.prepare({
+            message: { assets: [observed] },
+            webResponse: { resources: { [url]: "image/svg+xml" }, resourceBodies: { [url]: svg } },
+        });
+        const resources = [f.asset, url].sort();
+        expect(ack).toMatchObject({ ready: true, resources });
+        expect(network).toEqual([f.bootURL, ...resources.map((resource) => new URL(resource).pathname)]);
+        expect(assetRequests).toEqual(resources.map((url) => ({
+            url, cache: "default", credentials: "omit", redirect: "error",
+        })));
+        const cache = await f.nativeCaches.open(f.cacheName(path));
+        const manifestKey = `${f.origin}/.odoo-offline-worker/v1/${f.owner.epoch}/generation/${ack.generation}/`;
+        const manifest = await (await cache.match(manifestKey)).json();
+        const imageKey = manifestKey + encodeURIComponent(url);
+        expect(manifest).toMatchObject({ resources });
+        expect(manifest.assets).toInclude(observed);
+        const response = await cache.match(imageKey);
+        expect(response.headers.get("content-type")).toBe("image/svg+xml");
+        expect(await response.text()).toBe(svg);
+
+        expect(await f.journal.setBootReady(f.owner, path, ack, null)).toBe(true);
+        await f.settle(ack);
+        const verify = () => f.run("message", {
+            windows: [f.precursor], source: f.precursor.id,
+            message: {
+                type: "offline_precache", epoch: f.owner.epoch, requestId: browser.crypto.randomUUID(),
+                generation: ack.generation, assets: [{ ...observed, kind: "image" }],
+            },
+        });
+        expect(await verify()).toMatchObject({ ack: { ready: true, resources }, network: [] });
+        expect((await f.navigate()).body).toInclude(ack.generation);
+        const offline = { id: "offline-document", url: f.bootURL };
+        const request = { url, destination: "image" };
+        expect(await f.run("fetch", { clientId: offline.id, request })).toMatchObject({
+            body: svg, mime: "image/svg+xml", responseURL: url, network: [],
+        });
+
+        expect(await cache.delete(imageKey)).toBe(true);
+        expect(await verify()).toMatchObject({ ack: { ready: false }, network: [] });
+        expect((await f.navigate({ windows: [offline], resultingClientId: "new-document" })).body).toBe(NEUTRAL_DOCUMENT);
+        expect(await f.journal.getBootReadiness(path, f.owner.epoch)).toBe(undefined);
+        const fallback = await f.run("fetch", { clientId: offline.id, request });
+        expect(fallback).toMatchObject({ mime: "image/svg+xml", responseURL: "", network: [] });
+        expect(fallback.body.trim()).toBe(svg.trim());
+    });
+
+    test(`Only a bound offline client at ${path} gets the unwarmed stock illustration`, async () => {
+        const f = await workerFixture(path);
+        const stock = await globals.fetch(new URL(artwork, f.origin));
+        expect(stock.ok).toBe(true);
+        const { ack, network } = await f.prepare();
+        expect(network).toEqual([f.bootURL, new URL(f.asset).pathname]);
+        expect(ack.resources).toEqual([f.asset]);
+        expect(await f.journal.setBootReady(f.owner, path, ack, null)).toBe(true);
+        await f.settle(ack);
+        expect((await f.navigate()).body).toInclude(ack.generation);
+
+        const request = { url: artwork, destination: "image" };
+        const offline = { id: "offline-document", url: f.bootURL };
+        const result = await f.run("fetch", { windows: [offline], clientId: offline.id, request });
+        expect(result).toMatchObject({ mime: "image/svg+xml", network: [] });
+        expect(result.body.trim()).toBe((await stock.text()).trim());
+        expect(await f.run("fetch", { clientId: f.precursor.id, request })).toMatchObject({ intercepted: false, network: [] });
+        await f.journal.endOwner(f.owner.epoch);
+        expect(await f.run("fetch", { windows: [offline], clientId: offline.id, request })).toMatchObject({
+            intercepted: true, responseType: "error", body: "", network: [],
+        });
+    });
+}
 
 for (const hasReplacementId of [true, false]) {
     test(`A cold worker serves the first offline asset ${hasReplacementId ? "with" : "without"} a replacement ID`, async () => {

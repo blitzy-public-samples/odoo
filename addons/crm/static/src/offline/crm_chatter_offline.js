@@ -10,7 +10,7 @@ import { Thread as MailThread } from "@mail/core/common/thread";
 import { Thread } from "@mail/core/common/thread_model";
 import "@mail/core/web/activity_model_patch";
 import { generateEmojisOnHtml } from "@mail/utils/common/format";
-import { htmlEscape, markRaw, markup, onWillDestroy, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
+import { htmlEscape, markRaw, markup, onMounted, onPatched, onWillDestroy, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
@@ -963,26 +963,17 @@ function pendingActivityEntries(entries, leadId, offline) {
     return pending;
 }
 
-async function readPendingActivityEntries(crm, leadId) {
-    const scope = crm.reviewLeadScope();
-    if (!scope) {
-        return [];
-    }
-    await crm.refreshEntries(crm.offline.keyedRevision());
-    if (crm.reviewLeadScope() !== scope) {
-        return [];
-    }
-    if (!crm.queueProjection) {
-        return crm.state.entries.filter(({ value }) => value?.activityLeadId === leadId);
+async function readPendingActivityEntries(crm, leadId, scope, revision) {
+    const isCurrent = () => crm.reviewLeadScope() === scope && !crm.isLeadRevoked(leadId) &&
+        crm.state.queueRevision === revision && crm.offline.keyedRevision() === revision;
+    if (!isCurrent()) {
+        return;
     }
     const keys = crm.getTargetEntries([leadId])
         .filter(({ route, state }) => route.action === "activity_done" && state === "pending")
         .map(({ key }) => key);
-    if (!keys.length) {
-        return [];
-    }
-    const entries = await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys });
-    return crm.reviewLeadScope() === scope ? entries : [];
+    const entries = keys.length ? await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys }) : [];
+    return isCurrent() ? entries : undefined;
 }
 
 function crmDraftService(component) {
@@ -1180,13 +1171,15 @@ patch(Activity.prototype, {
         const feedback = this.feedback;
         activitySubmissions.add(this);
         try {
-            const pendingForLead = crm.getTargetEntries([this.res_id]).some(
+            const scope = crm.reviewLeadScope();
+            const pendingForLead = scope && crm.getTargetEntries([this.res_id]).some(
                 ({ route, state }) => route.action === "activity_done" && state === "pending"
             );
-            if (crm.ownerActive && (crm.isDegraded() || pendingForLead)) {
-                const generation = crm.generation;
-                const entries = await readPendingActivityEntries(crm, this.res_id);
-                if (!crm.isCurrent(generation)) {
+            if (scope && (crm.isDegraded() || pendingForLead)) {
+                const revision = crm.offline.keyedRevision();
+                await crm.refreshEntries(revision);
+                const entries = await readPendingActivityEntries(crm, this.res_id, scope, revision);
+                if (!entries || crm.reviewLeadScope() !== scope || crm.offline.keyedRevision() !== revision) {
                     throw offlineRefusal("not_available");
                 }
                 if ([...pendingActivityEntries(entries, this.res_id).values()].includes(this.id)) {
@@ -1301,25 +1294,28 @@ patch(Chatter.prototype, {
             () => {
                 const thread = this.thread();
                 const active = canShowPending(thread, crm);
+                const scope = active && crm.reviewLeadScope();
+                const revision = scope && crm.offline.keyedRevision();
                 return [
                     thread,
-                    active && crm.reviewLeadScope(),
-                    active && crm.offline.keyedRevision(),
+                    scope,
+                    revision,
+                    scope && crm.state.queueRevision === revision,
                     active && !crm.isReadDegraded(),
                 ];
             },
-            async (thread, scope, revision, online) => {
+            async (thread, scope, revision, ready, online) => {
                 const read = (pendingRead = {});
                 const previous = this.crmPendingActivities();
                 if (!scope || previous?.thread !== thread) {
                     this.crmPendingActivities.set(null);
                     this.crmOfflineActivityRefresh.set(null);
                 }
-                if (!scope) {
+                if (!ready) {
                     return;
                 }
-                const entries = await readPendingActivityEntries(crm, thread.id);
-                if (pendingRead === read && status(this) !== "destroyed" &&
+                const entries = await readPendingActivityEntries(crm, thread.id, scope, revision);
+                if (entries && pendingRead === read && status(this) !== "destroyed" &&
                     this.thread() === thread && crm.reviewLeadScope() === scope &&
                     crm.offline.keyedRevision() === revision) {
                     const prior = previous?.thread === thread ? previous : undefined;
@@ -1503,10 +1499,14 @@ patch(Chatter.prototype, {
             return activities;
         }
         const current = this.crmPendingActivities();
-        const pending = new Set(current?.thread === thread ? current.pending.values() : []);
+        const pending = current?.thread === thread ? current.pending : null;
         const refresh = this.crmOfflineActivityRefresh();
         const refreshingIds = refresh?.thread === thread ? refresh.ids : null;
-        return activities.filter((activity) => !pending.has(activity.id) && !refreshingIds?.has(activity.id));
+        if (!pending?.size && !refreshingIds?.size) {
+            return activities;
+        }
+        const pendingIds = pending?.size ? new Set(pending.values()) : null;
+        return activities.filter((activity) => !pendingIds?.has(activity.id) && !refreshingIds?.has(activity.id));
     },
 
     syncOfflineActivities(thread, entries, previous, online) {
@@ -1716,7 +1716,93 @@ patch(Chatter.prototype, {
     },
 });
 
+const CRM_MESSAGES_PER_FRAME = 5;
+
 patch(MailThread.prototype, {
+    setup() {
+        super.setup(...arguments);
+        const { crmOffline: crm, crmFormController, inChatter } = this.env;
+        if (!crmFormController || !inChatter || this.props.thread.model !== LEAD ||
+            this.props.order !== "desc" || !(crm?.isReadDegraded() || crm?.isPhoneOrApp())) {
+            return;
+        }
+        const limit = signal(CRM_MESSAGES_PER_FRAME);
+        this.crmInitialMessageLimit = limit;
+        let frame;
+        const cancel = () => {
+            if (frame !== undefined) {
+                browser.cancelAnimationFrame(frame);
+                frame = undefined;
+            }
+        };
+        const mountMore = () => {
+            if (!this.crmInitialMessageLimit) {
+                return;
+            }
+            if (!this.crmMountingInitialMessages) {
+                cancel();
+                if (this.state.mountedAndLoaded && this.props.thread.messages.length) {
+                    this.crmInitialMessageLimit = undefined;
+                    this.crmPaintedMessageLimit = undefined;
+                }
+                return;
+            }
+            if (this.rootRef()?.getAttribute("aria-busy") !== "true") {
+                return;
+            }
+            this.crmPaintedMessageLimit = limit();
+            frame ??= browser.requestAnimationFrame(() => {
+                frame = undefined;
+                if (this.crmMountingInitialMessages) {
+                    limit.set(limit() + CRM_MESSAGES_PER_FRAME);
+                }
+            });
+        };
+        onMounted(mountMore);
+        onPatched(mountMore);
+        onWillDestroy(cancel);
+    },
+
+    get crmCanStageInitialMessages() {
+        if (!this.crmInitialMessageLimit || !this.state.mountedAndLoaded) {
+            return false;
+        }
+        const { crmOffline: crm } = this.env;
+        const { thread } = this.props;
+        const history = thread.crmOfflineHistoryState;
+        const readablePage = history
+            ? !history.missing && isSavedThread(crm, thread.id) && crm.isLoadCurrent(history.token)
+            : crm.isPhoneOrApp() && !crm.isReadDegraded() && thread.hasReadAccess === true;
+        return Boolean(readablePage && !thread.loadNewer && !thread.highlightMessage &&
+            !this.messageHighlight?.highlightedMessageId &&
+            (this.crmPaintedMessageLimit || typeof thread.scrollTop !== "number"));
+    },
+
+    get crmMountingInitialMessages() {
+        return Boolean(this.crmCanStageInitialMessages &&
+            this.props.thread.messages.length > this.crmInitialMessageLimit());
+    },
+
+    get orderedMessages() {
+        const messages = super.orderedMessages;
+        return this.crmMountingInitialMessages ? messages.slice(0, this.crmInitialMessageLimit()) : messages;
+    },
+
+    get showLoadOlder() {
+        return !this.crmMountingInitialMessages && super.showLoadOlder;
+    },
+
+    applyScrollContextually(thread) {
+        if (this.crmPaintedMessageLimit && this.crmCanStageInitialMessages &&
+            this.crmInitialMessageLimit() > this.crmPaintedMessageLimit &&
+            this.oldestPersistentMessage?.id === thread.oldestPersistentMessage?.id &&
+            this.newestPersistentMessage?.id === thread.newestPersistentMessage?.id) {
+            this.saveScroll();
+            return true;
+        }
+        return super.applyScrollContextually(thread);
+    },
+
     crmOfflineTimeline(messages) {
         const { crmOffline: crm } = this.env;
         const { thread, order } = this.props;

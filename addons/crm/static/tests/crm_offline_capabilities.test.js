@@ -57,7 +57,8 @@ import {
 import { browser } from "@web/core/browser/browser";
 import { isMobileOS } from "@web/core/browser/feature_detection";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
-import { rpcBus } from "@web/core/network/rpc";
+import { ConnectionLostError, rpc, rpcBus, RPCError } from "@web/core/network/rpc";
+import { RPCCache } from "@web/core/network/rpc_cache";
 import { NotificationContainer } from "@web/core/notifications/notification_container";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import { registerOnlineOwner, renderOfflineBootFallback, retainOfflineMenuScope } from "@web/core/offline/offline_scope";
@@ -65,6 +66,7 @@ import { registry } from "@web/core/registry";
 import { UIPlugin } from "@web/core/ui/ui_plugin";
 import { user } from "@web/core/user";
 import { session } from "@web/session";
+import { QuickCreateState } from "@web/views/kanban/kanban_record_quick_create";
 import { ShareTargetDialog } from "@web/webclient/share_target/share_target_dialog";
 import { ShareTargetItem } from "@web/webclient/share_target/share_target_item";
 import { WebClient } from "@web/webclient/webclient";
@@ -1908,6 +1910,76 @@ test("The statusbar marks saved destinations, not the current stage", async () =
     expect(stageMarker).toHaveCount(0);
 });
 
+for (const [label, cached, connectionLost] of [
+    ["keeps the saved stage list when its refresh loses the connection", true, true],
+    ["keeps the selected stage on a cache miss when the connection drops", false, true],
+    ["reports an unexpected refresh error even with a saved stage list", true, false],
+]) {
+    test(`The CRM statusbar ${label}`, async () => {
+        await setupCoordinator({ scopeChecked: true, durableOwner: true });
+        const [id] = await getService("orm").create("crm.lead", [{ name: "Harbor", stage_id: 1, ...opportunity }]);
+        const props = {
+            type: "form", resModel: "crm.lead", resId: id,
+            arch: leadForm(`<field name="stage_id" widget="statusbar"/>`),
+        };
+        const cache = new RPCCache(`crm-stage-test-${window.crypto.randomUUID()}`, 1, "00".repeat(32));
+        rpc.setCache(cache);
+        after(async () => {
+            rpc.setCache(null);
+            await cache.indexedDB.deleteDatabase();
+        });
+        if (cached) {
+            const written = Promise.withResolvers();
+            patchWithCleanup(cache.indexedDB, {
+                async write(table) {
+                    const result = await super.write(...arguments);
+                    if (table === "search_read") {
+                        written.resolve();
+                    }
+                    return result;
+                },
+            });
+            await mountView(props);
+            await written.promise;
+            cache.ramCache.invalidate("search_read");
+        }
+        const route = "/web/dataset/call_kw/crm.stage/search_read";
+        const started = Promise.withResolvers();
+        const response = Promise.withResolvers();
+        after(() => response.resolve([]));
+        patchWithCleanup(rpc, {
+            _rpc(url, params, settings) {
+                if (url === route && !settings.cache) {
+                    started.resolve();
+                    return response.promise;
+                }
+                return super._rpc(url, params, settings);
+            },
+        });
+        const error = connectionLost ? new ConnectionLostError(route) : new RPCError("Stage refresh failed");
+        const mounting = mountView(props);
+        await started.promise;
+        const stageIds = (view) => findComponent(view, (component) => typeof component.getAllItems === "function")
+            .getAllItems().map(({ value }) => value);
+        if (cached) {
+            const view = await mounting;
+            expect(stageIds(view)).toEqual([1, 2]);
+        }
+        if (!connectionLost) {
+            expect.errors(1);
+        }
+        response.reject(error);
+        const view = await mounting;
+        if (connectionLost) {
+            await animationFrame();
+            expect(".o_error_dialog").toHaveCount(0);
+        } else {
+            await expect.waitForErrors([error.message]);
+        }
+        expect(stageIds(view)).toEqual(cached ? [1, 2] : [1]);
+    });
+}
+
 for (const [label, values, attributes, edit] of [
     ["lost", { won_status: "lost" }, `readonly="won_status == 'lost' or not active"`, true],
     ["archived", { active: false }, `readonly="won_status == 'lost' or not active"`, true],
@@ -2589,6 +2661,55 @@ test("Kanban Assign queues the selected saved salesperson while offline", async 
     expect(".o_error_dialog").toHaveCount(0);
     expect.verifyErrors([]);
 });
+
+for (const [scenario, initialDegraded, hoverDegraded] of [
+    ["healthy", false, false],
+    ["without the CRM service", undefined, undefined],
+    ["degraded", true, true],
+    ["degraded during the hover delay", false, true],
+]) {
+    test.tags("desktop");
+    test(`CRM stage tooltip: ${scenario}`, async () => {
+        let degraded = initialDegraded;
+        onRpc("crm.stage", "read", ({ args }) => {
+            expect.step(args);
+            return [{ id: 1, display_name: "New", requirements: "Call the lead" }];
+        });
+        await mountWithCleanup(CrmKanbanRenderer.components.KanbanHeader, {
+            componentEnv: { crmOffline: degraded === undefined ? undefined : { isDegraded: () => degraded } },
+            props: {
+                activeActions: {},
+                canQuickCreate: false,
+                deleteGroup: () => expect.step("delete group"),
+                dialogClose: [],
+                group: {
+                    groupByField: { name: "stage_id", type: "many2one", relation: "crm.stage" },
+                    value: 1,
+                    displayName: "New",
+                    count: 1,
+                },
+                list: { model: {} },
+                quickCreateState: new QuickCreateState("kanban"),
+                scrollTop: () => expect.step("scroll"),
+                tooltipInfo: { stage_id: { requirements: "Description" } },
+            },
+        });
+
+        await contains(".o_kanban_header .o_column_title").hover();
+        await advanceTime(200);
+        expect.verifySteps([]);
+        degraded = hoverDegraded;
+        await advanceTime(400);
+
+        if (degraded) {
+            expect(".o-tooltip").toHaveCount(0);
+            expect.verifySteps([]);
+        } else {
+            expect(await waitFor(".o-tooltip")).toHaveText("Description\nCall the lead");
+            expect.verifySteps([[[1], ["display_name", "requirements"]]]);
+        }
+    });
+}
 
 for (const coldBoot of [true, false]) {
     test(`Offline column progress shows the saved total without a permission request on ${coldBoot ? "cold boot" : "connection loss"}`, async () => {
@@ -3942,6 +4063,181 @@ describe("List controls", () => {
             await animationFrame();
             expect(`thead ${SELECTOR} input`).toHaveCount(allowSelectors ? 1 : 0);
             expect(`tbody ${SELECTOR} input`).toHaveCount(allowSelectors ? 2 : 0);
+        });
+    }
+
+    async function mountListWithPendingMembership() {
+        const setOffline = mockOffline();
+        const bulk = Promise.withResolvers();
+        const singleReads = [];
+        after(() => {
+            bulk.resolve([]);
+            for (const { resolve } of singleReads) {
+                resolve();
+            }
+        });
+        onRpc(["crm.stage", "crm.lost.reason", "res.users"], "search_read", () => []);
+        let saved;
+        const { crm, setAction } = await setupCoordinator({
+            scopeChecked: true,
+            store: {
+                getAccessVersion: () => ({ version: 1 }),
+                getSnapshotMembership(ids) {
+                    if (ids.length !== 1) {
+                        return bulk.promise;
+                    }
+                    const check = Promise.withResolvers();
+                    singleReads.push({ id: ids[0], resolve: check.resolve });
+                    return check.promise;
+                },
+                savePipeline(state) {
+                    saved = state;
+                    return true;
+                },
+                getPipeline: () => saved,
+                listPipelineChoices: () => saved ? [saved] : [],
+                listPipelines: () => saved ? [saved] : [],
+                getEvictionNotice: () => null,
+                getPrimedList: () => [],
+                savePrimedList: () => true,
+            },
+        });
+        const ids = await getService("orm").create("crm.lead", [{ name: "Harbor" }, { name: "Orchard" }]);
+        const opened = [];
+        const view = await mountView({
+            type: "list", resModel: "crm.lead", domain: [["id", "in", ids]],
+            arch: '<list js_class="crm_list"><field name="name"/></list>',
+            config: { actionId: pipeline.actionId, actionXmlId: crmAction.xml_id, cache: true },
+            selectRecord: (id, options) => opened.push({ id, options }),
+        });
+        const controller = findComponent(view, (component) => component instanceof crmListView.Controller);
+        const { model } = controller;
+        await waitUntil(() => saved, { message: "The online List was not saved" });
+        await setOffline(true);
+        await waitUntil(() => {
+            const read = crm.state.visibleLeadRead;
+            return read?.token === model.crmRendered?.token && ids.every((id) => read?.pending?.has(id));
+        }, { message: "The rendered List did not start its bulk membership read" });
+        const cell = (id) => {
+            const row = model.root.records.find(({ resId }) => id === resId);
+            return queryFirst(`.o_data_row[data-id="${row.id}"] .o_data_cell[name=name]`);
+        };
+        return { crm, controller, ids, cell, opened, singleReads, bulk, setAction };
+    }
+
+    test("Degraded CRM List capture defers opening only from record cells", async () => {
+        const { crm, ids: [id], cell, opened, singleReads } = await mountListWithPendingMembership();
+        const target = cell(id);
+        const row = target.closest(".o_data_row");
+        expect(row).not.toHaveAttribute("aria-disabled", "true");
+        expect(activate(row)).toBe(false);
+        expect(activate(target, "keydown", { key: " " })).toBe(false);
+        expect(activate(target, "keydown", { key: "Enter", shiftKey: true })).toBe(false);
+        expect(String(crm.state.navigationReason)).toBe("Not saved on this device.");
+        expect(singleReads).toEqual([]);
+        expect(opened).toEqual([]);
+    });
+
+    for (const [outcome, gesture, reason] of [
+        ["saved", "click", ""],
+        ["missing", "Enter", "Not saved on this device."],
+        ["indeterminate", "Enter", "This needs the connection."],
+    ]) {
+        test(`Degraded CRM List checks the lead while bulk membership is pending (${outcome} snapshot)`, async () => {
+            const { crm, controller, ids: [id], cell, opened, singleReads } = await mountListWithPendingMembership();
+            const activeIds = controller.model.root.records.map(({ resId }) => resId);
+            const target = cell(id);
+            expect(crm.isLeadSaved(id)).toBe(false);
+            expect(target.closest(".o_data_row")).not.toHaveClass("o_disabled_offline");
+            const requests = watchRequests((url) => /\/crm\.lead\/(web_read|get_views)$/.test(url));
+            if (gesture === "click") {
+                await click(target);
+            } else {
+                target.focus();
+                await press("Enter");
+            }
+            await waitUntil(() => singleReads.length === 1);
+            expect(singleReads[0].id).toBe(id);
+            expect(opened).toEqual([]);
+            expect(String(crm.state.navigationReason || "")).toBe("");
+            singleReads[0].resolve(outcome === "saved" ? [id] : outcome === "missing" ? [] : undefined);
+            await waitUntil(() => outcome === "saved" ? opened.length === 1 : String(crm.state.navigationReason) === reason);
+            expect(opened).toEqual(outcome === "saved" ? [{ id, options: { newWindow: false, activeIds } }] : []);
+            expect(String(crm.state.navigationReason || "")).toBe(reason);
+            expect(crm.state.visibleLeadRead.pending.has(id)).toBe(true);
+            expect(requests).toEqual([]);
+        });
+    }
+
+    for (const [notice, expectedNavigation] of [
+        ["no other notice", "This needs the connection."],
+        ["a scope notice", ""],
+        ["a newer navigation notice", "Not saved on this device."],
+    ]) {
+        test(`Degraded CRM List retires a missing-row notice before a deferred read (${notice})`, async () => {
+            let opening;
+            patchWithCleanup(crmListView.Controller.prototype, {
+                openRecord(...args) {
+                    opening = super.openRecord(...args);
+                    return opening;
+                },
+            });
+            const { crm, ids: [id, otherId], cell, opened, singleReads } = await mountListWithPendingMembership();
+            const scopeReason = notice === "a scope notice" ? "That page isn't saved on this device." : "";
+            await click(cell(id));
+            await waitUntil(() => singleReads.length === 1);
+            expect(singleReads[0].id).toBe(id);
+            if (scopeReason) {
+                crm.announce("unsaved_page");
+            }
+            singleReads[0].resolve([]);
+            expect(await opening).toBe(false);
+            expect(String(crm.state.navigationReason)).toBe("Not saved on this device.");
+
+            await click(cell(otherId));
+            await waitUntil(() => singleReads.length === 2);
+            expect(singleReads[1].id).toBe(otherId);
+            expect(String(crm.state.navigationReason || "")).toBe("");
+            expect(String(crm.state.reason || "")).toBe(scopeReason);
+            if (notice === "a newer navigation notice") {
+                crm.announce("not_saved", { navigation: true });
+            }
+            singleReads[1].resolve(undefined);
+            expect(await opening).toBe(false);
+            expect(String(crm.state.navigationReason || "")).toBe(expectedNavigation);
+            expect(String(crm.state.reason || "")).toBe(scopeReason);
+            expect(opened).toEqual([]);
+        });
+    }
+
+    for (const [invalidation, reason] of [
+        ["a newer row activation", ""],
+        ["a refused newer row activation", "Not saved on this device."],
+        ["a different controller", ""],
+    ]) {
+        test(`Degraded CRM List discards a pending lead open after ${invalidation}`, async () => {
+            const { crm, controller, ids: [id, otherId], cell, opened, singleReads, bulk, setAction } =
+                await mountListWithPendingMembership();
+            const first = controller.model.root.records.find(({ resId }) => resId === id);
+            const opening = controller.openRecord(first);
+            await waitUntil(() => singleReads.length === 1);
+            if (invalidation === "a newer row activation") {
+                await click(cell(otherId));
+                await waitUntil(() => singleReads.length === 2);
+                singleReads[1].resolve([otherId]);
+                await waitUntil(() => opened.length === 1);
+            } else if (invalidation === "a refused newer row activation") {
+                bulk.resolve([id]);
+                await waitUntil(() => crm.isLeadSaved(id) && crm.state.visibleLeadRead?.pending === null);
+                expect(activate(cell(otherId))).toBe(false);
+                expect(singleReads).toHaveLength(1);
+            } else {
+                setAction({ id: 53, res_model: "res.partner" });
+            }
+            singleReads[0].resolve([id]);
+            expect(await opening).toBe(false);
+            expect(opened.map(({ id }) => id)).toEqual(invalidation === "a newer row activation" ? [otherId] : []);
+            expect(String(crm.state.navigationReason || "")).toBe(reason);
         });
     }
 

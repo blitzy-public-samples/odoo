@@ -1,4 +1,4 @@
-import { Component, onMounted, onWillDestroy, signal, t, useEffect, useProps } from "@odoo/owl";
+import { Component, onMounted, onWillDestroy, signal, t, toRaw, useEffect, useProps } from "@odoo/owl";
 import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
 import { crmOfflineReasons } from "@crm/offline/crm_offline_reasons";
 import { Dialog } from "@web/core/dialog/dialog";
@@ -85,45 +85,50 @@ export class CrmKanbanRecord extends KanbanRecord {
     setup() {
         super.setup();
         const { crmOffline, crmKanbanController } = this.env;
-        if (crmKanbanController) {
-            useEffect(() => {
-                const card = this.rootRef();
-                const { record } = this.props;
-                if (!card) {
-                    return;
-                }
-                let action;
-                if (crmOffline.isDegraded() && !this.isPendingCreate() && !record.model.useSampleModel) {
-                    if (!opensCrmKanbanLead(this.props)) {
-                        action = CRM_OFFLINE_ACTIONS.CONNECTION_ACTION;
-                    } else if (!crmOffline.isLeadSaved(record.resId) && crmKanbanController.crmIsCurrentLead(record)) {
-                        action = CRM_OFFLINE_ACTIONS.RECOVERY;
-                    }
-                }
-                if (action !== card.dataset.crmOfflineAction) {
-                    if (action) {
-                        card.dataset.crmOfflineAction = action;
-                    } else {
-                        delete card.dataset.crmOfflineAction;
-                    }
-                }
-            });
+        if (!crmKanbanController) {
+            return;
+        }
+        let markedCard;
+        useEffect(() => {
+            const card = crmOffline.isDegraded() && this.rootRef();
+            const action = card && !this.isPendingCreate() && this.getCardOfflineAction();
+            if (markedCard && (markedCard !== card || !action)) {
+                delete markedCard.dataset.crmOfflineAction;
+            }
+            if (action && action !== card.dataset.crmOfflineAction) {
+                card.dataset.crmOfflineAction = action;
+            }
+            markedCard = action ? card : undefined;
+        });
+    }
+
+    getCardOfflineAction() {
+        const { crmOffline, crmKanbanController } = this.env;
+        const { record } = this.props;
+        if (!crmKanbanController || record.model.useSampleModel) {
+            return;
+        }
+        if (!opensCrmKanbanLead(this.props)) {
+            return CRM_OFFLINE_ACTIONS.CONNECTION_ACTION;
+        }
+        if (!crmOffline.isLeadSaved(record.resId) && crmKanbanController.crmIsCurrentLead(record)) {
+            return CRM_OFFLINE_ACTIONS.RECOVERY;
         }
     }
 
     isPendingCreate() {
-        return Boolean(this.props.record.crmPlaceholder);
+        return Boolean(toRaw(this.props.record).crmPlaceholder);
     }
 
     get pendingPreviewStatusId() {
         return `crm_pending_preview_status_${this.props.record.crmPlaceholder}`;
     }
 
-    get usesStageDrag() {
-        const { crmOffline, crmKanbanController } = this.env;
-        return this.props.canResequence && this.props.groupByField?.name === "stage_id" &&
-            (crmOffline?.isDegraded() ||
-                (crmKanbanController?.uiService.isSmall && !this.props.record.context.forecast_field));
+    usesStageDrag(degraded) {
+        const { crmKanbanController } = this.env;
+        return (degraded || crmKanbanController?.uiService.isSmall) &&
+            this.props.canResequence && this.props.groupByField?.name === "stage_id" &&
+            (degraded || !this.props.record.context.forecast_field);
     }
 
     isLeadWithheld() {
@@ -187,15 +192,15 @@ export class CrmKanbanRecord extends KanbanRecord {
         };
     }
 
-    offlineStatus() {
+    offlineStatus(isPendingCreate, degraded, pendingLead) {
         const { crmOfflineState: state } = this.props.record;
         const crm = this.env.crmOffline;
         if (!state || !this.canShowJournalState()) {
             return;
         }
-        const visible = this.isPendingCreate()
-            ? this.pendingEntry()
-            : crm.isDegraded() || crm.isPhoneOrApp() || crm.getStatus().visible;
+        const visible = isPendingCreate
+            ? pendingLead
+            : degraded || crm.isPhoneOrApp() || crm.getStatus().visible;
         if (visible) {
             const refused = state === "rejected";
             return {
@@ -326,13 +331,12 @@ export class CrmKanbanRecord extends KanbanRecord {
         );
     }
 
-    getCardClasses() {
-        if (!this.isPendingCreate()) {
-            const { crmOffline, crmKanbanController } = this.env;
-            const { record } = this.props;
-            const status = this.offlineStatus();
+    getCardClasses(isPendingCreate, degraded, status) {
+        if (!isPendingCreate) {
             let classes = super.getCardClasses();
-            if (crmOffline?.isDegraded() && !record.model.useSampleModel) {
+            if (degraded && !this.props.record.model.useSampleModel) {
+                const { crmOffline, crmKanbanController } = this.env;
+                const { record } = this.props;
                 const cardClasses = classes.split(" ").filter((name) => name !== "o_disabled_offline");
                 const canOpen = crmKanbanController
                     ? opensCrmKanbanLead(this.props) && crmKanbanController.crmIsCurrentLead(record)

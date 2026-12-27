@@ -343,7 +343,7 @@ export class OfflinePlugin extends Plugin {
                     attempt.rpcId = detail.data.id;
                     attempt.token = randomUUID();
                     attempt.startedAt = monotonicTime();
-                    postKeyedSignal(attempt.owner, "watch_flight", attempt.token, attempt.startedAt);
+                    this._watchKeyedFlight(attempt);
                 } else if (!isKeyedRequest(xhr)) {
                     const owner = getBoundOfflineOwner();
                     if (owner) {
@@ -406,6 +406,7 @@ export class OfflinePlugin extends Plugin {
 
         onWillDestroy(() => {
             this._destroyed = true;
+            this._releaseIdleMany2XWrites();
             this._retireSavedMany2XSearches();
             unregisterPurge();
             this._stopKeyed();
@@ -905,6 +906,23 @@ export class OfflinePlugin extends Plugin {
         });
     }
 
+    batchMany2XSearch(collect) {
+        if (!this._ownerBackedReads || this._many2XBatch) {
+            return collect();
+        }
+        const batch = (this._many2XBatch = new Map());
+        try {
+            collect();
+        } finally {
+            this._many2XBatch = null;
+        }
+        for (const [scope, models] of batch) {
+            for (const [model, records] of models) {
+                void this._saveMany2XChoices(scope, model, [...records.values()], undefined, true);
+            }
+        }
+    }
+
     async cacheMany2XSearch(resModel, result, { storageKey = resModel, isCurrent } = {}) {
         const separateKey = storageKey !== resModel;
         if (!this._ownerBackedReads) {
@@ -939,6 +957,25 @@ export class OfflinePlugin extends Plugin {
             }
             ({ scope: capture, result } = reply);
         }
+        const batch = this._many2XBatch;
+        if (batch && !separateKey && !isCurrent) {
+            if (!batch.has(capture)) {
+                batch.set(capture, new Map());
+            }
+            const models = batch.get(capture);
+            if (!models.has(storageKey)) {
+                models.set(storageKey, new Map());
+            }
+            const records = models.get(storageKey);
+            for (const choice of result) {
+                records.set(choice.id, choice);
+            }
+            return;
+        }
+        return this._saveMany2XChoices(capture, storageKey, result, isCurrent);
+    }
+
+    async _saveMany2XChoices(capture, storageKey, result, isCurrent, whenIdle) {
         const { db, uid, companies, generation } = capture;
         const owner = capture.owner || (await capture.binding);
         if (!owner || owner.db !== db || owner.uid !== uid) {
@@ -949,9 +986,24 @@ export class OfflinePlugin extends Plugin {
             return;
         }
         const key = this._many2XWriteKey(scope);
-        const writes = this._many2XWrites.get(key) || new Set();
-        const saving = this._writeMany2X(scope, result, isCurrent);
-        writes.add(saving);
+        const writes = this._many2XWrites.get(key) || new Map();
+        const idle = whenIdle && browser.requestIdleCallback && Promise.withResolvers();
+        const idleId = idle && browser.requestIdleCallback(idle.resolve);
+        const flush = idle && (() => {
+            browser.cancelIdleCallback?.(idleId);
+            idle.resolve();
+        });
+        const preceding = (idle || [...writes.values()].some(Boolean)) && Promise.allSettled(writes.keys());
+        if (!idle && preceding) {
+            // An older idle batch must not overwrite choices from a newer response.
+            writes.forEach((flush) => flush?.());
+        }
+        const saving = preceding ? Promise.all([preceding, idle?.promise]).then(() => {
+            if (this._matchesReadScope(scope)) {
+                return this._writeMany2X(scope, result, isCurrent);
+            }
+        }) : this._writeMany2X(scope, result, isCurrent);
+        writes.set(saving, flush);
         this._many2XWrites.set(key, writes);
         try {
             await saving;
@@ -1077,7 +1129,8 @@ export class OfflinePlugin extends Plugin {
             return;
         }
         const writes = this._many2XWrites.get(this._many2XWriteKey(scope));
-        const settling = writes && Promise.allSettled(writes);
+        writes?.forEach((flush) => flush?.());
+        const settling = writes && Promise.allSettled(writes.keys());
         const crypto = await this._getReadCrypto();
         if (settling) {
             await settling;
@@ -1095,6 +1148,12 @@ export class OfflinePlugin extends Plugin {
             return;
         }
         return (await this._isReadScopeCurrent(scope)) ? records : undefined;
+    }
+
+    _releaseIdleMany2XWrites() {
+        for (const writes of this._many2XWrites.values()) {
+            writes.forEach((flush) => flush?.());
+        }
     }
 
     _many2XWriteKey({ generation, table }) {
@@ -1199,6 +1258,7 @@ export class OfflinePlugin extends Plugin {
 
     _resetVisited() {
         this._readGeneration++;
+        this._releaseIdleMany2XWrites();
         this._retireSavedMany2XSearches();
         this._nameSearchReply = undefined;
         this._visitedTable.set(null);
@@ -1472,6 +1532,12 @@ export class OfflinePlugin extends Plugin {
     getKeyedPauseReason(name) {
         const kind = this._keyedConfigs.get(name)?.recovery?.kind;
         return kind === "identity" ? "check_identity" : kind === "owner" ? "owner_mismatch" : null;
+    }
+
+    hasKeyedGuardHold(name) {
+        this.keyedRevision();
+        const recovery = this._keyedConfigs.get(name)?.recovery;
+        return recovery?.kind === "guard" && Boolean(recovery.holdToken);
     }
 
     async bootKeyed(name, owner, { eager = false, onlineBoot = false } = {}) {
@@ -1848,9 +1914,20 @@ export class OfflinePlugin extends Plugin {
     _notifyKeyed(owner, notice) {
         this.keyedRevision.set(this.keyedRevision() + 1);
         if (owner) {
-            this._peerKeyedRead = null;
+            if (this._peerKeyedRead) {
+                void this._refreshKeyedFromPeer(owner);
+            }
             postKeyedSignal(owner, "revision", notice);
         }
+    }
+
+    _watchKeyedFlight(attempt) {
+        const { owner, token, startedAt, entry, trace } = attempt;
+        const { name } = entry.value;
+        if (this._keyedConfigs.get(name)?.shareReplayStatus) {
+            attempt.replayNotice ??= { name, key: entry.key, first: !trace.resend && this._keyedWaiters.has(entry.key) };
+        }
+        postKeyedSignal(owner, "watch_flight", token, startedAt, attempt.replayNotice);
     }
 
     _onKeyedSignal(owner, kind, token, startedAt) {
@@ -1887,7 +1964,7 @@ export class OfflinePlugin extends Plugin {
             }
         } else if (kind === "join") {
             if (flight?.token && !flight.received) {
-                postKeyedSignal(owner, "watch_flight", flight.token, flight.startedAt);
+                this._watchKeyedFlight(flight);
             }
             if (recovery?.token) {
                 postKeyedSignal(owner, "watch_storage", recovery.token, recovery.startedAt);
@@ -1917,6 +1994,10 @@ export class OfflinePlugin extends Plugin {
         } catch (error) {
             if (this._peerKeyedRead === read) {
                 this._reportKeyedFailure(error, "peer_refresh");
+            }
+        } finally {
+            if (this._peerKeyedRead === read) {
+                this._peerKeyedRead = null;
             }
         }
     }
@@ -2252,7 +2333,16 @@ export class OfflinePlugin extends Plugin {
         attempt.received = true;
         const { journal, owner, entry, trace, settled, token } = attempt;
         if (token) {
-            postKeyedSignal(owner, "watch_end", token);
+            let connection;
+            if (attempt.replayNotice) {
+                if (delivered) {
+                    connection = "connected";
+                } else if (response.error instanceof ConnectionLostError && attempt.xhr.status !== 404) {
+                    connection = "lost";
+                }
+            }
+            postKeyedSignal(owner, "watch_end", token, undefined,
+                connection && { connection, observedAt: monotonicTime() });
         }
         const handler = this._keyedHandlers.get(entry.value.name);
         let progress = false;

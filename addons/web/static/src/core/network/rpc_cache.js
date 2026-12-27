@@ -389,8 +389,12 @@ class RPCReadCache {
         return this.withDiskEntry(table, key, async (fence) => {
             const revision = ++fence.revision;
             fence.withheld = true;
-            const remove = () => this.indexedDB.delete(table, key);
-            const deletion = access ? this.withCurrentDisk(access, remove, undefined, "exclusive") : remove();
+            let deletion;
+            if (!access) {
+                deletion = this.indexedDB.delete(table, key);
+            } else if (access.token !== undefined && browser.navigator.locks) {
+                deletion = revokeDisk(this.indexedDB);
+            }
             const deletionComplete = await deletion?.catch(() => false);
             if (deletionComplete && revision === fence.revision) {
                 fence.withheld = false;
@@ -542,7 +546,7 @@ class RPCReadCache {
         key,
         fallback,
         {
-            callback = () => {},
+            callback,
             onSource,
             onDiskRead,
             onRefreshError,
@@ -567,11 +571,8 @@ class RPCReadCache {
             !(request.invalidated && request.ignoreInvalidatedHit);
         const copyResult = (result, request) => {
             const current = isCurrent();
-            if (!current && !canDeliverUnscoped()) {
-                throw this.readError(table);
-            }
-            if (request?.denial) {
-                throw request.denial;
+            if (request?.denial || (!current && !canDeliverUnscoped())) {
+                throw this.readError(table, request?.denial);
             }
             if (request && (!current || !canPreview(request))) {
                 return request.network.then((value) => copyResult(value), (error) => {
@@ -711,10 +712,11 @@ class RPCReadCache {
                         this.notifySource(cb, "network", savedAt, generation, access)
                     );
                     // call the pending request callbacks with the result
-                    const hasChanged = !!fromCacheValue && !jsonEqual(fromCacheValue, result);
+                    let hasChanged;
                     const observeCopy = request.invalidated ? undefined : callbackCopyObservers?.get(result);
                     request.consumers.forEach(({ callback }) => {
-                        if (isCurrent()) {
+                        if (callback && isCurrent()) {
+                            hasChanged ??= Boolean(fromCacheValue) && !jsonEqual(fromCacheValue, result);
                             const copy = deepCopy(result);
                             observeCopy?.(copy);
                             if (!observeCopy || isCurrent()) {

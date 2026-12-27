@@ -16,16 +16,19 @@ import {
 } from "@mail/../tests/mail_test_helpers";
 import { Store } from "@mail/model/store";
 import { prettifyMessageText, trimEmptyBlocksAround } from "@mail/utils/common/format";
-import { after, before, beforeEach, expect, globals, mockDate, test, waitUntil } from "@odoo/hoot";
+import { after, before, beforeEach, describe, expect, freezeTime, globals, mockDate, test, waitUntil } from "@odoo/hoot";
 import { advanceFrame, click, queryAll } from "@odoo/hoot-dom";
-import { markup, signal } from "@odoo/owl";
-import { contains as containsWeb, destroyApp, getService, mockService, onRpc, patchWithCleanup } from "@web/../tests/web_test_helpers";
+import { markup, Resource, signal } from "@odoo/owl";
+import {
+    contains as containsWeb, destroyApp, getService, makeMockServer, makeTestApp, mockService, onRpc, patchWithCleanup,
+} from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
-import { ConnectionLostError, makeErrorFromResponse, rpc, rpcBus } from "@web/core/network/rpc";
+import { ConnectionLostError, makeErrorFromResponse, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { getOfflineJournal, prepareQueueKey } from "@web/core/offline/offline_scope";
-import { registry } from "@web/core/registry";
+import { Registry, registry } from "@web/core/registry";
+import { services } from "@web/core/services";
 import { user } from "@web/core/user";
 import { Mutex } from "@web/core/utils/concurrency";
 import { IndexedDB } from "@web/core/utils/indexed_db";
@@ -686,6 +689,146 @@ test("Show separate history ages, saved notes, gaps, and evicted history", async
     expect(requests).toEqual([]);
 });
 
+for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
+    test(`Mount a 30-note CRM form history: ${mode}`, async () => {
+        const { lead, crm, mail, store } = await setupChatter();
+        const recovered = mode === "recovered";
+        const showsSaved = mode === "saved" || mode === "invalidated";
+        if (mode === "phone" || recovered) {
+            patchWithCleanup(crm, { isPhoneOrApp: () => true });
+        }
+        const windows = [100, 70].map((start) => Array.from({ length: 15 }, (_, offset) => {
+            const id = start - offset;
+            return { ...message(id, lead, `Note ${id}`), related: {} };
+        }));
+        const rows = windows.flat();
+        const notes = rows.map(({ id }) => `Note ${id}`);
+        const requests = [];
+        mountReply(requests, lead, () => rows);
+        mockDate(AFTERNOON);
+        const savedAt = Date.parse(MORNING);
+        const network = Promise.withResolvers();
+        if (showsSaved || recovered) {
+            const details = { id: lead, display_name: "Saved Harbor", name: "Saved Harbor" };
+            expect(await store.saveLead(lead, {
+                specification: { display_name: {}, name: {} }, records: [details],
+            })).toBe(true);
+            const savedWindows = recovered ? [{ window: { limit: 30, messages: [
+                { ...message(80, lead, "Saved before recovery"), related: {} },
+            ] } }] : [
+                { window: { after: 85, limit: 30, messages: windows[0] } },
+                { window: { before: 71, limit: 30, messages: windows[1] } },
+            ];
+            expect(await store.saveHistory(lead, savedWindows, { savedAt })).toBe(true);
+            crm.state.bootOffline = true;
+            after(network.resolve);
+            onRpc(LEAD, "web_read", async ({ parent }) => {
+                await network.promise;
+                return parent();
+            });
+        }
+
+        const frames = new Map();
+        let handle = 0;
+        patchWithCleanup(browser, {
+            requestAnimationFrame(callback) {
+                frames.set(++handle, callback);
+                return handle;
+            },
+            cancelAnimationFrame(id) {
+                frames.delete(id);
+            },
+        });
+        const runFrame = () => {
+            const callbacks = [...frames.values()];
+            frames.clear();
+            for (const callback of callbacks) {
+                callback(performance.now());
+            }
+        };
+        await openFormView(LEAD, lead, { arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">') });
+        const body = ".o-mail-Thread .o-mail-Message-body";
+        const busy = '.o-mail-Thread[aria-busy="true"]';
+        const gap = ".o_crm_offline_history_gap";
+        const noteTexts = () => queryAll(body).map((element) => element.textContent.trim());
+        if (recovered) {
+            await contains(body, { text: "Saved before recovery" });
+            crm.beginRevalidation();
+            await contains(".o-mail-Chatter", { count: 0 });
+            crm.invalidateReads();
+            expect(mail[THREAD].get({ model: LEAD, id: lead })).toBe(undefined);
+            expect(requests).toEqual([]);
+            Object.assign(crm.state, { bootOffline: false, savedScopeBlocked: false, savedCompanyScopeChecked: true });
+            crm.finishRevalidation();
+            network.resolve();
+        }
+        await contains(body, { text: notes[0] });
+        const [first] = queryAll(body);
+        if (mode === "healthy") {
+            expect(noteTexts()).toEqual(notes);
+            expect(busy).toHaveCount(0);
+            expect(requests.length).toBeGreaterThan(0);
+            return;
+        }
+
+        const thread = mail[THREAD].get({ model: LEAD, id: lead });
+        expect(thread.messages.map(({ id }) => id)).toEqual(rows.map(({ id }) => id).reverse());
+        expect(noteTexts()).toEqual(notes.slice(0, 5));
+        expect(busy).toHaveCount(1);
+        expect(gap).toHaveCount(0);
+        expect('.o-mail-Thread button:contains("Load More")').toHaveCount(0);
+        const age = `History: ${formatSavedAge(savedAt)}`;
+        const historyAge = ".o_crm_offline_history_age";
+        if (showsSaved) {
+            expect(historyAge).toHaveText(age);
+        } else {
+            expect(historyAge).toHaveCount(0);
+            expect(requests.filter(([route]) => route === MESSAGES_ROUTE)).toHaveLength(1);
+        }
+        if (mode === "invalidated") {
+            crm.beginRevalidation();
+            await contains(busy, { count: 0 });
+            runFrame();
+            await advanceFrame();
+            expect(body).toHaveCount(0);
+            expect(".o_crm_offline_history_age").toHaveCount(0);
+            expect(requests).toEqual([]);
+            return;
+        }
+
+        const [timeline] = queryAll(busy);
+        const chatter = timeline.closest(".o-mail-Chatter");
+        chatter.style.maxHeight = "180px";
+        chatter.style.overflowY = "auto";
+        chatter.querySelector(".o-mail-Chatter-content").style.flexShrink = "0";
+        timeline.focus({ preventScroll: true });
+        chatter.scrollTop = 60;
+        expect(chatter.scrollTop).toBe(60);
+        for (let count = 10; count <= rows.length; count += 5) {
+            await waitUntil(() => frames.size > 0);
+            runFrame();
+            await contains(body, { count });
+            expect(noteTexts()).toEqual(notes.slice(0, count));
+            expect(chatter.scrollTop).toBe(60);
+        }
+        expect(queryAll(body)[0]).toBe(first);
+        expect(timeline).toBeFocused();
+        expect(busy).toHaveCount(0);
+        expect('.o-mail-Thread button:contains("Load More")').toHaveCount(1);
+        if (showsSaved) {
+            expect(gap).toHaveCount(1);
+            const entries = queryAll(`${body}, ${gap}`).map((element) => element.textContent.trim());
+            expect(entries).toEqual([...notes.slice(0, 15), "Older messages aren't saved on this device.", ...notes.slice(15)]);
+            expect(historyAge).toHaveText(age);
+            expect(requests).toEqual([]);
+        } else {
+            expect(gap).toHaveCount(0);
+            expect(historyAge).toHaveCount(0);
+            expect(requests.filter(([route]) => route === MESSAGES_ROUTE)).toHaveLength(1);
+        }
+    });
+}
+
 for (const concurrent of [false, true]) {
     test(`Capture independent windows at idle from ${concurrent ? "out-of-order replies" : "one reply"}`, async () => {
         const { lead, partner, crm, mail, store, captures } = await setupChatter();
@@ -789,6 +932,29 @@ for (const clear of [false, true]) {
         }
     });
 }
+
+test("Save and reopen a chatter window without native randomUUID", async () => {
+    const { lead, crm, mail, captures, captureTimes } = await setupChatter();
+    const thread = mail[THREAD].insert(threadRow(lead));
+    const saved = message(40, lead, "Saved Harbor note");
+    const requests = [];
+    mountReply(requests, lead, () => [saved]);
+    patchWithCleanup(crypto, { randomUUID: undefined });
+    expect(crypto.randomUUID).toBe(undefined);
+
+    expect(messageIds(await thread.fetchMessagesData())).toEqual([saved.id]);
+    expect(await Promise.all(captures)).toEqual([true]);
+    const reopened = await openCrmOfflineStore({ owner: crm.owner, getCompanyIds: () => [1] });
+    expect(await reopened.getHistoryPage(lead, { limit: 30 })).toEqual({
+        messages: [{ ...saved, related: {} }],
+        missing: false,
+        gaps: [],
+        savedAt: captureTimes[0],
+    });
+    crm.state.crmLost = true;
+    expect(messageIds(await thread.fetchMessagesData())).toEqual([saved.id]);
+    expect(requests).toHaveLength(1);
+});
 
 for (const newestFirst of [true, false]) {
     test(`Keep a newer empty overlap when ${newestFirst ? "newer" : "older"} history saves first`, async () => {
@@ -1941,6 +2107,54 @@ for (const accessChanged of [false, true]) {
     });
 }
 
+for (const owner of ["the same lead", "another lead"]) {
+    test(`A field denial on ${owner} keeps chatter saved during that refresh`, async () => {
+        const { lead, other, crm, store } = await setupChatter();
+        const deniedId = owner === "the same lead" ? lead : other;
+        const metadata = (defaultSubject) => captureChatterMetadata({
+            [THREAD]: [threadRow(lead, { defaultSubject })],
+        }, lead, ["defaultSubject"]);
+        const specification = { name: {}, phone: {} };
+        for (const id of [lead, other]) {
+            await store.saveLead(id, { specification, records: [{ id, name: "Saved lead", phone: "5550100" }] },
+                { savedAt: Date.parse(MORNING) });
+        }
+        await store.saveHistory(lead, metadata("Saved subject"), { savedAt: Date.parse(MORNING) });
+        const savedAt = Date.parse(AFTERNOON);
+        const { version } = await store.getAccessVersion();
+        patchWithCleanup(crm.orm, {
+            async webRead(_model, ids, { specification: requested }) {
+                if (requested.phone && ids.includes(deniedId)) {
+                    if (ids.length === 1 && Object.keys(requested).length === 1) {
+                        const token = crm.beginHistoryLoad(lead);
+                        token.readRevision = crm.state.readRevision;
+                        expect(await crm.capture("saveHistory", [lead, metadata("New subject")], token, savedAt)).toBe(true);
+                    }
+                    throw Object.assign(new Error("Phone is not readable"), {
+                        exceptionName: "odoo.exceptions.AccessError",
+                    });
+                }
+                return ids.map((id) => ({
+                    id, ...Object.fromEntries(Object.keys(requested).map((name) => [name, "Current value"])),
+                }));
+            },
+        });
+        captureReply([], () => ({ [THREAD]: [threadRow(lead, { defaultSubject: "Old reply" })] }));
+        mockDate("2026-02-03T15:00:00Z");
+        const scope = { store, selected: true, context: user.context };
+        const generation = crm.generation;
+        const checked = { accessVersion: version };
+        expect(await crm.refreshLeadBatch(scope, [lead, other], checked, () => crm.isCurrent(generation))).toBe(true);
+        expect(checked.accessVersion).not.toBe(version);
+        expect(crm.state.savedScopeBlocked).toBe(false);
+        crm.state.crmLost = true;
+        expect((await crm.readSaved("getLead", [deniedId])).data.records).toEqual([{ id: deniedId, name: "Current value" }]);
+        expect(await crm.readSaved("getHistoryMetadata", [lead])).toMatchObject({
+            fields: { defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt } },
+        });
+    });
+}
+
 for (const failure of ["details", "history", "changed version", "unavailable cleanup", "details during a recut"]) {
     test(`Authorized CRM refresh with ${failure} leaves no obsolete snapshot displayable`, async () => {
         const { lead, crm, store } = await setupChatter();
@@ -2097,6 +2311,276 @@ for (const slice of ["details", "history"]) {
     });
 }
 
+describe("Background lead freshness", () => {
+    function isolateRefreshStorage() {
+        const crypto = Reflect.get(globals, "crypto", window);
+        const NativeBroadcastChannel = Reflect.get(globals, "BroadcastChannel", window);
+        const factory = window.indexedDB;
+        const prefix = `hoot-crm-freshness-${crypto.randomUUID()}-`;
+        const names = new Set();
+        const connections = new Set();
+        patchWithCleanup(window, {
+            get crypto() { return crypto; },
+            BroadcastChannel: class {
+                constructor(name) {
+                    return new NativeBroadcastChannel(prefix + name);
+                }
+            },
+        });
+        patchWithCleanup(factory, {
+            open(name, ...args) {
+                if (!["offline_queue", "crm_offline", "rpc"].includes(name)) {
+                    return super.open(name, ...args);
+                }
+                const scopedName = prefix + name;
+                names.add(scopedName);
+                const request = super.open(scopedName, ...args);
+                request.addEventListener("success", () => connections.add(request.result));
+                return request;
+            },
+        });
+        after(async () => {
+            for (const connection of connections) {
+                connection.close();
+            }
+            await Promise.all([...names].map((name) => new Promise((resolve, reject) => {
+                const request = factory.deleteDatabase(name);
+                request.onsuccess = resolve;
+                request.onerror = () => reject(request.error);
+                request.onblocked = () => reject(new Error(`Test database is still open: ${name}`));
+            })));
+        });
+    }
+
+    async function setupRefresh() {
+        isolateRefreshStorage();
+        const { loader } = odoo;
+        const ModuleLoader = Object.getPrototypeOf(loader.constructor);
+        const page = new ModuleLoader();
+        page.factories = new Map(loader.factories);
+        page.modules = new Map(loader.modules);
+        page.modules.set("@web/core/registry", { registry: new Registry() });
+        page.modules.set("@web/core/services", { services: new Resource() });
+        page.startModule("@web/core/network/rpc");
+        page.startModule("@web/core/network/rpc_cache");
+        const ownerScope = page.startModule("@web/core/offline/offline_scope");
+        const { OfflinePlugin } = page.startModule("@web/core/offline/offline_plugin");
+        page.startModule("@crm/offline/crm_offline_store");
+        page.startModule("@crm/offline/crm_offline_boot_check");
+        const { crmOfflineService } = page.startModule("@crm/offline/crm_offline_service");
+        OfflinePlugin.id = "CrmFreshnessOfflinePlugin";
+        services.add(OfflinePlugin);
+        after(() => services.delete(OfflinePlugin));
+        after(ownerScope.retainOfflineMenuScope());
+        mockService("crm_offline", (env, dependencies) => {
+            const crm = crmOfflineService.start(env, dependencies);
+            patchWithCleanup(crm, { isPhoneOrApp: () => false });
+            return crm;
+        });
+        await makeMockServer();
+        const owner = await ownerScope.registerOnlineOwner();
+        expect(await ownerScope.getReadKey()).toBeInstanceOf(CryptoKey);
+        await makeTestApp();
+        const crm = getService("crm_offline");
+        crm.startInitialization?.();
+        await crm.initialization;
+        expect(crm.owner).toBe(owner);
+        const store = await crm.getStore();
+        const { version: accessVersion } = await store.getAccessVersion();
+        const scope = { store, selected: true, context: user.context };
+        const generation = crm.generation;
+        return { crm, store, scope, checked: { accessVersion }, isCurrent: () => crm.isCurrent(generation) };
+    }
+
+    function accessError() {
+        const error = new RPCError();
+        error.exceptionName = "odoo.exceptions.AccessError";
+        return error;
+    }
+
+    for (const partial of [false, true]) {
+        test(`A delayed ${partial ? "partial" : "batched"} refresh preserves newer foreground details and age`, async () => {
+            const { crm, store, scope, checked, isCurrent } = await setupRefresh();
+            const [first, racing] = partial ? [3, 4] : [1, 2];
+            const fields = { name: "Background", phone: "Saved phone", email_from: "Latest email" };
+            const specification = partial ? { name: {}, phone: {}, email_from: {} } : { name: {} };
+            const snapshot = (id, name) => ({ specification, records: [{ id, name }] });
+            freezeTime();
+            mockDate("2026-02-04T10:42:00");
+            for (const id of [first, racing]) {
+                expect(await store.saveLead(id, snapshot(id, "Saved"))).toBe(true);
+            }
+            mockDate("2026-02-04T10:42:01");
+            const fetchedAt = Date.now();
+            const saveLead = store.saveLead.bind(store);
+            const foregroundData = snapshot(racing, "Foreground");
+            const accessVersion = checked.accessVersion;
+            let foregroundSavedAt;
+            const commitForeground = async () => {
+                mockDate("2026-02-04T10:42:02");
+                foregroundSavedAt = Date.now();
+                expect(await saveLead(racing, foregroundData, { accessVersion, savedAt: foregroundSavedAt })).toBe(true);
+                mockDate("2026-02-04T10:42:03");
+            };
+            patchWithCleanup(crm.orm, {
+                async webRead(_model, ids, { specification: requested }) {
+                    if (partial && ids.includes(racing)) {
+                        if (requested.phone) {
+                            throw accessError();
+                        }
+                        if (requested.email_from) {
+                            await commitForeground();
+                        }
+                    }
+                    const values = Object.fromEntries(Object.keys(requested).map((key) => [key, fields[key]]));
+                    return ids.map((id) => ({ id, ...values }));
+                },
+            });
+            patchWithCleanup(store, {
+                async saveLead(id, data, options) {
+                    if (!partial && id === first) {
+                        await commitForeground();
+                    }
+                    const saved = await super.saveLead(id, data, options);
+                    expect.step([id, options.savedAt, saved]);
+                    if (partial && id === racing) {
+                        expect(data.records).toEqual([{ id, name: fields.name, email_from: fields.email_from }]);
+                    }
+                    return saved;
+                },
+            });
+            expect(await crm.refreshLeadBatch(scope, [first, racing], checked, isCurrent)).toBe(true);
+            expect.verifySteps([[first, fetchedAt, true], [racing, fetchedAt, false]]);
+            expect(await store.getLead(first)).toMatchObject({ savedAt: fetchedAt });
+            expect(await store.getLead(racing)).toEqual({ data: foregroundData, savedAt: foregroundSavedAt });
+            expect((await store.getAccessVersion()).version).toBe(accessVersion);
+        });
+    }
+
+    test("Background refresh evicts a lead when its base read is denied", async () => {
+        const { crm, store, scope, checked, isCurrent } = await setupRefresh();
+        const id = 5;
+        const specification = { name: {} };
+        const accessVersion = checked.accessVersion;
+        expect(await store.saveLead(id, { specification, records: [{ id, name: "Saved" }] })).toBe(true);
+        patchWithCleanup(crm.orm, {
+            async webRead(_model, ids, { specification }) {
+                expect.step([ids, specification]);
+                throw accessError();
+            },
+        });
+        expect(await crm.refreshLeadBatch(scope, [id], checked, isCurrent)).toBe(true);
+        expect.verifySteps([[[id], specification], [[id], {}]]);
+        expect(await store.getLead(id)).toBe(undefined);
+        expect(crm.isLeadRevoked(id)).toBe(true);
+        expect(checked.accessVersion).not.toBe(accessVersion);
+    });
+});
+
+for (const outcome of [
+    "denied", "older denial", "empty result", "interrupted", "other company scope", "unavailable write", "changed version",
+]) {
+    test(`A partial lead refresh handles field evidence: ${outcome}`, async () => {
+        const { lead, other, crm, store: activeStore } = await setupChatter();
+        const selected = outcome !== "other company scope";
+        const companies = [...user.context.allowed_company_ids, 99];
+        const otherStore = await activeStore.forCompanyScope(companies);
+        const store = selected ? activeStore : otherStore;
+        const context = selected ? user.context : { ...user.context, allowed_company_ids: companies };
+        const scope = { store, selected, context };
+        const generation = crm.generation;
+        const { version: accessVersion } = await store.getAccessVersion();
+        const checked = { accessVersion };
+        const specification = { name: {}, phone: {}, email_from: {} };
+        const snapshot = (id, values) => ({ specification, records: [{ id, ...values }] });
+        const foreground = { name: "Foreground name", phone: "Saved phone", email_from: "Foreground email" };
+        const otherLead = snapshot(other, { name: "Other lead", phone: "Other phone" });
+        const notices = [];
+        const viewport = [];
+        const peer = new browser.BroadcastChannel(crm.readInvalidationChannel.name);
+        after(() => peer.close());
+        peer.addEventListener("message", ({ data }) => notices.push(data));
+        crm.env.bus.addEventListener("CRM_OFFLINE:READ_DATA_INVALIDATED", ({ detail }) => viewport.push(detail.ids));
+        freezeTime();
+        mockDate("2026-02-04T10:42:00Z");
+        expect(await store.saveLead(lead, snapshot(lead, { name: "Saved name" }))).toBe(true);
+        expect(await store.saveLead(other, otherLead)).toBe(true);
+        if (!selected) {
+            expect(await activeStore.saveLead(lead, snapshot(lead, foreground))).toBe(true);
+        }
+        if (outcome === "unavailable write") {
+            patchWithCleanup(store, {
+                saveLead(id, data, options) {
+                    return options?.deniedFields?.size ? false : super.saveLead(id, data, options);
+                },
+            });
+        }
+        mockDate("2026-02-04T10:42:01Z");
+        let foregroundSavedAt;
+        const saveForeground = async () => {
+            foregroundSavedAt = Date.now();
+            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(true);
+        };
+        onRpc("/web/dataset/call_kw/crm.lead/web_read", async (request) => {
+            const { id, params } = await request.json();
+            const fields = Object.keys(params.kwargs.specification);
+            if (fields.length === 1 && fields[0] === "phone") {
+                expect.step("phone checked separately");
+                mockDate("2026-02-04T10:42:03Z");
+                return outcome === "empty result" ? [] : chatterRpcError(id, "odoo.exceptions.AccessError", "Phone denied");
+            }
+            if (fields.includes("phone")) {
+                return chatterRpcError(id, "odoo.exceptions.AccessError", "Field read denied");
+            }
+            if (fields[0] === "name" && outcome !== "older denial") {
+                mockDate("2026-02-04T10:42:02Z");
+                await saveForeground();
+            }
+            if (fields[0] === "email_from") {
+                if (outcome === "older denial") {
+                    mockDate("2026-02-04T10:42:04Z");
+                    await saveForeground();
+                } else if (outcome === "interrupted") {
+                    crm.state.transportLoss++;
+                } else if (outcome === "changed version") {
+                    expect(await otherStore.clearReadData({ nextAccessVersion: "new access version" })).toBe(true);
+                }
+            }
+            return [{ id: lead, ...Object.fromEntries(fields.map((name) => [name, "Older background value"])) }];
+        });
+        const blocked = outcome === "unavailable write";
+        expect(await crm.refreshLeadBatch(scope, [lead], checked, () => crm.isCurrent(generation)))
+            .toBe(!blocked && outcome !== "interrupted" && outcome !== "changed version");
+        expect.verifySteps(["phone checked separately"]);
+        const removed = outcome === "denied" || outcome === "other company scope";
+        const expected = { ...foreground };
+        if (removed) {
+            delete expected.phone;
+            await waitUntil(() => notices.length);
+            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(false);
+            expect(checked.accessVersion).not.toBe(accessVersion);
+        } else {
+            expect(checked.accessVersion).toBe(accessVersion);
+        }
+        if (blocked) {
+            await waitUntil(() => notices.length);
+            expect(crm.state.savedScopeBlocked).toBe(true);
+            crm.state.crmLost = true;
+            expect(await crm.readSaved("getLead", [lead])).toBe(undefined);
+        } else {
+            expect(crm.state.savedScopeBlocked).toBe(false);
+        }
+        expect(viewport).toEqual(removed ? [selected ? [lead] : []] : blocked ? [undefined] : []);
+        expect(notices).toEqual(removed ? [crm.owner.epoch] : blocked ? [`blocked:${crm.owner.epoch}`] : []);
+        expect(await store.getLead(lead)).toEqual({ data: snapshot(lead, expected), savedAt: foregroundSavedAt });
+        expect(await store.getLead(other)).toMatchObject({ data: otherLead });
+        if (!selected) {
+            expect(await activeStore.getLead(lead)).toMatchObject({ data: snapshot(lead, foreground) });
+        }
+        expect(crm.isLeadRevoked(lead)).toBe(false);
+    });
+}
+
 test("A partial history update does not prove stale chatter is gone", async () => {
     const { lead, other, crm, store } = await setupChatter();
     const peer = new browser.BroadcastChannel(crm.readInvalidationChannel.name);
@@ -2200,9 +2684,8 @@ test("Reconnect and recut keep the authorized lead after a Contact read is denie
     expect(mail[THREAD].get({ model: LEAD, id: lead }).suggestedRecipients).toEqual([]);
 });
 
-test.config({ timeout: 15_000 });
-test("Show the replayed note when CRM traffic recovers after scope revalidation", async () => {
-    const { lead, crm, store, mail } = await setupChatter();
+async function checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground) {
+    const { lead, crm, store, mail, captures } = await setupChatter();
     const readinessChecks = mockChatterReadiness();
     let cut = false;
     onRpc("/web/webclient/version_info", () => cut ? new Response("", { status: 502 }) : ({}));
@@ -2226,20 +2709,19 @@ test("Show the replayed note when CRM traffic recovers after scope revalidation"
             return new Response("", { status: 502 });
         }
         const windows = chatter.filter(([name]) => name === MESSAGES_ROUTE);
-        const around = windows.find(([, { fetch_params }]) => fetch_params.around);
-        if (committed && windows.length && !around && context?.active_test !== false &&
+        const around = windows.filter(([, { fetch_params }]) => fetch_params.around);
+        if (committed && windows.length && !around.length && context?.active_test !== false &&
             readinessChecks() === 3 && !crm.state.checking && !crm.state.awaitingScope) {
             entered.resolve(windows.map(([, { fetch_params }]) => fetch_params));
             await release.promise;
         }
-        if (around) {
-            aroundFetches.push(around[1].fetch_params);
-        }
-        const row = around ? posted : saved;
+        aroundFetches.push(...around.map(([, { fetch_params }]) => fetch_params));
         return {
             [THREAD]: [leadThread],
-            [MESSAGE]: [row],
-            DataResponse: windows.map(([, , id]) => ({ id, _resolve: true, messages: [row.id] })),
+            [MESSAGE]: [...(around.length ? [posted] : []), ...(around.length < windows.length ? [saved] : [])],
+            DataResponse: windows.map(([, { fetch_params }, id]) => ({
+                id, _resolve: true, messages: [fetch_params.around ? posted.id : saved.id],
+            })),
         };
     });
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
@@ -2257,10 +2739,21 @@ test("Show the replayed note when CRM traffic recovers after scope revalidation"
 
     let savedLeadRefresh;
     const openHistoryRefresh = Promise.withResolvers();
+    const allowPostReplayRefresh = Promise.withResolvers();
+    const recoveredSavedLeadRefresh = Promise.withResolvers();
     after(openHistoryRefresh.resolve);
+    after(allowPostReplayRefresh.resolve);
+    after(recoveredSavedLeadRefresh.resolve);
     patchWithCleanup(crm, {
         refreshSavedLeads(...args) {
-            return (savedLeadRefresh = super.refreshSavedLeads(...args));
+            const recovered = readinessChecks() === 3;
+            savedLeadRefresh = recovered && refreshAfterForeground
+                ? allowPostReplayRefresh.promise.then(() => super.refreshSavedLeads(...args))
+                : super.refreshSavedLeads(...args);
+            if (recovered) {
+                recoveredSavedLeadRefresh.resolve(savedLeadRefresh);
+            }
+            return savedLeadRefresh;
         },
         onKeyedRetired(retired) {
             if (retired.key === entry.key) {
@@ -2314,6 +2807,9 @@ test("Show the replayed note when CRM traffic recovers after scope revalidation"
     expect(windows.some(({ after, around, before }) => !after && !around && !before)).toBe(true);
     await contains("[role=status]", { text: "Checking access and refreshing history…" });
     expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
+    if (!refreshAfterForeground) {
+        await recoveredSavedLeadRefresh.promise;
+    }
     expect(aroundFetches).toEqual([]);
     release.resolve();
     await contains(".o-mail-Message[data-persistent] .o-mail-Message-body", {
@@ -2325,12 +2821,83 @@ test("Show the replayed note when CRM traffic recovers after scope revalidation"
     expect(thread.persistentMessages.filter(({ id }) => id === posted.id)).toHaveLength(1);
     expect(thread.transientMessages).toHaveLength(0);
     expect(".o_crm_offline_note_status").toHaveCount(0);
+    await Promise.all(captures);
+    allowPostReplayRefresh.resolve();
+    await recoveredSavedLeadRefresh.promise;
     expect(aroundFetches).toEqual([{ around: posted.id, limit: 2 }]);
     expect(crm.generation).toBeGreaterThan(settlementGeneration);
     expect(readinessChecks()).toBe(3);
     expect(await crm.offline.keyedEntries("crm")).toEqual([]);
     expect(attempts).toHaveLength(1);
     expect.verifySteps([]);
+}
+
+for (const refreshAfterForeground of [false, true]) {
+    const title = "Show the replayed note when CRM traffic recovers after scope revalidation";
+    test.config({ timeout: 15_000 });
+    test(refreshAfterForeground ? `${title} with a later background refresh` : title,
+        () => checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground));
+}
+
+test("Share the queue projection when showing pending notes for the open lead", async () => {
+    const { lead, other, crm, mail } = await setupChatter();
+    mountReply([], lead);
+    await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+    const thread = await waitUntil(() => {
+        const current = mail[THREAD].get({ model: LEAD, id: lead });
+        return crm.canReadNoteThread(current) && current;
+    });
+
+    const { offline } = crm;
+    await crm.refreshEntries(offline.keyedRevision());
+    const note = (leadId, text) => ({
+        key: `note-${leadId}`,
+        state: "pending",
+        value: crmOfflineOperations.prepare({
+            kind: "message_post", params: noteParams(leadId, `<p>${text}</p>`), noteText: text,
+        }),
+    });
+    const entry = note(lead, "Pending Harbor note");
+    mockQueueProjection(crm, [entry, note(other, "Pending Hill note")]);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(release.resolve);
+    const projections = [];
+    const reads = [];
+    patchWithCleanup(offline, {
+        async keyedProjection(...args) {
+            projections.push(offline.keyedRevision());
+            const projection = await super.keyedProjection(...args);
+            entered.resolve();
+            await release.promise;
+            return projection;
+        },
+        keyedEntries(name, options) {
+            if (name === "crm") {
+                reads.push(options?.keys);
+            }
+            return super.keyedEntries(...arguments);
+        },
+    });
+
+    const revision = offline.keyedRevision() + 1;
+    offline.keyedRevision.set(revision);
+    await entered.promise;
+    await advanceFrame();
+    expect(crm.state.queueRevision).not.toBe(revision);
+    expect(projections).toEqual([revision]);
+    expect(reads).toEqual([]);
+    expect(".o_crm_offline_note_status").toHaveCount(0);
+
+    release.resolve();
+    await contains(".o_crm_offline_note_status", { text: "Waiting to send", count: 1 });
+    expect(".o-mail-Message-body").toHaveText("Pending Harbor note");
+    expect(projections).toEqual([revision]);
+    expect(reads).toEqual([[entry.key]]);
+
+    crm.state.awaitingScope = true;
+    await contains(".o_crm_offline_note_status", { count: 0 });
+    expect(thread.transientMessages).toHaveLength(0);
 });
 
 test("Keep the first healthy CRM Composer note out of backlog before and after its reply", async () => {
@@ -3114,6 +3681,74 @@ for (const refused of [false, true]) {
         expect(mail[ACTIVITY].get(otherRow.id).exists()).toBe(true);
     });
 }
+
+test("Read only the visible lead's pending activities when the service publishes the queue", async () => {
+    const { lead, other, crm, captures } = await setupChatter();
+    const target = activity(11, lead, "Call Harbor");
+    const untouched = activity(12, lead, "Write to Harbor");
+    const { offline } = crm;
+    patchWithCleanup(crm, { getChatterEntries: async () => [] });
+    mountReply([], lead, () => [message(40, lead, "Harbor note")], () => [target, untouched]);
+    await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+    await contains(".o-mail-Activity", { text: target.summary });
+    await Promise.all(captures);
+    crm.state.crmLost = true;
+    await contains(".o_crm_offline_activity_age");
+    await crm.refreshEntries(offline.keyedRevision());
+
+    const completion = (leadId, activityId, companies = [1]) => ({
+        key: `activity-${activityId}`,
+        state: "pending",
+        value: crmOfflineOperations.prepare({
+            kind: "call_kw",
+            params: {
+                model: ACTIVITY, method: "action_feedback", args: [[activityId]],
+                kwargs: { context: { allowed_company_ids: companies } },
+            },
+            activityThread: { model: LEAD, id: leadId },
+        }),
+    });
+    const entry = completion(lead, target.id);
+    mockQueueProjection(crm, [entry, completion(other, 13), completion(lead, untouched.id, [2])]);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(release.resolve);
+    const refreshes = [];
+    const requestedKeys = [];
+    patchWithCleanup(crm, {
+        refreshEntries(revision) {
+            refreshes.push(revision);
+            return super.refreshEntries(revision);
+        },
+    });
+    patchWithCleanup(offline, {
+        async keyedProjection(...args) {
+            const projection = await super.keyedProjection(...args);
+            entered.resolve();
+            await release.promise;
+            return projection;
+        },
+        keyedEntries(name, options) {
+            if (name === "crm") {
+                requestedKeys.push(options?.keys);
+            }
+            return super.keyedEntries(...arguments);
+        },
+    });
+    const revision = offline.keyedRevision() + 1;
+    offline.keyedRevision.set(revision);
+    await entered.promise;
+    await advanceFrame();
+    expect(crm.state.queueRevision).not.toBe(revision);
+    expect(requestedKeys).toEqual([]);
+    await contains(".o-mail-Activity", { text: target.summary });
+
+    release.resolve();
+    await contains(".o-mail-Activity", { text: target.summary, count: 0 });
+    await contains(".o-mail-Activity", { text: untouched.summary, count: 1 });
+    expect(refreshes).toEqual([revision]);
+    expect(requestedKeys).toEqual([[entry.key]]);
+});
 
 test("A restored activity cannot be submitted before the queue projection has loaded", async () => {
     const { lead, crm, mail, store } = await setupChatter();

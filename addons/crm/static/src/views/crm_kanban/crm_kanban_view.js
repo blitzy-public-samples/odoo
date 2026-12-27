@@ -1,4 +1,4 @@
-import { Component, computed, onMounted, onPatched, onWillPatch, onWillUnmount, signal, untrack, useEffect, useListener, useProps, xml } from "@odoo/owl";
+import { Component, computed, onMounted, onPatched, onWillDestroy, onWillPatch, onWillUnmount, signal, untrack, useEffect, useListener, useProps, xml } from "@odoo/owl";
 import { _t } from "@web/core/l10n/translation";
 import { getPopoverForTarget } from "@web/core/popover/popover";
 import { usePopover } from "@web/core/popover/popover_hook";
@@ -250,6 +250,17 @@ export const crmKanbanView = {
             }
             this.model.crmCanEdit = this.props.archInfo.activeActions.edit && !this.props.readonly;
             this.guardQuickCreate();
+            if (this.env.config.actionXmlId === PIPELINE && this.modelOptions.lazy &&
+                crmOffline.secureContext && !crmOffline.isPhoneOrApp() && !this.crmDegraded) {
+                const { promise, resolve } = Promise.withResolvers();
+                const release = () => {
+                    this.model.crmInitialPanelMount = undefined;
+                    resolve();
+                };
+                this.model.crmInitialPanelMount = promise;
+                onMounted(release);
+                onWillDestroy(release);
+            }
             let clearViewContext;
             onMounted(() => {
                 clearViewContext = crmOffline.setViewContext({
@@ -398,17 +409,25 @@ export const crmKanbanView = {
             return current ? root : undefined;
         }
 
+        crmReadHeld = computed(() => Boolean(this.model.crmLoad?.held()));
+
         get crmCanRender() {
             const { crmOffline } = this.env;
-            const loaded = this.crmLoaded();
-            const token = this.model.crmLoad;
-            if (token?.held() || (token && !loaded)) {
+            if (this.crmReadHeld()) {
                 return false;
             }
             if (crmOffline.isReadDegraded()) {
                 return Boolean(crmOffline.canUseSavedData() && this.crmCurrentRoot && !this.model.crmPipelineMissing);
             }
-            return !crmOffline.owner || ((!crmOffline.checkingPipelineScope ||
+            const checkingScope = crmOffline.owner && crmOffline.checkingPipelineScope;
+            const trackRoot = this.crmDegraded || crmOffline.isPhoneOrApp() || checkingScope;
+            // On a healthy desktop, the model notifies the view after publishing the root.
+            const loaded = trackRoot ? this.crmLoaded() : untrack(this.crmLoaded);
+            const token = trackRoot ? this.model.crmLoad : untrack(() => this.model.crmLoad);
+            if (token && !loaded) {
+                return false;
+            }
+            return !crmOffline.owner || ((!checkingScope ||
                 (loaded?.token && this.model._canUseDesktopBootNetwork(loaded.token))) &&
                 !crmOffline.revokedSelection && crmOffline.ownerActive &&
                 (!loaded?.token || (loaded.token.readRevision === crmOffline.state.readRevision &&
@@ -417,13 +436,16 @@ export const crmKanbanView = {
 
         get crmHelperReason() {
             const { crmOffline } = this.env;
-            const token = this.model.crmLoad;
-            if (token?.held()) {
+            if (this.crmReadHeld()) {
+                const token = this.model.crmLoad;
                 return !token.pending && token.missingPipeline && this.crmDegraded &&
                     crmOffline.isLoadCurrent(token) ? "missing_pipeline" : "held_read";
             }
-            if (this.crmDegraded && token && crmOffline.isLoadCurrent(token) && !this.crmCanRender) {
-                return "held_read";
+            if (this.crmDegraded) {
+                const token = this.model.crmLoad;
+                if (token && crmOffline.isLoadCurrent(token) && !this.crmCanRender) {
+                    return "held_read";
+                }
             }
         }
 
@@ -751,14 +773,15 @@ export const crmKanbanView = {
             }
             const { token } = this.crmLoaded();
             const { resId } = record;
+            const controller = crmOffline.action.currentController;
+            const action = controller?.action;
+            const isSelectionCurrent = () => activation === this.crmLeadActivation &&
+                crmOffline.action.currentController === controller && controller?.action === action &&
+                token === this.model.crmLoad && crmOffline.isLoadCurrent(token) && this.crmIsCurrentLead(record);
             let saved = crmOffline.isLeadSaved(resId);
             if (!saved && crmOffline.isLeadMembershipUnresolved(resId, token)) {
-                const controller = crmOffline.action.currentController;
-                const action = controller?.action;
                 saved = await crmOffline.hasSavedLeadSnapshot(resId, token);
-                if (activation !== this.crmLeadActivation || crmOffline.action.currentController !== controller ||
-                    controller?.action !== action || token !== this.model.crmLoad ||
-                    !crmOffline.isLoadCurrent(token) || !this.crmIsCurrentLead(record)) {
+                if (!isSelectionCurrent()) {
                     return;
                 }
                 if (saved === undefined) {
@@ -774,12 +797,30 @@ export const crmKanbanView = {
                 return;
             }
             const activeIds = Array.from(this.crmCardIndex().values(), ({ resId }) => resId);
-            return openCrmBootPipelineLead(crmOffline, resId, { ...options, activeIds }) ?? super.openRecord(record, options);
+            const opening = openCrmBootPipelineLead(crmOffline, resId, { ...options, activeIds, isSelectionCurrent });
+            if (!opening || (await opening === false && isSelectionCurrent())) {
+                return super.openRecord(record, options);
+            }
         }
     },
     ControlPanel: CrmControlPanel,
     Model: CrmKanbanModel,
-    Renderer: CrmKanbanRenderer,
+    Renderer: class extends CrmKanbanRenderer {
+        setup() {
+            super.setup();
+            const kanban = this.env.crmKanbanController;
+            if (kanban && this.env.config.actionXmlId === PIPELINE) {
+                const confirmRender = () => {
+                    const loaded = kanban.crmLoaded();
+                    if (loaded?.token && loaded.root.id === this.props.list.id) {
+                        kanban.model.confirmCrmPipelineRender(loaded.token);
+                    }
+                };
+                onMounted(confirmRender);
+                onPatched(confirmRender);
+            }
+        }
+    },
     SearchModel: CrmSearchModel,
     buttonTemplate: "crm.Kanban.Buttons",
 };

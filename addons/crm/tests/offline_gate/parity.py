@@ -60,6 +60,11 @@ RESAMPLES = 10_000
 SEED = 148
 IDLE_SECONDS = 0.25
 SETTLE_SECONDS = 30
+_TIMING_REPEAT_POLICY = {
+    'control_arms': ('pin', 'aa'), 'per_round_limit': 1, 'initial_limit': 2, 'rerun_limit': 4,
+    'trigger': 'A pinned control arm stops without a result in a timing round.',
+    'replacement': 'Discard the incomplete round and repeat it once in the same arm order.',
+}
 _STATIC = re.compile(r'^/(?:web/assets/|[\w]+/static/)[^/].*')
 _SQL_TOKEN = re.compile(r"'(?:''|[^'])*'|\"(?:\"\"|[^\"])*\"|\$[a-zA-Z_]*\$|[a-zA-Z_][\w$]*|\d+(?:\.\d+)?|[^\s]")
 _SAVEPOINT = re.compile(r'(?:SAVEPOINT|(?:RELEASE|ROLLBACK TO) SAVEPOINT) "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"')
@@ -153,6 +158,12 @@ _PROBE = r'''(() => {
     const logoutLineages = new Map();
     let logoutTransactions = 0;
     const epochPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+    const isLookupToken = value => typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+    function pipelineAddress(key) {
+        if (!Array.isArray(key) || typeof key[0] !== 'string' || !epochPattern.test(key[0]) ||
+            key[1] !== 'data' || !isLookupToken(key[2]) || !isLookupToken(key[4])) return {};
+        return {epoch: key[0], pipelineAddress: JSON.stringify([key[2], key[4]])};
+    }
     function isPrefixRange(key, ...prefix) {
         if (Object.prototype.toString.call(key) !== '[object IDBKeyRange]') return false;
         const {lower, upper, lowerOpen, upperOpen} = key;
@@ -253,8 +264,6 @@ _PROBE = r'''(() => {
                 } else if (crmRecord && epochPattern.test(address[0])) {
                     kind = address[1] === 'data' ? address[3] : address[1];
                     if (op === 'delete' && isPrefixRange(key, address[0])) kind = 'crm-owner-prefix';
-                    if (kind === 'pipelineRef' && op === 'delete' &&
-                        (address.length !== 5 || !isPrefixRange(key, ...address))) kind = null;
                 } else {
                     kind = store === 'scope' ? key[0] : key[2];
                 }
@@ -262,6 +271,17 @@ _PROBE = r'''(() => {
             if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline', 'pipelineChoice',
                   'pipelineRef', 'lead', 'history', 'historyMeta', 'historyWindow', 'snapshot', 'readiness',
                   'lookupKey', 'accessVersion', 'accessSignature', 'scope', 'crm-owner-prefix'].includes(kind)) kind = null;
+            let pipelineKey = {}, pipelineSavedAt;
+            if (crmRecord && kind === 'pipelineRef' && op === 'delete') {
+                if (Array.isArray(key) && key.length === 6 && key[3] === 'pipelineRef' && isLookupToken(key[5])) {
+                    pipelineKey = pipelineAddress(key);
+                }
+                if (pipelineKey.pipelineAddress) kind = 'pipelineRef-exact';
+                else if (address.length !== 5 || !isPrefixRange(key, ...address)) kind = null;
+            } else if (crmRecord && kind === 'pipeline' && op === 'put' && key?.length === 5) {
+                pipelineKey = pipelineAddress(key);
+                if (pipelineKey.pipelineAddress) pipelineSavedAt = args[0]?.savedAt;
+            }
             const state = kind === 'active' && ['active', 'ended'].includes(args[0]?.state) ? args[0].state : null;
             let logoutHandoff = {};
             if (db === 'offline_queue' && store === 'scope' && op === 'put' && state === 'ended') {
@@ -337,7 +357,8 @@ _PROBE = r'''(() => {
             const menu = menuTransactions.get(this.transaction);
             emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...logoutHandoff, offlineAddress,
                          crm_tx, journal_tx, rpc_tx, ownerBoot, historyEpoch, historyScope, historyWindow, historyRange,
-                         rpcReference, menu_tx: menu?.menu_tx, ...(menu ? menuWrite(menu, store, op, key, args[0]) : {}),
+                         ...pipelineKey, pipelineSavedAt, rpcReference, menu_tx: menu?.menu_tx,
+                         ...(menu ? menuWrite(menu, store, op, key, args[0]) : {}),
                          boot: performance.timeOrigin});
             if (db === 'offline_queue' && store === 'queue' && op === 'add') {
                 const tx = this.transaction;
@@ -572,11 +593,13 @@ _PROBE = r'''(() => {
                     return native.apply(this, args);
                 });
                 wrap(service, 'capture', function (capture, parameters) {
-                    const [method, args] = parameters;
+                    const [method, args, , savedAt] = parameters;
                     const previous = capturing;
                     const leadIds = method === 'savePipeline' && args?.[0]?.leadIds;
-                    capturing = ['savePipeline', 'saveLead', 'saveHistory'].includes(method)
-                        ? {method, refs: Array.isArray(leadIds) ? new Set(leadIds).size : 0} : undefined;
+                    capturing = ['savePipeline', 'saveLead', 'saveHistory'].includes(method) ? {
+                        method, refs: Array.isArray(leadIds) ? new Set(leadIds).size : 0,
+                        pipelineSavedAt: method === 'savePipeline' ? savedAt : undefined,
+                    } : undefined;
                     try {
                         return capture.apply(this, parameters);
                     } finally {
@@ -1183,6 +1206,7 @@ class _Desktop:
         self.dark = dark
         self.language = language
         self.current = 'setup'
+        self.expected_path = None
         self.settled_document = None
         self.activity_events = []
         self.completed_requests = set()
@@ -1238,7 +1262,9 @@ class _Desktop:
     def login(self, role):
         login, password = self.target.fixtures.credentials(role)
         query = urlencode({'db': self.database.name, 'redirect': '/web/login_successful'})
-        self.open(f'/web/login?{query}', 'input[name=login]')
+        self.chrome.navigate(f'/web/login?{query}')
+        ready_login = self._selector('body[is-ready=true] form.oe_login_form input[name=login]')
+        self.chrome.wait_for(f'Boolean({ready_login})', timeout=SETTLE_SECONDS)
         self.edit('input[name=login]', login)
         self.edit('input[name=password]', password)
         self.click('form button[type=submit]')
@@ -1563,8 +1589,17 @@ class _Desktop:
         return _successful(row) and (row['state'] in ('finished', 'redirect') or
                                      (_is_logout_post(row) and row['request_id'] in self.completed_requests))
 
+    def _timing_response_body(self, row):
+        media_type = row.get('headers', {}).get('content-type', '').split(';', 1)[0].strip().lower()
+        if row['target_type'] != 'page' or not 200 <= row.get('status', 0) < 300 or media_type != 'application/json':
+            return False
+        path = _path(row)
+        return bool((self.expected_path and re.search(self.expected_path, path))
+                    or (self.current in _LOGOUT_STEPS and path == '/web/login' and row['resource_type'] == 'Document'))
+
     def step(self, name, action, *, request=None):
         self.current = name
+        self.expected_path = request
         network = len(self.chrome.network_records())
         storage = len(self.chrome.storage_events()) if self.capture else 0
         if self.capture and self.sql_collected is None:
@@ -1726,6 +1761,8 @@ def _environment_key(facts):
 def _observe(target, configuration, arm, *, capture, dark, language):
     facts = _facts(target, configuration, arm)
     driver = _Desktop(target, capture=capture, dark=dark, language=language)
+    if not capture:
+        target.chrome.response_body_filter = driver._timing_response_body
     problem = ''
     try:
         driver.run()
@@ -2219,6 +2256,24 @@ def _menu_writes(run):
     return {index for transactions in matched.values() if len(transactions) == 1 for index, _ in transactions[0]}
 
 
+def _pipeline_ref_delete_addresses(commits, writes, puts, receipts):
+    refs_by_address, allowed = {}, {}
+    for key in sorted(commits, key=commits.__getitem__):
+        for put in puts.get(key, ()):
+            address = put['epoch'], put['pipelineAddress']
+            previous_refs = refs_by_address.pop(address, 0)
+            receipt = receipts.get(key)
+            saved_at = put.get('pipelineSavedAt')
+            if (not receipt or saved_at is None or saved_at != receipt.get('pipelineSavedAt')
+                    or not receipt['at'] <= put['at'] <= commits[key]):
+                continue
+            refs_by_address[address] = receipt['refs']
+            exact_deletes = writes[key]['delete', 'pipelineRef-exact']
+            if 0 < exact_deletes <= previous_refs and not writes[key]['delete', 'pipelineRef']:
+                allowed[key] = address
+    return allowed
+
+
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
         fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls',
@@ -2236,6 +2291,7 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
     crm_roots = defaultdict(list)
     crm_writes = defaultdict(Counter)
     crm_commits = {}
+    pipeline_puts = defaultdict(list)
     rpc_commits = {}
     journal_commits = {}
     journal_writes = defaultdict(list)
@@ -2263,6 +2319,8 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                     crm_writes[key][op, kind] += 1
                     if op == 'put' and kind in ('pipeline', 'lead', 'history') and crm_writes[key][op, kind] == 1:
                         crm_roots[document, event['step'], kind].append(transaction)
+                    if op == 'put' and kind == 'pipeline' and event.get('pipelineAddress') and event.get('epoch'):
+                        pipeline_puts[key].append(event)
     readiness = _readiness_writes(branch, windows)
     settled = [row for row in branch['activity'] if row['type'] == 'worker-precache-settled' and _root_worker(row)]
     logout_fences, disallowed = _logout_fences(branch)
@@ -2283,6 +2341,16 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             if document := _page_document(request):
                 requests_by_document[step, document].append(request)
     capture_loads = {key: _crm_capture_loads(requests) for key, requests in requests_by_document.items()}
+
+    def receipt_pairs(document, step, kind, method):
+        loads = capture_loads.get((step, document), {})
+        roots = [root for root in crm_roots[document, step, kind]
+                 if (document, root) in crm_commits and crm_writes[document, root]['put', kind] == 1]
+        return zip(roots[:loads.get(kind, 0)], captures[document, step, method])
+
+    pipeline_receipts = {(document, root): receipt for document, step, kind in tuple(crm_roots) if kind == 'pipeline'
+                         for root, receipt in receipt_pairs(document, step, kind, 'savePipeline')}
+    ref_delete_addresses = _pipeline_ref_delete_addresses(crm_commits, crm_writes, pipeline_puts, pipeline_receipts)
     rpc_loads = Counter()
     for (step, document), requests in requests_by_document.items():
         for request in requests:
@@ -2347,7 +2415,7 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             else:
                 accepted['webclient_menu'] += 1
             continue
-        if baseline[sign]:
+        if row.get('kind') != 'pipelineRef-exact' and baseline[sign]:
             baseline[sign] -= 1
             continue
         logout = step in _LOGOUT_STEPS
@@ -2409,10 +2477,7 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                     scope = key
 
                     def receipts_for(kind, method):
-                        roots = [root for root in crm_roots[document, step, kind]
-                                 if (document, root) in crm_commits and crm_writes[document, root]['put', kind] == 1]
-                        receipts = captures[document, step, method]
-                        for root, receipt in zip(roots[:loads.get(kind, 0)], receipts):
+                        for root, receipt in receipt_pairs(document, step, kind, method):
                             if root == transaction and receipt['at'] <= row['at']:
                                 return [receipt]
                         return []
@@ -2434,6 +2499,9 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                             limit, scope = 1, document
                     elif op == 'delete' and kind == 'pipelineRef':
                         limit = len(pipeline)
+                    elif op == 'delete' and kind == 'pipelineRef-exact':
+                        if ref_delete_addresses.get(key) == (row.get('epoch'), row.get('pipelineAddress')):
+                            limit = crm_writes[key][op, kind]
         elif _root_worker(row) and row.get('cache') == 'odoo-sw-cache':
             paths = [_path({'url': url}) for url in row.get('urls', ())]
             stage = {('put', '/odoo/offline'): 'worker-install', ('delete', '/odoo'): 'worker-activate'}
@@ -2469,7 +2537,10 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
         group = (sign, scope)
         if budget[group] < limit:
             budget[group] += 1
-            accepted[db or row['cache']] += 1
+            if kind == 'pipelineRef-exact':
+                accepted['pipeline_ref_exact_deletes'] += 1
+            else:
+                accepted[db or row['cache']] += 1
             if op == 'put' and kind in ('boot', 'readiness'):
                 cost = 'readiness_refresh' if windows.get(scope, {}).get('verification') else kind
                 accepted[cost] += 1
@@ -2536,6 +2607,7 @@ def _background(pin, branch):
             'worker_activates': worker_activates, 'invalid_worker_lifecycle': bad_lifecycle,
             'worker_registration_ms': [row['at'] - row['start'] for row in registrations],
             'storage_observed': storage_observed, 'cache_delete_misses': stores.pop('cache_delete_misses', 0),
+            'pipeline_ref_exact_deletes': stores.pop('pipeline_ref_exact_deletes', 0),
             'allowed_storage_writes': dict(stores), 'unmeasured': missing,
             'bundle_bytes': {arm: sum(row.get('encoded_bytes', 0) for row in run['page']
                                       if DEPLOY_BUNDLE.fullmatch(_path(row)))
@@ -2693,15 +2765,23 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                    language='en', capture=False):
     samples, expected, forbidden = [], None, 0
     supports_attempt = _factory_accepts_attempt(open_target)
-    for index, order in enumerate(schedule):
+    repeat_limit = 0 if capture else {0: _TIMING_REPEAT_POLICY['initial_limit'],
+                                    1: _TIMING_REPEAT_POLICY['rerun_limit']}.get(round_number, 0)
+    repeats = []
+
+    def execute_sample(index, order, path, *, repeat_of=None):
+        nonlocal expected, forbidden
         triple = {}
-        path = directory / f'round-{round_number}-{index:02}.json'
+        environment_changed = False
         for position, arm in enumerate(order):
             attempt = {'pin': PIN, 'configuration': configuration, 'arm': arm, 'round': round_number,
                        'sample': index, 'position': position, 'order': order, 'language': language,
                        'dark': dark, 'capture': capture, 'plan': str(directory.parent / 'plan.json'),
+                       'response_body_collection': 'full' if capture else 'expected_json_only',
                        'sample_record': str(path), 'comparison': str(directory / 'comparison.json') if capture else None,
                        'phase': 'setup', 'status': 'started'}
+            if repeat_of is not None:
+                attempt['repeat_of'] = str(repeat_of)
             observed = _Run({}, {}, {}, {}, step='setup')
             target_opened = False
             try:
@@ -2715,6 +2795,7 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                     if expected is None:
                         expected = key
                     if key != expected:
+                        environment_changed = True
                         observed.problem = 'The fixture, Chrome build, server options or host changed between runs.'
                 attempt['status'] = 'incomplete' if observed.problem else 'completed'
             except _UNAVAILABLE as error:
@@ -2740,17 +2821,36 @@ def _execute_round(directory, open_target, configuration, schedule, *, round_num
                 forbidden += observed.background.get('unexpected_page_requests', 0)
             if observed.problem:
                 break
-        samples.append(triple)
-        if any(run.problem for run in triple.values()):
+        return triple, environment_changed
+
+    def outcome(verdict, **details):
+        result = {'verdict': verdict, 'forbidden_page_requests': forbidden, **details}
+        if repeat_limit:
+            result['timing_round_repeats'] = {'count': len(repeats), 'rounds': repeats}
+        return samples, result
+
+    for index, order in enumerate(schedule):
+        path = directory / f'round-{round_number}-{index:02}.json'
+        triple, environment_changed = execute_sample(index, order, path)
+        stopped = next(((arm, run) for arm, run in triple.items() if run.problem), None)
+        if stopped and not environment_changed and len(repeats) < repeat_limit:
+            arm, run = stopped
+            if arm in _TIMING_REPEAT_POLICY['control_arms'] and not run.failed:
+                replacement = path.with_name(f'{path.stem}-repeat.json')
+                repeats.append({'sample': index, 'arm': arm, 'step': run.step, 'reason': run.problem,
+                                'discarded': str(path), 'replacement': str(replacement)})
+                triple, _ = execute_sample(index, order, replacement, repeat_of=path)
+        problems = {arm: {'step': run.step, 'reason': run.problem} for arm, run in triple.items() if run.problem}
+        if problems:
+            if not repeat_limit:
+                samples.append(triple)
             failed = forbidden or any(run.failed for run in triple.values())
-            return samples, {'verdict': 'failed' if failed else 'unverified', 'round': round_number,
-                             'sample': index, 'forbidden_page_requests': forbidden,
-                             'problems': {arm: {'step': run.step, 'reason': run.problem}
-                                          for arm, run in triple.items() if run.problem}}
+            return outcome('failed' if failed else 'unverified', round=round_number, sample=index, problems=problems)
+        samples.append(triple)
         if index == 0 and capture:
             comparison = _compare_runs(triple, directory)
             _write(directory / 'comparison.json', comparison)
-    return samples, {'verdict': 'failed' if forbidden else 'passed', 'forbidden_page_requests': forbidden}
+    return outcome('failed' if forbidden else 'passed')
 
 
 def _load_comparison(directory):
@@ -3160,6 +3260,7 @@ def run_p1(run_dir, open_target, *, seed=SEED, supplemental=None, render_variant
     _write(directory / 'plan.json', {
         'pin': PIN, 'seed': seed, 'samples': SAMPLES, 'rerun_samples': SAMPLES * 2, 'resamples': RESAMPLES,
         'viewport': [1920, 1080], 'schedule': plan, 'render_variants': render_variants,
+        'timing_round_repeat_policy': _TIMING_REPEAT_POLICY,
         'elapsed_ms': 'Time from input or navigation until the view renders and page requests settle.',
         'long_task_ms': 'Total main-thread long-task duration within the measured step.',
         'idle_seconds': IDLE_SECONDS, 'settle_seconds': SETTLE_SECONDS,

@@ -1,4 +1,4 @@
-import { effect as observe, markRaw, onMounted, onPatched, onWillDestroy, onWillPatch, onWillUnmount, proxy, status, toRaw, useListener } from "@odoo/owl";
+import { computed, effect as observe, markRaw, onMounted, onPatched, onWillDestroy, onWillPatch, onWillUnmount, providePlugins, proxy, status, toRaw, useListener } from "@odoo/owl";
 import { prepareSavedChatter } from "@crm/offline/crm_chatter_offline";
 import { makeCrmButtonRpc, makeCrmKeyedOrm, refuseCrmUrgentBeacon, warnCrmUrgentSave } from "@crm/offline/crm_keyed_orm";
 import { CrmLostOfflineDialog } from "@crm/offline/crm_lost_offline_dialog";
@@ -8,7 +8,8 @@ import {
 } from "@crm/offline/crm_offline_capabilities";
 import { clearCrmOfflineBootNotice } from "@crm/offline/crm_offline_boot_check";
 import {
-    CrmOfflineHelper, isCrmReadRetired, matchesCrmPipelineReadState, previousCrmPipeline, recoverCrmPipeline,
+    cacheCrmMany2XChoices, CrmOfflineHelper, isCrmReadRetired, matchesCrmPipelineReadState, previousCrmPipeline,
+    recoverCrmPipeline,
 } from "@crm/offline/crm_offline_helper";
 import {
     CRM_OFFLINE_HANDLER,
@@ -27,6 +28,7 @@ import { normalize } from "@web/core/l10n/utils";
 import { ConnectionLostError, rpc } from "@web/core/network/rpc";
 import { rpcWithReadScope } from "@web/core/network/rpc_cache";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
 import { user } from "@web/core/user";
 import { shallowEqual } from "@web/core/utils/arrays";
@@ -560,6 +562,10 @@ class CrmFormModel extends formView.Model {
         });
     }
 
+    _cacheMany2X(config, data) {
+        cacheCrmMany2XChoices(this.crmOffline, this.offlinePlugin, () => super._cacheMany2X(config, data));
+    }
+
     async refreshCrmFieldChoices(revision) {
         const crm = this.crmOffline;
         const load = this.crmFormLoad;
@@ -1086,6 +1092,17 @@ class CrmFormModel extends formView.Model {
     }
 }
 
+class CrmFormStageOrm extends ORM {
+    static id = ORM.id;
+
+    rpc = (url, params, settings) => {
+        if (params.model === "crm.stage" && params.method === "search_read" && settings?.cache) {
+            settings = { ...settings, cache: { ...settings.cache, ignoreConnectionLostOnHit: true } };
+        }
+        return rpc(url, params, settings);
+    };
+}
+
 const stageWidgets = new WeakMap();
 const choiceWidgets = new WeakMap();
 
@@ -1188,6 +1205,7 @@ class CrmFormField extends formView.Renderer.components.Field {
         if (!stageWidgets.has(Widget)) {
             stageWidgets.set(Widget, class extends Widget {
                 setup() {
+                    providePlugins([CrmFormStageOrm]);
                     super.setup();
                     let stopWatchingStages;
                     onMounted(() => {
@@ -1367,6 +1385,15 @@ class CrmFormController extends formView.Controller {
         CrmOfflineStatus,
         CrmOfflineHelper,
     };
+
+    crmOfflineStatusVisible = computed(() =>
+        this.model.crmOffline?.getStatus({ onCrmView: true, model: this.model }).visible
+    );
+
+    shouldMountCrmOfflineStatus() {
+        // Keep ownership of an open review dialog if the status becomes hidden.
+        return (this.crmOfflineStatusMounted ||= this.crmOfflineStatusVisible());
+    }
 
     setup() {
         super.setup();
@@ -1674,7 +1701,15 @@ class CrmFormController extends formView.Controller {
     }
 
     displayName() {
-        return this.getOfflineLeadHelper() ? "" : super.displayName();
+        if (this.getOfflineLeadHelper()) {
+            return "";
+        }
+        const title = super.displayName();
+        const { crmOffline: crm, crmFormLoad: load, root } = this.model;
+        if (!title && load?.saved && load.id === root.resId && crm.isDegraded()) {
+            return (root._values.name || "").split("\n")[0];
+        }
+        return title;
     }
 
     async beforeLeave(options) {
@@ -1837,9 +1872,13 @@ class CrmFormController extends formView.Controller {
     }
 
     canExecuteCrmAction(action, { beforeSave = false } = {}) {
-        const crm = this.model.crmOffline;
-        const facts = this.crmActionFacts(action);
-        const decision = action === A.LOST || (beforeSave && crm.isDegraded())
+        const { crmOffline: crm, root, crmFormState } = this.model;
+        const degraded = crm.isDegraded();
+        const facts = degraded || crm.isPhoneOrApp() ? this.crmActionFacts(action) : {
+            pendingCreate: Boolean(crmFormState.pendingCreate),
+            pendingStateAction: crm.hasPendingStateAction([root?.resId]),
+        };
+        const decision = action === A.LOST || (beforeSave && degraded)
             ? crm.getCapability(action, facts)
             : crm.getWriteRoute(action, facts);
         if (decision.status === S.UNAVAILABLE) {

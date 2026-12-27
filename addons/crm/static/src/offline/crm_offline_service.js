@@ -96,7 +96,8 @@ const SESSION_ERRORS = new Set([
     "odoo.http.session.SessionExpiredException",
     "odoo.http.session.CheckIdentityException",
 ]);
-const LEAD_ERRORS = new Set(["odoo.exceptions.AccessError", "odoo.exceptions.MissingError"]);
+const ACCESS_ERROR = "odoo.exceptions.AccessError";
+const LEAD_ERRORS = new Set([ACCESS_ERROR, "odoo.exceptions.MissingError"]);
 const STATE_ACTIONS = new Set(["won", "restore", "lost", "archive", "unarchive", "delete"]);
 const MARKED_CONTROLS = new Set([
     A.WON,
@@ -502,6 +503,9 @@ class CrmOfflineCoordinator {
             scopeReason: "",
             readRevision: 0,
             transportLoss: 0,
+            peerReplay: null,
+            peerReplayOutcome: null,
+            replayLossAt: 0,
             crmLost: false,
             crmActionActive: false,
             bootOffline: getOfflineBootEpoch() !== null,
@@ -536,6 +540,7 @@ class CrmOfflineCoordinator {
         const recovery = fenceCrmActionRecovery();
         onWillDestroy(recovery.stop);
         this.offline.configureKeyed(HANDLER, {
+            shareReplayStatus: true,
             readinessRoute: READY,
             onCheckStart: (options) => this.beginRevalidation(options),
             onScopeCheck: () => this.scopePaint,
@@ -558,8 +563,10 @@ class CrmOfflineCoordinator {
             },
         });
         const removePurge = registerPurge((owner, reason) => this.onOwnerEnded(owner, reason));
-        const removeKeyedListener = registerKeyedListener((owner, kind, notice) => {
-            if (kind === "revision" && notice?.name === HANDLER) {
+        const removeKeyedListener = registerKeyedListener((owner, kind, notice, startedAt, details) => {
+            if (kind === "watch_flight" || kind === "watch_end") {
+                this.onPeerReplay(owner, kind, notice, startedAt, details);
+            } else if (kind === "revision" && notice?.name === HANDLER) {
                 const pending = Promise.all([this.peerLeadSettlement, this.onPeerLeadSettlement(owner, notice.payload)])
                     .finally(() => {
                         if (this.peerLeadSettlement === pending) {
@@ -687,6 +694,7 @@ class CrmOfflineCoordinator {
             const previous = wasOffline;
             wasOffline = offline;
             if (!previous && offline) {
+                this.recordReplayLoss();
                 this.state.transportLoss++;
             } else if (previous && !offline && !this.secureContext && !this.owner) {
                 this.state.crmLost = false;
@@ -723,7 +731,9 @@ class CrmOfflineCoordinator {
             .then((owner) => this.initialize(owner))
             .finally(() => {
                 this.desktopInitializing = false;
-                this.finishInitialRoutePreflight();
+                if (!this.checkingPipelineScope) {
+                    this.finishInitialRoutePreflight();
+                }
             });
         if (this.isPhoneOrApp() || this.isDegraded()) {
             this.startInitialization();
@@ -1429,18 +1439,27 @@ class CrmOfflineCoordinator {
         if (!(await this.capture("savePipeline", [pipeline], token, pipeline.savedAt))) {
             return false;
         }
-        if (this.isPhoneOrApp() && this.canCapture() && this.isCurrent(token.generation)) {
-            this.primedScopes ??= new Set();
-            const scope = JSON.stringify([this.owner.epoch, this.companySelection]);
-            if (!this.primedScopes.has(scope)) {
-                this.primedScopes.add(scope);
-                void this.prime(token.generation);
-                void this.requestPersistence(token.generation);
-            }
-        }
+        this.primeRenderedPipeline(token);
         this.pipelineShell = { token, pipeline, data };
         this.prepareRenderedShell();
         return true;
+    }
+
+    primeRenderedPipeline(token) {
+        if (!this.isPhoneOrApp() || !this.canCapture() || !this.isLoadCurrent(token)) {
+            return;
+        }
+        if (token.waitForKanbanMount && !token.kanbanMounted) {
+            token.primeAfterKanbanMount = () => this.primeRenderedPipeline(token);
+            return;
+        }
+        this.primedScopes ??= new Set();
+        const scope = JSON.stringify([this.owner.epoch, this.companySelection]);
+        if (!this.primedScopes.has(scope)) {
+            this.primedScopes.add(scope);
+            void this.prime(token.generation);
+            void this.requestPersistence(token.generation);
+        }
     }
 
     async refreshSavedFacts(store, generation) {
@@ -1507,6 +1526,8 @@ class CrmOfflineCoordinator {
         this.readInvalidationChannel?.close();
         this.readInvalidationChannel = null;
         this.state.sessionExpired = reason === "session_expired";
+        this.state.peerReplay = null;
+        this.state.peerReplayOutcome = null;
         this.queueProjection = null;
         this.queueRefresh = null;
         this.threadNotes = null;
@@ -1708,6 +1729,7 @@ class CrmOfflineCoordinator {
 
     onCrmResponse({ error }) {
         if (error instanceof ConnectionLostError) {
+            this.recordReplayLoss();
             if (!this.state.crmLost && !this.offline.isOffline()) {
                 this.state.transportLoss++;
             }
@@ -1953,6 +1975,7 @@ class CrmOfflineCoordinator {
         this.checkedCompanies = true;
         this.state.scopeReason = "";
         this.state.reason = "";
+        checked.savedHistoryThrough = nextHistoryRequestOrder();
         this.finishRevalidation();
         if (key && !this.revokedSelection) {
             await this.saveIntakeReadiness(scope, readiness);
@@ -2390,11 +2413,22 @@ class CrmOfflineCoordinator {
         const { transportLoss } = this.state;
         const canAcceptRefresh = () => isCurrent() && !this.isDegraded() &&
             this.state.transportLoss === transportLoss;
-        const options = () => ({ isCurrent, accessVersion: checked.accessVersion });
+        let replacementVersions = [];
+        const options = () => {
+            const { accessVersion } = checked;
+            if (!replacementVersions.includes(accessVersion)) {
+                replacementVersions = [accessVersion];
+            }
+            return { isCurrent, accessVersion, replacementVersions };
+        };
+        const read = async (batch, specification) => {
+            const records = await orm.webRead(LEAD, batch, { context, specification });
+            return { records, savedAt: Date.now() };
+        };
         const snapshots = new Map(await Promise.all(ids.map(async (id) => [id, {
             id,
             detail: await store.getLeadRefresh(id, options()),
-            history: await store.getHistoryRefresh(id, options()),
+            history: await store.getHistoryRefresh(id, { ...options(), throughOrder: checked.savedHistoryThrough }),
         }])));
         const groups = new Map();
         for (const { id, detail } of snapshots.values()) {
@@ -2427,43 +2461,80 @@ class CrmOfflineCoordinator {
             }
             return Boolean(outcome);
         };
-        const saveDetails = async (id, specification, record, deniedFields) => {
+        const saveDetails = async (id, specification, record, savedAt, deniedFields) => {
             if (stopped || !isCurrent()) {
-                return false;
+                return;
             }
-            const { snapshot } = snapshots.get(id).detail;
-            if (!superseded && await store.saveLead(id, { specification, records: [record] }, {
-                ...options(), snapshot, deniedFields,
-            })) {
-                return true;
+            if (!superseded) {
+                const { snapshot } = snapshots.get(id).detail;
+                const writeOptions = options();
+                let denialChecked = false;
+                let fieldsRemoved = false;
+                const onDenialChecked = (accessVersion) => {
+                    denialChecked = true;
+                    if (accessVersion) {
+                        fieldsRemoved = true;
+                        replacementVersions = [...replacementVersions, accessVersion];
+                        checked.accessVersion = accessVersion;
+                        this.invalidateReads(selected ? [id] : [], { markRevoked: false, forward: false });
+                        this.notifyReadInvalidation();
+                        reload ||= selected;
+                    }
+                };
+                const saved = await store.saveLead(id, { specification, records: [record] }, {
+                    ...writeOptions, savedAt, snapshot, deniedFields, onDenialChecked,
+                    isCurrent: deniedFields?.size ? canAcceptRefresh : isCurrent,
+                });
+                if (saved || denialChecked) {
+                    partial ||= saved && Boolean(deniedFields) && !fieldsRemoved;
+                    return;
+                }
+                if (deniedFields?.size) {
+                    const access = canAcceptRefresh() && await store.getAccessVersion({ isCurrent: canAcceptRefresh });
+                    if (canAcceptRefresh()) {
+                        superseded = Boolean(access && access.version !== writeOptions.accessVersion);
+                        if (!superseded) {
+                            stopped = true;
+                            this.blockSavedReadsAfterRefresh();
+                            this.invalidateReads(undefined, { markRevoked: false, forward: false });
+                            this.notifyReadInvalidation({ blocked: true });
+                        }
+                    }
+                    return;
+                }
+                const existing = await store.getLead(id, writeOptions);
+                if (existing?.savedAt > savedAt) {
+                    return;
+                }
             }
-            stopped = !(await discard(id, "detail", "discardLeadDetails", Boolean(deniedFields?.length)));
-            return false;
+            stopped = !(await discard(id, "detail", "discardLeadDetails", Boolean(deniedFields?.size)));
         };
         for (const { specification, ids } of groups.values()) {
             if (superseded || !canAcceptRefresh()) {
                 break;
             }
             await this.isolateAccessFailures(ids,
-                (batch) => orm.webRead(LEAD, batch, { context, specification }),
-                async (batch, records) => {
-                    if (!records) {
+                (batch) => read(batch, specification),
+                async (batch, result) => {
+                    if (!result) {
                         const id = batch[0];
-                        const record = await this.readAuthorizedFields(orm, id, specification, context, canAcceptRefresh);
-                        if (record) {
-                            const deniedFields = Object.keys(specification).filter((field) => !Object.hasOwn(record, field));
-                            const saved = await saveDetails(id, specification, record, deniedFields);
-                            partial ||= saved;
-                        } else if (canAcceptRefresh()) {
-                            missing.push(id);
+                        const details = await this.readAuthorizedFields(read, id, specification, canAcceptRefresh);
+                        if (canAcceptRefresh()) {
+                            if (details) {
+                                const { record, savedAt, deniedFields } = details;
+                                await saveDetails(id, specification, record, savedAt, deniedFields);
+                            } else {
+                                missing.push(id);
+                            }
                         }
                         return;
                     }
+                    const { records, savedAt } = result;
                     const byId = new Map(records.map((record) => [record.id, record]));
                     for (const id of batch) {
                         const record = byId.get(id);
                         if (record) {
-                            await saveDetails(id, specification, record);
+                            await saveDetails(id, specification, record, savedAt);
                         } else {
                             missing.push(id);
                         }
@@ -2586,6 +2657,7 @@ class CrmOfflineCoordinator {
             return;
         }
         let result;
+        let denial;
         try {
             result = await request(batch);
         } catch (error) {
@@ -2601,25 +2673,35 @@ class CrmOfflineCoordinator {
                 await this.isolateAccessFailures(batch.slice(mid), request, receive, isCurrent);
                 return;
             }
+            denial = error.exceptionName === ACCESS_ERROR ? Date.now() : undefined;
         }
         if (isCurrent()) {
-            await receive(batch, result);
+            await receive(batch, result, denial);
         }
     }
 
-    async readAuthorizedFields(orm, id, specification, context, isCurrent) {
-        let primary;
-        const read = (fields) => orm.webRead(LEAD, [id], { context, specification: fields });
-        await this.isolateAccessFailures([id], () => read({}), (_batch, records) => {
-            primary = records?.find((record) => record.id === id);
+    async readAuthorizedFields(read, id, specification, isCurrent) {
+        let details;
+        await this.isolateAccessFailures([id], (batch) => read(batch, {}), (_batch, result) => {
+            const record = result?.records.find((record) => record.id === id);
+            if (record) {
+                details = { record, savedAt: result.savedAt, deniedFields: new Map() };
+            }
         }, isCurrent);
-        if (primary) {
+        if (details) {
             await this.isolateAccessFailures(Object.entries(specification),
-                (fields) => read(Object.fromEntries(fields)),
-                (_fields, records) => Object.assign(primary, records?.find((record) => record.id === id)),
-                isCurrent);
+                (fields) => read([id], Object.fromEntries(fields)),
+                (fields, result, deniedAt) => {
+                    const record = result?.records.find((record) => record.id === id);
+                    if (record) {
+                        Object.assign(details.record, record);
+                        details.savedAt = Math.min(details.savedAt, result.savedAt);
+                    } else if (deniedAt !== undefined) {
+                        details.deniedFields.set(fields[0][0], deniedAt);
+                    }
+                }, isCurrent);
         }
-        return primary;
+        return details;
     }
 
     async refreshHistories(histories, context, isCurrent) {
@@ -3296,26 +3378,61 @@ class CrmOfflineCoordinator {
         };
     }
 
+    recordReplayLoss() {
+        this.state.replayLossAt = browser.performance.timeOrigin + browser.performance.now();
+    }
+
+    onPeerReplay(owner, kind, token, startedAt, details) {
+        if (!this.ownerActive || owner.epoch !== this.owner.epoch) {
+            return;
+        }
+        const { peerReplay, peerReplayOutcome } = this.state;
+        if (kind === "watch_end") {
+            if (peerReplay?.token === token) {
+                this.state.peerReplay = { startedAt: peerReplay.startedAt };
+                const { connection, observedAt } = details ?? {};
+                if ((connection === "connected" || connection === "lost") && Number.isFinite(observedAt) &&
+                    observedAt >= Math.max(peerReplay.startedAt, peerReplayOutcome?.observedAt ?? 0)) {
+                    this.state.peerReplayOutcome = { connection, observedAt, key: peerReplay.key };
+                }
+            }
+        } else if (details?.name === HANDLER && typeof details.key === "string" &&
+            (!peerReplay || startedAt > peerReplay.startedAt)) {
+            this.state.peerReplay = { key: details.key, first: details.first === true, token, startedAt };
+        }
+    }
+
+    activeReplayFlight() {
+        if (!this.ownerActive || this.state.pauseReason || this.offline.hasKeyedGuardHold(HANDLER)) {
+            return null;
+        }
+        const local = this.offline.keyedSending();
+        const peer = this.state.peerReplay;
+        const flight = local
+            ? local.name === HANDLER && !this.offline.isOffline() && local !== this.interruptedReplayFlight && local
+            : peer?.key && peer;
+        return flight && this._queueEntry(flight.key)?.state === "pending" ? flight : null;
+    }
+
     updateReplayProgress() {
-        const flight = this.offline.keyedSending();
         const { entries, transportLoss } = this.state;
-        const offline = this.offline.isOffline();
-        if (offline || (this.replayTransportLoss ?? transportLoss) !== transportLoss) {
-            this.replayBatch = null;
-            this.interruptedReplayFlight = flight;
+        const local = this.offline.keyedSending();
+        const interrupted = (this.offline.isOffline() && local) ||
+            (this.replayTransportLoss ?? transportLoss) !== transportLoss;
+        if (interrupted) {
+            this.interruptedReplayFlight = local;
         }
         this.replayTransportLoss = transportLoss;
+        const flight = this.activeReplayFlight();
         const projection = this.state.queueRevision !== undefined && this.queueProjection;
         const pendingKeys = projection?.states?.get("pending");
         const pending = entries.length && (projection
             ? pendingKeys?.size ?? 0
             : entries.filter(({ state }) => state === "pending").length);
-        if (!pending || !this.ownerActive || this.state.pauseReason) {
+        if (!pending || !this.ownerActive || this.state.pauseReason || (interrupted && !flight)) {
             this.replayBatch = null;
         }
-        if (offline || flight === this.interruptedReplayFlight || !this.ownerActive ||
-            this.state.pauseReason || flight?.name !== HANDLER ||
-            this._queueEntry(flight.key)?.state !== "pending") {
+        if (!flight) {
             this.state.sending = null;
             return;
         }
@@ -3326,7 +3443,7 @@ class CrmOfflineCoordinator {
                 : entries.filter(({ state }) => state === "pending");
             rows.sort((a, b) => a.seq - b.seq);
             batch = new Map(rows.map(({ key }, index) => [key, index + 1]));
-            if (batch.size > 1 || !this.offline.isKeyedFirstAttempt(flight.key)) {
+            if (batch.size > 1 || !(flight.first || this.offline.isKeyedFirstAttempt(flight.key))) {
                 this.replayBatch = batch;
             }
         }
@@ -3342,43 +3459,51 @@ class CrmOfflineCoordinator {
         const states = projection?.states;
         const count = (state) => readable && this.state.entries.length ? (states?.get(state)?.size ??
             (projection ? 0 : this.state.entries.filter((entry) => entry.state === state).length)) : 0;
-        const current = this.offline.keyedSending();
-        const flight = current?.name === HANDLER && current;
+        const flight = this.activeReplayFlight();
         const pending = count("pending");
         const rejected = count("rejected") + count("blocked");
-        const sending = readable && flight && !this.offline.isOffline() &&
-            flight !== this.interruptedReplayFlight && this.state.sending?.key === flight.key &&
-            this._queueEntry(flight.key)?.state === "pending" ? this.state.sending : null;
+        const sending = flight && this.state.sending?.key === flight.key ? this.state.sending : null;
         const pendingKey = pending === 1 && (projection
             ? states.get("pending").values().next().value
             : this.state.entries.find(({ state }) => state === "pending").key);
-        const firstSubmission = pendingKey && this.offline.isKeyedFirstAttempt(pendingKey);
+        const firstSubmission = pendingKey && (this.offline.isKeyedFirstAttempt(pendingKey) ||
+            (flight?.key === pendingKey && flight.first));
         const backlog = rejected || pending > (firstSubmission ? 1 : 0);
         const degraded = this.isDegraded();
         const age = this.savedAge();
         const storageUnavailable = readable && this.offline.keyedStorageUnavailable();
-        const reason = this.state.scopeReason || (this.state.sessionExpired || degraded
+        const { peerReplayOutcome, replayLossAt } = this.state;
+        const peerConnection = peerReplayOutcome?.observedAt > replayLossAt ? peerReplayOutcome : null;
+        const peerConnected = peerConnection?.connection === "connected";
+        const guardUnavailable = !flight && pending > 0 && (this.offline.hasKeyedGuardHold(HANDLER) ||
+            (this.state.guardUnavailable && !peerConnected)) ? crmOfflineOperations.reason("not_ready") : "";
+        const peerLost = peerConnection?.connection === "lost" &&
+            this._queueEntry(peerConnection.key)?.state === "pending";
+        const connectionLost = !peerConnected &&
+            (this.offline.isOffline() || this.state.bootOffline || this.state.crmLost || peerLost);
+        const waiting = !flight && !guardUnavailable && connectionLost;
+        const connectionReason = getCrmOfflineReason("connection_lost");
+        const notice = this.state.scopeReason || (this.state.sessionExpired || degraded
             ? this.state.navigationReason || this.state.reason ||
               (!this.secureContext ? getCrmOfflineReason("insecure_context") : "")
             : "");
+        const reason = storageUnavailable ? getCrmOfflineReason("not_available") :
+            (notice === connectionReason ? "" : notice) || (waiting ? connectionReason : "");
         const visible = Boolean((onCrmView || this.isCrmAction()) &&
-            (this.state.sessionExpired || degraded || backlog || paused || storageUnavailable || age || reason));
+            (this.state.sessionExpired || degraded || backlog || paused || age || reason));
         return {
             visible,
             ownerActive: this.ownerActive || (!this.secureContext && !this.owner),
             pending,
             rejected,
             sending,
-            waiting: degraded && !sending,
+            waiting,
             paused,
-            reason: storageUnavailable ? getCrmOfflineReason("not_available") :
-                sending && reason === getCrmOfflineReason("connection_lost") ? "" : reason,
+            reason,
             age,
             persistence: this.ownerActive && !paused ? this.state.persistence : null,
             evicted: this.ownerActive && !paused && this.state.evicted,
-            guardUnavailable: pending > 0 && this.state.guardUnavailable
-                ? crmOfflineOperations.reason("not_ready")
-                : "",
+            guardUnavailable,
         };
     }
 

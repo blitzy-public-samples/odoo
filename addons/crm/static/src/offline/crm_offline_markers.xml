@@ -2,9 +2,10 @@
 <templates xml:space="preserve">
     <t t-inherit="web.views.ViewButton" t-inherit-mode="extension">
         <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="before">
-            <t t-set="crmForm" t-value="this.env.crmFormController"/>
+            <t t-set="crmCanMarkButton" t-value="this.env.crmOffline?.isDegraded() and !this.disabled"/>
+            <t t-set="crmForm" t-value="crmCanMarkButton and this.env.crmFormController"/>
             <t t-set="crmFormButton" t-value="crmForm and this.props.record === crmForm.model.root and !this.props.onClick"/>
-            <t t-set="crmMarker" t-value="this.env.crmOffline?.isDegraded() and !this.disabled and (crmFormButton ? crmForm.crmHeaderMarker(this.props.clickParams) : this.env.crmOffline.viewButtonMarker(this.props))"/>
+            <t t-set="crmMarker" t-value="crmCanMarkButton and (crmFormButton ? crmForm.crmHeaderMarker(this.props.clickParams) : this.env.crmOffline.viewButtonMarker(this.props))"/>
         </xpath>
         <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="attributes">
             <attribute name="t-att">crmMarker?.available ? { ...this.props.attrs, 'data-available-offline': crmMarker.available, 'data-crm-offline-action': crmMarker.available } : this.props.attrs</attribute>
@@ -188,19 +189,22 @@
     </t>
 
     <t t-inherit="crm.ColumnProgress" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o_column_progress')]" position="before">
+            <t t-set="crmProgressFilterBlocked" t-value="this.crmProgressFilterBlocked"/>
+        </xpath>
         <xpath expr="//div[hasclass('o_column_progress')]" position="attributes">
-            <attribute name="t-att-class">this.crmProgressFilterBlocked ? 'opacity-50' : (this.offlinePlugin.isOffline() ? 'opacity-50 pe-none' : '')</attribute>
+            <attribute name="t-att-class">crmProgressFilterBlocked ? 'opacity-50' : (this.offlinePlugin.isOffline() ? 'opacity-50 pe-none' : '')</attribute>
         </xpath>
         <xpath expr="//div[hasclass('o_column_progress')]" position="inside">
-            <div t-if="this.crmProgressFilterBlocked and this.props.group.count > 0 and !this.props.progressBar.bars.some(bar => bar.count > 0)"
+            <div t-if="crmProgressFilterBlocked and this.props.group.count > 0 and !this.props.progressBar.bars.some(bar => bar.count > 0)"
                  class="o_bar_has_records w-100 h-100 cursor-pointer" role="button" tabindex="0"
                  t-att-aria-label="this.offlineProgressFilterLabel" t-on-click="this._refuseOfflineFilter"/>
         </xpath>
         <xpath expr="//div[hasclass('progress-bar')]" position="replace">
-            <t t-if="this.crmProgressFilterBlocked and bar.count > 0">$0</t>
+            <t t-if="crmProgressFilterBlocked and bar.count > 0">$0</t>
             <t t-else="">$0</t>
         </xpath>
-        <xpath expr="//t[@t-if='this.crmProgressFilterBlocked and bar.count > 0']/div[hasclass('progress-bar')]" position="attributes">
+        <xpath expr="//t[@t-if='crmProgressFilterBlocked and bar.count > 0']/div[hasclass('progress-bar')]" position="attributes">
             <attribute name="role">button</attribute>
             <attribute name="tabindex">0</attribute>
             <attribute name="aria-valuemin"/>
@@ -210,14 +214,14 @@
             <attribute name="t-att-aria-label">this.getOfflineProgressSegmentLabel(bar)</attribute>
         </xpath>
         <xpath expr="//div[@t-on-click='this.onRottingIconClick']" position="attributes">
-            <attribute name="t-att-role">this.crmProgressFilterBlocked ? 'button' : undefined</attribute>
-            <attribute name="t-att-tabindex">this.crmProgressFilterBlocked ? 0 : undefined</attribute>
-            <attribute name="t-att-data-crm-offline-action">this.crmProgressFilterBlocked ? 'progress_filter' : undefined</attribute>
+            <attribute name="t-att-role">crmProgressFilterBlocked ? 'button' : undefined</attribute>
+            <attribute name="t-att-tabindex">crmProgressFilterBlocked ? 0 : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmProgressFilterBlocked ? 'progress_filter' : undefined</attribute>
         </xpath>
         <xpath expr="//t[@t-if='this.props.progressBar.isReady']" position="before">
-            <t t-if="this.props.progressBar.isReady or this.crmProgressFilterBlocked"/>
+            <t t-if="this.props.progressBar.isReady or crmProgressFilterBlocked"/>
         </xpath>
-        <xpath expr="//t[@t-if='this.props.progressBar.isReady or this.crmProgressFilterBlocked']" position="inside">
+        <xpath expr="//t[@t-if='this.props.progressBar.isReady or crmProgressFilterBlocked']" position="inside">
             <xpath expr="//t[@t-set='rottingAggregate']" position="move"/>
             <xpath expr="//div[@t-on-click='this.onRottingIconClick']" position="move"/>
         </xpath>
