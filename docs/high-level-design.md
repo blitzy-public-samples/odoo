@@ -10,19 +10,19 @@ The proposed workflows replace shared records with explicit handoffs.
 
 | Design | Recorded Odoo behavior | Proposed Salesforce capability | Assessment |
 | --- | --- | --- | --- |
-| <a id="hld-01"></a>HLD-01 Creation | One model, two types; only the title is required. It can default from the linked customer ([CRM-BR-003](current-state/business-rules-catalog.md#crm-br-003), [CRM-BR-190](current-state/business-rules-catalog.md#crm-br-190)). | Explicit creation actions, required intake data, [manual ownership](#manual-ownership). | [GAP-LEAD-003](current-to-future-state-gap-analysis.md#gap-lead-003), [GAP-LEAD-072](current-to-future-state-gap-analysis.md#gap-lead-072) |
-| <a id="hld-02"></a>HLD-02 Stages | Shared or team stages can default ([CRM-BR-023](current-state/business-rules-catalog.md#crm-br-023)). | Shared sales process, Path (stage guidance) and [stage age](#stage-age). | [GAP-STAGE-01](current-to-future-state-gap-analysis.md#gap-stage-01) |
-| <a id="hld-03"></a>HLD-03 Outcomes | Lost archives and zeros both probabilities ([CRM-BR-037](current-state/business-rules-catalog.md#crm-br-037)). | Disqualified Leads; visible Closed Won and Closed Lost Opportunities. | [GAP-OUTC-07](current-to-future-state-gap-analysis.md#gap-outc-07) |
-| <a id="hld-04"></a>HLD-04 Assignment | Weighted allocation and conversion during rotation ([CRM-BR-052](current-state/business-rules-catalog.md#crm-br-052), [CRM-BR-279](current-state/business-rules-catalog.md#crm-br-279)). | [Manual ownership](#manual-ownership), owner-only routing and [queue triage](#team-counts). | [GAP-ASGN-09](current-to-future-state-gap-analysis.md#gap-asgn-09), [GAP-ASGN-36](current-to-future-state-gap-analysis.md#gap-asgn-36) |
-| <a id="hld-05"></a>HLD-05 Scoring | Automatic and displayed probabilities can differ ([CRM-BR-061](current-state/business-rules-catalog.md#crm-br-061)). | Stage probability; independent score. | [GAP-SCORE-01](current-to-future-state-gap-analysis.md#gap-score-01) |
-| <a id="hld-06"></a>HLD-06 Duplicates | Ordinary merges take two to five leads or opportunities ([CRM-BR-361](current-state/business-rules-catalog.md#crm-br-361)). | Duplicate rules; lead merge only for pipeline records. | [GAP-DUPE-03](current-to-future-state-gap-analysis.md#gap-dupe-03), [GAP-DUPE-15](current-to-future-state-gap-analysis.md#gap-dupe-15) |
-| <a id="hld-07"></a>HLD-07 Conversion | Changes type on the same record ([CRM-BR-080](current-state/business-rules-catalog.md#crm-br-080)). | One-way create or link. | [GAP-CONV-02](current-to-future-state-gap-analysis.md#gap-conv-02) |
-| <a id="hld-08"></a>HLD-08 Customers | CRM edits can update the shared contact ([CRM-BR-090](current-state/business-rules-catalog.md#crm-br-090)). | Match before creation; edit on Contact. | [GAP-CUST-04](current-to-future-state-gap-analysis.md#gap-cust-04) |
-| <a id="hld-09"></a>HLD-09 Visibility | Own/unassigned or all grants intersect with enabled companies or no company ([CRM-BR-097](current-state/business-rules-catalog.md#crm-br-097), [CRM-BR-099](current-state/business-rules-catalog.md#crm-br-099)). | Private sharing, isolation proof and [Opportunity views](#opportunity-views). | [GAP-VIS-001](current-to-future-state-gap-analysis.md#gap-vis-001), [GAP-VIS-002](current-to-future-state-gap-analysis.md#gap-vis-002) |
-| <a id="hld-10"></a>HLD-10 Quotation | Opens a prefilled order form ([CRM-BR-111](current-state/business-rules-catalog.md#crm-br-111)). | Request an Odoo draft; show status. | [GAP-QUOTE-01](current-to-future-state-gap-analysis.md#gap-quote-01) |
-| <a id="hld-11"></a>HLD-11 [Activities](#activity-actions-and-relationships) | Replies stay on the thread; creation can notify followers ([CRM-BR-120](current-state/business-rules-catalog.md#crm-br-120), [CRM-BR-121](current-state/business-rules-catalog.md#crm-br-121)). | Tasks, events, logged email and Chatter (record discussion feed). | [GAP-ACT-02](current-to-future-state-gap-analysis.md#gap-act-02), [GAP-ACT-03](current-to-future-state-gap-analysis.md#gap-act-03) |
-| <a id="hld-12"></a>HLD-12 Reporting | Displayed probability weights revenue ([CRM-BR-067](current-state/business-rules-catalog.md#crm-br-067)). | Reports ([stage age](#stage-age), [team counts](#team-counts)), [opportunity views](#opportunity-views), dashboards, forecasts and subscriptions. | [GAP-SCORE-04](current-to-future-state-gap-analysis.md#gap-score-04) |
-| <a id="hld-13"></a>HLD-13 Enforcement | Form restrictions need not apply to model writes ([CRM-BR-026](current-state/business-rules-catalog.md#crm-br-026), [CRM-BR-638](current-state/business-rules-catalog.md#crm-br-638)). | Enforce at save or action, not just on screen. | [GAP-STAGE-04](current-to-future-state-gap-analysis.md#gap-stage-04), [GAP-QUOTE-09](current-to-future-state-gap-analysis.md#gap-quote-09) |
+| <a id="hld-01"></a>[HLD-01 Creation](#lifecycle-states) | One model, two types; only the title is required. It can default from the linked customer ([CRM-BR-003](current-state/business-rules-catalog.md#crm-br-003), [CRM-BR-190](current-state/business-rules-catalog.md#crm-br-190)). | Explicit creation actions, required intake data, [manual ownership](#manual-ownership). | [GAP-LEAD-003](current-to-future-state-gap-analysis.md#gap-lead-003), [GAP-LEAD-072](current-to-future-state-gap-analysis.md#gap-lead-072) |
+| <a id="hld-02"></a>[HLD-02 Stages](#stage-setup) | Shared or team stages can default ([CRM-BR-023](current-state/business-rules-catalog.md#crm-br-023)). | Shared sales process, Path (stage guidance) and [stage age](#stage-age). | [GAP-STAGE-01](current-to-future-state-gap-analysis.md#gap-stage-01) |
+| <a id="hld-03"></a>[HLD-03 Outcomes](#lifecycle-outcomes) | Lost archives and zeros both probabilities ([CRM-BR-037](current-state/business-rules-catalog.md#crm-br-037)). | Disqualified Leads; visible Closed Won and Closed Lost Opportunities. | [GAP-OUTC-07](current-to-future-state-gap-analysis.md#gap-outc-07) |
+| <a id="hld-04"></a>[HLD-04 Assignment](#routing-policy) | Weighted allocation and conversion during rotation ([CRM-BR-052](current-state/business-rules-catalog.md#crm-br-052), [CRM-BR-279](current-state/business-rules-catalog.md#crm-br-279)). | [Manual ownership](#manual-ownership), owner-only routing and [queue triage](#team-counts). | [GAP-ASGN-09](current-to-future-state-gap-analysis.md#gap-asgn-09), [GAP-ASGN-36](current-to-future-state-gap-analysis.md#gap-asgn-36) |
+| <a id="hld-05"></a>[HLD-05 Scoring](#forecast-values) | Automatic and displayed probabilities can differ ([CRM-BR-061](current-state/business-rules-catalog.md#crm-br-061)). | Stage probability; independent score. | [GAP-SCORE-01](current-to-future-state-gap-analysis.md#gap-score-01) |
+| <a id="hld-06"></a>[HLD-06 Duplicates](#duplicate-review) | Ordinary merges take two to five leads or opportunities ([CRM-BR-361](current-state/business-rules-catalog.md#crm-br-361)). | Duplicate rules; lead merge only for pipeline records. | [GAP-DUPE-03](current-to-future-state-gap-analysis.md#gap-dupe-03), [GAP-DUPE-15](current-to-future-state-gap-analysis.md#gap-dupe-15) |
+| <a id="hld-07"></a>[HLD-07 Conversion](#lead-conversion) | Changes type on the same record ([CRM-BR-080](current-state/business-rules-catalog.md#crm-br-080)). | One-way create or link. | [GAP-CONV-02](current-to-future-state-gap-analysis.md#gap-conv-02) |
+| <a id="hld-08"></a>[HLD-08 Customers](#customer-linkage) | CRM edits can update the shared contact ([CRM-BR-090](current-state/business-rules-catalog.md#crm-br-090)). | Match before creation; edit on Contact. | [GAP-CUST-04](current-to-future-state-gap-analysis.md#gap-cust-04) |
+| <a id="hld-09"></a>[HLD-09 Visibility](#permissions-and-sharing) | Own/unassigned or all grants intersect with enabled companies or no company ([CRM-BR-097](current-state/business-rules-catalog.md#crm-br-097), [CRM-BR-099](current-state/business-rules-catalog.md#crm-br-099)). | Private sharing, isolation proof and [Opportunity views](#opportunity-views). | [GAP-VIS-001](current-to-future-state-gap-analysis.md#gap-vis-001), [GAP-VIS-002](current-to-future-state-gap-analysis.md#gap-vis-002) |
+| <a id="hld-10"></a>[HLD-10 Quotation](#opportunity-to-quote-handoff) | Opens a prefilled order form ([CRM-BR-111](current-state/business-rules-catalog.md#crm-br-111)). | Request an Odoo draft; show status. | [GAP-QUOTE-01](current-to-future-state-gap-analysis.md#gap-quote-01) |
+| <a id="hld-11"></a>HLD-11 [Activities](#activity-actions-and-relationships) | Replies stay on the thread; creation can notify followers ([CRM-BR-120](current-state/business-rules-catalog.md#crm-br-120), [CRM-BR-121](current-state/business-rules-catalog.md#crm-br-121)). | [Tasks, events, logged email and Chatter (record discussion feed).](#activities) | [GAP-ACT-02](current-to-future-state-gap-analysis.md#gap-act-02), [GAP-ACT-03](current-to-future-state-gap-analysis.md#gap-act-03) |
+| <a id="hld-12"></a>[HLD-12 Reporting](#reporting) | Displayed probability weights revenue ([CRM-BR-067](current-state/business-rules-catalog.md#crm-br-067)). | Reports ([stage age](#stage-age), [team counts](#team-counts)), [opportunity views](#opportunity-views), dashboards, forecasts and subscriptions. | [GAP-SCORE-04](current-to-future-state-gap-analysis.md#gap-score-04) |
+| <a id="hld-13"></a>[HLD-13 Enforcement](#business-rule-enforcement) | Form restrictions need not apply to model writes ([CRM-BR-026](current-state/business-rules-catalog.md#crm-br-026), [CRM-BR-638](current-state/business-rules-catalog.md#crm-br-638)). | Enforce at save or action, not just on screen. | [GAP-STAGE-04](current-to-future-state-gap-analysis.md#gap-stage-04), [GAP-QUOTE-09](current-to-future-state-gap-analysis.md#gap-quote-09) |
 
 ## Conceptual objects and relationships
 
@@ -44,49 +44,54 @@ System ownership follows [ARC-03](target-state-architecture.md#arc-03).
 ---
 config:
   layout: dagre
+  er:
+    diagramPadding: 26
+    nodeSpacing: 181
+    rankSpacing: 205
 ---
 erDiagram
+    %% Dagre uses this order and spacing to keep paths and cardinality markers separate.
     ODOO_CONTACT["Contact copy (Odoo)"]
+    SF_LEAD["Lead (Salesforce)"]
     ODOO_COMPANY["Selling company (Odoo master; Salesforce copy)"]
     SF_OPP["Opportunity (Salesforce)"]
     SF_CONFIRM["Applied-confirmation log (Salesforce)"]
     SF_ACCOUNT["Account (Salesforce)"]
+    SF_REQUEST["Quote request (Salesforce)"]
     SF_SUMMARY["Private order summary (Salesforce)"]
     SF_CAMPAIGN["Campaign reference (Salesforce copy; Odoo master)"]
     SF_CONTACT["Contact (Salesforce)"]
     SF_TEAM["Team or queue (Salesforce)"]
     SF_ACTIVITY["Activity (Salesforce)"]
-    SF_LEAD["Lead (Salesforce)"]
     ODOO_ACCOUNT["Account copy (Odoo)"]
     ODOO_ORDER["Quotation or order (Odoo Sales)"]
-    SF_REQUEST["Quote request (Salesforce)"]
-    ODOO_ACCOUNT ||..o{ ODOO_CONTACT : contains
-    ODOO_CONTACT |o..o{ ODOO_ORDER : named_contact_for
-    SF_ACCOUNT |o..o{ SF_OPP : assigned_partner_for
-    SF_REQUEST |o..o| ODOO_ORDER : creates_draft
-    SF_LEAD |o..o{ SF_ACTIVITY : records
-    SF_OPP |o..o{ SF_ACTIVITY : records
-    SF_OPP ||..o{ SF_SUMMARY : displays
-    ODOO_ORDER ||..o| SF_SUMMARY : supplies
     SF_OPP |o..o{ SF_CONFIRM : records_application
-    SF_TEAM |o..o{ SF_OPP : supports
-    ODOO_ACCOUNT |o..o{ ODOO_ORDER : mapped_buyer_for
-    SF_CONTACT ||..o| ODOO_CONTACT : synchronizes_identity
-    ODOO_COMPANY ||..o{ SF_LEAD : scopes
-    SF_CAMPAIGN |o..o{ SF_OPP : attributes
-    SF_ACCOUNT ||..o{ SF_CONTACT : contains
-    SF_REQUEST }o..|| SF_ACCOUNT : binds_buyer_account
-    SF_OPP |o..o{ ODOO_ORDER : linked_by_salesforce_id
-    SF_ACCOUNT ||..o| ODOO_ACCOUNT : synchronizes_identity
-    SF_CAMPAIGN |o..o{ SF_LEAD : attributes
-    SF_LEAD }o..o| SF_OPP : converts_into_or_attaches_to
     SF_TEAM |o..o{ SF_LEAD : routes
-    SF_LEAD }o..o| SF_ACCOUNT : resolves_on_conversion
-    ODOO_COMPANY ||..o{ SF_OPP : scopes
-    ODOO_ORDER ||..o{ SF_CONFIRM : supplies_snapshot
-    SF_OPP ||..o{ SF_REQUEST : has_quote_requests
-    SF_LEAD }o..o| SF_CONTACT : resolves_on_conversion
     SF_REQUEST }o..o| SF_CONTACT : selects_buyer_contact
+    SF_CONTACT ||..o| ODOO_CONTACT : synchronizes_identity
+    ODOO_COMPANY ||..o{ SF_OPP : scopes
+    ODOO_ACCOUNT ||..o{ ODOO_CONTACT : contains
+    SF_ACCOUNT ||..o{ SF_CONTACT : contains
+    ODOO_ORDER ||..o| SF_SUMMARY : supplies
+    SF_LEAD |o..o{ SF_ACTIVITY : records
+    SF_LEAD }o..o| SF_ACCOUNT : resolves_on_conversion
+    SF_OPP ||..o{ SF_SUMMARY : displays
+    SF_OPP |o..o{ SF_ACTIVITY : records
+    SF_CAMPAIGN |o..o{ SF_OPP : attributes
+    SF_ACCOUNT ||..o| ODOO_ACCOUNT : synchronizes_identity
+    SF_ACCOUNT |o..o{ SF_OPP : assigned_partner_for
+    SF_OPP |o..o{ ODOO_ORDER : linked_by_salesforce_id
+    SF_REQUEST }o..|| SF_ACCOUNT : binds_buyer_account
+    SF_OPP ||..o{ SF_REQUEST : has_quote_requests
+    SF_TEAM |o..o{ SF_OPP : supports
+    ODOO_ORDER ||..o{ SF_CONFIRM : supplies_snapshot
+    ODOO_COMPANY ||..o{ SF_LEAD : scopes
+    SF_CAMPAIGN |o..o{ SF_LEAD : attributes
+    ODOO_ACCOUNT |o..o{ ODOO_ORDER : mapped_buyer_for
+    SF_REQUEST |o..o| ODOO_ORDER : creates_draft
+    SF_LEAD }o..o| SF_OPP : converts_into_or_attaches_to
+    ODOO_CONTACT |o..o{ ODOO_ORDER : named_contact_for
+    SF_LEAD }o..o| SF_CONTACT : resolves_on_conversion
     SF_ACCOUNT |o..o{ SF_OPP : buyer_for
 ```
 
@@ -114,6 +119,8 @@ Under the [channel intake policy](#intake-policy), [INT-06](target-integration-a
 
 If retained, partner submissions would use the submitted title, responsible internal owner and ordinary stage/date defaults ([CRM-BR-020](current-state/business-rules-catalog.md#crm-br-020), [GAP-LEAD-019](current-to-future-state-gap-analysis.md#gap-lead-019)). The buyer Account would stay blank until linked internally; only buyer details would reach quoting. Grade eligibility remains pending. [Partner access checks](#partner-access) would govern [INT-10](target-integration-architecture.md#int-10) updates.
 
+<a id="lifecycle-outcomes"></a>
+
 | Record | Proposed states | Proposed transition rules |
 | --- | --- | --- |
 | Lead | New, Working, Qualified, Disqualified, Converted | Disqualified requires a reason, stays visible and can return to Working. Converted is final. |
@@ -125,7 +132,7 @@ A [shared process](#stage-setup) would remain the default; use separate processe
 
 **Assignment.** [DEC-07](target-state-architecture.md#dec-07) would route Leads to company/team queues by first match, then assign to eligible members by claim or Flow round robin. Without an eligible recipient, keep the Lead queued and alert the team lead. [Routing](#routing-policy) would not weight, merge or convert. The authorized owner would convert a user-owned Qualified Lead; see [queue conversion](#queue-conversion). Opportunities would require eligible internal user owners ([GAP-LEAD-020](current-to-future-state-gap-analysis.md#gap-lead-020)).
 
-**Proposed duplicate and customer handling.** [DEC-09](target-state-architecture.md#dec-09) would alert at entry and feed daily steward review; [merge policy](#duplicate-review) would stay separate from routing. Match before creating customers; retain known links. Edit approved details on Contact, not through the prospect or deal; [show shared details only to permitted readers](#shared-contact-details). No CRM-derived visitor contact writeback ([INT-32](target-integration-architecture.md#int-32), [GAP-CUST-47](current-to-future-state-gap-analysis.md#gap-cust-47)).
+<a id="customer-linkage"></a>**Proposed duplicate and customer handling.** [DEC-09](target-state-architecture.md#dec-09) would alert at entry and feed daily steward review; [merge policy](#duplicate-review) would stay separate from routing. Match before creating customers; retain known links. Edit approved details on Contact, not through the prospect or deal; [show shared details only to permitted readers](#shared-contact-details). No CRM-derived visitor contact writeback ([INT-32](target-integration-architecture.md#int-32), [GAP-CUST-47](current-to-future-state-gap-analysis.md#gap-cust-47)).
 
 ## Business-rule enforcement
 
@@ -208,6 +215,8 @@ Propose tasks, events, logged email and Chatter; follower notices remain unconfi
 Propose access-scoped reports, dashboards and forecasts. The [reporting policy](#reporting-policy) separates subscriptions for digest figures from seller-goal reports ([INT-29](target-integration-architecture.md#int-29)).
 
 <a id="team-counts"></a>Team triage would count only visible Leads owned by the selected queue; team Opportunity reports would count visible deals on the selected team with eligible user owners ([GAP-ASGN-34](current-to-future-state-gap-analysis.md#gap-asgn-34), [GAP-ASGN-65](current-to-future-state-gap-analysis.md#gap-asgn-65)).
+
+<a id="forecast-values"></a>
 
 | Legacy measure | Proposed Salesforce treatment |
 | --- | --- |
