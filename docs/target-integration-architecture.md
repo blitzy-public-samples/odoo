@@ -99,7 +99,7 @@ flowchart LR
     subgraph Panel4["Final state — commercial exchanges"]
         direction LR
         LookupSalesforce["Salesforce"]:::salesforce -->|"INT-37 · Salesforce requests verified buyer/entity billing binding before dispatch, if selected"| LookupFinance["Replacement finance system"]:::outside
-        LookupFinance -->|"INT-37 · Finance returns verified scoped billing binding or hold"| LookupSalesforce
+        LookupFinance -->|"INT-37 · Salesforce lookup; Finance returns verified scoped binding or hold"| LookupSalesforce
         N14a["Salesforce"]:::salesforce -->|"INT-37 · Salesforce billing service on eligible committed confirmation, amendment or cancellation"| N14b["Replacement finance system"]:::outside
         N15a["Replacement finance system"]:::outside -->|"INT-38 · Finance on status change, terminal correction result or optional verified checkout projection"| N15b["Salesforce"]:::salesforce
         N15a -->|"INT-38 · authorized named commerce dispatcher verifies original settlement proof (manual)"| SettledDispatcher["Named commerce dispatcher"]:::outside
@@ -112,7 +112,7 @@ flowchart LR
         N20a["Replacement finance system"]:::outside -->|"INT-46 · finance system publishes effective rates"| N20b["Salesforce"]:::salesforce
         N21a["Replacement commerce platform"]:::outside -->|"INT-48 · commerce platform on eligible checkout or correction; settled is reference-only"| N21b["Salesforce"]:::salesforce
         N21a <-->|"INT-65 · commerce on accepted, Finance-verified settled event booking or separate verified correction; events returns scoped result (native first, then controlled manual; separate approval for automation; pending)"| SettledEvents["Replacement events platform"]:::outside
-        EV60a["Salesforce"]:::salesforce <-->|"INT-60 · Salesforce on eligible committed event Order or separate authorized buyer correction; events returns scoped result (automation or controlled manual, pending)"| EV60b["Replacement events platform"]:::outside
+        EV60a["Salesforce"]:::salesforce <-->|"INT-60 · Salesforce or authorized booking/events operator (manual) on eligible committed event Order or authorized buyer correction; Events returns scoped result (pending)"| EV60b["Replacement events platform"]:::outside
         FN63a["Salesforce reporting service"]:::salesforce <-->|"INT-63 · authorized reporting service requests eligible Order gross and accepted date; Finance returns scoped result (conditional)"| FN63b["Replacement finance system"]:::outside
     end
     subgraph CommerceAccessAndLoyalty["Final state — optional commerce reads and seller loyalty"]
@@ -121,11 +121,11 @@ flowchart LR
         CommerceBuyerPortal["Replacement commerce portal"]:::outside
         CommerceStaffPOS["Replacement commerce/POS"]:::outside
         CommerceBuyerPortal -->|"INT-61 · buyer header request: record selector and verified buyer context"| CommerceReadSalesforce
-        CommerceReadSalesforce -->|"INT-61 · Salesforce returns authorized buyer headers"| CommerceBuyerPortal
+        CommerceReadSalesforce -->|"INT-61 · verified portal buyer requests headers; Salesforce returns scoped result"| CommerceBuyerPortal
         CommerceBuyerPortal -->|"INT-61 · buyer line request: parent and line selectors and verified buyer context"| CommerceReadSalesforce
-        CommerceReadSalesforce -->|"INT-61 · Salesforce returns authorized buyer lines"| CommerceBuyerPortal
+        CommerceReadSalesforce -->|"INT-61 · verified portal buyer requests lines; Salesforce returns scoped result"| CommerceBuyerPortal
         CommerceStaffPOS -->|"INT-61 · staff/POS request"| CommerceReadSalesforce
-        CommerceReadSalesforce -->|"INT-61 · Salesforce returns authorized staff/POS results"| CommerceStaffPOS
+        CommerceReadSalesforce -->|"INT-61 · authorized commerce/POS staff requests lookup; Salesforce returns scoped result"| CommerceStaffPOS
         SellerLoyaltySalesforce["Salesforce"]:::salesforce
         SellerLoyaltyCommerce["Replacement commerce or loyalty service"]:::outside
         SellerLoyaltySalesforce <-->|"INT-62 · Salesforce requests entitlement when seller selects loyalty"| SellerLoyaltyCommerce
