@@ -694,7 +694,7 @@ def _fixture_relay(listener, host, port):
 class ChromeSession:
     """Keep the fixture profile across launches. Browser evidence does not prove database commits."""
 
-    def __init__(self, origin, run_dir, *, profile=None, chrome=None, viewport=None, timeout=30):
+    def __init__(self, origin, run_dir, *, profile=None, chrome=None, viewport=None, timeout=30, full_raster=False):
         self.origin = _fixture_origin(origin)
         self.run_dir = Path(run_dir).resolve(strict=True)
         _private_dir(self.run_dir)
@@ -708,6 +708,7 @@ class ChromeSession:
         self.chrome = _chrome_path(chrome)
         self.viewport = viewport or Viewport()
         self.timeout = timeout
+        self.full_raster = full_raster
         self.process = self._socket = self._profile_lock = None
         self._network_resources = None
         self._namespace = None
@@ -795,7 +796,10 @@ class ChromeSession:
                 '--no-first-run', '--no-proxy-server', '--password-store=basic',
                 '--enable-devtools-pwa-handler', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
                 f'--user-data-dir={self.profile}',
-                f'--window-size={self.viewport.width},{self.viewport.height}', 'about:blank']
+                f'--window-size={self.viewport.width},{self.viewport.height}']
+        if self.full_raster:
+            args.append('--disable-partial-raster')
+        args.append('about:blank')
         env = {key: os.environ[key] for key in ('LANG', 'LC_ALL', 'PATH', 'TZ') if key in os.environ}
         temp_dir = self.profile / 'tmp'
         temp_dir.mkdir(mode=0o700, exist_ok=True)

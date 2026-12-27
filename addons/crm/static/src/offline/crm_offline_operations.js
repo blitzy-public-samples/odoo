@@ -1,4 +1,7 @@
-import { getCrmSaveValuesRefusal, getCrmUnsafePathRefusal } from "@crm/offline/crm_offline_capabilities";
+import {
+    getCrmSaveValuesRefusal,
+    getCrmUnsafePathRefusal,
+} from "@crm/offline/crm_offline_capabilities";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { x2ManyCommands } from "@web/core/orm_plugin";
 import { user } from "@web/core/user";
@@ -25,8 +28,13 @@ const LEAD_STATE_METHODS = new Set([
 export const SAVE_METHODS = new Set(["web_save", "web_save_multi"]);
 const PARTNER_FIELDS = { email_from: "partner_email", phone: "partner_phone" };
 const NOTE_ONLINE_ONLY = [
-    "attachment_ids", "attachment_tokens", "partner_ids", "partner_cc_ids",
-    "partner_emails", "partner_cc_emails", "role_ids",
+    "attachment_ids",
+    "attachment_tokens",
+    "partner_ids",
+    "partner_cc_ids",
+    "partner_emails",
+    "partner_cc_emails",
+    "role_ids",
 ];
 const INLINE_NOTE_IMAGE = /data:image\/[a-z]+;base64,[a-z0-9+/\n]{3,}=*\n*['"]/i;
 const ACTIONS = {
@@ -44,7 +52,14 @@ const RETRYABLE_GUARD_REFUSALS = new Set(["state", "onchange", "unsafe"]);
 const NONRETRYABLE_GUARD_REFUSALS = new Set(["mismatch", "invalid", "unsupported"]);
 const SETTLED_POLICY_REFUSALS = new Set(["invalid", "unsupported", "onchange", "unsafe"]);
 const BUSINESS_REFUSALS = new Set([
-    "AccessDenied", "AccessError", "LockError", "MissingError", "NotFound", "RedirectWarning", "UserError", "ValidationError",
+    "AccessDenied",
+    "AccessError",
+    "LockError",
+    "MissingError",
+    "NotFound",
+    "RedirectWarning",
+    "UserError",
+    "ValidationError",
 ]);
 const PENDING = { state: "pending", reason: "server_error" };
 
@@ -69,7 +84,13 @@ export function buildCrmLostOperation({ leadIds, reasonId, feedback, context, of
     };
 }
 
-export function buildCrmPendingStageOperation({ placeholder, stageId, stageLabel, context, specification }) {
+export function buildCrmPendingStageOperation({
+    placeholder,
+    stageId,
+    stageLabel,
+    context,
+    specification,
+}) {
     return {
         kind: "call_kw",
         dependency: placeholder,
@@ -139,7 +160,15 @@ function prepare(op) {
     if (!matches(op)) {
         return;
     }
-    const { kind, params, dependency, augmentation, activityThread, pendingStageId, stageComputes } = op;
+    const {
+        kind,
+        params,
+        dependency,
+        augmentation,
+        activityThread,
+        pendingStageId,
+        stageComputes,
+    } = op;
     if (kind === "lost") {
         const { lead_ids, lost_reason_id, lost_feedback, context } = params;
         return {
@@ -169,19 +198,26 @@ function prepare(op) {
         return;
     }
     const creates = save && !ids.length;
-    const expect = save && ids.length === 1 && augmentation && augmentedExpect(augmentation, values);
-    const computedScores = save && ids.length === 1 && isId(ids[0]) && stageComputes?.length &&
+    const expect =
+        save && ids.length === 1 && augmentation && augmentedExpect(augmentation, values);
+    const computedScores =
+        save &&
+        ids.length === 1 &&
+        isId(ids[0]) &&
+        stageComputes?.length &&
         Object.hasOwn(values, "stage_id")
-        ? ["automated_probability", "probability"].filter(
-            (field) => stageComputes.includes(field) && Object.hasOwn(values, field)
-        )
-        : [];
+            ? ["automated_probability", "probability"].filter(
+                  (field) => stageComputes.includes(field) && Object.hasOwn(values, field)
+              )
+            : [];
     const requestArgs = computedScores.length
         ? [
-            ids,
-            Object.fromEntries(Object.entries(values).filter(([field]) => !computedScores.includes(field))),
-            ...args.slice(2),
-        ]
+              ids,
+              Object.fromEntries(
+                  Object.entries(values).filter(([field]) => !computedScores.includes(field))
+              ),
+              ...args.slice(2),
+          ]
         : args;
     return {
         kind,
@@ -207,9 +243,12 @@ export const getCrmLeadSaveEdits = function* (value, includesLead) {
     for (const [index, id] of ids.entries()) {
         if (includesLead(id)) {
             const patch = params.method === "web_save" ? values : values[index];
-            yield [id, Object.fromEntries(
-                Object.entries(patch).filter(([field]) => isOperationField(value, field))
-            )];
+            yield [
+                id,
+                Object.fromEntries(
+                    Object.entries(patch).filter(([field]) => isOperationField(value, field))
+                ),
+            ];
         }
     }
 };
@@ -233,8 +272,11 @@ export async function readCrmSaveChoices(offline, patches, primed) {
     }
     const read = async (model, ids, saved = []) => {
         const records = ids.size ? await offline.readMany2XRecords(model, [...ids]) : [];
-        return new Map([...saved, ...(records ?? [])].filter((record) => record.display_name !== undefined)
-            .map((record) => [record.id, record]));
+        return new Map(
+            [...saved, ...(records ?? [])]
+                .filter((record) => record.display_name !== undefined)
+                .map((record) => [record.id, record])
+        );
     };
     const [stage_id, user_id, tag_ids] = await Promise.all([
         read("crm.stage", stages, primed?.stages),
@@ -253,8 +295,14 @@ function relatedValue(id, saved, spec, optionalField) {
     }
     const fields = Object.keys(spec.fields).filter((field) => field !== "id");
     if (fields.every((field) => field === optionalField || saved?.[field] !== undefined)) {
-        return { id, ...Object.fromEntries(fields.filter((field) => saved?.[field] !== undefined)
-            .map((field) => [field, saved[field]])) };
+        return {
+            id,
+            ...Object.fromEntries(
+                fields
+                    .filter((field) => saved?.[field] !== undefined)
+                    .map((field) => [field, saved[field]])
+            ),
+        };
     }
 }
 
@@ -275,7 +323,9 @@ function projectTags(previous, commands, choices, spec) {
     if (ids.length !== tags.size) {
         return;
     }
-    const values = ids.map((id) => original.has(id) ? original.get(id) : relatedValue(id, tags.get(id), spec, "color"));
+    const values = ids.map((id) =>
+        original.has(id) ? original.get(id) : relatedValue(id, tags.get(id), spec, "color")
+    );
     if (!values.includes(undefined)) {
         return values;
     }
@@ -298,7 +348,12 @@ export function projectCrmSaveValues(data, patch, choices, specification) {
         } else if (value && (field === "stage_id" || field === "user_id")) {
             const previous = data[field];
             const saved = previous?.id === value ? previous : choices[field].get(value);
-            projected = relatedValue(value, saved, spec, field === "user_id" ? "write_date" : undefined);
+            projected = relatedValue(
+                value,
+                saved,
+                spec,
+                field === "user_id" ? "write_date" : undefined
+            );
         }
         if (projected !== undefined) {
             values[field] = projected;
@@ -318,7 +373,11 @@ function operationPath({ kind, request: { params } }) {
 }
 
 function validateIntake({ kind, request: { params } }) {
-    if (kind === "call_kw" && SAVE_METHODS.has(params.method) && !isRecord(params.kwargs?.specification)) {
+    if (
+        kind === "call_kw" &&
+        SAVE_METHODS.has(params.method) &&
+        !isRecord(params.kwargs?.specification)
+    ) {
         return getCrmOfflineReason("unsupported");
     }
 }
@@ -328,26 +387,39 @@ function hasOnlineOnlyInput(kind, params) {
         return params.lead_ids.length !== 1;
     }
     if (kind === "message_post") {
-        return INLINE_NOTE_IMAGE.test(params.post_data.body ?? "") || NOTE_ONLINE_ONLY.some((key) => {
-            const values = params.post_data[key] ?? [];
-            return !Array.isArray(values) || values.length > 0;
-        });
+        return (
+            INLINE_NOTE_IMAGE.test(params.post_data.body ?? "") ||
+            NOTE_ONLINE_ONLY.some((key) => {
+                const values = params.post_data[key] ?? [];
+                return !Array.isArray(values) || values.length > 0;
+            })
+        );
     }
-    return Boolean(params.kwargs?.attachment_ids?.length || params.kwargs?.attachment_tokens?.length);
+    return Boolean(
+        params.kwargs?.attachment_ids?.length || params.kwargs?.attachment_tokens?.length
+    );
 }
 
 function checkEligibility(value, assurance, intake, policy) {
-    const { kind, request: { params } } = value;
+    const {
+        kind,
+        request: { params },
+    } = value;
     const path = operationPath(value);
     const ids = params.args?.[0];
-    const intent = path === "crm.lead.web_save" ? {
-        creates: !ids.length,
-        values: params.args[1],
-        hasAttachments: ids.length <= 1 && params.kwargs.context?.pending_attachment_ids?.length,
-    } : undefined;
-    const intakeReason = policy?.keyAvailable === false
-        ? "key_unavailable"
-        : getCrmUnsafePathRefusal(assurance, path, intent);
+    const intent =
+        path === "crm.lead.web_save"
+            ? {
+                  creates: !ids.length,
+                  values: params.args[1],
+                  hasAttachments:
+                      ids.length <= 1 && params.kwargs.context?.pending_attachment_ids?.length,
+              }
+            : undefined;
+    const intakeReason =
+        policy?.keyAvailable === false
+            ? "key_unavailable"
+            : getCrmUnsafePathRefusal(assurance, path, intent);
     if (intakeReason) {
         return getCrmOfflineReason(intakeReason);
     }
@@ -357,13 +429,25 @@ function checkEligibility(value, assurance, intake, policy) {
     if (kind === "call_kw" && SAVE_METHODS.has(params.method)) {
         const [ids, data] = params.args;
         const singleSave = params.method === "web_save";
-        if (intake === "online" && singleSave && ids.length === 1 &&
-            Object.hasOwn(data, "stage_id") && assurance.onchange_fields?.includes("stage_id")) {
-            return getCrmOfflineReason(value.stageComputes?.length ? "field_unavailable" : "onchange");
+        if (
+            intake === "online" &&
+            singleSave &&
+            ids.length === 1 &&
+            Object.hasOwn(data, "stage_id") &&
+            assurance.onchange_fields?.includes("stage_id")
+        ) {
+            return getCrmOfflineReason(
+                value.stageComputes?.length ? "field_unavailable" : "onchange"
+            );
         }
         const values = singleSave ? [data] : data;
         const { quickCreate, ...choices } = policy ?? {};
-        const context = { ...choices, readiness: assurance, degraded: intake === "offline", checkChoices: Boolean(policy) };
+        const context = {
+            ...choices,
+            readiness: assurance,
+            degraded: intake === "offline",
+            checkChoices: Boolean(policy),
+        };
         const stageOnly = ids.length > 1 || !singleSave;
         for (const vals of values) {
             const reason = getCrmSaveValuesRefusal(vals, context, { quickCreate, stageOnly });
@@ -397,9 +481,19 @@ function rewriteDependency(value, createKey, realId) {
     };
 }
 
-function businessFailureReason(entry, code) {
-    if (code === "MissingError" || code === "AccessError" || code === "AccessDenied") {
-        return entry.value.request.params.model === ACTIVITY ? "activity_unavailable" : "lead_unavailable";
+function businessFailureReason(entry, code, rejection) {
+    const accessOrMissing =
+        code === "MissingError" || code === "AccessError" || code === "AccessDenied";
+    if (entry.creates && accessOrMissing) {
+        return "server_error";
+    }
+    if (rejection === "business") {
+        return "refused";
+    }
+    if (accessOrMissing) {
+        return entry.value.request.params.model === ACTIVITY
+            ? "activity_unavailable"
+            : "lead_unavailable";
     }
     if (code === "NotFound") {
         return entry.value.kind === "message_post" ? "lead_unavailable" : "server_error";
@@ -421,9 +515,16 @@ function classifyError(entry, error) {
         return { state: "paused", reason: "owner_mismatch" };
     }
     const guardError = error.exceptionName === `${GUARD}OfflineOperationRefused`;
-    if (!isRecord(proof) || Object.keys(proof).length !== 3 || proof.key !== entry.key ||
-        typeof proof.replay !== "boolean") {
-        return guardError && !proof && !context?.crm_offline_settled && !context?.crm_offline_rejection &&
+    if (
+        !isRecord(proof) ||
+        Object.keys(proof).length !== 3 ||
+        proof.key !== entry.key ||
+        typeof proof.replay !== "boolean"
+    ) {
+        return guardError &&
+            !proof &&
+            !context?.crm_offline_settled &&
+            !context?.crm_offline_rejection &&
             (argument === "onchange" || argument === "unsafe")
             ? { state: "unavailable", reason: argument }
             : PENDING;
@@ -449,7 +550,7 @@ function classifyError(entry, error) {
     if (BUSINESS_REFUSALS.has(code)) {
         return {
             state: "rejected",
-            reason: businessFailureReason(entry, code),
+            reason: businessFailureReason(entry, code, context.crm_offline_rejection),
             retryable: true,
             ...(!replay && { businessError: error }),
         };
@@ -466,16 +567,27 @@ function isId(id) {
 }
 
 function classifyReceipt(entry, receipt) {
-    const { kind, request: { params } } = entry.value;
+    const {
+        kind,
+        request: { params },
+    } = entry.value;
     const returnsMessage = kind === "message_post" || params.model === ACTIVITY;
     const ids = receipt?.res_ids?.[returnsMessage ? MESSAGE : LEAD];
     const targets = !returnsMessage && !entry.creates && (params.lead_ids ?? params.args[0]);
     const count = targets ? targets.length : 1;
-    if (!isRecord(receipt) || Object.keys(receipt).length !== 3 || receipt.key !== entry.key ||
-        !isRecord(receipt.res_ids) || Object.keys(receipt.res_ids).length !== 1 ||
-        typeof receipt.withheld !== "boolean" || !Array.isArray(ids) || !ids.every(isId) ||
-        new Set(ids).size !== ids.length || (targets && !ids.every((id) => targets.includes(id))) ||
-        (receipt.withheld ? ids.length >= count : ids.length !== count)) {
+    if (
+        !isRecord(receipt) ||
+        Object.keys(receipt).length !== 3 ||
+        receipt.key !== entry.key ||
+        !isRecord(receipt.res_ids) ||
+        Object.keys(receipt.res_ids).length !== 1 ||
+        typeof receipt.withheld !== "boolean" ||
+        !Array.isArray(ids) ||
+        !ids.every(isId) ||
+        new Set(ids).size !== ids.length ||
+        (targets && !ids.every((id) => targets.includes(id))) ||
+        (receipt.withheld ? ids.length >= count : ids.length !== count)
+    ) {
         return PENDING;
     }
     return (entry.creates || kind === "message_post") && ids.length
@@ -488,19 +600,38 @@ function classifySave(entry, result, resend) {
     const nextId = !resend && kwargs.next_id;
     const targets = nextId ? [nextId] : args[0];
     const fields = resend ? [] : Object.keys(kwargs.specification ?? {});
-    if (!Array.isArray(result) || result.length !== (targets.length || 1) ||
-        !result.every((record, index) => isRecord(record) && isId(record.id) &&
-            (!targets.length || record.id === targets[index]) && fields.every((field) => Object.hasOwn(record, field)))) {
+    if (
+        !Array.isArray(result) ||
+        result.length !== (targets.length || 1) ||
+        !result.every(
+            (record, index) =>
+                isRecord(record) &&
+                isId(record.id) &&
+                (!targets.length || record.id === targets[index]) &&
+                fields.every((field) => Object.hasOwn(record, field))
+        )
+    ) {
         return PENDING;
     }
-    return entry.creates && !nextId ? { state: "retired", resId: result[0].id } : { state: "retired" };
+    return entry.creates && !nextId
+        ? { state: "retired", resId: result[0].id }
+        : { state: "retired" };
 }
 
 function isPostedNote(result, { thread_model, thread_id }) {
     const rows = result?.store_data?.[MESSAGE];
-    return isRecord(result) && isRecord(result.store_data) && isId(result.message_id) &&
-        Array.isArray(rows) && rows.some((row) => row?.id === result.message_id &&
-            row.model === thread_model && row.res_id === thread_id);
+    return (
+        isRecord(result) &&
+        isRecord(result.store_data) &&
+        isId(result.message_id) &&
+        Array.isArray(rows) &&
+        rows.some(
+            (row) =>
+                row?.id === result.message_id &&
+                row.model === thread_model &&
+                row.res_id === thread_id
+        )
+    );
 }
 
 function classify({ entry, error, result, resend, status }) {
@@ -514,9 +645,14 @@ function classify({ entry, error, result, resend, status }) {
         return classifyError(entry, error);
     }
     if (isRecord(result) && Object.hasOwn(result, "offline_applied")) {
-        return Object.keys(result).length === 1 ? classifyReceipt(entry, result.offline_applied) : PENDING;
+        return Object.keys(result).length === 1
+            ? classifyReceipt(entry, result.offline_applied)
+            : PENDING;
     }
-    const { kind, request: { params } } = entry.value;
+    const {
+        kind,
+        request: { params },
+    } = entry.value;
     if (SAVE_METHODS.has(params.method)) {
         return classifySave(entry, result, resend);
     }
@@ -524,17 +660,23 @@ function classify({ entry, error, result, resend, status }) {
         return { state: "rejected", reason: "activity_already_done", retryable: true };
     }
     if (kind === "message_post") {
-        return isPostedNote(result, params) ? { state: "retired", resId: result.message_id } : PENDING;
+        return isPostedNote(result, params)
+            ? { state: "retired", resId: result.message_id }
+            : PENDING;
     }
-    const valid = kind === "lost" || params.method === "action_restore"
-        ? result === false
-        : params.method === "action_set_won_rainbowman"
-        ? result === false || (isRecord(result) && result.effect?.type === "rainbow_man" && typeof result.effect.message === "string")
-        : params.method === "web_unlink"
-        ? result === true
-        : params.model === ACTIVITY
-        ? isId(result)
-        : ["action_archive", "action_unarchive"].includes(params.method) && result === null;
+    const valid =
+        kind === "lost" || params.method === "action_restore"
+            ? result === false
+            : params.method === "action_set_won_rainbowman"
+            ? result === false ||
+              (isRecord(result) &&
+                  result.effect?.type === "rainbow_man" &&
+                  typeof result.effect.message === "string")
+            : params.method === "web_unlink"
+            ? result === true
+            : params.model === ACTIVITY
+            ? isId(result)
+            : ["action_archive", "action_unarchive"].includes(params.method) && result === null;
     return valid ? { state: "retired" } : PENDING;
 }
 
@@ -551,8 +693,14 @@ function retirementDetails({ value }, result) {
 }
 
 export function getCrmOperationLeadIds({ kind, request: { params }, activityLeadId }) {
-    return params.lead_ids ?? (kind === "message_post" ? [params.thread_id]
-        : params.model === ACTIVITY ? [activityLeadId] : params.args[0]);
+    return (
+        params.lead_ids ??
+        (kind === "message_post"
+            ? [params.thread_id]
+            : params.model === ACTIVITY
+            ? [activityLeadId]
+            : params.args[0])
+    );
 }
 
 function operationAction(value, creates, values) {
@@ -578,7 +726,11 @@ function project(value, creates) {
         action: operationAction(value, creates, values),
         companies: context?.allowed_company_ids,
         ids,
-        fields: values && values.map((vals) => Object.keys(vals).filter((field) => isOperationField(value, field))),
+        fields:
+            values &&
+            values.map((vals) =>
+                Object.keys(vals).filter((field) => isOperationField(value, field))
+            ),
         ...(creates && {
             stage: values[0].stage_id ?? value.pendingStageId ?? context?.default_stage_id,
             team: values[0].team_id ?? context?.default_team_id,
@@ -594,7 +746,12 @@ const FEEDBACK_TOKEN =
     /<!--[\s\S]*?(?:-->|$)|<\/?([a-z][\w:-]*)(?=[\s/>])(?:[^"'<>]|"[^"]*"|'[^']*')*>|&([a-z][a-z\d]*|#\d+|#x[\da-f]+);|[^<&]+|[<&]/gi;
 const FEEDBACK_BLOCK_TAG = /^(?:blockquote|div|h[1-6]|hr|li|p|pre|td|th|tr)$/i;
 const FEEDBACK_ENTITIES = new Map([
-    ["amp", "&"], ["apos", "'"], ["gt", ">"], ["lt", "<"], ["nbsp", "\u00a0"], ["quot", '"'],
+    ["amp", "&"],
+    ["apos", "'"],
+    ["gt", ">"],
+    ["lt", "<"],
+    ["nbsp", "\u00a0"],
+    ["quot", '"'],
 ]);
 
 function decodeFeedbackEntity(token, entity) {
@@ -618,7 +775,10 @@ function projectFeedbackText(html) {
         } else if (tag) {
             blockBreak ||= FEEDBACK_BLOCK_TAG.test(tag);
         } else if (!token.startsWith("<!--")) {
-            const content = (entity ? decodeFeedbackEntity(token, entity) : token).replace(/\r\n?/g, "\n");
+            const content = (entity ? decodeFeedbackEntity(token, entity) : token).replace(
+                /\r\n?/g,
+                "\n"
+            );
             if (blockBreak && content.trim()) {
                 if (text && !text.endsWith("\n") && !content.startsWith("\n")) {
                     text += "\n";
@@ -632,7 +792,10 @@ function projectFeedbackText(html) {
 }
 
 function describe({ creates, state, time, reason, value }) {
-    const { kind, request: { params } } = value;
+    const {
+        kind,
+        request: { params },
+    } = value;
     const { method, kwargs } = params;
     const ids = getCrmOperationLeadIds(value);
     const values = operationValues(params);
@@ -646,18 +809,23 @@ function describe({ creates, state, time, reason, value }) {
         };
     } else if (kind === "message_post") {
         const { body } = params.post_data;
-        const noteText = value.noteText === undefined && body ? projectFeedbackText(body) : value.noteText;
+        const noteText =
+            value.noteText === undefined && body ? projectFeedbackText(body) : value.noteText;
         if (value.noteText !== undefined || noteText) {
             input = { noteText };
         }
     } else if (method === "action_feedback") {
         input = { feedback: kwargs.feedback };
     } else if (state === "blocked" && values?.every(isStageMove)) {
-        input = { values: [{ stage_id: value.stageLabel ?? String(getCrmOfflineReason("not_saved")) }] };
+        input = {
+            values: [{ stage_id: value.stageLabel ?? String(getCrmOfflineReason("not_saved")) }],
+        };
     } else if (values && !batch) {
         input = {
             values: values.map((vals) =>
-                Object.fromEntries(Object.entries(vals).filter(([field]) => isOperationField(value, field)))
+                Object.fromEntries(
+                    Object.entries(vals).filter(([field]) => isOperationField(value, field))
+                )
             ),
         };
     }
@@ -671,10 +839,13 @@ function describe({ creates, state, time, reason, value }) {
         input: batch ? undefined : input,
         ...(batch && {
             targets: SAVE_METHODS.has(method)
-                ? Array.from(getCrmLeadSaveEdits(value, () => true), ([id, patch]) => ({
-                      id,
-                      fields: Object.keys(patch),
-                  }))
+                ? Array.from(
+                      getCrmLeadSaveEdits(value, () => true),
+                      ([id, patch]) => ({
+                          id,
+                          fields: Object.keys(patch),
+                      })
+                  )
                 : ids.map((id) => ({ id, fields: [] })),
         }),
         ...(state === "blocked" && { blockedBy: "create" }),

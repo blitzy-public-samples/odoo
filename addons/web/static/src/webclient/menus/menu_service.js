@@ -26,7 +26,9 @@ function parseMenuReplyOwner(proof) {
     try {
         const owner = proof && JSON.parse(proof);
         const [db, uid] = Array.isArray(owner) && owner.length === 2 ? owner : [];
-        return typeof db === "string" && db && Number.isSafeInteger(uid) && uid > 0 ? { db, uid } : null;
+        return typeof db === "string" && db && Number.isSafeInteger(uid) && uid > 0
+            ? { db, uid }
+            : null;
     } catch {
         return null;
     }
@@ -93,7 +95,8 @@ export const menuService = {
         const debug = usePlugin(DebugModePlugin).isActive();
         const overlay = usePlugin(OverlayPlugin);
         const offlineBoot = getOfflineBootEpoch() !== null;
-        const scopedShell = offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellOwner);
+        const scopedShell =
+            offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellOwner);
         const version = getOfflineMenuVersion();
         const loadMenusUrl = `/web/webclient/load_menus`;
         let scopeTask;
@@ -190,7 +193,10 @@ export const menuService = {
             await scope.run(captured, async () => {
                 const previousVersion = await getCacheVersion();
                 if (!ended) {
-                    const menuDB = new OfflineMenuDB(version, { previousVersion, epoch: captured.epoch });
+                    const menuDB = new OfflineMenuDB(version, {
+                        previousVersion,
+                        epoch: captured.epoch,
+                    });
                     return menuDB.write(table, serializeOfflineMenuKey(debug, captured), payload);
                 }
             });
@@ -210,7 +216,9 @@ export const menuService = {
 
         function onWebClientReady() {
             if (window.requestIdleCallback) {
-                idleCallback = window.requestIdleCallback(() => void bindMenuOwner().catch(() => null));
+                idleCallback = window.requestIdleCallback(
+                    () => void bindMenuOwner().catch(() => null)
+                );
             } else {
                 void bindMenuOwner().catch(() => null);
             }
@@ -255,7 +263,14 @@ export const menuService = {
                     }
                 }
             }, captured);
-            if (published && captured && version && payload && !reload && cache?.payload !== payload) {
+            if (
+                published &&
+                captured &&
+                version &&
+                payload &&
+                !reload &&
+                cache?.payload !== payload
+            ) {
                 void saveMenus(captured, payload).catch(() => null);
             }
         }

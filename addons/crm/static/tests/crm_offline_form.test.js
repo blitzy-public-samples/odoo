@@ -1,12 +1,23 @@
 import { defineCrmModels } from "@crm/../tests/crm_test_helpers";
-import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S, getCrmOfflineCapability } from "@crm/offline/crm_offline_capabilities";
+import {
+    CRM_OFFLINE_ACTIONS as A,
+    CRM_OFFLINE_STATUS as S,
+    getCrmOfflineCapability,
+} from "@crm/offline/crm_offline_capabilities";
 import { getCrmOfflineControlReasons, installCrmOfflineGate } from "@crm/offline/crm_offline_gate";
 import { makeCrmButtonRpc } from "@crm/offline/crm_keyed_orm";
 import "@crm/views/crm_form/crm_form";
 import { after, animationFrame, expect, press, queryOne, test, tick } from "@odoo/hoot";
 import { Component, signal, xml } from "@odoo/owl";
 import {
-    allowTranslations, contains, getService, mountWebClient, mountWithCleanup, patchWithCleanup,
+    allowTranslations,
+    contains,
+    getService,
+    mountWebClient,
+    mountWithCleanup,
+    onRpc,
+    patchWithCleanup,
+    serverState,
 } from "@web/../tests/web_test_helpers";
 import { ConnectionLostError, RPCError, rpc } from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
@@ -15,26 +26,44 @@ import { user } from "@web/core/user";
 import { Mutex } from "@web/core/utils/concurrency";
 import { FetchRecordError } from "@web/model/relational_model/errors";
 
-const { Model: { prototype: form, Record }, Controller: { prototype: controller }, Renderer } = registry.category("views").get("crm_form");
-const { StatusBarButtons: { prototype: statusBar } } = Renderer.components;
+const {
+    Model: { prototype: form, Record },
+    Controller: { prototype: controller },
+    Renderer,
+} = registry.category("views").get("crm_form");
+const {
+    StatusBarButtons: { prototype: statusBar },
+} = Renderer.components;
 
 defineCrmModels();
+onRpc("/web/webclient/load_menus", async function (request) {
+    const header = "X-Odoo-Menu-Owner";
+    const { uid } = this.env;
+    if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
+        const proof = JSON.stringify([serverState.db, uid]);
+        return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
+    }
+});
 
 test("Queued Won closes without reloading before the guarded write settles", async () => {
     const context = { allowed_company_ids: [1] };
     const method = "action_set_won_rainbowman";
     const params = { model: "crm.lead", method, args: [[41]], kwargs: { context } };
-    const buttonRpc = makeCrmButtonRpc({
-        isDegraded: () => true,
-        getWriteDecision: () => ({ status: S.PROTECTED_WRITE }),
-    }, {
-        async submit(name, { kind, params, intake }) {
-            expect.step({ name, kind, params, intake });
-            return { queued: true };
+    const buttonRpc = makeCrmButtonRpc(
+        {
+            isDegraded: () => true,
+            getWriteDecision: () => ({ status: S.PROTECTED_WRITE }),
         },
-    });
+        {
+            async submit(name, { kind, params, intake }) {
+                expect.step({ name, kind, params, intake });
+                return { queued: true };
+            },
+        }
+    );
     expect(await buttonRpc(`/web/dataset/call_button/crm.lead/${method}`, params)).toEqual({
-        type: "ir.actions.act_window_close", infos: { noReload: true },
+        type: "ir.actions.act_window_close",
+        infos: { noReload: true },
     });
     expect.verifySteps([{ name: "crm", kind: "call_button", params, intake: "offline" }]);
 });
@@ -55,8 +84,12 @@ for (const interruption of ["settled", "recut", "retired", "revoked", "navigated
         const owner = { epoch: "active" };
         const context = { ...user.context };
         const root = {
-            resId: 41, config: { context, fields: {}, activeFields: {} }, _values: {},
-            _setData(data) { expect.step(data); },
+            resId: 41,
+            config: { context, fields: {}, activeFields: {} },
+            _values: {},
+            _setData(data) {
+                expect.step(data);
+            },
         };
         const phone = ["settled", "recut"].includes(interruption);
         const requests = [waiting, alsoWaiting];
@@ -67,7 +100,8 @@ for (const interruption of ["settled", "recut", "retired", "revoked", "navigated
         };
         const orm = { webRead: () => read("settlement read") };
         const crm = {
-            owner, generation: 1,
+            owner,
+            generation: 1,
             revalidationOrm(baseOrm) {
                 expect(baseOrm).toBe(orm);
                 expect.step("scoped ORM");
@@ -85,6 +119,8 @@ for (const interruption of ["settled", "recut", "retired", "revoked", "navigated
             isLeadRevoked: () => revoked,
             cacheOptions: () => ({ onSource: () => {} }),
             isPhoneOrApp: () => phone,
+            state: { queueRevision: 1 },
+            canUseSavedData: () => false,
             getOverlays: async () => [],
             capture(method, [id, snapshot], token, savedAt) {
                 if (phone) {
@@ -99,9 +135,14 @@ for (const interruption of ["settled", "recut", "retired", "revoked", "navigated
             invalidateLead: (id) => expect.step(["revoked", id]),
         };
         const model = Object.assign(Object.create(form), {
-            root, crmOffline: crm, crmIsActive: () => true, crmIsAlive: () => true,
-            crmFormState: {}, mutex: new Mutex(),
-            hooks: { onRootUpdated: () => {} }, notify: () => {},
+            root,
+            crmOffline: crm,
+            crmIsActive: () => true,
+            crmIsAlive: () => true,
+            crmFormState: {},
+            mutex: new Mutex(),
+            hooks: { onRootUpdated: () => {} },
+            notify: () => {},
             orm,
         });
         const load = model.startCrmFormLoad(root.resId, { root });
@@ -158,7 +199,9 @@ for (const interruption of ["settled", "recut", "retired", "revoked", "navigated
 }
 
 for (const retired of [false, true]) {
-    test(`A ${retired ? "retired" : "current"} detached lead read does not expose diagnostics`, async () => {
+    test(`A ${
+        retired ? "retired" : "current"
+    } detached lead read does not expose diagnostics`, async () => {
         let currentToken;
         const model = Object.assign(Object.create(form), {
             orm: {},
@@ -211,7 +254,9 @@ test("A healthy desktop revisit keeps native missing-record handling after an RP
 });
 
 for (const scoped of [false, true]) {
-    test(`Cold form Back ${scoped ? "finds the known saved pipeline" : "rejects an unverified pipeline"}`, async () => {
+    test(`Cold form Back ${
+        scoped ? "finds the known saved pipeline" : "rejects an unverified pipeline"
+    }`, async () => {
         const destination = { actionId: 70, viewType: "kanban", path: "/odoo/crm" };
         const actionService = {
             currentController: {
@@ -243,7 +288,12 @@ for (const scoped of [false, true]) {
 }
 
 for (const outcome of [
-    "success", "server error", "lost reply", "lost reply after navigation", "already degraded", "degraded before dispatch",
+    "success",
+    "server error",
+    "lost reply",
+    "lost reply after navigation",
+    "already degraded",
+    "degraded before dispatch",
 ]) {
     test(`Automated probability uses the native write contract: ${outcome}`, async () => {
         allowTranslations();
@@ -254,11 +304,17 @@ for (const outcome of [
         let degraded = outcome === "already degraded";
         const clickParams = { type: "object", name: "action_set_automated_probability" };
         const record = { resModel: "crm.lead", save: async () => true };
-        const notification = navigated ? getService("notification") : {
-            add: (message, options) => expect.step([String(message), options]),
-        };
+        const notification = navigated
+            ? getService("notification")
+            : {
+                  add: (message, options) => expect.step([String(message), options]),
+              };
         const view = Object.assign(Object.create(controller), {
-            model: { root: record, crmOffline: { isDegraded: () => degraded, leadHeaderAction: () => undefined }, notification },
+            model: {
+                root: record,
+                crmOffline: { isDegraded: () => degraded, leadHeaderAction: () => undefined },
+                notification,
+            },
             props: { onSave: () => {} },
             env: { config: { setDisplayName: () => {} } },
             displayName: () => "Lead",
@@ -268,8 +324,14 @@ for (const outcome of [
             },
         });
         const url = `/web/dataset/call_button/crm.lead/${clickParams.name}`;
-        const params = { model: "crm.lead", method: clickParams.name, args: [[41]], kwargs: { context: {} } };
-        const warning = "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online.";
+        const params = {
+            model: "crm.lead",
+            method: clickParams.name,
+            args: [[41]],
+            kwargs: { context: {} },
+        };
+        const warning =
+            "The connection dropped before Odoo confirmed this change. It was not queued; check the lead once you're back online.";
         const serverError = new RPCError();
         const reply = Promise.withResolvers();
         patchWithCleanup(rpc, {
@@ -296,12 +358,16 @@ for (const outcome of [
             expect.verifySteps([]);
         } else if (outcome === "degraded before dispatch") {
             degraded = true;
-            await expect(clickParams.buttonRpc(url, params)).rejects.toThrow(OfflineUnavailableError);
+            await expect(clickParams.buttonRpc(url, params)).rejects.toThrow(
+                OfflineUnavailableError
+            );
             expect.verifySteps([]);
         } else if (navigated) {
             const action = getService("action");
             action.doActionButton({
-                ...clickParams, resModel: "crm.lead", resId: 41,
+                ...clickParams,
+                resModel: "crm.lead",
+                resId: 41,
                 onClose: () => expect.step("original action resumed"),
             });
             expect.verifySteps([[url, params]]);
@@ -312,9 +378,13 @@ for (const outcome of [
             expect.verifySteps([]);
         } else if (outcome === "lost reply") {
             expect(await clickParams.buttonRpc(url, params)).toEqual({
-                type: "ir.actions.act_window_close", infos: { noReload: true },
+                type: "ir.actions.act_window_close",
+                infos: { noReload: true },
             });
-            expect.verifySteps([[url, params], [warning, { type: "warning" }]]);
+            expect.verifySteps([
+                [url, params],
+                [warning, { type: "warning" }],
+            ]);
         } else {
             const result = clickParams.buttonRpc(url, params);
             if (outcome === "server error") {
@@ -334,16 +404,34 @@ for (const [action, scoped, lostReasonsSaved, pendingStateAction, available] of 
     [A.LOST, true, true, false, true],
     [A.LOST, false, true, false, false],
 ]) {
-    test(`The native and More markers agree for ${[action, scoped, lostReasonsSaved, pendingStateAction].join("/")}`, () => {
+    test(`The native and More markers agree for ${[
+        action,
+        scoped,
+        lostReasonsSaved,
+        pendingStateAction,
+    ].join("/")}`, () => {
         const crm = {
             isDegraded: () => true,
             canUseSavedData: () => scoped,
             markerFor(action, facts) {
                 const { status } = getCrmOfflineCapability(action, {
-                    ...facts, lostReasonsSaved, pendingStateAction, degraded: true, secureContext: true,
-                    ownerActive: true, storageAvailable: true, strictDurability: true, keyAvailable: true,
+                    ...facts,
+                    lostReasonsSaved,
+                    pendingStateAction,
+                    degraded: true,
+                    secureContext: true,
+                    ownerActive: true,
+                    storageAvailable: true,
+                    strictDurability: true,
+                    keyAvailable: true,
                     registryHash: "current",
-                    readiness: { ready: true, v: 1, registry_hash: "current", unsafe_paths: [], onchange_fields: [] },
+                    readiness: {
+                        ready: true,
+                        v: 1,
+                        registry_hash: "current",
+                        unsafe_paths: [],
+                        onchange_fields: [],
+                    },
                 });
                 return { available: status === S.PROTECTED_WRITE && action };
             },
@@ -352,12 +440,15 @@ for (const [action, scoped, lostReasonsSaved, pendingStateAction, available] of 
             model: { crmOffline: crm },
             crmHeaderAction: () => action,
             crmActionFacts: () => ({
-                recordKnown: true, canWrite: true, record: { active: true, won_status: "pending", type: "opportunity" },
+                recordKnown: true,
+                canWrite: true,
+                record: { active: true, won_status: "pending", type: "opportunity" },
             }),
         });
         const clickParams = {};
         const header = Object.assign(Object.create(statusBar), {
-            env: { crmFormController: view }, props: { slots: { overflow: { crmActionButton: { clickParams } } } },
+            env: { crmFormController: view },
+            props: { slots: { overflow: { crmActionButton: { clickParams } } } },
         });
         expect(view.crmHeaderMarker(clickParams).available).toBe(available && action);
         expect(header.offlineSlotAction("overflow")).toBe(available && action);
@@ -375,18 +466,23 @@ test("Contact access explains the read-only field separately from the partner li
                 <a id="partner-link" href="/odoo/res.partner/41">Acme</a>
             </div>`;
         record = {
-            resModel: "crm.lead", data: { partner_id: 41 }, isFieldInvalid: () => false,
-            evalContextWithVirtualIds: {}, fields: { partner_id: {} },
+            resModel: "crm.lead",
+            data: { partner_id: 41 },
+            isFieldInvalid: () => false,
+            evalContextWithVirtualIds: {},
+            fields: { partner_id: {} },
             model: { crmOffline: { isDegraded: () => true } },
         };
     }
     await mountWithCleanup(Contact);
     const decide = () => ({ status: S.UNAVAILABLE, reason: "not_saved" });
-    after(installCrmOfflineGate({
-        isActive: () => true,
-        decide,
-        announceReason: (text, navigation) => expect.step([String(text), navigation]),
-    }));
+    after(
+        installCrmOfflineGate({
+            isActive: () => true,
+            decide,
+            announceReason: (text, navigation) => expect.step([String(text), navigation]),
+        })
+    );
     const label = 'label[for="partner_id"]';
     const description = queryOne(label).getAttribute("aria-describedby");
     const reason = "This updates other information. Change it when connected.";
@@ -400,21 +496,32 @@ test("Contact access explains the read-only field separately from the partner li
     queryOne(label).focus();
     await press("Enter");
     await contains("#partner-link").click();
-    expect.verifySteps([[reason, false], [reason, false], ["Not saved on this device.", true]]);
+    expect.verifySteps([
+        [reason, false],
+        [reason, false],
+        ["Not saved on this device.", true],
+    ]);
 });
 
 for (const accepted of [true, false]) {
-    test(`The breadcrumb ${accepted ? "uses the accepted local name" : "does not publish the refused name"}`, () => {
+    test(`The breadcrumb ${
+        accepted ? "uses the accepted local name" : "does not publish the refused name"
+    }`, () => {
         const values = { name: "Local name" };
         const model = {
             crmOffline: { announce: (reason) => expect.step(reason) },
-            orm: { consumeQueuedCrmSave: () => accepted && { value: { request: { params: { args: [[41], values] } } } } },
+            orm: {
+                consumeQueuedCrmSave: () =>
+                    accepted && { value: { request: { params: { args: [[41], values] } } } },
+            },
             hooks: { onRootUpdated: () => expect.step(controller.displayName.call(view)) },
         };
         const record = Object.assign(Object.create(Record.prototype), {
-            _config: { resModel: "crm.lead", resId: 41, activeFields: {} }, model,
+            _config: { resModel: "crm.lead", resId: 41, activeFields: {} },
+            model,
             _values: { display_name: "Previous name", name: "Previous name" },
-            _changes: { name: "Local name" }, data: { display_name: "Previous name" },
+            _changes: { name: "Local name" },
+            data: { display_name: "Previous name" },
         });
         model.root = record;
         model.crmSave = { record };
@@ -425,8 +532,16 @@ for (const accepted of [true, false]) {
     });
 }
 
-for (const [height, userScroll] of [[600, false], [240, false], [600, true]]) {
-    test(`Mobile reconnect ${userScroll ? "keeps deliberate scroll input" : `preserves scroll through ${height}px of authorized history`}`, async () => {
+for (const [height, userScroll] of [
+    [600, false],
+    [240, false],
+    [600, true],
+]) {
+    test(`Mobile reconnect ${
+        userScroll
+            ? "keeps deliberate scroll input"
+            : `preserves scroll through ${height}px of authorized history`
+    }`, async () => {
         const phase = signal("saved");
         const record = {};
         class ScrollableForm extends Component {
@@ -453,7 +568,9 @@ for (const [height, userScroll] of [[600, false], [240, false], [600, true]]) {
             phase = phase;
             reserveCrmScrollPosition = controller.reserveCrmScrollPosition;
             get height() {
-                return { saved: 600, loading: 120, metadata: 220, authorized: height }[this.phase()];
+                return { saved: 600, loading: 120, metadata: 220, authorized: height }[
+                    this.phase()
+                ];
             }
             getOfflineLeadHelper() {
                 return this.phase() === "held" && { reason: "held_read" };
@@ -497,26 +614,83 @@ for (const [height, userScroll] of [[600, false], [240, false], [600, true]]) {
         expect(panel.style.minBlockSize).toBe("");
         expect(queryOne(".o_content").style.minBlockSize).toBe("");
         expect(container.style.overflowAnchor).toBe("auto");
-        expect(container.scrollTop).toBe(Math.min(top, container.scrollHeight - container.clientHeight));
+        expect(container.scrollTop).toBe(
+            Math.min(top, container.scrollHeight - container.clientHeight)
+        );
     });
 }
 
 for (const current of [true, false]) {
-    test(`Reconnect ${current ? "keeps the pending title over a fresh lead read" : "ignores an overlay from a retired read"}`, async () => {
+    test(`Reconnect ${
+        current
+            ? "keeps the pending title over a fresh lead read"
+            : "ignores an overlay from a retired read"
+    }`, async () => {
         const overlays = Promise.withResolvers();
         const model = Object.assign(Object.create(form), {
-            crmOffline: { canUseSavedData: () => false, getOverlays: () => overlays.promise },
+            crmOffline: {
+                state: { queueRevision: 1 },
+                canUseSavedData: () => false,
+                getOverlays: () => overlays.promise,
+            },
         });
-        const data = { id: 41, name: "Previous name", display_name: "Previous name", stage_id: { id: 1 } };
+        const data = {
+            id: 41,
+            name: "Previous name",
+            display_name: "Previous name",
+            stage_id: { id: 1 },
+        };
         let isCurrent = true;
-        const projected = model.projectCrmLead({ id: 41 }, data, {
-            name: {}, display_name: {}, stage_id: {},
-        }, () => isCurrent);
+        const projected = model.projectCrmLead(
+            { id: 41 },
+            data,
+            {
+                name: {},
+                display_name: {},
+                stage_id: {},
+            },
+            () => isCurrent
+        );
         isCurrent = current;
-        overlays.resolve([{
-            value: { request: { params: { model: "crm.lead", method: "web_save", args: [[41], { name: "Pending name", stage_id: 2 }] } } },
-        }]);
-        expect(await projected).toEqual(current ? { ...data, name: "Pending name", display_name: "Pending name" } : data);
+        overlays.resolve([
+            {
+                value: {
+                    request: {
+                        params: {
+                            model: "crm.lead",
+                            method: "web_save",
+                            args: [[41], { name: "Pending name", stage_id: 2 }],
+                        },
+                    },
+                },
+            },
+        ]);
+        expect(await projected).toEqual(
+            current ? { ...data, name: "Pending name", display_name: "Pending name" } : data
+        );
         expect(data.name).toBe("Previous name");
+    });
+}
+
+for (const state of ["empty", "blocked"]) {
+    test(`A saved form skips reading overlays for a current ${state} queue`, async () => {
+        const model = Object.assign(Object.create(form), {
+            offlinePlugin: { keyedRevision: () => 1 },
+            crmOffline: {
+                state: { queueRevision: 1 },
+                canUseSavedData: () => true,
+                getTargetEntries: () =>
+                    state === "blocked" ? [{ state, route: { action: "edit" } }] : [],
+                getOverlays: async () => {
+                    expect.step("read overlays");
+                    return [];
+                },
+            },
+        });
+        const record = { id: 41, name: "Saved name" };
+        expect(await model.projectCrmLead({ id: 41 }, record, { name: {} }, () => true)).toBe(
+            record
+        );
+        expect.verifySteps([]);
     });
 }

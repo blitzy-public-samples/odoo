@@ -1,7 +1,11 @@
 import { Component, t, useProps, xml } from "@odoo/owl";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
 import { _t } from "@web/core/l10n/translation";
-import { CRM_OFFLINE_SCOPE, CRM_SCOPED_APP_ID, getOfflineWorkerScope } from "@web/core/offline/offline_scope";
+import {
+    CRM_OFFLINE_SCOPE,
+    CRM_SCOPED_APP_ID,
+    getOfflineWorkerScope,
+} from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { patch } from "@web/core/utils/patch";

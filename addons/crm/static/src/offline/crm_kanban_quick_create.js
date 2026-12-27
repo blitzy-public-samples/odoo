@@ -1,5 +1,13 @@
-import { makeCrmKeyedOrm, refuseCrmUrgentBeacon, warnCrmUrgentSave } from "@crm/offline/crm_keyed_orm";
-import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_FIELDS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
+import {
+    makeCrmKeyedOrm,
+    refuseCrmUrgentBeacon,
+    warnCrmUrgentSave,
+} from "@crm/offline/crm_keyed_orm";
+import {
+    CRM_OFFLINE_ACTIONS,
+    CRM_OFFLINE_FIELDS,
+    CRM_OFFLINE_STATUS,
+} from "@crm/offline/crm_offline_capabilities";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { ConnectionLostError } from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
@@ -50,9 +58,11 @@ class CrmQuickCreateRecord extends RelationalModel.Record {
     }
 
     protectedCreateValues(values) {
-        return Object.fromEntries(Object.entries(values).filter(([name]) =>
-            CRM_OFFLINE_FIELDS.includes(name) || Object.hasOwn(this._changes, name)
-        ));
+        return Object.fromEntries(
+            Object.entries(values).filter(
+                ([name]) => CRM_OFFLINE_FIELDS.includes(name) || Object.hasOwn(this._changes, name)
+            )
+        );
     }
 
     _offlineSave() {
@@ -90,7 +100,12 @@ export class CrmQuickCreateModel extends RelationalModel {
                 prepareFormSave: (params, { degraded }) => {
                     const [ids, values] = params.args;
                     if (!degraded && !ids.length) {
-                        return { params: { ...params, args: [ids, this.root.protectedCreateValues(values)] } };
+                        return {
+                            params: {
+                                ...params,
+                                args: [ids, this.root.protectedCreateValues(values)],
+                            },
+                        };
                     }
                 },
             });

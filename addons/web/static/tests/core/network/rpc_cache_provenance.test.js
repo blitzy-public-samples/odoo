@@ -1,10 +1,22 @@
-import { after, advanceTime, beforeEach, describe, expect, freezeTime, getFixture, globals, test, tick } from "@odoo/hoot";
+import {
+    after,
+    advanceTime,
+    beforeEach,
+    describe,
+    expect,
+    freezeTime,
+    getFixture,
+    globals,
+    test,
+    tick,
+} from "@odoo/hoot";
 import { mockFetch } from "@odoo/hoot-mock";
 import { patchWithCleanup } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { Crypto, CRYPTO_ALGO } from "@web/core/crypto";
 import { ConnectionLostError, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
 import {
+    getRPCDiskReference,
     getRPCReadToken,
     isRetiredRPCRead,
     observeRPCCacheCallbackCopy,
@@ -25,12 +37,24 @@ import {
     readRPCDiskEntries,
     registerOnlineOwner,
 } from "@web/core/offline/offline_scope";
-import { IDBQuotaExceededError, _OriginalIndexedDB as IndexedDB, VERSION_KEY, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import {
+    IDBQuotaExceededError,
+    _OriginalIndexedDB as IndexedDB,
+    VERSION_KEY,
+    VERSION_TABLE,
+} from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 
 describe.current.tags("headless");
 
 beforeEach(() => {
+    const { localStorage, Storage } = browser;
+    patchWithCleanup(browser, {
+        Storage: {
+            [Symbol.hasInstance]: (storage) =>
+                storage === localStorage || storage instanceof Storage,
+        },
+    });
     const { locks } = Reflect.get(globals, "navigator", window);
     const namespace = crypto.randomUUID();
     patchWithCleanup(browser.navigator.locks, {
@@ -126,11 +150,12 @@ function expectTimes(record, startedAt, savedAt, maxAge = MAX_AGE) {
     expect(record.savedAt).toBe(savedAt);
 }
 
-function expectDiskTimes(record, startedAt, maxAge = MAX_AGE) {
+function expectDiskTimes(record, startedAt, savedAt = startedAt, maxAge = MAX_AGE) {
     expect(record).toEqual({
         data: record.data,
         timestamp: startedAt,
         expires: startedAt + maxAge,
+        savedAt,
     });
 }
 
@@ -150,7 +175,7 @@ async function seedDisk(fixture, value = SAVED, withSource = true) {
     expect(await delivery).toEqual(value);
     await written;
     const record = await fixture.readRecord();
-    expectDiskTimes(record, startedAt);
+    expectDiskTimes(record, startedAt, savedAt);
     expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, savedAt);
     return record;
 }
@@ -158,16 +183,22 @@ async function seedDisk(fixture, value = SAVED, withSource = true) {
 test("Legacy disk reads return the value or the caller's callback result", async () => {
     const fixture = makeCache();
     const { cache } = fixture;
-    const { timestamp, expires, data } = await seedDisk(fixture, SAVED, false);
+    const { timestamp, expires, data, savedAt } = await seedDisk(fixture, SAVED, false);
     const callback = (value, time) => ({ value, time });
 
     expect(await cache.readDisk(TABLE, KEY)).toEqual(SAVED);
-    expect(await cache.readDisk(TABLE, KEY, timestamp, callback)).toEqual({ value: SAVED, time: timestamp });
-    const savedAt = timestamp + 25;
-    await cache.indexedDB.write(TABLE, KEY, { data, timestamp, expires, savedAt });
-    expect(await cache.readDisk(TABLE, KEY, expires, callback)).toEqual({ value: SAVED, time: savedAt });
-    expect(await cache.readDisk(TABLE, KEY, expires + 1, () => expect.step("expired callback")))
-        .toBe(undefined);
+    expect(await cache.readDisk(TABLE, KEY, expires, callback)).toEqual({
+        value: SAVED,
+        time: savedAt,
+    });
+    expect(
+        await cache.readDisk(TABLE, KEY, expires + 1, () => expect.step("expired callback"))
+    ).toBe(undefined);
+    await cache.indexedDB.write(TABLE, KEY, { data, timestamp, expires });
+    expect(await cache.readDisk(TABLE, KEY, expires, callback)).toEqual({
+        value: SAVED,
+        time: timestamp,
+    });
     expect.verifySteps([]);
 });
 
@@ -188,14 +219,24 @@ test("Cache-only RPC lookup shares disk entries and invalidation without sending
     const observer = observe();
     const settings = { cache: { type: "disk", maxAge: MAX_AGE } };
     const startedAt = Date.now();
-    expect(await rpc(url, params, { cache: { ...settings.cache, ...observer.settings } })).toEqual(SAVED);
+    expect(await rpc(url, params, { cache: { ...settings.cache, ...observer.settings } })).toEqual(
+        SAVED
+    );
     await written;
     const savedSource = observe();
     expect(await readCachedRPC(url, params, savedSource.settings.onSource)).toEqual(SAVED);
     expect(observer.sources).toEqual([{ source: "network", savedAt: startedAt + 25 }]);
-    expect(savedSource.sources).toEqual([{ source: "disk", savedAt: startedAt }]);
+    expect(savedSource.sources).toEqual([{ source: "disk", savedAt: startedAt + 25 }]);
+    const { table, key } = getRPCDiskReference(url, params);
+    const { data, timestamp, expires } = await cache.indexedDB.read(table, key);
+    await cache.indexedDB.write(table, key, { data, timestamp, expires });
+    const legacySource = observe();
+    expect(await readCachedRPC(url, params, legacySource.settings.onSource)).toEqual(SAVED);
+    expect(legacySource.sources).toEqual([{ source: "disk", savedAt: startedAt }]);
     expect(await readCachedRPC(url, { ...params, action_id: 123 })).toBe(undefined);
-    expect(await readCachedRPC(url, { ...params, context: { allowed_company_ids: [2, 1] } })).toBe(undefined);
+    expect(await readCachedRPC(url, { ...params, context: { allowed_company_ids: [2, 1] } })).toBe(
+        undefined
+    );
     expect(await rpc(url, params, settings)).toEqual(SAVED);
     expect.verifySteps(["network"]);
 
@@ -240,7 +281,9 @@ test("A saved-only view read uses completed metadata without starting or joining
     await expect(savedOnly((key, read) => read(key))).rejects.toThrow(ConnectionLostError);
     const outer = setRPCDiskViewRead(() => Promise.resolve({ outer: true }));
     try {
-        const result = await savedOnly((_key, read) => read(JSON.stringify({ url, params: mobile })));
+        const result = await savedOnly((_key, read) =>
+            read(JSON.stringify({ url, params: mobile }))
+        );
         expect(result).toEqual(SAVED);
         expect(result.lead).not.toBe(SAVED.lead);
         expect(await rpc(url, desktop, { cache: true })).toEqual({ outer: true });
@@ -272,13 +315,16 @@ for (const [consumer, outcome] of [
             return reply.promise;
         });
         const response = new Promise((resolve) => {
-            rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => resolve(detail), { once: true });
+            rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => resolve(detail), {
+                once: true,
+            });
         });
         const settings = { cache: true };
         const first = rpcWithReadScope(rpc, url, params, settings, () => false);
-        const second = consumer === "untracked"
-            ? rpc(url, params, settings)
-            : rpcWithReadScope(rpc, url, params, settings, () => consumer === "current");
+        const second =
+            consumer === "untracked"
+                ? rpc(url, params, settings)
+                : rpcWithReadScope(rpc, url, params, settings, () => consumer === "current");
         const rejected = Promise.all([
             expect(first).rejects.toThrow(ConnectionLostError),
             expect(second).rejects.toThrow(ConnectionLostError),
@@ -293,24 +339,35 @@ for (const [consumer, outcome] of [
 for (const method of ["encrypt", "_write"]) {
     test(`Access clear withdraws disk proof with a held ${method}`, async () => {
         const fixture = makeCache({ nativeDisk: true });
-        after(registerRPCReadAccess((table) => table === TABLE, () => expect.step("peer notified")));
+        after(
+            registerRPCReadAccess(
+                (table) => table === TABLE,
+                () => expect.step("peer notified")
+            )
+        );
         const { cache } = fixture;
         await fixture.readRecord();
         const held = holdResult(method === "encrypt" ? cache.crypto : cache.indexedDB, method);
         setRPCCache(cache);
         after(() => setRPCCache(null));
         let reference;
-        expect(await fixture.read(() => Promise.resolve(SAVED), {
-            type: "disk",
-            onDiskRead: (value) => { reference = value; },
-        })).toEqual(SAVED);
+        expect(
+            await fixture.read(() => Promise.resolve(SAVED), {
+                type: "disk",
+                onDiskRead: (value) => {
+                    reference = value;
+                },
+            })
+        ).toEqual(SAVED);
         const proof = reference.committed().catch((error) => error);
         await held.captured;
         const purge = revokeRPCCache();
         held.release();
         await purge;
         expect(await proof).toBeInstanceOf(ConnectionLostError);
-        expect(await reference.committed().catch((error) => error)).toBeInstanceOf(ConnectionLostError);
+        expect(await reference.committed().catch((error) => error)).toBeInstanceOf(
+            ConnectionLostError
+        );
         expect(await fixture.readRecord()).toBe(undefined);
         expect(cache.ramCache.read(TABLE, KEY)).toBe(undefined);
         expect(fixture.writes).toHaveLength(method === "encrypt" ? 0 : 1);
@@ -320,7 +377,12 @@ for (const method of ["encrypt", "_write"]) {
 for (const method of ["read", "decrypt"]) {
     test(`Access clear withholds cache-only and disk-only results with a held ${method}`, async () => {
         const { cache, waitForWrite } = makeCache({ nativeDisk: true });
-        after(registerRPCReadAccess((table) => table === TABLE, () => expect.step("peer notified")));
+        after(
+            registerRPCReadAccess(
+                (table) => table === TABLE,
+                () => expect.step("peer notified")
+            )
+        );
         setRPCCache(cache);
         after(() => setRPCCache(null));
         const settings = { cache: { type: "disk", maxAge: MAX_AGE } };
@@ -331,16 +393,23 @@ for (const method of ["read", "decrypt"]) {
         const written = waitForWrite();
         expect(await rpc(TABLE, {}, settings)).toEqual(SAVED);
         await written;
-        const held = holdResult(method === "read" ? cache.indexedDB : cache.crypto, method,
-            (table) => method !== "read" || table === TABLE);
+        const held = holdResult(
+            method === "read" ? cache.indexedDB : cache.crypto,
+            method,
+            (table) => method !== "read" || table === TABLE
+        );
         setRPCCache(cache, { diskOnly: true });
         const lookup = observe();
         const boot = observe();
         const cached = readCachedRPC(TABLE, {}, lookup.settings.onSource);
-        const offline = rpc(TABLE, {}, { cache: { ...settings.cache, ...boot.settings } })
-            .catch((error) => error);
-        const legacy = cache.readDisk(TABLE, JSON.stringify({ url: TABLE, params: {} }), Date.now(), () =>
-            expect.step("legacy callback")
+        const offline = rpc(TABLE, {}, { cache: { ...settings.cache, ...boot.settings } }).catch(
+            (error) => error
+        );
+        const legacy = cache.readDisk(
+            TABLE,
+            JSON.stringify({ url: TABLE, params: {} }),
+            Date.now(),
+            () => expect.step("legacy callback")
         );
         await held.captured;
         const purge = revokeRPCCache();
@@ -363,7 +432,12 @@ function sharedAccessCaches() {
     setRPCCache(origin.cache);
     after(() => setRPCCache(null));
 
-    after(registerRPCReadAccess((table) => table === TABLE, () => expect.step("peer notified")));
+    after(
+        registerRPCReadAccess(
+            (table) => table === TABLE,
+            () => expect.step("peer notified")
+        )
+    );
     return { origin, peer };
 }
 
@@ -373,19 +447,27 @@ for (const timing of ["before", "during"]) {
         const table = "get_views";
         const requested = "desktop";
         const saved = "mobile";
-        after(registerRPCReadAccess((name, key) => name === table && key === saved, () => {}));
+        after(
+            registerRPCReadAccess(
+                (name, key) => name === table && key === saved,
+                () => {}
+            )
+        );
         const token = getRPCReadToken(peer.cache.indexedDB.name);
         expect(await peer.cache.read(table, saved, () => Promise.resolve(SAVED))).toEqual(SAVED);
         if (timing === "before") {
             await revokeRPCCache();
         }
-        const stop = setRPCDiskViewRead(async (_key, read) => {
-            const result = await read(saved);
-            if (timing === "during") {
-                await revokeRPCCache();
-            }
-            return result;
-        }, { allowRam: true });
+        const stop = setRPCDiskViewRead(
+            async (_key, read) => {
+                const result = await read(saved);
+                if (timing === "during") {
+                    await revokeRPCCache();
+                }
+                return result;
+            },
+            { allowRam: true }
+        );
         let delivery;
         try {
             delivery = peer.cache.readDiskOnly(table, requested);
@@ -405,11 +487,16 @@ for (const method of ["read", "decrypt"]) {
         const written = origin.waitForWrite();
         expect(await origin.read(() => Promise.resolve(SAVED), { type: "disk" })).toEqual(SAVED);
         await written;
-        const held = holdResult(method === "read" ? peer.cache.indexedDB : peer.cache.crypto, method,
-            (table) => method !== "read" || table === TABLE);
+        const held = holdResult(
+            method === "read" ? peer.cache.indexedDB : peer.cache.crypto,
+            method,
+            (table) => method !== "read" || table === TABLE
+        );
         const network = holdNetwork();
         const observer = observe();
-        const delivery = peer.read(network.fallback, { type: "disk", ...observer.settings }).catch((error) => error);
+        const delivery = peer
+            .read(network.fallback, { type: "disk", ...observer.settings })
+            .catch((error) => error);
         await held.captured;
         const purge = revokeRPCCache();
         if (method === "read") {
@@ -435,9 +522,14 @@ test("A peer cannot write a response encrypted before revocation but released af
     await origin.readRecord();
     const held = holdResult(peer.cache.crypto, "encrypt");
     let reference;
-    expect(await peer.read(() => Promise.resolve(SAVED), {
-        type: "disk", onDiskRead: (entry) => { reference = entry; },
-    })).toEqual(SAVED);
+    expect(
+        await peer.read(() => Promise.resolve(SAVED), {
+            type: "disk",
+            onDiskRead: (entry) => {
+                reference = entry;
+            },
+        })
+    ).toEqual(SAVED);
     const proof = reference.committed().catch((error) => error);
     await held.captured;
     await revokeRPCCache();
@@ -479,7 +571,9 @@ test("The access purge waits for an admitted scoped write in another instance", 
     expect(await peer.read(() => Promise.resolve(SAVED), { type: "disk" })).toEqual(SAVED);
     await admitted.promise;
     const purge = revokeRPCCache();
-    const behindPurge = withRPCDiskAccess(origin.cache.indexedDB.name, () => expect.step("lock released"));
+    const behindPurge = withRPCDiskAccess(origin.cache.indexedDB.name, () =>
+        expect.step("lock released")
+    );
     release.resolve();
     await Promise.all([written, purge, behindPurge]);
     expect(await peer.readRecord()).toBe(undefined);
@@ -493,15 +587,23 @@ test("A held purge lock does not delay a new network result, RAM hit or unrelate
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
     after(release.resolve);
-    const lock = withRPCDiskAccess(origin.cache.indexedDB.name, () => {
-        entered.resolve();
-        return release.promise;
-    }, "exclusive");
+    const lock = withRPCDiskAccess(
+        origin.cache.indexedDB.name,
+        () => {
+            entered.resolve();
+            return release.promise;
+        },
+        "exclusive"
+    );
     await entered.promise;
     const purge = revokeRPCCache();
     const network = holdNetwork();
     const observer = observe();
-    const delivery = peer.read(network.fallback, { type: "disk", maxAge: MAX_AGE, ...observer.settings });
+    const delivery = peer.read(network.fallback, {
+        type: "disk",
+        maxAge: MAX_AGE,
+        ...observer.settings,
+    });
     expect.verifySteps(["fallback"]);
     expect(observer.sources).toEqual([]);
     network.resolve(UPDATED);
@@ -513,10 +615,17 @@ test("A held purge lock does not delay a new network result, RAM hit or unrelate
     expect(hit.sources).toEqual([{ source: "ram", savedAt: Date.now() }]);
 
     const ordinary = holdNetwork();
-    const proof = observeRPCDiskReads("other", () => false, () => expect.step("unexpected proof"));
+    const proof = observeRPCDiskReads(
+        "other",
+        () => false,
+        () => expect.step("unexpected proof")
+    );
     after(proof);
     const written = peer.waitForWrite();
-    const unrelated = peer.cache.read("other", KEY, ordinary.fallback, { type: "disk", maxAge: MAX_AGE });
+    const unrelated = peer.cache.read("other", KEY, ordinary.fallback, {
+        type: "disk",
+        maxAge: MAX_AGE,
+    });
     expect.verifySteps(["fallback"]);
     ordinary.resolve(SAVED);
     expect(await unrelated).toEqual(SAVED);
@@ -534,20 +643,28 @@ test("A held purge lock does not delay a new network result, RAM hit or unrelate
     expect(await peer.cache.crypto.decrypt(record.data)).toEqual(UPDATED);
 });
 
-for (const capability of ["locks", "localStorage"]) {
+for (const capability of ["locks", "localStorage", "shared storage"]) {
     test(`A scoped read is network-only without ${capability}`, async () => {
         const fixture = makeCache();
         const { cache, read, readRecord } = fixture;
         await seedDisk(fixture);
-        after(registerRPCReadAccess((table) => table === TABLE, () => expect.step("peer notified")));
+        after(
+            registerRPCReadAccess(
+                (table) => table === TABLE,
+                () => expect.step("peer notified")
+            )
+        );
         if (capability === "locks") {
             patchWithCleanup(browser.navigator, { locks: undefined });
-        } else {
+        } else if (capability === "localStorage") {
             patchWithCleanup(browser, {
                 get localStorage() {
                     throw new DOMException("Unavailable", "SecurityError");
                 },
             });
+        } else {
+            const unsharedStorage = new browser.localStorage.constructor();
+            patchWithCleanup(browser, { localStorage: unsharedStorage });
         }
         const observer = observe();
         const network = holdNetwork();
@@ -558,14 +675,17 @@ for (const capability of ["locks", "localStorage"]) {
         expect(observer.sources).toEqual([{ source: "network", savedAt: Date.now() }]);
         expect(observer.updates).toEqual([[UPDATED, false]]);
         expect(await cache.crypto.decrypt((await readRecord()).data)).toEqual(SAVED);
-        expect(await cache.readDiskOnly(TABLE, KEY, { type: "disk" }).catch((error) => error))
-            .toBeInstanceOf(ConnectionLostError);
+        expect(
+            await cache.readDiskOnly(TABLE, KEY, { type: "disk" }).catch((error) => error)
+        ).toBeInstanceOf(ConnectionLostError);
     });
 }
 
 test("A failed physical purge leaves three-field rows inaccessible to peer saved reads", async () => {
     const { origin, peer } = sharedAccessCaches();
-    const stored = await seedDisk(origin);
+    const { data, timestamp, expires } = await seedDisk(origin);
+    const stored = { data, timestamp, expires };
+    await origin.cache.indexedDB.write(TABLE, KEY, stored);
     patchWithCleanup(IDBDatabase.prototype, {
         transaction(tables, mode, ...args) {
             if (mode === "readwrite" && Array.isArray(tables) && tables.includes(VERSION_TABLE)) {
@@ -576,10 +696,13 @@ test("A failed physical purge leaves three-field rows inaccessible to peer saved
     });
     await revokeRPCCache();
     expect(await peer.readRecord()).toEqual(stored);
-    expect(await peer.cache.readDiskOnly(TABLE, KEY, { type: "disk" }).catch((error) => error))
-        .toBeInstanceOf(ConnectionLostError);
+    expect(
+        await peer.cache.readDiskOnly(TABLE, KEY, { type: "disk" }).catch((error) => error)
+    ).toBeInstanceOf(ConnectionLostError);
     const observer = observe();
-    expect(await peer.read(() => Promise.resolve(UPDATED), { type: "disk", ...observer.settings })).toEqual(UPDATED);
+    expect(
+        await peer.read(() => Promise.resolve(UPDATED), { type: "disk", ...observer.settings })
+    ).toEqual(UPDATED);
     await withRPCDiskAccess(peer.cache.indexedDB.name, () => {}, "exclusive");
     expect(observer.sources).toEqual([{ source: "network", savedAt: Date.now() }]);
     expect(await peer.readRecord()).toEqual(stored);
@@ -591,7 +714,12 @@ for (const reset of ["quota deletion", "registry version change", "stale receipt
         const { indexedDB: originalDB } = original.cache;
         setRPCCache(original.cache);
         after(() => setRPCCache(null));
-        after(registerRPCReadAccess((table) => table === TABLE, () => {}));
+        after(
+            registerRPCReadAccess(
+                (table) => table === TABLE,
+                () => {}
+            )
+        );
         const old = await seedDisk(original);
         await revokeRPCCache();
         const token = getRPCReadToken(originalDB.name);
@@ -615,24 +743,33 @@ for (const reset of ["quota deletion", "registry version change", "stale receipt
         expect(getRPCReadToken(db.name)).toBe(token);
         expect(await db.read(VERSION_TABLE, RPC_ACCESS_STAMP)).not.toBe(token);
         await db.write(TABLE, staleKey, old);
-        const saved = (key) => cache.readDiskOnly(TABLE, key, { type: "disk" }).catch((error) => error);
+        const saved = (key) =>
+            cache.readDiskOnly(TABLE, key, { type: "disk" }).catch((error) => error);
         expect(await saved(staleKey)).toBeInstanceOf(ConnectionLostError);
 
         const held = Promise.withResolvers();
         const release = Promise.withResolvers();
         after(release.resolve);
-        const lock = withRPCDiskAccess(db.name, () => {
-            held.resolve();
-            return release.promise;
-        }, "exclusive");
+        const lock = withRPCDiskAccess(
+            db.name,
+            () => {
+                held.resolve();
+                return release.promise;
+            },
+            "exclusive"
+        );
         await held.promise;
         let reference;
         const startedAt = Date.now();
-        expect(await read(() => Promise.resolve(UPDATED), {
-            type: "disk",
-            maxAge: MAX_AGE,
-            onDiskRead: (entry) => { reference = entry; },
-        })).toEqual(UPDATED);
+        expect(
+            await read(() => Promise.resolve(UPDATED), {
+                type: "disk",
+                maxAge: MAX_AGE,
+                onDiskRead: (entry) => {
+                    reference = entry;
+                },
+            })
+        ).toEqual(UPDATED);
         expect(await readRecord()).toBe(undefined);
         release.resolve();
         await lock;
@@ -669,10 +806,14 @@ test("A second revocation cancels a peer write waiting to restore the disk recei
         },
     });
     let reference;
-    expect(await peer.read(() => Promise.resolve(SAVED), {
-        type: "disk",
-        onDiskRead: (entry) => { reference = entry; },
-    })).toEqual(SAVED);
+    expect(
+        await peer.read(() => Promise.resolve(SAVED), {
+            type: "disk",
+            onDiskRead: (entry) => {
+                reference = entry;
+            },
+        })
+    ).toEqual(SAVED);
     const proof = reference.committed().catch((error) => error);
     expect(await Promise.race([waiting.promise, proof])).toBe(true);
     const purge = revokeRPCCache();
@@ -708,9 +849,14 @@ test("A stale quota failure in a peer cannot evict freshly authorized disk data"
         },
     });
     let proof;
-    expect(await peer.read(() => Promise.resolve(SAVED), {
-        type: "disk", onDiskRead: (reference) => { proof = reference; },
-    })).toEqual(SAVED);
+    expect(
+        await peer.read(() => Promise.resolve(SAVED), {
+            type: "disk",
+            onDiskRead: (reference) => {
+                proof = reference;
+            },
+        })
+    ).toEqual(SAVED);
     const failed = proof.committed().catch((error) => error);
     await admitted.promise;
     const purge = revokeRPCCache();
@@ -732,10 +878,14 @@ test("A peer revocation during the first network callback suppresses pending pub
     const first = observe();
     const second = observe();
     let purge;
-    const a = peer.read(network.fallback, {
-        ...first.settings,
-        callback: () => { purge = revokeRPCCache(); },
-    }).catch((error) => error);
+    const a = peer
+        .read(network.fallback, {
+            ...first.settings,
+            callback: () => {
+                purge = revokeRPCCache();
+            },
+        })
+        .catch((error) => error);
     const b = peer.read(network.fallback, second.settings).catch((error) => error);
     network.resolve(SAVED);
     expect(await a).toBeInstanceOf(ConnectionLostError);
@@ -765,7 +915,9 @@ test("Access revocation forwards one local clear and a peer notice does not clea
     await revokeRPCCache();
     const notice = await sent.promise;
     expect(notice.database).toBe(cache.indexedDB.name);
-    expect(await Promise.race([peerNotice.promise.then(() => true), tick().then(() => false)])).toBe(false);
+    expect(
+        await Promise.race([peerNotice.promise.then(() => true), tick().then(() => false)])
+    ).toBe(false);
     channel.postMessage({ ...notice, sender: "fixture peer" });
     await peerNotice.promise;
     expect(cache.accessGeneration).toBe(1);
@@ -835,7 +987,12 @@ for (const [capabilities, sharedStorage, locks] of [
         expect(notice.isTrusted).toBe(true);
         expect(typeof token).toBe("string");
         expect(token).not.toBe("");
-        expect(notice.data).toEqual({ database: name, sender: token, token, announced: sharedStorage });
+        expect(notice.data).toEqual({
+            database: name,
+            sender: token,
+            token,
+            announced: sharedStorage,
+        });
         if (sharedStorage) {
             const event = await storageChanged.promise;
             expect(event.isTrusted).toBe(true);
@@ -888,7 +1045,10 @@ for (const [name, invalidate, revokes, eventCount] of [
         expect(second.updates).toEqual(revokes ? [] : [[SAVED, false]]);
         expect(events).toHaveLength(eventCount);
         if (eventCount) {
-            expect(events[0]).toEqual([name === "table invalidation" ? TABLE : null, Number(revokes)]);
+            expect(events[0]).toEqual([
+                name === "table invalidation" ? TABLE : null,
+                Number(revokes),
+            ]);
         }
         expect(cache.ramCache.read(TABLE, KEY)).toBe(undefined);
         expect(await read(() => Promise.resolve(UPDATED))).toEqual(UPDATED);
@@ -951,7 +1111,11 @@ test("Only registered observers get disk proof and the legacy callback copy", as
     const fixture = makeCache();
     const network = holdNetwork();
     const observed = [];
-    const stop = observeRPCDiskReads(TABLE, (key) => key === KEY, (reference) => observed.push(reference));
+    const stop = observeRPCDiskReads(
+        TABLE,
+        (key) => key === KEY,
+        (reference) => observed.push(reference)
+    );
     after(stop);
     const result = { lead: { id: 1, name: "Observed" } };
     let copy;
@@ -974,12 +1138,14 @@ test("Only registered observers get disk proof and the legacy callback copy", as
     network.resolve(result);
     expect(await delivery).not.toBe(copy);
     expect(await observed[0].committed()).toBe(startedAt);
-    expectDiskTimes(await fixture.readRecord(), startedAt);
+    expectDiskTimes(await fixture.readRecord(), startedAt, startedAt + 50);
     expect.verifySteps(["fallback", "observe copy", "legacy callback"]);
 
     stop();
     const written = fixture.waitForWrite();
-    expect(await fixture.read(() => Promise.resolve(UPDATED), { ...settings, noCache: true })).toEqual(UPDATED);
+    expect(
+        await fixture.read(() => Promise.resolve(UPDATED), { ...settings, noCache: true })
+    ).toEqual(UPDATED);
     await written;
     expect(observed).toHaveLength(1);
     expect(fixture.cache.ramCache.read(TABLE, KEY).diskCommit).toBe(undefined);
@@ -995,12 +1161,19 @@ for (const [table, saved, ordinary] of [
         const crmKey = JSON.stringify(saved);
         const ordinaryKey = JSON.stringify(ordinary);
         const proofs = [];
-        after(observeRPCDiskReads(table, (key) => key === crmKey, (reference) => proofs.push(reference)));
+        after(
+            observeRPCDiskReads(
+                table,
+                (key) => key === crmKey,
+                (reference) => proofs.push(reference)
+            )
+        );
         const startedAt = Date.now();
         const network = holdNetwork();
         const written = fixture.waitForWrite();
         const delivery = fixture.cache.read(table, ordinaryKey, network.fallback, {
-            type: "disk", maxAge: MAX_AGE,
+            type: "disk",
+            maxAge: MAX_AGE,
             callback(value, hasChanged) {
                 expect.step("ordinary callback");
                 expect(value).toEqual(SAVED);
@@ -1015,12 +1188,20 @@ for (const [table, saved, ordinary] of [
         expect(await delivery).toEqual(SAVED);
         await written;
         expect(fixture.cache.ramCache.read(table, ordinaryKey).diskCommit).toBe(undefined);
-        expectDiskTimes(await fixture.cache.indexedDB.read(table, ordinaryKey), startedAt);
+        expectDiskTimes(
+            await fixture.cache.indexedDB.read(table, ordinaryKey),
+            startedAt,
+            startedAt + 25
+        );
         expect(proofs).toEqual([]);
         expect.verifySteps(["fallback", "ordinary callback"]);
 
         const proofTime = Date.now();
-        expect(await fixture.cache.read(table, crmKey, () => Promise.resolve(UPDATED), { type: "disk" })).toEqual(UPDATED);
+        expect(
+            await fixture.cache.read(table, crmKey, () => Promise.resolve(UPDATED), {
+                type: "disk",
+            })
+        ).toEqual(UPDATED);
         expect(proofs).toHaveLength(1);
         expect(proofs[0].key).toBe(crmKey);
         expect(await proofs[0].committed()).toBe(proofTime);
@@ -1035,7 +1216,10 @@ test("Readers joining a disk refresh before and after delivery get their own sou
     const network = holdNetwork();
     const [legacy, early, late] = [observe(), observe(), observe()];
     await advanceTime(50);
-    const first = fixture.read(network.fallback, { type: "disk", callback: legacy.settings.callback });
+    const first = fixture.read(network.fallback, {
+        type: "disk",
+        callback: legacy.settings.callback,
+    });
     const second = fixture.read(network.fallback, { type: "disk", ...early.settings });
     expect(await disk.captured).toEqual(stored);
     expect(early.sources).toEqual([]);
@@ -1044,8 +1228,8 @@ test("Readers joining a disk refresh before and after delivery get their own sou
     expect(await second).toEqual(SAVED);
     expect(await fixture.read(network.fallback, { type: "disk", ...late.settings })).toEqual(SAVED);
 
-    const diskSource = { source: "disk", savedAt: stored.timestamp };
-    const ramSource = { source: "ram", savedAt: stored.timestamp };
+    const diskSource = { source: "disk", savedAt: stored.savedAt };
+    const ramSource = { source: "ram", savedAt: stored.savedAt };
     expect(early.sources).toEqual([diskSource]);
     expect(late.sources).toEqual([ramSource]);
     for (const { updates } of [legacy, early, late]) {
@@ -1073,8 +1257,10 @@ test("A failed refresh keeps the saved value and age", async () => {
     const network = holdNetwork();
     const observer = observe();
     await advanceTime(50);
-    expect(await fixture.read(network.fallback, { type: "disk", ...observer.settings })).toEqual(SAVED);
-    const diskSource = { source: "disk", savedAt: stored.timestamp };
+    expect(await fixture.read(network.fallback, { type: "disk", ...observer.settings })).toEqual(
+        SAVED
+    );
+    const diskSource = { source: "disk", savedAt: stored.savedAt };
     expect(observer.sources).toEqual([diskSource]);
     expect(observer.updates).toEqual([]);
 
@@ -1087,7 +1273,7 @@ test("A failed refresh keeps the saved value and age", async () => {
     expect(fixture.writes).toHaveLength(1);
     const retained = observe();
     expect(await fixture.read(network.fallback, retained.settings)).toEqual(SAVED);
-    expect(retained.sources).toEqual([{ source: "ram", savedAt: stored.timestamp }]);
+    expect(retained.sources).toEqual([{ source: "ram", savedAt: stored.savedAt }]);
     expect(retained.updates).toEqual([]);
     expect.verifySteps(["fallback"]);
 });
@@ -1100,13 +1286,20 @@ for (const timing of ["before disk delivery", "after a preview"]) {
         const disk = holdResult(fixture.cache.indexedDB, "read");
         const error = new Error("Read denied");
         const denied = [];
-        const errorPolicy = { discard: (cause) => cause === error, onDiscard: (cause) => denied.push(cause) };
+        const errorPolicy = {
+            discard: (cause) => cause === error,
+            onDiscard: (cause) => denied.push(cause),
+        };
         const network = holdNetwork();
         const first = observe();
         const late = observe();
-        const read = (request, observer, policy = errorPolicy) => fixture.read(request.fallback, {
-            type: "disk", update: "always", errorPolicy: policy, ...observer.settings,
-        });
+        const read = (request, observer, policy = errorPolicy) =>
+            fixture.read(request.fallback, {
+                type: "disk",
+                update: "always",
+                errorPolicy: policy,
+                ...observer.settings,
+            });
         const firstDelivery = read(network, first, { discard: () => false });
         expect(await disk.captured).toEqual(stored);
         const lateDelivery = read(network, late);
@@ -1120,12 +1313,13 @@ for (const timing of ["before disk delivery", "after a preview"]) {
         network.reject(error);
         if (timing === "after a preview") {
             await expect.waitForErrors([error.message]);
-            const provenance = [{ source: "disk", savedAt: stored.timestamp }];
+            const provenance = [{ source: "disk", savedAt: stored.savedAt }];
             expect(first.sources).toEqual(provenance);
             expect(late.sources).toEqual(provenance);
         } else {
             expect(await outcomes).toEqual([
-                { status: "rejected", reason: error }, { status: "rejected", reason: error },
+                { status: "rejected", reason: error },
+                { status: "rejected", reason: error },
             ]);
             disk.release();
             await tick();
@@ -1159,7 +1353,11 @@ test("A late subscriber waits for network on a newer pending refresh after denia
     const old = holdNetwork();
     const next = holdNetwork();
     const error = new Error("Read denied");
-    const settings = { type: "disk", update: "always", errorPolicy: { discard: (cause) => cause === error } };
+    const settings = {
+        type: "disk",
+        update: "always",
+        errorPolicy: { discard: (cause) => cause === error },
+    };
     expect(await fixture.read(old.fallback, settings)).toEqual(SAVED);
     fixture.cache.invalidateRAM("unrelated");
     expect(await fixture.read(next.fallback, settings)).toEqual(SAVED);
@@ -1203,11 +1401,13 @@ test("A saved-only view cannot use a withdrawn preview while its replacement is 
     const discarded = Promise.withResolvers();
     const error = new Error("Read denied");
     const settings = { update: "always" };
-    expect(await read(older.fallback, {
-        ...settings,
-        errorPolicy: { discard: (cause) => cause === error, onDiscard: discarded.resolve },
-        onRefreshError: () => true,
-    })).toEqual(SAVED);
+    expect(
+        await read(older.fallback, {
+            ...settings,
+            errorPolicy: { discard: (cause) => cause === error, onDiscard: discarded.resolve },
+            onRefreshError: () => true,
+        })
+    ).toEqual(SAVED);
     cache.invalidateRAM("unrelated");
     expect(await read(replacement.fallback, settings)).toEqual(SAVED);
     expect(await readSavedView()).toEqual(SAVED);
@@ -1260,7 +1460,10 @@ test("A denied disk copy stays withheld when IndexedDB cannot open for eviction"
     expect(oldRecord).not.toBe(undefined);
 
     openAtInitialVersion = true;
-    const denied = cache.read(TABLE, KEY, () => Promise.reject(error), { ...settings, noCache: true });
+    const denied = cache.read(TABLE, KEY, () => Promise.reject(error), {
+        ...settings,
+        noCache: true,
+    });
     expect(await denied.catch((cause) => cause)).toBe(error);
     expect(await db.read(TABLE, KEY)).toEqual(oldRecord);
     expect(await cache.readDiskOnly(TABLE, otherKey, settings)).toEqual(SAVED);
@@ -1298,14 +1501,22 @@ test("A read denial fences a prior reply still being encrypted", async () => {
     await seedDisk(fixture);
     const encryption = holdResult(fixture.cache.crypto, "encrypt");
     let prior;
-    expect(await fixture.read(() => Promise.resolve(UPDATED), {
-        type: "disk", noCache: true, onDiskRead: (entry) => { prior = entry; },
-    })).toEqual(UPDATED);
+    expect(
+        await fixture.read(() => Promise.resolve(UPDATED), {
+            type: "disk",
+            noCache: true,
+            onDiskRead: (entry) => {
+                prior = entry;
+            },
+        })
+    ).toEqual(UPDATED);
     await encryption.captured;
 
     const error = new Error("Read denied");
     const denied = fixture.read(() => Promise.reject(error), {
-        type: "disk", noCache: true, errorPolicy: { discard: (cause) => cause === error },
+        type: "disk",
+        noCache: true,
+        errorPolicy: { discard: (cause) => cause === error },
     });
     expect(await denied.catch((cause) => cause)).toBe(error);
     expect(await fixture.readRecord()).toBe(undefined);
@@ -1320,14 +1531,20 @@ test("A scoped denial fences a reply held at the disk receipt check", async () =
     const metadata = holdResult(peer.cache.indexedDB, "read", (table) => table === VERSION_TABLE);
     let prior;
     const settings = { type: "disk", noCache: true };
-    expect(await peer.read(() => Promise.resolve(UPDATED), {
-        ...settings, onDiskRead: (entry) => { prior = entry; },
-    })).toEqual(UPDATED);
+    expect(
+        await peer.read(() => Promise.resolve(UPDATED), {
+            ...settings,
+            onDiskRead: (entry) => {
+                prior = entry;
+            },
+        })
+    ).toEqual(UPDATED);
     await metadata.captured;
 
     const error = new Error("Read denied");
     const denied = peer.read(() => Promise.reject(error), {
-        ...settings, errorPolicy: { discard: (cause) => cause === error },
+        ...settings,
+        errorPolicy: { discard: (cause) => cause === error },
     });
     expect(await denied.catch((cause) => cause)).toBe(error);
     metadata.release();
@@ -1357,7 +1574,9 @@ test("A scoped denial withholds peer RAM and cold-boot reads before disk cleanup
 
     const denial = new Error("Read denied");
     const refused = origin.read(() => Promise.reject(denial), {
-        type: "disk", noCache: true, errorPolicy: { discard: (error) => error === denial },
+        type: "disk",
+        noCache: true,
+        errorPolicy: { discard: (error) => error === denial },
     });
     expect(await refused.catch((error) => error)).toBe(denial);
     expect(await peer.readRecord()).toEqual(stored);
@@ -1365,7 +1584,9 @@ test("A scoped denial withholds peer RAM and cold-boot reads before disk cleanup
     decryption.release();
     expect(await coldRead).toBeInstanceOf(ConnectionLostError);
     const cut = () => Promise.reject(new ConnectionLostError(TABLE));
-    expect(await peer.read(cut, { type: "ram" }).catch((error) => error)).toBeInstanceOf(ConnectionLostError);
+    expect(await peer.read(cut, { type: "ram" }).catch((error) => error)).toBeInstanceOf(
+        ConnectionLostError
+    );
 
     release.resolve();
     await lock;
@@ -1378,10 +1599,16 @@ test("A denial from before access revocation leaves the new disk copy intact", a
     const old = holdNetwork();
     const discarded = [];
     const error = new Error("Read denied");
-    const stale = peer.read(old.fallback, {
-        type: "disk", noCache: true,
-        errorPolicy: { discard: (cause) => cause === error, onDiscard: (cause) => discarded.push(cause) },
-    }).catch((cause) => cause);
+    const stale = peer
+        .read(old.fallback, {
+            type: "disk",
+            noCache: true,
+            errorPolicy: {
+                discard: (cause) => cause === error,
+                onDiscard: (cause) => discarded.push(cause),
+            },
+        })
+        .catch((cause) => cause);
     await revokeRPCCache();
     const written = peer.waitForWrite();
     expect(await peer.read(() => Promise.resolve(UPDATED), { type: "disk" })).toEqual(UPDATED);
@@ -1400,29 +1627,37 @@ test("Cached refresh errors are handled by all opted-in readers without masking 
     fixture.cache.ramCache.invalidate();
     const network = holdNetwork();
     const handled = [];
-    const read = (reader) => fixture.read(network.fallback, {
-        type: "disk",
-        onRefreshError: (error) => {
-            handled.push([reader, error]);
-            return true;
-        },
-    });
+    const read = (reader) =>
+        fixture.read(network.fallback, {
+            type: "disk",
+            onRefreshError: (error) => {
+                handled.push([reader, error]);
+                return true;
+            },
+        });
     expect(await read("first")).toEqual(SAVED);
     expect(await read("joined")).toEqual(SAVED);
     const error = new ConnectionLostError("/test/provenance");
     network.reject(error);
     await tick();
-    expect(handled).toEqual([["first", error], ["joined", error]]);
+    expect(handled).toEqual([
+        ["first", error],
+        ["joined", error],
+    ]);
     expect(await fixture.readRecord()).toEqual(stored);
     const miss = fixture.read(() => Promise.reject(error), {
-        type: "disk", noCache: true, onRefreshError: () => expect.step("unexpected refresh callback"),
+        type: "disk",
+        noCache: true,
+        onRefreshError: () => expect.step("unexpected refresh callback"),
     });
     expect(await miss.catch((cause) => cause)).toBe(error);
     expect.verifySteps(["fallback"]);
 });
 
 for (const legacy of [false, true]) {
-    test(`Refresh error handling preserves ${legacy ? "a legacy subscriber's error" : "the cache-only delivery"}`, async () => {
+    test(`Refresh error handling preserves ${
+        legacy ? "a legacy subscriber's error" : "the cache-only delivery"
+    }`, async () => {
         if (legacy) {
             expect.errors(1);
         }
@@ -1454,7 +1689,11 @@ for (const legacy of [false, true]) {
 }
 
 for (const connectionLost of [true, false]) {
-    test(`An opted-in disk hit ${connectionLost ? "keeps a failed refresh quiet on connection loss" : "still reports a server error"}`, async () => {
+    test(`An opted-in disk hit ${
+        connectionLost
+            ? "keeps a failed refresh quiet on connection loss"
+            : "still reports a server error"
+    }`, async () => {
         const fixture = makeCache();
         const stored = await seedDisk(fixture);
         fixture.cache.ramCache.invalidate();
@@ -1472,7 +1711,7 @@ for (const connectionLost of [true, false]) {
             network.reject(error);
             await expect.waitForErrors([error.message]);
         }
-        expect(observer.sources).toEqual([{ source: "disk", savedAt: stored.timestamp }]);
+        expect(observer.sources).toEqual([{ source: "disk", savedAt: stored.savedAt }]);
         expect(observer.updates).toEqual([]);
         expect(await fixture.readRecord()).toEqual(stored);
         expect(fixture.writes).toHaveLength(1);
@@ -1482,11 +1721,18 @@ for (const connectionLost of [true, false]) {
 
 test("A legacy disk copy keeps its timestamp and a cache miss still rejects", async () => {
     const fixture = makeCache();
-    const record = await seedDisk(fixture, SAVED, false);
-    const { timestamp } = record;
-    const legacy = { ...record, savedAt: timestamp + 25 };
+    const { data, timestamp, expires } = await seedDisk(fixture, SAVED, false);
+    const legacy = { data, timestamp, expires };
     await fixture.cache.indexedDB.write(TABLE, KEY, legacy);
     fixture.cache.ramCache.invalidate();
+    const offline = observe();
+    expect(
+        await fixture.cache.readDiskOnly(TABLE, KEY, {
+            type: "disk",
+            onSource: offline.settings.onSource,
+        })
+    ).toEqual(SAVED);
+    expect(offline.sources).toEqual([{ source: "disk", savedAt: timestamp }]);
     const network = holdNetwork();
     const observer = observe();
     const settings = { type: "disk", ...observer.settings };
@@ -1497,7 +1743,9 @@ test("A legacy disk copy keeps its timestamp and a cache miss still rejects", as
 
     const error = new ConnectionLostError("/test/provenance");
     const miss = fixture.read(() => Promise.reject(error), {
-        ...settings, noCache: true, ignoreConnectionLostOnHit: true,
+        ...settings,
+        noCache: true,
+        ignoreConnectionLostOnHit: true,
     });
     expect(await miss.catch((cause) => cause)).toBe(error);
     network.resolve(SAVED);
@@ -1552,7 +1800,9 @@ test("Boot proof waits for the exact RPC disk write and cannot use RAM after evi
         type: "disk",
         maxAge: MAX_AGE,
         onSource: online.settings.onSource,
-        onDiskRead: (entry) => { reference = entry; },
+        onDiskRead: (entry) => {
+            reference = entry;
+        },
     });
     await advanceTime(50);
     const savedAt = Date.now();
@@ -1571,17 +1821,22 @@ test("Boot proof waits for the exact RPC disk write and cannot use RAM after evi
     await advanceTime(50);
     gate.resolve();
     expect(await proof).toEqual([SAVED]);
+    expect(await reference.committed()).toBe(startedAt);
     expect(await readRPCDiskEntries([reference], `${version}-other`, readKey)).toBe(undefined);
-    expect(await readRPCDiskEntries([reference], version, readKey)).toEqual([SAVED]);
-    expectDiskTimes(await cache.indexedDB.read(TABLE, KEY), startedAt);
+    expect(await readRPCDiskEntries([reference], version, readKey, startedAt)).toEqual([SAVED]);
+    expect(await readRPCDiskEntries([reference], version, readKey, startedAt + 1)).toBe(undefined);
+    expectDiskTimes(await cache.indexedDB.read(TABLE, KEY), startedAt, savedAt);
 
     const offlineCache = RPCCache.forOfflineBoot("rpc", version, readKey);
     offlineCache.indexedDB = new IndexedDB("rpc", version + CRYPTO_ALGO);
     const offline = observe();
     expect(
-        await offlineCache.readDiskOnly(TABLE, KEY, { type: "disk", onSource: offline.settings.onSource })
+        await offlineCache.readDiskOnly(TABLE, KEY, {
+            type: "disk",
+            onSource: offline.settings.onSource,
+        })
     ).toEqual(SAVED);
-    expect(offline.sources).toEqual([{ source: "disk", savedAt: startedAt }]);
+    expect(offline.sources).toEqual([{ source: "disk", savedAt }]);
 
     const saved = await cache.indexedDB.read(TABLE, KEY);
     await cache.indexedDB.delete(TABLE, KEY);
@@ -1617,7 +1872,7 @@ test("A saved false value reports disk before network", async () => {
     await written;
 
     expect(observer.sources).toEqual([
-        { source: "disk", savedAt: stored.timestamp },
+        { source: "disk", savedAt: stored.savedAt },
         { source: "network", savedAt: refreshAt },
     ]);
     expect(observer.updates).toEqual([[true, false]]);
@@ -1635,7 +1890,11 @@ for (const delay of ["a late disk read", "late decryption"]) {
             const decryption = holdResult(fixture.cache.crypto, "decrypt");
             const network = holdNetwork();
             const observer = observe();
-            const settings = { type: "disk", maxAge: MAX_AGE, callback: observer.settings.callback };
+            const settings = {
+                type: "disk",
+                maxAge: MAX_AGE,
+                callback: observer.settings.callback,
+            };
             if (withSource) {
                 settings.onSource = observer.settings.onSource;
             }
@@ -1666,7 +1925,7 @@ for (const delay of ["a late disk read", "late decryption"]) {
             expect(observer.sources).toEqual(sources);
             expect(observer.updates).toEqual([[UPDATED, false]]);
             expect(await fixture.read(network.fallback)).toEqual(UPDATED);
-            expectDiskTimes(await fixture.readRecord(), startedAt);
+            expectDiskTimes(await fixture.readRecord(), startedAt, refreshAt);
             expect.verifySteps(["fallback"]);
         });
     }
@@ -1683,7 +1942,11 @@ for (const hasChanged of [true, false]) {
         await advanceTime(50);
         const startedAt = Date.now();
         const read = ({ settings }) =>
-            fixture.read(network.fallback, { type: "disk", maxAge: MAX_AGE, callback: settings.callback });
+            fixture.read(network.fallback, {
+                type: "disk",
+                maxAge: MAX_AGE,
+                callback: settings.callback,
+            });
         const [firstValue, secondValue] = await Promise.all([read(first), read(second)]);
         expect(firstValue).toEqual(SAVED);
         expect(secondValue).toEqual(SAVED);
@@ -1701,7 +1964,7 @@ for (const hasChanged of [true, false]) {
         expect(second.updates).toEqual([[result, hasChanged]]);
         expect(first.updates[0][0].lead).not.toBe(second.updates[0][0].lead);
         expect(first.updates[0][0].lead).not.toBe(result.lead);
-        expectDiskTimes(await fixture.readRecord(), startedAt);
+        expectDiskTimes(await fixture.readRecord(), startedAt, refreshAt);
         expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, refreshAt);
         expect.verifySteps(["fallback"]);
     });
@@ -1715,7 +1978,11 @@ for (const withSource of [true, false]) {
         const savedAt = fixture.cache.ramCache.read(TABLE, KEY).savedAt;
         const observer = observe();
         const network = holdNetwork();
-        const settings = { type: "disk", maxAge: MAX_AGE * 2, callback: observer.settings.callback };
+        const settings = {
+            type: "disk",
+            maxAge: MAX_AGE * 2,
+            callback: observer.settings.callback,
+        };
         if (withSource) {
             settings.onSource = observer.settings.onSource;
         }
@@ -1731,7 +1998,9 @@ for (const withSource of [true, false]) {
         await advanceTime(2);
         const startedAt = Date.now();
         const delivered = [];
-        const delivery = fixture.read(network.fallback, settings).then((value) => delivered.push(value));
+        const delivery = fixture
+            .read(network.fallback, settings)
+            .then((value) => delivered.push(value));
         await tick();
         expect(delivered).toEqual([]);
         expect(observer.sources).toEqual(hitSources);
@@ -1747,7 +2016,7 @@ for (const withSource of [true, false]) {
             withSource ? [...hitSources, { source: "network", savedAt: refreshAt }] : []
         );
         expect(observer.updates).toEqual([[UPDATED, false]]);
-        expectDiskTimes(await fixture.readRecord(), startedAt, settings.maxAge);
+        expectDiskTimes(await fixture.readRecord(), startedAt, refreshAt, settings.maxAge);
         expectTimes(fixture.cache.ramCache.read(TABLE, KEY), startedAt, refreshAt, settings.maxAge);
         expect.verifySteps(["fallback"]);
     });

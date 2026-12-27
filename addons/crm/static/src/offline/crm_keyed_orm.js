@@ -3,7 +3,7 @@ import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { markup } from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { _t } from "@web/core/l10n/translation";
-import { ConnectionLostError, rpc } from "@web/core/network/rpc";
+import { ConnectionLostError, RPCError, rpc } from "@web/core/network/rpc";
 import { readCachedRPC, rpcWithReadScope } from "@web/core/network/rpc_cache";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { offlineBusyKey } from "@web/core/offline/offline_scope";
@@ -22,9 +22,15 @@ export function refuseCrmUrgentBeacon(record) {
     }
     const { owner } = crmOffline;
     const identity = owner ?? { db: session.db, uid: user.userId };
-    const blocked = crmOffline.isDegraded() || (owner && !crmOffline.ownerActive) ||
-        (identity.db && identity.uid && browser.localStorage.getItem(offlineBusyKey(identity)) !== null);
-    return Boolean(blocked && (record.isNew || Object.keys(record._getChanges()).some((key) => key !== "id")));
+    const blocked =
+        crmOffline.isDegraded() ||
+        (owner && !crmOffline.ownerActive) ||
+        (identity.db &&
+            identity.uid &&
+            browser.localStorage.getItem(offlineBusyKey(identity)) !== null);
+    return Boolean(
+        blocked && (record.isNew || Object.keys(record._getChanges()).some((key) => key !== "id"))
+    );
 }
 
 export function warnCrmUrgentSave(record) {
@@ -84,16 +90,14 @@ function unprotectedResult(request, handleResult, onUnprotectedLoss = handleResu
 }
 
 export function handleUnprotectedCrmReply(request, onLoss) {
-    return unprotectedResult(request, (answer) => answer.result, ({ error }) => onLoss(error.message));
+    return unprotectedResult(
+        request,
+        (answer) => answer.result,
+        ({ error }) => onLoss(error.message)
+    );
 }
 
-function dispatchCrmWrite(
-    crmOffline,
-    offlinePlugin,
-    op,
-    options,
-    handleResult
-) {
+function dispatchCrmWrite(crmOffline, offlinePlugin, op, options, handleResult) {
     const { send, list, prepareFormSave, onPrepared, onUnprotectedLoss } = options;
     const { status, reason, message, degraded, policy } = writeDecision(
         crmOffline,
@@ -110,10 +114,17 @@ function dispatchCrmWrite(
     const formSave = prepareFormSave?.(op.params, { degraded });
     if (formSave?.waitForSnapshot) {
         return formSave.waitForSnapshot.then((readFinished) =>
-            dispatchCrmWrite(crmOffline, offlinePlugin, op, {
-                ...options,
-                prepareFormSave: (_params, { degraded }) => formSave.prepare(readFinished && !degraded),
-            }, handleResult)
+            dispatchCrmWrite(
+                crmOffline,
+                offlinePlugin,
+                op,
+                {
+                    ...options,
+                    prepareFormSave: (_params, { degraded }) =>
+                        formSave.prepare(readFinished && !degraded),
+                },
+                handleResult
+            )
         );
     }
     const allowUnprotected = Boolean(send && !op.dependency && !degraded);
@@ -146,9 +157,27 @@ function dispatchCrmWrite(
 }
 
 export function getCrmRefusalMessage({ error, safeMessage }) {
-    return safeMessage ?? (error instanceof OfflineUnavailableError
-        ? error.message
-        : getCrmOfflineReason("server_error"));
+    const { context, message } = error?.data ?? {};
+    const proof = context?.offline_refusal;
+    const code = proof?.code;
+    if (
+        safeMessage != null &&
+        error instanceof RPCError &&
+        proof?.replay === false &&
+        context.crm_offline_rejection === "business" &&
+        (code === "UserError" || code === "ValidationError") &&
+        error.exceptionName === `odoo.exceptions.${code}` &&
+        typeof message === "string" &&
+        message.trim()
+    ) {
+        return message;
+    }
+    return (
+        safeMessage ??
+        (error instanceof OfflineUnavailableError
+            ? error.message
+            : getCrmOfflineReason("server_error"))
+    );
 }
 
 function crmAdapterRefusal(answer) {
@@ -216,18 +245,32 @@ function trackRecordSaves(model, crmOffline) {
             records.delete(record);
             const entry = origin?.entry;
             const owner = crmOffline.owner;
-            if (!entry?.key || entry.state !== "pending" || !owner || !crmOffline.ownerActive ||
-                origin.epoch !== owner.epoch || entry.epoch !== owner.epoch ||
-                entry.db !== owner.db || entry.uid !== owner.uid || origin.resId !== record.resId) {
+            if (
+                !entry?.key ||
+                entry.state !== "pending" ||
+                !owner ||
+                !crmOffline.ownerActive ||
+                origin.epoch !== owner.epoch ||
+                entry.epoch !== owner.epoch ||
+                entry.db !== owner.db ||
+                entry.uid !== owner.uid ||
+                origin.resId !== record.resId
+            ) {
                 return;
             }
             const { kind, request, expect } = entry.value;
             const { args, kwargs } = request.params;
-            if (shallowEqual(args[0], record.resId ? [record.resId] : []) &&
+            if (
+                shallowEqual(args[0], record.resId ? [record.resId] : []) &&
                 Boolean(entry.creates) === record.isNew &&
-                shallowEqual(kwargs.context.allowed_company_ids, user.context.allowed_company_ids) &&
-                kind === origin.intent.kind && deepEqual(request, origin.intent.request) &&
-                deepEqual(expect, origin.intent.expect)) {
+                shallowEqual(
+                    kwargs.context.allowed_company_ids,
+                    user.context.allowed_company_ids
+                ) &&
+                kind === origin.intent.kind &&
+                deepEqual(request, origin.intent.request) &&
+                deepEqual(expect, origin.intent.expect)
+            ) {
                 return entry;
             }
         },
@@ -255,14 +298,24 @@ async function readSavedBoardPage(url, params, cache, isCurrent) {
 export function makeCrmKeyedOrm(
     orm,
     model,
-    { crmOffline = model.env?.crmOffline, list = false, prepareFormSave, activityThread, recordSaves = false } = {}
+    {
+        crmOffline = model.env?.crmOffline,
+        list = false,
+        prepareFormSave,
+        activityThread,
+        recordSaves = false,
+    } = {}
 ) {
     const recordSave = recordSaves ? trackRecordSaves(model, crmOffline) : undefined;
     function keyedRpc(...rpcArgs) {
         const [url, params, settings] = rpcArgs;
         const readSavedBoard = model.env?.config?.crmSavedBoardRead;
-        if (readSavedBoard && crmOffline.state.bootOffline && params.model === "crm.lead" &&
-            ["web_read_group", "web_search_read"].includes(params.method)) {
+        if (
+            readSavedBoard &&
+            crmOffline.state.bootOffline &&
+            params.model === "crm.lead" &&
+            ["web_read_group", "web_search_read"].includes(params.method)
+        ) {
             return readSavedBoardPage(url, params, settings?.cache, readSavedBoard);
         }
         const send = () => orm.rpc(...rpcArgs);
@@ -290,7 +343,8 @@ export function makeCrmKeyedOrm(
                 ? rpcWithReadScope(orm.rpc.bind(orm), url, params, settings, isCurrentRead)
                 : send();
         }
-        const origin = params.method === "web_save" ? recordSave?.takeIntent(params.args[1]) : undefined;
+        const origin =
+            params.method === "web_save" ? recordSave?.takeIntent(params.args[1]) : undefined;
         return dispatchCrmWrite(
             crmOffline,
             model.offlinePlugin,
@@ -299,10 +353,12 @@ export function makeCrmKeyedOrm(
                 send,
                 list,
                 prepareFormSave: params.method === "web_save" ? prepareFormSave : undefined,
-                onPrepared: origin ? (intent) => {
-                    origin.epoch = crmOffline.owner?.epoch;
-                    origin.intent = intent;
-                } : undefined,
+                onPrepared: origin
+                    ? (intent) => {
+                          origin.epoch = crmOffline.owner?.epoch;
+                          origin.intent = intent;
+                      }
+                    : undefined,
             },
             (answer) => {
                 if (answer.refused) {

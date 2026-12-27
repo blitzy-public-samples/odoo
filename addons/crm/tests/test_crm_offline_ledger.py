@@ -489,7 +489,7 @@ class TestCrmOfflineLedger(BaseCommon):
                 self.assertEqual(recent_duplicate.exists(), recent_duplicate)
 
     @patch.object(offline, '_unsafe_intent', return_value=False)
-    def test_purged_key_is_stale_without_reapplying(self, unsafe):
+    def test_purged_key_is_stale_without_reapplying(self, _allowed):
         journal_id = str(uuid4())
         original = self._envelope(journal_id, 1)
         confirmation = self._envelope(journal_id, 2, settled=1)
@@ -511,16 +511,50 @@ class TestCrmOfflineLedger(BaseCommon):
         self.assertEqual(remaining.key, confirmation['op'])
         ledger_state = remaining.read(['key', 'outcome', 'confirmed_date', 'duplicate_count', 'last_duplicate_date'])
 
-        for ineligible in (False, True):
-            with (self.subTest(ineligible=ineligible), self.registry_test_mode(),
-                  self.assertRaisesRegex(OfflineOperationRefused, '^stale$')):
-                unsafe.return_value = ineligible
-                self._attempt(dict(original, resend=True), 'web_save', args, specification={})
+        with self.assertRaisesRegex(OfflineOperationRefused, '^stale$'):
+            self._attempt(dict(original, resend=True), 'web_save', args, specification={})
         self.env.invalidate_all()
         self.assertEqual(self.env['crm.lead'].search([('name', '=', args[1]['name'])]).ids, [created['id']])
         self.assertEqual(self.operation.sudo().search([('journal', '=', journal_id)]), remaining)
         self.assertEqual(remaining.read(list(ledger_state[0])), ledger_state)
         self.assertEqual(fence.read(list(fence_state[0])), fence_state)
+
+    def test_new_intents_check_policy_at_a_settled_position(self):
+        journal = str(uuid4())
+        carrier = self._envelope(journal, 2, settled=1)
+        saved_name = 'Saved above the fence'
+        args = [self.lead.ids, {'name': 'Must not apply below the fence'}]
+        with (
+            self.registry_test_mode(), mute_logger(offline.__name__),
+            patch.object(offline, '_unsafe_intent', return_value=False) as unsafe,
+        ):
+            self._attempt(carrier, 'web_save', [self.lead.ids, {'name': saved_name}], specification={})
+            for method, code in (('web_save', 'stale'), ('write', 'unsupported'), ('web_save', 'unsafe')):
+                with self.subTest(code=code):
+                    envelope = self._envelope(journal, 1)
+                    unsafe.return_value = code == 'unsafe'
+                    kwargs = {'specification': {}} if method == 'web_save' else {}
+                    with TestCase.assertRaisesRegex(self, OfflineOperationRefused, f'^{code}$') as first:
+                        self._attempt(envelope, method, args, **kwargs)
+                    self.assertEqual(first.exception._crm_offline_proof, {'key': envelope['op'], 'code': code, 'replay': False})
+                    row = self._operation_for(envelope)
+                    if code == 'stale':
+                        self.assertFalse(row)
+                        continue
+                    self.assertEqual(first.exception._crm_offline_rejection, 'guard')
+                    self.assertEqual((row.outcome, row.rejection_code), ('rejected', f'OfflineOperationRefused:{code}'))
+                    self.assertTrue(row.confirmed_date)
+                    with (
+                        patch.object(offline._Operation, 'policy') as policy,
+                        TestCase.assertRaisesRegex(self, OfflineOperationRefused, f'^{code}$') as repeated,
+                    ):
+                        self._attempt(dict(envelope, resend=True), method, args, **kwargs)
+                    policy.assert_not_called()
+                    self.assertEqual(repeated.exception._crm_offline_proof, {'key': envelope['op'], 'code': code, 'replay': True})
+                    self.assertEqual(self._operation_for(envelope), row)
+            self.env.invalidate_all()
+            self.assertEqual(self._journal_for(carrier).settled_through, 1)
+            self.assertEqual(self.lead.name, saved_name)
 
     def test_committed_purge_cannot_reopen_a_key_in_an_old_snapshot(self):
         db = db_connect(self.cr.dbname)
@@ -565,6 +599,58 @@ class TestCrmOfflineLedger(BaseCommon):
                             cleanup.execute(SQL('DELETE FROM crm_offline_operation WHERE key = %s', envelope['op']))
                             cleanup.execute(SQL('DELETE FROM crm_offline_journal WHERE journal = %s', envelope['journal']))
                     execute.assert_not_called()
+
+    def test_settled_position_refusal_arbitrates_session_lock_and_stale_snapshots(self):
+        db = db_connect(self.cr.dbname)
+        path = ('call_kw', 'crm.lead', 'web_save')
+        envelope = self._envelope(str(uuid4()), 1, resend=True)
+        args = [[], {'name': 'Must not apply at an already settled position'}]
+        kwargs = {'specification': {}}
+
+        def operation(cursor, **changes):
+            return offline._Operation(api.Environment(cursor, SUPERUSER_ID, {}), path, args, kwargs, dict(envelope, **changes), None)
+
+        def run(cursor):
+            return operation(cursor).run(offline._GuardSpan(path[0], cursor.dbname, SUPERUSER_ID))
+
+        with patch.object(offline._Operation, 'execute') as execute, mute_logger(offline.__name__):
+            try:
+                with db.cursor() as writer:
+                    carrier = operation(writer, seq=2, settled=1)
+                    carrier.advance_fence(writer, carrier.fence(writer))
+                with db.cursor() as eligible, db.cursor() as ineligible:
+                    self.assertIsNone(operation(eligible).existing(eligible))
+                    self.assertIsNone(operation(ineligible).existing(ineligible))
+                    lock_id = operation(eligible).lock_id
+                    eligible.execute(SQL('SELECT pg_advisory_lock(%s)', lock_id))
+                    try:
+                        with (patch.object(offline, '_unsafe_intent', return_value=True),
+                              TestCase.assertRaisesRegex(self, ConcurrencyError, offline._REJECTION_IN_PROGRESS)):
+                            run(ineligible)
+                    finally:
+                        eligible.execute(SQL('SELECT pg_advisory_unlock(%s)', lock_id))
+                    with db.cursor() as writer:
+                        self.assertIsNone(operation(writer).existing(writer))
+                        with (patch.object(offline, '_unsafe_intent', return_value=True),
+                              TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^unsafe$')):
+                            run(writer)
+                    for cursor, unsafe in ((eligible, False), (ineligible, True)):
+                        with self.subTest(unsafe=unsafe):
+                            with (patch.object(offline, '_unsafe_intent', return_value=unsafe),
+                                  TestCase.assertRaisesRegex(self, ConcurrencyError, offline._DISPOSITION_NOT_VISIBLE)):
+                                run(cursor)
+                            cursor.rollback()
+                            with (patch.object(offline._Operation, 'policy') as policy,
+                                  TestCase.assertRaisesRegex(self, OfflineOperationRefused, '^unsafe$') as replay):
+                                run(cursor)
+                            policy.assert_not_called()
+                            self.assertEqual(replay.exception._crm_offline_proof,
+                                             {'key': envelope['op'], 'code': 'unsafe', 'replay': True})
+            finally:
+                with db.cursor() as cleanup:
+                    cleanup.execute(SQL('DELETE FROM crm_offline_operation WHERE key = %s', envelope['op']))
+                    cleanup.execute(SQL('DELETE FROM crm_offline_journal WHERE journal = %s', envelope['journal']))
+            execute.assert_not_called()
 
     def test_metrics_use_exact_windows_and_access_filtered_nearest_ranks(self):
         now = datetime(2024, 6, 1, 12, microsecond=500_000)

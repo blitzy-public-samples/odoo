@@ -295,29 +295,33 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                 self.assertEqual(ledger_queries, expected)
         self.assertEqual(self._ledger(envelope).duplicate_count, 1)
 
-    @mute_logger('odoo.http')
-    def test_save_checks_attachment_hooks_only_when_reparenting(self):
+    def test_save_keeps_related_attachment_write_eligible(self):
         attachments = self.env['ir.attachment'].with_user(self._test_user)
         attachment = attachments.create({'name': 'Pending CRM attachment', 'raw': b'CRM', 'res_model': 'crm.lead'})
-        account_installed = 'account' in self.env.registry._init_modules
         self._sign_in(self._test_user)
-        ready = self._ready()
-        self.assertEqual('crm.lead.web_save:pending_attachments' in ready['unsafe_paths'], account_installed)
-        name = self.lead.name
-        envelope = self._envelope(ready, intake='online')
-        values = {'name': 'CRM edit with pending attachment'}
-        reply = self._save(envelope, values, pending_attachment_ids=attachment.ids)
-        if account_installed:
-            self._refusal(reply, 'OfflineOperationRefused', 'unsafe')
-            self._assert_no_apply(envelope)
-            self.assertEqual(self.lead.name, name)
-            self.assertFalse(attachment.res_id)
-            envelope = self._envelope(ready, intake='online')
-            reply = self._save(envelope, values)
-        else:
-            self.assertEqual(attachment.res_id, self.lead.id)
-        self.assertEqual(reply.get('result'), [{'id': self.lead.id, **values}], reply)
-        self.assertEqual(self._ledger(envelope).outcome, 'applied')
+        attachment_model = type(attachments)
+        native_write = attachment_model.write
+        reparented = []
+
+        @wraps(native_write)
+        def related_write(records, values):
+            if attachment.id in records.ids and values.get('res_id') == self.lead.id:
+                reparented.append(attachment.id)
+            return native_write(records, values)
+
+        related_write.__module__ = 'odoo.addons.offline_routes_test_extension.models.ir_attachment'
+        with patch.object(attachment_model, 'write', related_write):
+            ready = self._ready()
+            self.assertNotIn('crm.lead.web_save:pending_attachments', ready['unsafe_paths'])
+            for ids in ([], attachment.ids):
+                with self.subTest(attachment_ids=ids):
+                    envelope = self._envelope(ready, intake='online')
+                    values = {'name': 'CRM edit with attachment' if ids else 'CRM edit without attachment'}
+                    reply = self._save(envelope, values, pending_attachment_ids=ids)
+                    self.assertEqual(reply.get('result'), [{'id': self.lead.id, **values}], reply)
+                    self.assertEqual(self._ledger(envelope).outcome, 'applied')
+                    self.assertEqual(attachment.res_id, self.lead.id if ids else 0)
+                    self.assertEqual(reparented, ids)
 
     @mute_logger('odoo.http')
     def test_guarded_routes_validate_envelope_before_missing_members(self):
@@ -445,6 +449,75 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         self.assertEqual(self.lead.name, name)
         self.assertFalse(self._ledger(envelope))
 
+    @mute_logger('odoo.http')
+    def test_lost_refuses_untraced_default_provider(self):
+        self._sign_in(self._test_user)
+        ready = self._ready()
+        path = 'crm.lead.action_set_lost'
+        wizard = self.env['crm.lead.lost'].sudo()
+        calls = []
+
+        def untraced_defaults(records, fields):
+            calls.append(fields)
+            return {}
+
+        untraced_defaults.__module__ = 'odoo.addons.offline_routes_test_extension.wizard.crm_lead_lost'
+        self.assertNotIn(path, ready['unsafe_paths'])
+        envelope = self._envelope(ready)
+        with patch.object(type(wizard), 'default_get', untraced_defaults):
+            self.assertIn(path, self._ready()['unsafe_paths'])
+            self._assert_unsafe_dispatch(envelope, lambda: self._rpc('/crm/offline/lost', {
+                'lead_ids': self.lead.ids, 'lost_feedback': 'Closing note', 'offline': envelope,
+            }), lambda: (wizard.search_count([]), self._lead_effects(self.lead)))
+        self.assertEqual(self._ready()['unsafe_paths'], ready['unsafe_paths'])
+        self.assertFalse(calls)
+
+    @mute_logger('odoo.http')
+    def test_lost_checks_saved_wizard_targets_before_apply(self):
+        self._sign_in(self._test_user)
+        ready = self._ready()
+        other = self.lead.copy({'name': 'Other Lost test opportunity'})
+        hidden = self.lead.sudo().copy({'name': 'Private Lost test opportunity', 'user_id': self.other_rep.id})
+        self.assertFalse(hidden.with_user(self._test_user).has_access('read'))
+        wizard = self.env['crm.lead.lost']
+        native_save = type(wizard).web_save
+        lead_field = wizard._fields['lead_ids']
+        native_read = type(lead_field).read
+        leads = self.lead | other | hidden.with_env(self.env)
+        before = self._lead_effects(leads), wizard.search_count([])
+
+        for targets in ([], other.ids, (self.lead | other).ids, [self.lead.id, hidden.id]):
+            with self.subTest(targets=targets):
+                saved_ids, read_authorities = [], []
+
+                @wraps(native_save)
+                def save(records, *args, **kwargs):
+                    [result] = native_save(records, *args, **kwargs)
+                    saved = records.browse(result['id'])
+                    saved.sudo().lead_ids = [Command.set(targets)]
+                    self.assertCountEqual(saved.lead_ids.ids, [lead_id for lead_id in targets if lead_id != hidden.id])
+                    saved.invalidate_recordset(['lead_ids'])
+                    saved_ids.extend(saved.ids)
+                    return [result]
+
+                def read(field, records):
+                    if field is lead_field and records.ids == saved_ids:
+                        read_authorities.append((records.env.uid, records.env.su))
+                    return native_read(field, records)
+
+                envelope = self._envelope(ready)
+                with (patch.object(type(wizard), 'web_save', save),
+                      patch.object(type(lead_field), 'read', read),
+                      patch.object(dataset, 'call_kw', wraps=dataset.call_kw) as parent):
+                    reply = self._rpc('/crm/offline/lost', {
+                        'lead_ids': self.lead.ids, 'lost_feedback': 'Closing note', 'offline': envelope,
+                    })
+                self._refusal(reply, 'OfflineOperationRefused', 'state')
+                self.assertEqual([call.args[1] for call in parent.call_args_list], ['web_save'])
+                self.assertEqual(read_authorities, [(self._test_user.id, False)])
+                self.assertEqual((self._lead_effects(leads), wizard.search_count([])), before)
+                self._assert_no_apply(envelope)
+
     def test_readiness_with_either_table_missing(self):
         self._sign_in(self._test_user)
         ready = self._ready()
@@ -499,6 +572,36 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         restored = self._ready()
         self.assertEqual(restored['unsafe_paths'], ready['unsafe_paths'])
         self.assertEqual(self._save(self._envelope(restored), {'name': 'Applied'})['result'][0]['name'], 'Applied')
+
+    @mute_logger('odoo.http')
+    def test_readiness_and_dispatch_refuse_untraced_native_batch_log(self):
+        self._sign_in(self._test_user)
+        ready = self._ready()
+        paths = {'crm.lead.web_save', 'crm.lead.web_save:create'}
+        self.assertTrue(paths.isdisjoint(ready['unsafe_paths']))
+        lead_model = type(self.lead)
+        native_log = lead_model._message_log_batch
+        calls = []
+
+        @wraps(native_log)
+        def untraced_log(records, *args, **kwargs):
+            calls.append(records.ids)
+            return native_log(records, *args, **kwargs)
+
+        untraced_log.__module__ = 'odoo.addons.offline_routes_test_extension.models.crm_lead'
+        with patch.object(lead_model, '_message_log_batch', untraced_log):
+            report = self._ready()
+            self.assertIn('crm.lead.web_save', report['unsafe_paths'])
+            for ids, values in (([], {'name': 'Guarded batch log create'}),
+                                (self.lead.ids, {'expected_revenue': 1200})):
+                with self.subTest(lead_ids=ids):
+                    envelope = self._envelope(report)
+                    self._assert_unsafe_dispatch(envelope, lambda: self._rpc(_GUARDED_SAVE, {
+                        'model': 'crm.lead', 'method': 'web_save', 'args': [ids, values],
+                        'kwargs': {'specification': {}}, 'offline': envelope,
+                    }), lambda: (self._lead_effects(self.lead), self.env['crm.lead'].sudo().search_count([])))
+        self.assertFalse(calls)
+        self.assertEqual(self._ready()['unsafe_paths'], ready['unsafe_paths'])
 
     @mute_logger('odoo.http')
     def test_readiness_and_dispatch_refuse_untraced_controller_override(self):
@@ -616,10 +719,32 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         self.assertTrue(report['ready'])
         return report
 
+    @mute_logger('odoo.http')
+    def test_contact_inverse_blocks_only_its_field_and_create(self):
+        self._sign_in(self._test_user)
+        ready = self._ready()
+        lead_model = type(self.lead)
+        native_inverse = lead_model._inverse_phone
+
+        @wraps(native_inverse)
+        def external_inverse(records):
+            return native_inverse(records)
+
+        external_inverse.__module__ = 'odoo.addons.offline_routes_test_extension.models.crm_lead'
+        with patch.object(lead_model, '_inverse_phone', external_inverse):
+            report = self._ready()
+            self.assertEqual(set(report['unsafe_paths']), {
+                *ready['unsafe_paths'], 'crm.lead.web_save:create', 'crm.lead.web_save:field:phone',
+            })
+            envelope = self._envelope(report)
+            self._assert_unsafe_dispatch(envelope, lambda: self._save(envelope, {'phone': '54321'}),
+                                         lambda: self.lead.phone)
+            values = {'email_from': 'contact@example.test', 'expected_revenue': 300}
+            self.assertEqual(self._save(self._envelope(report), values)['result'], [{'id': self.lead.id, **values}])
+
     def test_contact_save_checks_partner_automation(self):
         ready = self._automation_save_report()
-        account_installed = 'account' in self.env.registry._init_modules
-        self.assertEqual('crm.lead.web_save' in ready['unsafe_paths'], account_installed)
+        self.assertNotIn('crm.lead.web_save', ready['unsafe_paths'])
         partner = self.env['res.partner'].create({'name': 'Offline contact', 'phone': '12345'})
         self.lead.partner_id = partner
         rule, _action = self._policy_rule('res.partner', state='code', code='action = False')
@@ -628,7 +753,8 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             report = self._ready()
             self.assertEqual(report.keys(), ready.keys())
             self.assertEqual(set(report['unsafe_paths']), {
-                *ready['unsafe_paths'], 'crm.lead.web_save', 'crm.lead.web_save:create',
+                *ready['unsafe_paths'], 'crm.lead.web_save:create',
+                *(f'crm.lead.web_save:field:{field}' for field, _value, _model_field in contact_changes),
             })
             values = {'expected_revenue': 300}
             self.assertEqual(self._save(self._envelope(report), values)['result'], [{'id': self.lead.id, **values}])
@@ -640,23 +766,17 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                     self.assertEqual((self.lead[field], partner[partner_field]), previous)
                     self._assert_no_apply(envelope)
         rule.active = False
-        with self._stable_http_registry(), mute_logger('odoo.http'):
+        with self._stable_http_registry():
             report = self._ready()
             self.assertEqual(report['unsafe_paths'], ready['unsafe_paths'])
             for field, value, partner_field in contact_changes:
                 with self.subTest(field=field):
                     envelope = self._envelope(report)
-                    previous = (self.lead[field], partner[partner_field])
                     reply = self._save(envelope, {field: value})
-                    if account_installed:
-                        self._refusal(reply, 'OfflineOperationRefused', 'unsafe')
-                        self.assertEqual((self.lead[field], partner[partner_field]), previous)
-                        self._assert_no_apply(envelope)
-                    else:
-                        self.assertEqual(reply['result'][0][field], value)
-                        self.assertEqual(partner[partner_field], value)
+                    self.assertEqual(reply['result'][0][field], value)
+                    self.assertEqual(partner[partner_field], value)
 
-    def test_literal_action_targets_are_checked_transitively(self):
+    def test_action_targets_are_checked_transitively(self):
         ready = self._automation_save_report()
         tags = self.env['crm.tag']
         tag = tags.create({'name': 'Related offline tag'})
@@ -672,8 +792,10 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             ('1', {'state': 'object_write', 'update_path': 'tag_ids.name', 'value': 'Changed by automation'}),
             ('2', {'state': 'object_create', 'crud_model_id': target_model, 'value': 'Created by automation'}),
             ('3', {'state': 'object_copy', 'crud_model_id': target_model, 'resource_ref': f'{tag._name},{tag.id}'}),
+            ('0', {'state': 'object_write', 'update_path': 'tag_ids', 'evaluation_type': 'equation',
+                   'value': "[(0, 0, {'name': 'Tag from computed update'})]"}),
         ):
-            with self.subTest(state=action_values['state']):
+            with self.subTest(state=action_values['state'], path=action_values.get('update_path')):
                 source, _action = self._policy_rule('crm.lead', trigger_field=priority_field, **action_values)
                 name, tag_count = tag.name, tags.search_count([])
                 with self._stable_http_registry(), mute_logger('odoo.http'):
@@ -689,7 +811,7 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                     report = self._ready()
                     self.assertEqual(report['unsafe_paths'], ready['unsafe_paths'])
                     self.assertEqual(self._save(self._envelope(report), {'priority': new_priority})['result'][0]['priority'], new_priority)
-                    if action_values['state'] == 'object_write':
+                    if action_values.get('update_path') == 'tag_ids.name':
                         self.assertEqual(tag.name, action_values['value'])
                     else:
                         self.assertEqual(tags.search_count([]), tag_count + 1)
@@ -768,24 +890,37 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             self.assertFalse(self.env['crm.stage'].search_count([('name', '=', name)]))
             self._assert_no_apply(envelope)
 
-    def test_compute_action_is_unsafe_even_as_a_multi_child(self):
-        self._automation_save_report()
-        for nested in (False, True):
+    def test_object_write_equation_applies_even_as_a_multi_child(self):
+        ready = self._automation_save_report()
+        trigger = self.env['ir.model.fields']._get('crm.lead', 'expected_revenue')
+        for nested, revenue in ((False, 100), (True, 200)):
             with self.subTest(nested=nested):
-                values = {'state': 'object_write', 'update_path': 'name', 'evaluation_type': 'equation', 'value': 'record.name'}
+                values = {'state': 'object_write', 'update_path': 'description',
+                          'evaluation_type': 'equation', 'value': 'record.name'}
+                self.lead.description = False
                 if nested:
-                    rule, parent = self._policy_rule('crm.lead', state='multi')
-                    parent.create(dict(values, name='Offline compute child', parent_id=parent.id))
+                    rule, parent = self._policy_rule('crm.lead', trigger_field=trigger, state='multi')
+                    parent.create(dict(values, name='Offline compute child', parent_id=parent.id, model_id=parent.model_id.id))
                 else:
-                    rule, _action = self._policy_rule('crm.lead', **values)
-                with self._stable_http_registry(), mute_logger('odoo.http'):
+                    rule, _action = self._policy_rule('crm.lead', trigger_field=trigger, **values)
+                with self._stable_http_registry():
                     report = self._ready()
-                    self.assertIn('crm.lead.web_save', report['unsafe_paths'])
+                    self.assertEqual(report['unsafe_paths'], ready['unsafe_paths'])
                     envelope = self._envelope(report)
-                    priority = self.lead.priority
-                    self._refusal(self._save(envelope, {'priority': '2'}), 'OfflineOperationRefused', 'unsafe')
-                    self.assertEqual(self.lead.priority, priority)
-                    self._assert_no_apply(envelope)
+                    reply = self._save(envelope, {'expected_revenue': revenue})
+                    self.assertEqual(reply['result'][0]['expected_revenue'], revenue)
+                    self.assertIn(self.lead.name, self.lead.description)
+                    self.assertEqual(self._ledger(envelope).outcome, 'applied')
+                if nested:
+                    parent.create({'name': 'Unsupported child', 'parent_id': parent.id, 'model_id': parent.model_id.id,
+                                   'state': 'code', 'code': 'action = False'})
+                    with self._stable_http_registry(), mute_logger('odoo.http'):
+                        report = self._ready()
+                        self.assertIn('crm.lead.web_save', report['unsafe_paths'])
+                        envelope = self._envelope(report)
+                        self._refusal(self._save(envelope, {'expected_revenue': 300}), 'OfflineOperationRefused', 'unsafe')
+                        self.assertEqual(self.lead.expected_revenue, revenue)
+                        self._assert_no_apply(envelope)
                 rule.active = False
 
     def _post_eligibility_note(self, envelope):
@@ -807,6 +942,43 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             'kwargs': {'context': {'allowed_company_ids': [self.company.id]}, 'feedback': 'Offline eligibility feedback'},
             'offline': envelope,
         })
+
+    @mute_logger('odoo.http')
+    def test_activity_feedback_checks_only_direct_model_origins(self):
+        self._sign_in(self._test_user)
+        activity = self._eligibility_activity()
+        lead_model, activity_model = type(self.lead), type(activity)
+        native_post, native_done = lead_model.message_post, activity_model._action_done
+        posted = []
+
+        @wraps(native_post)
+        def related_post(records, *args, **kwargs):
+            posted.extend(records.ids)
+            return native_post(records, *args, **kwargs)
+
+        @wraps(native_done)
+        def direct_done(records, *args, **kwargs):
+            return native_done(records, *args, **kwargs)
+
+        related_post.__module__ = 'odoo.addons.offline_routes_test_extension.models.crm_lead'
+        direct_done.__module__ = 'odoo.addons.offline_routes_test_extension.models.mail_activity'
+        path = 'mail.activity.action_feedback'
+        with patch.object(lead_model, 'message_post', related_post):
+            ready = self._ready()
+            self.assertNotIn(path, ready['unsafe_paths'])
+            self.assertLessEqual({'crm.lead.message_post', 'crm.lead.action_set_lost'}, set(ready['unsafe_paths']))
+            with patch.object(activity_model, '_action_done', direct_done):
+                self.assertIn(path, self._ready()['unsafe_paths'])
+                envelope = self._envelope(ready)
+                self._assert_unsafe_dispatch(envelope, lambda: self._post_eligibility_feedback(activity, envelope),
+                                             lambda: self._activity_effects(activity, self.lead))
+            self.assertFalse(posted)
+            envelope = self._envelope(ready)
+            reply = self._post_eligibility_feedback(activity, envelope)
+            self.assertIn(reply.get('result'), self.lead.message_ids.ids, reply)
+            self.assertEqual(posted, self.lead.ids)
+            self.assertFalse(activity.active)
+            self.assertEqual(self._ledger(envelope).outcome, 'applied')
 
     def _check_base_notification_paths(self, ready, activity, *, apply_eligible):
         blocked = set()
@@ -900,8 +1072,8 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         with ExitStack() as stack:
             stack.callback(capture.close)
             for name in (
-                'odoo.http', 'odoo.http.server', 'odoo.http.server.headers', 'odoo.service.model', 'odoo.sql_db',
-                'odoo.addons.base.models.ir_http',
+                'odoo.api', 'odoo.http', 'odoo.http.server', 'odoo.http.server.headers', 'odoo.service.model',
+                'odoo.sql_db', 'odoo.addons.base.models.ir_http',
             ):
                 logger = logging.getLogger(name)
                 stack.callback(logger.setLevel, logger.level)
@@ -937,6 +1109,45 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         sources = {json.loads(line)['name'] for line in captured.getvalue().splitlines() if f'{marker}-online' in line}
         self.assertTrue({'odoo.service.model', 'odoo.sql_db'} <= sources,
                         'Expected ordinary RPC and SQL diagnostics to remain visible')
+
+    def test_guarded_meeting_date_diagnostics_keep_context_private(self):
+        start = datetime(2026, 6, 17, 9)
+        self.env['calendar.event'].with_user(self._test_user).create({
+            'name': 'Offline diagnostic meeting', 'start': start, 'stop': start + timedelta(hours=1),
+            'opportunity_id': self.lead.id,
+        })
+        self._sign_in(self._test_user)
+        envelope = self._envelope(self._ready())
+        for url, priority in ((_GUARDED_SAVE, '2'), ('/web/dataset/call_kw/crm.lead/web_save', '3')):
+            with self.subTest(url=url):
+                marker = f'OfflineFixture/InvalidTimezone{priority}'
+                params = {
+                    'model': 'crm.lead', 'method': 'web_save', 'args': [self.lead.ids, {'priority': priority}],
+                    'kwargs': {
+                        'context': {'allowed_company_ids': [self.company.id], 'tz': marker},
+                        'specification': {'meeting_display_date': {}},
+                    },
+                }
+                if url == _GUARDED_SAVE:
+                    params['offline'] = envelope
+                with self._native_diagnostics() as captured:
+                    self.assertEqual(self._result(url, params), [{
+                        'id': self.lead.id, 'meeting_display_date': start.date().isoformat(),
+                    }])
+                logs = captured.getvalue()
+                tz_logs = [record for record in map(json.loads, logs.splitlines())
+                           if record['name'] == 'odoo.api' and record['funcName'] == 'tz']
+                self.assertTrue(tz_logs, 'Expected an ORM timezone diagnostic')
+                if url == _GUARDED_SAVE:
+                    self.assertFalse(marker in logs, 'Native diagnostics exposed the guarded timezone')
+                    for record in tz_logs:
+                        self.assertFalse({'exc_info', 'exc_text', 'stack_info'} & record.keys())
+                        self.assertNotIn('Traceback', record['message'])
+                else:
+                    self.assertTrue(any(
+                        record['message'] == f'Invalid timezone {marker!r}' and marker in record.get('exc_info', '')
+                        for record in tz_logs
+                    ), 'Expected the ordinary timezone diagnostic and exception details')
 
     def test_guarded_webhook_diagnostics_keep_payload_private(self):
         initial = self._automation_save_report()

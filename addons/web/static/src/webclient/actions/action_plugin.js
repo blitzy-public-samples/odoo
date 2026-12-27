@@ -17,7 +17,8 @@ import { UPDATE_METHODS } from "@web/core/orm_plugin";
 import { CallbackRecorder } from "@web/search/action_hook";
 import { ControlPanel } from "@web/search/control_panel/control_panel";
 import { PATH_KEYS, router as _router } from "@web/core/browser/router";
-import { OfflinePlugin } from "@web/core/offline/offline_plugin";
+import { installMany2XChoiceLifetime, OfflinePlugin } from "@web/core/offline/offline_plugin";
+import { Many2XAutocomplete } from "@web/views/fields/relational_utils";
 import { GlobalBusPlugin } from "@web/core/global_bus_plugin";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import { DialogPlugin } from "@web/core/dialog/dialog_plugin";
@@ -1624,7 +1625,9 @@ export function useActionManager(router = _router) {
                 }
                 args = args.concat(additionalArgs);
             }
-            const callProm = (params.buttonRpc || rpc)(`/web/dataset/call_button/${params.resModel}/${params.name}`, {
+            const callProm = (params.buttonRpc || rpc)(
+                `/web/dataset/call_button/${params.resModel}/${params.name}`,
+                {
                 args,
                 kwargs: { context },
                 method: params.name,
@@ -1999,6 +2002,7 @@ export class ActionPlugin extends Plugin {
         });
     }
 }
+installMany2XChoiceLifetime(Many2XAutocomplete);
 services.add(ActionPlugin);
 
 /**

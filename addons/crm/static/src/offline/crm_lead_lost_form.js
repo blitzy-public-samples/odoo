@@ -4,7 +4,11 @@ import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { formView } from "@web/views/form/form_view";
-import { getCrmRefusalMessage, handleUnprotectedCrmReply, submitCrmOperation } from "./crm_keyed_orm";
+import {
+    getCrmRefusalMessage,
+    handleUnprotectedCrmReply,
+    submitCrmOperation,
+} from "./crm_keyed_orm";
 import { buildCrmLostOperation } from "./crm_offline_operations";
 import { getCrmOfflineReason } from "./crm_offline_reasons";
 import { useCrmChoiceResponses } from "./crm_offline_service";
@@ -31,8 +35,10 @@ class CrmLeadLostWizardOrm extends ORM {
     static id = ORM.id;
 
     rpc = (url, params, settings) => {
-        if ((params.model === "crm.lead.lost" && params.method === "onchange") ||
-            (params.model === "crm.lost.reason" && params.method === "name_search")) {
+        if (
+            (params.model === "crm.lead.lost" && params.method === "onchange") ||
+            (params.model === "crm.lost.reason" && params.method === "name_search")
+        ) {
             return rpc(url, params, { ...settings, cache: false });
         }
         return rpc(url, params, settings);
@@ -55,7 +61,9 @@ class CrmLeadLostFormModel extends formView.Model {
 
 class CrmLeadLostFormController extends formView.Controller {
     setup() {
-        const liveOpening = this.env.inDialog && this.env.crmOffline?.isPhoneOrApp() &&
+        const liveOpening =
+            this.env.inDialog &&
+            this.env.crmOffline?.isPhoneOrApp() &&
             isLeadFormOrigin(useService("action").currentController, this.props.context);
         if (liveOpening) {
             providePlugins([CrmLeadLostWizardOrm]);
@@ -66,8 +74,12 @@ class CrmLeadLostFormController extends formView.Controller {
         }
         const { crmOffline } = this.env;
         if (crmOffline && !crmOffline.isPhoneOrApp()) {
-            useCrmChoiceResponses(crmOffline, "crm.lost.reason", "name_search",
-                (reasons, isCurrent) => crmOffline.saveLostReasons(reasons, isCurrent));
+            useCrmChoiceResponses(
+                crmOffline,
+                "crm.lost.reason",
+                "name_search",
+                (reasons, isCurrent) => crmOffline.saveLostReasons(reasons, isCurrent)
+            );
         }
     }
 
@@ -99,7 +111,9 @@ class CrmLeadLostFormController extends formView.Controller {
                     feedback: lost_feedback,
                     context: params.kwargs.context,
                 });
-                const answer = await submitCrmOperation(crmOffline, this.offlinePlugin, op, { send });
+                const answer = await submitCrmOperation(crmOffline, this.offlinePlugin, op, {
+                    send,
+                });
                 return answer.refused ? refusalAction(getCrmRefusalMessage(answer)) : answer.result;
             };
             return true;
@@ -111,7 +125,8 @@ class CrmLeadLostFormController extends formView.Controller {
         }
         const saved = await super.beforeExecuteActionButton(clickParams);
         if (saved !== false) {
-            clickParams.buttonRpc = (url, params) => handleUnprotectedCrmReply(rpc(url, params), refusalAction);
+            clickParams.buttonRpc = (url, params) =>
+                handleUnprotectedCrmReply(rpc(url, params), refusalAction);
         }
         return saved;
     }

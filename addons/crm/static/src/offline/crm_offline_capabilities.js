@@ -54,7 +54,15 @@ export const CRM_OFFLINE_ACTIONS = Object.freeze({
 
 const A = CRM_OFFLINE_ACTIONS;
 const S = CRM_OFFLINE_STATUS;
-const savedReads = new Set([A.PIPELINE, A.LIST, A.SAVED_STATE, A.TEAM, A.LEAD, A.HISTORY, A.ACTIVITIES]);
+const savedReads = new Set([
+    A.PIPELINE,
+    A.LIST,
+    A.SAVED_STATE,
+    A.TEAM,
+    A.LEAD,
+    A.HISTORY,
+    A.ACTIVITIES,
+]);
 const decorations = new Set([A.RAINBOWMAN, A.IMAGE]);
 const refusalReasons = new Map([
     [A.FORM_NEW, "needs_connection"],
@@ -99,7 +107,10 @@ const writes = new Map([
     [A.UNARCHIVE, { path: "crm.lead.action_unarchive", record: true }],
     [A.DELETE, { path: "crm.lead.web_unlink", record: true }],
     [A.NOTE, { path: "crm.lead.message_post", requires: ["threadSaved"], textOnly: true }],
-    [A.ACTIVITY_DONE, { path: "mail.activity.action_feedback", requires: ["activitySaved"], textOnly: true }],
+    [
+        A.ACTIVITY_DONE,
+        { path: "mail.activity.action_feedback", requires: ["activitySaved"], textOnly: true },
+    ],
 ]);
 
 function decision(status, reason = null) {
@@ -120,7 +131,11 @@ function storageRefusal({ storageAvailable, strictDurability }) {
     return strictDurability ? null : "durability";
 }
 
-export function getCrmUnsafePathRefusal(readiness, path, { creates, values = {}, field, hasAttachments } = {}) {
+export function getCrmUnsafePathRefusal(
+    readiness,
+    path,
+    { creates, values = {}, field, hasAttachments } = {}
+) {
     const blocked = readiness.unsafe_paths;
     if (blocked?.includes(path)) {
         return "unsafe";
@@ -139,10 +154,11 @@ export function getCrmUnsafePathRefusal(readiness, path, { creates, values = {},
         suffixes.push("pending_attachments");
     }
     const isBlocked = (suffix) => blocked.includes(`${path}:${suffix}`);
-    if (suffixes.some(isBlocked) || (
-        suffixes.some((suffix) => isBlocked(`notifies:${suffix}`)) &&
-        suffixes.some((suffix) => isBlocked(`enables_push:${suffix}`))
-    )) {
+    if (
+        suffixes.some(isBlocked) ||
+        (suffixes.some((suffix) => isBlocked(`notifies:${suffix}`)) &&
+            suffixes.some((suffix) => isBlocked(`enables_push:${suffix}`)))
+    ) {
         return "unsafe";
     }
     return null;
@@ -173,7 +189,8 @@ function isTagDelta(command) {
     return (
         (code === x2ManyCommands.LINK || code === x2ManyCommands.UNLINK) &&
         Number.isInteger(id) &&
-        id > 0 && id <= 2147483647 &&
+        id > 0 &&
+        id <= 2147483647 &&
         (command.length === 2 || unused === false || unused === 0)
     );
 }
@@ -288,16 +305,14 @@ function previewWriteRefusal(action, rule, context) {
         previewAssuranceRefusal(context, path, intent) ||
         actionRefusal(action, rule, context, context.hasAttachments) ||
         previewFieldRefusal(action, rule, context) ||
-        getCrmSaveValuesRefusal(context.values ?? {}, context, { quickCreate: action === A.QUICK_CREATE })
+        getCrmSaveValuesRefusal(context.values ?? {}, context, {
+            quickCreate: action === A.QUICK_CREATE,
+        })
     );
 }
 
 function routeWriteRefusal(action, rule, context) {
-    return (
-        scopeRefusal(context) ||
-        storageRefusal(context) ||
-        actionRefusal(action, rule, context)
-    );
+    return scopeRefusal(context) || storageRefusal(context) || actionRefusal(action, rule, context);
 }
 
 function decideCapability(action, context, refuseWrite) {
@@ -321,17 +336,25 @@ function decideCapability(action, context, refuseWrite) {
         return decision(S.LOCAL);
     }
     if (pendingRead || savedReads.has(action)) {
-        const reason = scopeRefusal(context) ||
+        const reason =
+            scopeRefusal(context) ||
             (!(context.saved && (!pendingRead || context.pendingCreate)) && "not_saved");
         return reason ? decision(S.UNAVAILABLE, reason) : decision(S.SUPPORTED_READ);
     }
     if (!rule) {
         return decision(S.UNAVAILABLE, refusalReasons.get(action) ?? "not_available");
     }
-    if (dependentMove && (!context.pendingCreate || (context.degraded === false && !context.protectOnline))) {
+    if (
+        dependentMove &&
+        (!context.pendingCreate || (context.degraded === false && !context.protectOnline))
+    ) {
         return decision(S.UNAVAILABLE, "pending_create");
     }
-    const reason = refuseWrite(action, rule, dependentMove ? { ...context, degraded: true } : context);
+    const reason = refuseWrite(
+        action,
+        rule,
+        dependentMove ? { ...context, degraded: true } : context
+    );
     if (reason) {
         return online ? decision(S.ONLINE) : decision(S.UNAVAILABLE, reason);
     }

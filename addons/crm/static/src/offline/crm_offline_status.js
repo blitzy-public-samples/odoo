@@ -1,6 +1,7 @@
 import { Component, computed, signal, t, useEffect, useProps } from "@odoo/owl";
 import { Dropdown } from "@web/core/dropdown/dropdown";
 import { useDropdownState } from "@web/core/dropdown/dropdown_hooks";
+import { uniqueId } from "@web/core/utils/functions";
 import { useOwnedDialogs, useService } from "@web/core/utils/hooks";
 import {
     crmOfflineReasons,
@@ -23,6 +24,7 @@ export class CrmOfflineStatus extends Component {
     reviewToggle = signal.ref();
     reasonsOpen = signal(false);
     reasonsRevision = signal(0);
+    reasonsId = uniqueId("o_crm_offline_reasons_");
     reasonsRegion = signal.ref();
     reviewNavigationOptions = {
         isNavigationAvailable: ({ target }) =>
@@ -47,17 +49,23 @@ export class CrmOfflineStatus extends Component {
             let portals;
             let frame = null;
             const observer = new MutationObserver((mutations) => {
-                const portalsChanged = mutations.some(({ target, addedNodes, removedNodes }) =>
-                    target === body && ([...addedNodes].some(isMenuPortal) ||
-                        [...removedNodes].some((node) => portals.has(node)))
+                const portalsChanged = mutations.some(
+                    ({ target, addedNodes, removedNodes }) =>
+                        target === body &&
+                        ([...addedNodes].some(isMenuPortal) ||
+                            [...removedNodes].some((node) => portals.has(node)))
                 );
                 if (portalsChanged) {
                     observer.disconnect();
                     observeSurfaces();
                 }
-                if (frame === null && (portalsChanged || mutations.some(
-                    ({ target }) => target !== body && !statusRoot.contains(target)
-                ))) {
+                if (
+                    frame === null &&
+                    (portalsChanged ||
+                        mutations.some(
+                            ({ target }) => target !== body && !statusRoot.contains(target)
+                        ))
+                ) {
                     frame = requestAnimationFrame(() => {
                         frame = null;
                         this.reasonsRevision.set(this.reasonsRevision() + 1);
@@ -72,9 +80,19 @@ export class CrmOfflineStatus extends Component {
                         observer.observe(surface, {
                             attributes: true,
                             attributeFilter: [
-                                "class", "style", "hidden", "inert", "aria-hidden", "disabled", "role",
-                                "href", "data-available-offline", "data-crm-offline-action",
-                                "data-crm-offline-editor", "data-crm-offline-refusal", "data-crm-offline-refused-kind",
+                                "class",
+                                "style",
+                                "hidden",
+                                "inert",
+                                "aria-hidden",
+                                "disabled",
+                                "role",
+                                "href",
+                                "data-available-offline",
+                                "data-crm-offline-action",
+                                "data-crm-offline-editor",
+                                "data-crm-offline-refusal",
+                                "data-crm-offline-refused-kind",
                                 "data-crm-pipeline-view",
                             ],
                             childList: true,

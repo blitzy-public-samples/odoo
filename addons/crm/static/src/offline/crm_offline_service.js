@@ -1,5 +1,16 @@
-import { computed, effect, markRaw, onWillDestroy, Plugin, proxy, toRaw, useListener, usePlugin } from "@odoo/owl";
+import {
+    computed,
+    effect,
+    markRaw,
+    onWillDestroy,
+    Plugin,
+    proxy,
+    toRaw,
+    useListener,
+    usePlugin,
+} from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
+import { cookie } from "@web/core/browser/cookie";
 import { isDisplayStandalone } from "@web/core/browser/feature_detection";
 import { router } from "@web/core/browser/router";
 import { makeContext } from "@web/core/context";
@@ -11,6 +22,7 @@ import {
     observeRPCDiskReads,
     registerRPCReadAccess,
     revokeRPCCache,
+    rpcWithReadScope,
     setRPCDiskViewRead,
 } from "@web/core/network/rpc_cache";
 import { NotificationPlugin } from "@web/core/notifications/notification_plugin";
@@ -45,18 +57,25 @@ import {
     setOfflineBootReady,
 } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
+import { ActionMenus } from "@web/search/action_menus/action_menus";
 import { services } from "@web/core/services";
 import { user, userBus } from "@web/core/user";
 import { deepEqual, pick } from "@web/core/utils/objects";
 import { patch } from "@web/core/utils/patch";
 import { session } from "@web/session";
+import { FormController } from "@web/views/form/form_controller";
 import { WebClient } from "@web/webclient/webclient";
-import { clearCrmTeamSelection, isCrmTeamPreferenceChange, startCrmTeamPreference } from "../views/crm_search_model";
+import {
+    clearCrmTeamSelection,
+    isCrmTeamPreferenceChange,
+    startCrmTeamPreference,
+} from "../views/crm_search_model";
 import {
     bindCrmOfflineBootRoute,
     fenceCrmActionRecovery,
     getCrmOfflineBootNotice,
     hasPipelineBootEntries,
+    openCrmBootPipelineLead,
     pipelineBootRequests,
     PIPELINE_ACTION_URL,
     PIPELINE_VIEWS_URL,
@@ -70,7 +89,11 @@ import {
     getCrmOfflineFieldDecision,
     getCrmOfflineWriteRoute,
 } from "./crm_offline_capabilities";
-import { getCrmOfflineControlReasons, installCrmOfflineGate, PENDING_ARTICLE } from "./crm_offline_gate";
+import {
+    getCrmOfflineControlReasons,
+    installCrmOfflineGate,
+    PENDING_ARTICLE,
+} from "./crm_offline_gate";
 import { isCrmPipelineAction } from "./crm_offline_helper";
 import {
     canRetryCrmOperation,
@@ -79,13 +102,24 @@ import {
     getCrmOperationLeadIds,
 } from "./crm_offline_operations";
 import { formatSavedAge, getCrmOfflineReason } from "./crm_offline_reasons";
-import { nextHistoryRequestOrder, openCrmOfflineStore, summarizePipeline } from "./crm_offline_store";
+import {
+    nextHistoryRequestOrder,
+    openCrmOfflineStore,
+    summarizePipeline,
+} from "./crm_offline_store";
 
-registerPurge((owner) => getOfflineJournal().then((journal) =>
-    journal?.withEndedOwner(owner, clearCrmTeamSelection)
-), { beforeOwnerTransition: clearCrmTeamSelection });
+registerPurge(
+    (owner) =>
+        getOfflineJournal().then((journal) =>
+            journal?.withEndedOwner(owner, clearCrmTeamSelection)
+        ),
+    { beforeOwnerTransition: clearCrmTeamSelection }
+);
 
 const LEAD = "crm.lead";
+const STOCK_MERGE_XML_ID = "crm.action_merge_opportunities";
+const STOCK_MERGE_MODEL = "crm.merge.opportunity";
+const STOCK_MERGE_CLASS = "o_crm_offline_stock_merge";
 const PIPELINE_MENU = "crm.menu_crm_opportunities";
 const READY = "/crm/offline/ready";
 const ID_BATCH = 100;
@@ -134,7 +168,11 @@ function sameCompanies(left, right) {
 }
 
 const REVIEW_PAGE_SIZE = 20;
-const LEAD_UNAVAILABLE_REASONS = new Set(["lead_unavailable", "activity_unavailable", "create_withheld"]);
+const LEAD_UNAVAILABLE_REASONS = new Set([
+    "lead_unavailable",
+    "activity_unavailable",
+    "create_withheld",
+]);
 const READ_INVALIDATION_CHANNEL = "odoo-crm-offline-read-invalidation";
 
 function queueBucket(companies, ...parts) {
@@ -175,7 +213,10 @@ class CrmQueueProjection {
             update(this.targets, queueBucket(companies, id));
         }
         if (entry.creates && entry.state === "pending") {
-            for (const bucket of [queueBucket(companies, stage), queueBucket(companies, stage, team)]) {
+            for (const bucket of [
+                queueBucket(companies, stage),
+                queueBucket(companies, stage, team),
+            ]) {
                 update(this.creates, bucket);
             }
         }
@@ -213,7 +254,9 @@ class CrmQueueProjection {
             collect(this.targets.get(queueBucket(companies, id)));
         }
         for (const stage of stages) {
-            const bucket = team ? queueBucket(companies, stage, team) : queueBucket(companies, stage);
+            const bucket = team
+                ? queueBucket(companies, stage, team)
+                : queueBucket(companies, stage);
             for (const key of this.creates.get(bucket) ?? []) {
                 keys.add(key);
                 collect(this.targets.get(queueBucket(companies, key)));
@@ -233,10 +276,17 @@ function trustedReport(report, registryHash) {
     const nonemptyString = (value) => typeof value === "string" && value.length > 0;
     const strings = (values) => Array.isArray(values) && values.every(nonemptyString);
     const hex64 = (value) => typeof value === "string" && /^[0-9a-f]{64}$/.test(value);
-    return report?.v === 1 && Object.keys(report).length === 7 && typeof report.ready === "boolean" &&
-        nonemptyString(report.registry_hash) && report.registry_hash === registryHash &&
-        strings(report.unsafe_paths) && strings(report.onchange_fields) &&
-        hex64(report.access_signature) && hex64(report.wrap_key);
+    return (
+        report?.v === 1 &&
+        Object.keys(report).length === 7 &&
+        typeof report.ready === "boolean" &&
+        nonemptyString(report.registry_hash) &&
+        report.registry_hash === registryHash &&
+        strings(report.unsafe_paths) &&
+        strings(report.onchange_fields) &&
+        hex64(report.access_signature) &&
+        hex64(report.wrap_key)
+    );
 }
 
 function operationFacts(op) {
@@ -268,8 +318,11 @@ function isCrmRequest(params, mail) {
     return (
         model?.startsWith?.("crm.") ||
         thread_model === LEAD ||
-        requests?.some?.((request) => Array.isArray(request) && request[1]?.thread_model === LEAD) ||
-        (model === "mail.activity" && method === "action_feedback" &&
+        requests?.some?.(
+            (request) => Array.isArray(request) && request[1]?.thread_model === LEAD
+        ) ||
+        (model === "mail.activity" &&
+            method === "action_feedback" &&
             args?.[0]?.some?.((id) => mail[model]?.get(id)?.res_model === LEAD))
     );
 }
@@ -312,7 +365,9 @@ export function getCrmBootResources(head, timing) {
     for (const [url, initiator] of timing) {
         add(url, initiator);
     }
-    for (const element of head.querySelectorAll('script[src]:not([src=""]), link[href]:not([href=""])')) {
+    for (const element of head.querySelectorAll(
+        'script[src]:not([src=""]), link[href]:not([href=""])'
+    )) {
         if (element.tagName === "SCRIPT") {
             add(element.src, "script");
         } else {
@@ -354,15 +409,22 @@ export function useCrmChoiceResponses(crm, model, method, capture) {
     useListener(rpcBus, "RPC:REQUEST", ({ detail: { data } }) => {
         const { params } = data;
         if (
-            params.model === model && params.method === method &&
+            params.model === model &&
+            params.method === method &&
             sameCompanies(params.kwargs?.context?.allowed_company_ids, companyIds()) &&
             crm.canCapture()
         ) {
             const { generation } = crm;
             const { readRevision } = crm.state;
-            requests.set(data, () => crm.isCurrent(generation) &&
-                readRevision === crm.state.readRevision && !crm.state.awaitingScope &&
-                !crm.state.checking && !crm.revokedSelection);
+            requests.set(
+                data,
+                () =>
+                    crm.isCurrent(generation) &&
+                    readRevision === crm.state.readRevision &&
+                    !crm.state.awaitingScope &&
+                    !crm.state.checking &&
+                    !crm.revokedSelection
+            );
         }
     });
     useListener(rpcBus, "RPC:RESPONSE", ({ detail: { data, error, result } }) => {
@@ -374,14 +436,49 @@ export function useCrmChoiceResponses(crm, model, method, capture) {
 }
 
 function isCrmStandaloneApp(pwa) {
-    return pwa?.isScopedApp && isDisplayStandalone() && getOfflineWorkerScope() === CRM_OFFLINE_SCOPE;
+    return (
+        pwa?.isScopedApp && isDisplayStandalone() && getOfflineWorkerScope() === CRM_OFFLINE_SCOPE
+    );
 }
+
+patch(FormController.prototype, {
+    setup() {
+        super.setup(...arguments);
+        const { config, crmOffline } = this.env;
+        if (
+            this.props.resModel === STOCK_MERGE_MODEL &&
+            config?.actionXmlId === STOCK_MERGE_XML_ID &&
+            crmOffline
+        ) {
+            crmOffline.state.stockMergeActionId = config.actionId;
+        }
+    },
+});
+
+patch(ActionMenus.prototype, {
+    async getActionItems(props) {
+        const items = await super.getActionItems(props);
+        const { config, crmOffline } = this.env;
+        if (props.resModel === LEAD && config?.viewSubType === "list" && crmOffline) {
+            for (const item of items.filter(({ action }) => action)) {
+                Object.defineProperty(item, "class", {
+                    get: () =>
+                        item.action.id === crmOffline.state.stockMergeActionId
+                            ? STOCK_MERGE_CLASS
+                            : undefined,
+                });
+            }
+        }
+        return items;
+    },
+});
 
 patch(WebClient.prototype, {
     registerServiceWorker() {
         const { crmOffline } = this.env;
         const scoped = isCrmStandaloneApp(this.env.services?.pwa);
-        const root = getOfflineWorkerScope() === "/odoo" &&
+        const root =
+            getOfflineWorkerScope() === "/odoo" &&
             crmOffline?.isPipelineActionRequest(router.current.action);
         if (!scoped && !root) {
             return super.registerServiceWorker();
@@ -390,34 +487,38 @@ patch(WebClient.prototype, {
         if (!workers) {
             return;
         }
-        const watchActivation = () => workers.ready.then(({ active, scope }) => {
-            if (!active || new URL(scope).pathname !== (scoped ? CRM_OFFLINE_SCOPE : "/odoo")) {
-                return;
-            }
-            const finishActivation = () => {
-                if (active.state === "activated") {
-                    this.serviceWorkerActivationResolvers.resolve();
-                    if (root && !workers.controller) {
-                        rpcBus.trigger("CLEAR-CACHES");
-                    }
+        const watchActivation = () =>
+            workers.ready.then(({ active, scope }) => {
+                if (!active || new URL(scope).pathname !== (scoped ? CRM_OFFLINE_SCOPE : "/odoo")) {
+                    return;
                 }
-            };
-            if (active.state === "activating") {
-                const onStateChange = () => {
-                    if (active.state !== "activating") {
-                        active.removeEventListener("statechange", onStateChange);
-                        finishActivation();
+                const finishActivation = () => {
+                    if (active.state === "activated") {
+                        this.serviceWorkerActivationResolvers.resolve();
+                        if (root && !workers.controller) {
+                            rpcBus.trigger("CLEAR-CACHES");
+                        }
                     }
                 };
-                active.addEventListener("statechange", onStateChange);
-            } else {
-                finishActivation();
-            }
-        });
-        if (root) {
-            workers.register("/web/service-worker.js", { scope: "/odoo" }).then(watchActivation).catch((error) => {
-                console.error("Service worker registration failed, error:", error);
+                if (active.state === "activating") {
+                    const onStateChange = () => {
+                        if (active.state !== "activating") {
+                            active.removeEventListener("statechange", onStateChange);
+                            finishActivation();
+                        }
+                    };
+                    active.addEventListener("statechange", onStateChange);
+                } else {
+                    finishActivation();
+                }
             });
+        if (root) {
+            workers
+                .register("/web/service-worker.js", { scope: "/odoo" })
+                .then(watchActivation)
+                .catch((error) => {
+                    console.error("Service worker registration failed, error:", error);
+                });
         } else {
             void watchActivation();
         }
@@ -433,8 +534,9 @@ class CrmTeamPreferencePlugin extends Plugin {
             return;
         }
         let current = true;
-        this.preference = startCrmTeamPreference(() => current && getOfflineBootEpoch() === null &&
-            browser.navigator.onLine !== false);
+        this.preference = startCrmTeamPreference(
+            () => current && getOfflineBootEpoch() === null && browser.navigator.onLine !== false
+        );
         if (!this.preference) {
             return;
         }
@@ -482,7 +584,11 @@ export const crmOfflineService = {
 };
 
 class CrmOfflineCoordinator {
-    constructor(env, { action, "mail.store": mail, menu, orm, pwa, ui, view }, { notification, offline }) {
+    constructor(
+        env,
+        { action, "mail.store": mail, menu, orm, pwa, ui, view },
+        { notification, offline }
+    ) {
         this.env = env;
         this.action = action;
         this.mail = mail;
@@ -508,6 +614,7 @@ class CrmOfflineCoordinator {
             replayLossAt: 0,
             crmLost: false,
             crmActionActive: false,
+            stockMergeActionId: null,
             bootOffline: getOfflineBootEpoch() !== null,
             availability: false,
             keyAvailable: false,
@@ -547,14 +654,27 @@ class CrmOfflineCoordinator {
             onResponse: (response) => this.onCrmResponse(response),
             revalidate: (scope, current) => this.revalidate(scope, current),
             prepareQueueKey: (assurance) => this.ensureQueueKey(assurance),
-            renewQueueKey: (assurance) => {
+            renewQueueKey: async (assurance) => {
                 if (this.isPhoneOrApp()) {
                     return this.ensureQueueKey(assurance);
                 }
-                this.state.keyAvailable = false;
+                const { generation } = this;
+                const current = () =>
+                    this.isCurrent(generation) &&
+                    assurance.owner.epoch === this.owner?.epoch &&
+                    sameCompanies(assurance.companyIds, companyIds()) &&
+                    this.offline.getKeyedReadiness(HANDLER) === assurance;
+                if (current()) {
+                    const key = await getQueueKey();
+                    if (current()) {
+                        this.state.keyAvailable = Boolean(key);
+                    }
+                }
             },
-            onSettlement: (entry, outcome, answer) => this.onWriteSettlement(entry, outcome, answer),
-            settlementNotice: (owner, entry, outcome) => this.makeLeadSettlementNotice(owner, entry, outcome),
+            onSettlement: (entry, outcome, answer) =>
+                this.onWriteSettlement(entry, outcome, answer),
+            settlementNotice: (owner, entry, outcome) =>
+                this.makeLeadSettlementNotice(owner, entry, outcome),
             onRetired: (retirement) => this.onKeyedRetired(retirement),
             getOfflineIntake: () => this.getOfflineIntake(),
             invalidateIntake: (assurance) => {
@@ -563,19 +683,23 @@ class CrmOfflineCoordinator {
             },
         });
         const removePurge = registerPurge((owner, reason) => this.onOwnerEnded(owner, reason));
-        const removeKeyedListener = registerKeyedListener((owner, kind, notice, startedAt, details) => {
-            if (kind === "watch_flight" || kind === "watch_end") {
-                this.onPeerReplay(owner, kind, notice, startedAt, details);
-            } else if (kind === "revision" && notice?.name === HANDLER) {
-                const pending = Promise.all([this.peerLeadSettlement, this.onPeerLeadSettlement(owner, notice.payload)])
-                    .finally(() => {
+        const removeKeyedListener = registerKeyedListener(
+            (owner, kind, notice, startedAt, details) => {
+                if (kind === "watch_flight" || kind === "watch_end") {
+                    this.onPeerReplay(owner, kind, notice, startedAt, details);
+                } else if (kind === "revision" && notice?.name === HANDLER) {
+                    const pending = Promise.all([
+                        this.peerLeadSettlement,
+                        this.onPeerLeadSettlement(owner, notice.payload),
+                    ]).finally(() => {
                         if (this.peerLeadSettlement === pending) {
                             this.peerLeadSettlement = undefined;
                         }
                     });
-                this.peerLeadSettlement = pending;
+                    this.peerLeadSettlement = pending;
+                }
             }
-        });
+        );
         useListener(userBus, "ACTIVE_COMPANIES_CHANGED", () => this.onCompaniesChanged());
         useListener(rpcBus, "RPC:REQUEST", ({ detail }) => {
             const { data, url } = detail;
@@ -588,9 +712,11 @@ class CrmOfflineCoordinator {
             this.trackPipelineBootRequest(detail);
         });
         useListener(rpcBus, "RPC:RESPONSE", ({ detail }) => this.onResponse(detail));
-        this.pipelineMenuActionId = computed(() =>
-            this.menu.getAll().find(({ xmlid }) => xmlid === PIPELINE_MENU)?.actionID);
-        const matchesPipelineAction = (key) => this.isPipelineActionRequest(cacheParams({ key }).action_id);
+        this.pipelineMenuActionId = computed(
+            () => this.menu.getAll().find(({ xmlid }) => xmlid === PIPELINE_MENU)?.actionID
+        );
+        const matchesPipelineAction = (key) =>
+            this.isPipelineActionRequest(cacheParams({ key }).action_id);
         const matchesPipelineView = (key) => {
             if (!key.startsWith(`{"url":"${PIPELINE_VIEWS_URL}",`)) {
                 return false;
@@ -598,20 +724,30 @@ class CrmOfflineCoordinator {
             const { model, kwargs } = cacheParams({ key });
             return model === LEAD && this.isPipelineViewRequest(kwargs);
         };
-        const stopActionReads = observeRPCDiskReads(PIPELINE_ACTION_URL, matchesPipelineAction, (reference) => {
-            this.bootActionRead = reference;
-        });
+        const stopActionReads = observeRPCDiskReads(
+            PIPELINE_ACTION_URL,
+            matchesPipelineAction,
+            (reference) => {
+                this.bootActionRead = reference;
+            }
+        );
         const stopViewReads = observeRPCDiskReads("get_views", matchesPipelineView, (reference) => {
             this.bootViewRead = reference;
         });
-        const stopAccess = registerRPCReadAccess((table, key) => {
-            if (table === PIPELINE_ACTION_URL) {
-                return matchesPipelineAction(key);
-            }
-            return key.startsWith('{"url":"/web/dataset/call_kw/crm.lead/') ||
-                key.startsWith('{"url":"/web/dataset/call_kw/crm.stage/') ||
-                (table === "has_group" && cacheParams({ key }).args?.[1] === "crm.group_use_recurring_revenues");
-        }, () => this.onPeerRPCCacheRevocation());
+        const stopAccess = registerRPCReadAccess(
+            (table, key) => {
+                if (table === PIPELINE_ACTION_URL) {
+                    return matchesPipelineAction(key);
+                }
+                return (
+                    key.startsWith('{"url":"/web/dataset/call_kw/crm.lead/') ||
+                    key.startsWith('{"url":"/web/dataset/call_kw/crm.stage/') ||
+                    (table === "has_group" &&
+                        cacheParams({ key }).args?.[1] === "crm.group_use_recurring_revenues")
+                );
+            },
+            () => this.onPeerRPCCacheRevocation()
+        );
         onWillDestroy(() => {
             stopActionReads();
             stopViewReads();
@@ -629,13 +765,23 @@ class CrmOfflineCoordinator {
                 this.state.crmActionActive = this.isCrmAction();
                 if (current !== controller) {
                     const dispatch = this.initialPipelineDispatch;
-                    const checkedInitialMount = !controller && current?.action?.xml_id === PIPELINE &&
-                        dispatch?.props === current.props && dispatch?.scopeIsCurrent();
+                    const checkedInitialMount =
+                        !controller &&
+                        current?.action?.xml_id === PIPELINE &&
+                        dispatch?.props === current.props &&
+                        dispatch?.scopeIsCurrent();
                     if (current) {
                         this.initialPipelineDispatch = null;
                     }
-                    if (current && controller && !(this.isDegraded() && current.action?.xml_id === PIPELINE &&
-                        ["kanban", "list"].includes(current.view?.type))) {
+                    if (
+                        current &&
+                        controller &&
+                        !(
+                            this.isDegraded() &&
+                            current.action?.xml_id === PIPELINE &&
+                            ["kanban", "list"].includes(current.view?.type)
+                        )
+                    ) {
                         this.clearTransientRefusal();
                     }
                     controller = current;
@@ -665,7 +811,11 @@ class CrmOfflineCoordinator {
         }
         useListener(browser, "online", () => this.recheckScope({ background: true }));
         useListener(browser, "storage", ({ key, storageArea, newValue }) => {
-            if (key === READ_INVALIDATION_CHANNEL && newValue && storageArea === browser.localStorage) {
+            if (
+                key === READ_INVALIDATION_CHANNEL &&
+                newValue &&
+                storageArea === browser.localStorage
+            ) {
                 this.onPeerReadInvalidation(newValue);
             }
         });
@@ -696,6 +846,9 @@ class CrmOfflineCoordinator {
             if (!previous && offline) {
                 this.recordReplayLoss();
                 this.state.transportLoss++;
+                if (this.state.checking && this.scopeCheck?.idsChecked) {
+                    this.offline.invalidateKeyedReadiness(HANDLER);
+                }
             } else if (previous && !offline && !this.secureContext && !this.owner) {
                 this.state.crmLost = false;
             }
@@ -739,7 +892,9 @@ class CrmOfflineCoordinator {
             this.startInitialization();
         } else {
             this.desktopInitializing = true;
-            useListener(this.env.bus, "WEB_CLIENT_READY", () => this.scheduleDesktopInitialization());
+            useListener(this.env.bus, "WEB_CLIENT_READY", () =>
+                this.scheduleDesktopInitialization()
+            );
             if (odoo.isReady !== false) {
                 this.scheduleDesktopInitialization();
             }
@@ -748,8 +903,12 @@ class CrmOfflineCoordinator {
 
     deferInitialPipelineRoute() {
         const route = router.current;
-        if (!this.secureContext || !this.isPhoneOrApp() || this.isDegraded() ||
-            !this.isPipelineActionRequest(route.action)) {
+        if (
+            !this.secureContext ||
+            !this.isPhoneOrApp() ||
+            this.isDegraded() ||
+            !this.isPipelineActionRequest(route.action)
+        ) {
             return;
         }
         const { action } = this;
@@ -757,8 +916,8 @@ class CrmOfflineCoordinator {
         const companies = companyIds();
         const preflight = (this.initialRoutePreflight = Promise.withResolvers());
         const loadState = action.loadState;
-        const routeIsCurrent = () => route === router.current && href === browser.location.href &&
-            !action.currentController;
+        const routeIsCurrent = () =>
+            route === router.current && href === browser.location.href && !action.currentController;
         let cancelled = false;
         const cancel = () => {
             cancelled = true;
@@ -775,16 +934,25 @@ class CrmOfflineCoordinator {
             try {
                 if (state === route && routeIsCurrent()) {
                     const owner = getBoundOfflineOwner();
-                    const check = !this.isDegraded() && await preflight.promise;
-                    if (this.disposed || cancelled || !routeIsCurrent() || !sameCompanies(companies, companyIds()) ||
-                        (owner && owner !== getBoundOfflineOwner()) || (this.owner && !this.ownerActive)) {
+                    const check = !this.isDegraded() && (await preflight.promise);
+                    if (
+                        this.disposed ||
+                        cancelled ||
+                        !routeIsCurrent() ||
+                        !sameCompanies(companies, companyIds()) ||
+                        (owner && owner !== getBoundOfflineOwner()) ||
+                        (this.owner && !this.ownerActive)
+                    ) {
                         return true;
                     }
                     if (check && this.state.savedScopeBlocked) {
                         this.initialPipelineDispatch = {
                             routeIsCurrent,
-                            scopeIsCurrent: () => !cancelled && !this.isDegraded() &&
-                                this.isCurrent(check.generation) && this.state.transportLoss === check.transportLoss,
+                            scopeIsCurrent: () =>
+                                !cancelled &&
+                                !this.isDegraded() &&
+                                this.isCurrent(check.generation) &&
+                                this.state.transportLoss === check.transportLoss,
                         };
                         return await loadState.call(action, state);
                     }
@@ -807,10 +975,12 @@ class CrmOfflineCoordinator {
     finishInitialRoutePreflight(checked = false) {
         const preflight = this.initialRoutePreflight;
         this.initialRoutePreflight = null;
-        preflight?.resolve(checked && {
-            generation: this.generation,
-            transportLoss: this.state.transportLoss,
-        });
+        preflight?.resolve(
+            checked && {
+                generation: this.generation,
+                transportLoss: this.state.transportLoss,
+            }
+        );
     }
 
     scheduleDesktopInitialization() {
@@ -843,7 +1013,10 @@ class CrmOfflineCoordinator {
     }
 
     isReadDegraded() {
-        return this.isDegraded() && (!this.state.savedScopeBlocked || this.state.checking || this.offline.isOffline());
+        return (
+            this.isDegraded() &&
+            (!this.state.savedScopeBlocked || this.state.checking || this.offline.isOffline())
+        );
     }
 
     isDegradedCrmAction() {
@@ -860,9 +1033,9 @@ class CrmOfflineCoordinator {
             scheduleStandaloneOwnerBinding();
         }
         const owner = await (onlineApp ? registerOnlineOwner() : getActiveOwner());
-        const trusted = matchesOwner(owner) && (await (
-            bootOffline ? hasTrustedOfflineBinding(owner) : isOwnerActive(owner)
-        ));
+        const trusted =
+            matchesOwner(owner) &&
+            (await (bootOffline ? hasTrustedOfflineBinding(owner) : isOwnerActive(owner)));
         if (!trusted || this.disposed || owner !== getBoundOfflineOwner()) {
             return null;
         }
@@ -870,7 +1043,9 @@ class CrmOfflineCoordinator {
         this.state.ownerActive = true;
         if (browser.BroadcastChannel) {
             try {
-                this.readInvalidationChannel = new browser.BroadcastChannel(READ_INVALIDATION_CHANNEL);
+                this.readInvalidationChannel = new browser.BroadcastChannel(
+                    READ_INVALIDATION_CHANNEL
+                );
                 this.readInvalidationChannel.addEventListener("message", ({ data }) =>
                     this.onPeerReadInvalidation(data)
                 );
@@ -932,8 +1107,13 @@ class CrmOfflineCoordinator {
     }
 
     requiresNetworkRead() {
-        return this.state.savedScopeBlocked || this.state.checking ||
-            this.state.awaitingScope || this.revokedSelection || !this.state.savedCompanyScopeChecked;
+        return (
+            this.state.savedScopeBlocked ||
+            this.state.checking ||
+            this.state.awaitingScope ||
+            this.revokedSelection ||
+            !this.state.savedCompanyScopeChecked
+        );
     }
 
     canUseSavedData() {
@@ -941,13 +1121,18 @@ class CrmOfflineCoordinator {
     }
 
     canStageNetworkCapture() {
-        return this.desktopInitializing && !this.disposed && !this.isDegraded() && !this.isPhoneOrApp();
+        return (
+            this.desktopInitializing && !this.disposed && !this.isDegraded() && !this.isPhoneOrApp()
+        );
     }
 
     canCapture() {
-        return (this.ownerActive || this.canStageNetworkCapture()) &&
-            !this.requiresNetworkRead() && !this.isDegraded() &&
-            (!this.isPhoneOrApp() || this.checkedCompanies);
+        return (
+            (this.ownerActive || this.canStageNetworkCapture()) &&
+            !this.requiresNetworkRead() &&
+            !this.isDegraded() &&
+            (!this.isPhoneOrApp() || this.checkedCompanies)
+        );
     }
 
     isCurrent(generation) {
@@ -988,7 +1173,7 @@ class CrmOfflineCoordinator {
             channel,
             generation: this.generation,
             get access() {
-                return access ??= loadAccess();
+                return (access ??= loadAccess());
             },
             setAccessVersion(version) {
                 access = Promise.resolve({ version });
@@ -1000,6 +1185,7 @@ class CrmOfflineCoordinator {
     }
 
     retireLoad(token) {
+        token.retired = true;
         if (this.loads.get(token.channel) === token) {
             this.loads.delete(token.channel);
             delete this.state.ages[token.channel];
@@ -1052,10 +1238,15 @@ class CrmOfflineCoordinator {
                 !this.isLeadRevoked(token.historyId)
             );
         }
-        const staged = this.canStageNetworkCapture() && token.generation === this.generation &&
+        const staged =
+            this.canStageNetworkCapture() &&
+            token.generation === this.generation &&
             sameCompanies(this.companySelection, companyIds());
-        return (staged || this.isCurrent(token.generation)) && this.loads.get(token.channel) === token &&
-            (token.readRevision === undefined || this.state.readRevision === token.readRevision);
+        return (
+            (staged || this.isCurrent(token.generation)) &&
+            this.loads.get(token.channel) === token &&
+            (token.readRevision === undefined || this.state.readRevision === token.readRevision)
+        );
     }
 
     get checkingPipelineScope() {
@@ -1069,8 +1260,11 @@ class CrmOfflineCoordinator {
         const settle = () => {
             const checking = this.checkingPipelineScope;
             checkStarted ||= checking;
-            if (this.disposed || !isCurrent() ||
-                (!checking && (checkStarted || initialized || this.canCapture()))) {
+            if (
+                this.disposed ||
+                !isCurrent() ||
+                (!checking && (checkStarted || initialized || this.canCapture()))
+            ) {
                 resolve();
             }
         };
@@ -1089,8 +1283,11 @@ class CrmOfflineCoordinator {
     async waitForPipelineScope(token) {
         const { promise, resolve } = Promise.withResolvers();
         const stop = effect(() => {
-            if (!this.checkingPipelineScope || !Object.hasOwn(this.state.ages, token.channel) ||
-                !this.isLoadCurrent(token)) {
+            if (
+                !this.checkingPipelineScope ||
+                !Object.hasOwn(this.state.ages, token.channel) ||
+                !this.isLoadCurrent(token)
+            ) {
                 resolve();
             }
         });
@@ -1099,16 +1296,24 @@ class CrmOfflineCoordinator {
     }
 
     canNavigateHeldPipeline(token) {
-        return token?.held?.() && Object.hasOwn(this.state.ages, token.channel) &&
-            this.isLoadCurrent(token) && !this.requiresNetworkRead();
+        return (
+            token?.held?.() &&
+            Object.hasOwn(this.state.ages, token.channel) &&
+            this.isLoadCurrent(token) &&
+            !this.requiresNetworkRead()
+        );
     }
 
     cacheOptions(token) {
         const revision = this.provenanceRevision;
         return {
             onSource: ({ source, savedAt }) => {
-                if (revision !== this.provenanceRevision || !this.isLoadCurrent(token) ||
-                    token.network || this.state.checking) {
+                if (
+                    revision !== this.provenanceRevision ||
+                    !this.isLoadCurrent(token) ||
+                    token.network ||
+                    this.state.checking
+                ) {
                     return;
                 }
                 token.network = source === "network";
@@ -1147,8 +1352,16 @@ class CrmOfflineCoordinator {
 
     async readSaved(method, args = [], token) {
         if (
-            !["getPipeline", "listPipelines", "listPipelineChoices", "getLead", "getHistory", "getHistoryMetadata",
-                "getHistoryPage", "getPrimedList"].includes(method)
+            ![
+                "getPipeline",
+                "listPipelines",
+                "listPipelineChoices",
+                "getLead",
+                "getHistory",
+                "getHistoryMetadata",
+                "getHistoryPage",
+                "getPrimedList",
+            ].includes(method)
         ) {
             return;
         }
@@ -1162,8 +1375,10 @@ class CrmOfflineCoordinator {
         const isPipelineRecovery = method === "getPipeline" || method === "listPipelineChoices";
         const membershipIsCurrent = method === "getLead" && this.leadMembershipFence(args[0]);
         const isCurrent = () =>
-            (this.canUseSavedData() || (isPipelineRecovery && this.canNavigateHeldPipeline(token))) &&
-            this.isCurrent(generation) && readRevision === this.state.readRevision &&
+            (this.canUseSavedData() ||
+                (isPipelineRecovery && this.canNavigateHeldPipeline(token))) &&
+            this.isCurrent(generation) &&
+            readRevision === this.state.readRevision &&
             (!membershipIsCurrent || membershipIsCurrent()) &&
             (!token || this.isLoadCurrent(token)) &&
             (!history || !this.historyClear) &&
@@ -1173,9 +1388,10 @@ class CrmOfflineCoordinator {
             return;
         }
         const tracksLead = method === "getLead" && token?.channel === "view";
-        const access = token?.historyId !== undefined
-            ? await store.getAccessVersion({ isCurrent })
-            : await token?.access;
+        const access =
+            token?.historyId !== undefined
+                ? await store.getAccessVersion({ isCurrent })
+                : await token?.access;
         if (!isCurrent() || (tracksLead && !access)) {
             return;
         }
@@ -1183,12 +1399,18 @@ class CrmOfflineCoordinator {
         if (tracksLead) {
             options.missing = false;
         }
-        const pipelines = token && method === "listPipelineChoices" ? this.state.pipelines : undefined;
+        const pipelines =
+            token && method === "listPipelineChoices" ? this.state.pipelines : undefined;
         const result = await store[method](...args, options);
         if (!isCurrent()) {
             return;
         }
-        if (pipelines && result && pipelines === this.state.pipelines && !deepEqual(pipelines, result)) {
+        if (
+            pipelines &&
+            result &&
+            pipelines === this.state.pipelines &&
+            !deepEqual(pipelines, result)
+        ) {
             this.state.pipelines = result;
         }
         if (method === "getHistory" || method === "getHistoryMetadata") {
@@ -1203,28 +1425,44 @@ class CrmOfflineCoordinator {
 
     isLeadMembershipUnresolved(id, token) {
         const read = this.state.visibleLeadRead;
-        return Boolean(token && this.canUseSavedData() && this.isLoadCurrent(token) && !this.isLeadRevoked(id) &&
-            !this.state.leadIds.has(id) && (read?.token !== token || read.revision !== this.state.readRevision ||
-                !read.ids.includes(id) || read.pending?.has(id)));
+        return Boolean(
+            token &&
+                this.canUseSavedData() &&
+                this.isLoadCurrent(token) &&
+                !this.isLeadRevoked(id) &&
+                !this.state.leadIds.has(id) &&
+                (read?.token !== token ||
+                    read.revision !== this.state.readRevision ||
+                    !read.ids.includes(id) ||
+                    read.pending?.has(id))
+        );
     }
 
     leadMembershipFence(id) {
         const { leadIds } = this.state;
         const eviction = this.leadEvictions.get(leadIds)?.get(id);
-        return () => leadIds === this.state.leadIds && eviction === this.leadEvictions.get(leadIds)?.get(id);
+        return () =>
+            leadIds === this.state.leadIds && eviction === this.leadEvictions.get(leadIds)?.get(id);
     }
 
     async checkLeadMembership(id, token) {
         const { readRevision } = this.state;
         const membershipIsCurrent = this.leadMembershipFence(id);
-        const isCurrent = () => this.canUseSavedData() && this.isLoadCurrent(token) &&
-            readRevision === this.state.readRevision && membershipIsCurrent() && !this.isLeadRevoked(id);
-        const store = isCurrent() && await this.getStore();
-        const access = store && await token.access;
+        const isCurrent = () =>
+            this.canUseSavedData() &&
+            this.isLoadCurrent(token) &&
+            readRevision === this.state.readRevision &&
+            membershipIsCurrent() &&
+            !this.isLeadRevoked(id);
+        const store = isCurrent() && (await this.getStore());
+        const access = store && (await token.access);
         if (!access || !isCurrent()) {
             return;
         }
-        const present = await store.getSnapshotMembership([id], { isCurrent, accessVersion: access.version });
+        const present = await store.getSnapshotMembership([id], {
+            isCurrent,
+            accessVersion: access.version,
+        });
         if (present && isCurrent()) {
             const saved = present.includes(id);
             this.updateLeadMembership(id, saved);
@@ -1272,21 +1510,33 @@ class CrmOfflineCoordinator {
     async hasSavedLeadSnapshot(id, token) {
         const { readRevision } = this.state;
         const membershipIsCurrent = this.leadMembershipFence(id);
-        const isCurrent = () => token && readRevision === this.state.readRevision && membershipIsCurrent() &&
-            this.canUseSavedData() && this.isLoadCurrent(token) && !this.isLeadRevoked(id);
+        const isCurrent = () =>
+            token &&
+            readRevision === this.state.readRevision &&
+            membershipIsCurrent() &&
+            this.canUseSavedData() &&
+            this.isLoadCurrent(token) &&
+            !this.isLeadRevoked(id);
         if (!isCurrent()) {
             return;
         }
         const store = await this.getStore();
         const access = await token.access;
         if (store && access && isCurrent()) {
-            const ids = await store.getSnapshotMembership([id], { isCurrent, accessVersion: access.version });
+            const ids = await store.getSnapshotMembership([id], {
+                isCurrent,
+                accessVersion: access.version,
+            });
             return isCurrent() ? ids?.includes(id) : undefined;
         }
     }
 
     async refreshVisibleLeadIds(ids, token) {
-        if (token && this.isLoadCurrent(token) && this.action.currentController?.action?.xml_id === PIPELINE) {
+        if (
+            token &&
+            this.isLoadCurrent(token) &&
+            this.action.currentController?.action?.xml_id === PIPELINE
+        ) {
             this.activePipeline = [...new Set(ids)];
         }
         if (!token || !this.canUseSavedData() || !this.isLoadCurrent(token)) {
@@ -1294,20 +1544,30 @@ class CrmOfflineCoordinator {
         }
         const previous = this.state.visibleLeadRead;
         const revision = this.state.readRevision;
-        if (previous?.token === token && previous.revision === revision && sameCompanies(previous.ids, ids)) {
+        if (
+            previous?.token === token &&
+            previous.revision === revision &&
+            sameCompanies(previous.ids, ids)
+        ) {
             return;
         }
         const read = proxy({ token, revision, ids, pending: new Set(ids) });
         this.state.visibleLeadRead = read;
-        const isCurrent = () => this.state.visibleLeadRead === read && this.state.readRevision === revision &&
-            this.canUseSavedData() && this.isLoadCurrent(token);
+        const isCurrent = () =>
+            this.state.visibleLeadRead === read &&
+            this.state.readRevision === revision &&
+            this.canUseSavedData() &&
+            this.isLoadCurrent(token);
         try {
             const store = await this.getStore();
             const access = await token.access;
             if (!store || !access || !isCurrent()) {
                 return;
             }
-            const saved = await store.getSnapshotMembership(ids, { isCurrent, accessVersion: access.version });
+            const saved = await store.getSnapshotMembership(ids, {
+                isCurrent,
+                accessVersion: access.version,
+            });
             if (!saved || !isCurrent()) {
                 return;
             }
@@ -1341,8 +1601,13 @@ class CrmOfflineCoordinator {
         const currentProvenance = () => provenanceRevision === this.provenanceRevision;
         let isCurrent;
         if (history) {
-            isCurrent = () => this.ownerActive && this.owner === owner && this.isLoadCurrent(token) &&
-                token.readRevision === this.state.readRevision && !this.requiresNetworkRead() && !this.historyClear;
+            isCurrent = () =>
+                this.ownerActive &&
+                this.owner === owner &&
+                this.isLoadCurrent(token) &&
+                token.readRevision === this.state.readRevision &&
+                !this.requiresNetworkRead() &&
+                !this.historyClear;
             if (token.historyId === undefined || !this.canCapture() || !isCurrent()) {
                 return false;
             }
@@ -1350,19 +1615,33 @@ class CrmOfflineCoordinator {
             if (!this.isLoadCurrent(token) || this.isLeadRevoked(leadId)) {
                 return false;
             }
-            isCurrent = () => this.isCurrent(generation) && (!owner || this.owner === owner) &&
-                currentProvenance() && this.state.readRevision === readRevision &&
-                !this.requiresNetworkRead() && !this.isLeadRevoked(leadId) &&
+            isCurrent = () =>
+                !token.retired &&
+                this.isCurrent(generation) &&
+                (!owner || this.owner === owner) &&
+                currentProvenance() &&
+                this.state.readRevision === readRevision &&
+                !this.requiresNetworkRead() &&
+                !this.isLeadRevoked(leadId) &&
                 (!this.isPhoneOrApp() || this.checkedCompanies);
             savedAt ??= Date.now();
         } else {
-            isCurrent = () => currentProvenance() && this.ownerActive &&
-                this.canCapture() && this.isLoadCurrent(token);
+            isCurrent = () =>
+                currentProvenance() &&
+                this.ownerActive &&
+                this.canCapture() &&
+                this.isLoadCurrent(token);
         }
         const originalAccess = history
-            ? Promise.resolve(this.getStore()).then((store) => store?.getAccessVersion({ isCurrent }))
-            : lead && this.ownerActive && !this.requiresNetworkRead() ? token.access : undefined;
-        const idle = !this.isPhoneOrApp() && browser.requestIdleCallback &&
+            ? Promise.resolve(this.getStore()).then((store) =>
+                  store?.getAccessVersion({ isCurrent })
+              )
+            : lead && this.ownerActive && !this.requiresNetworkRead()
+            ? token.access
+            : undefined;
+        const idle =
+            !this.isPhoneOrApp() &&
+            browser.requestIdleCallback &&
             new Promise((resolve) => browser.requestIdleCallback(resolve));
         let access;
         if (history) {
@@ -1377,7 +1656,7 @@ class CrmOfflineCoordinator {
         if (!store || !isCurrent()) {
             return false;
         }
-        access = history ? access : pipelineAccess ?? await (originalAccess ?? token.access);
+        access = history ? access : pipelineAccess ?? (await (originalAccess ?? token.access));
         if (!access || !isCurrent()) {
             return false;
         }
@@ -1396,7 +1675,8 @@ class CrmOfflineCoordinator {
                 const currentMembership = this.leadMembershipFence(leadId);
                 const current = () => isCurrent() && currentMembership();
                 const present = await store.getSnapshotMembership([leadId], {
-                    isCurrent: current, accessVersion: access.version,
+                    isCurrent: current,
+                    accessVersion: access.version,
                 });
                 if (!current()) {
                     return false;
@@ -1409,15 +1689,30 @@ class CrmOfflineCoordinator {
             if (method === "saveHistory") {
                 this.state.historyControls = this.historyControlFacts(args[0], args[1].activities);
             } else if (method === "savePipeline") {
-                const choice = summarizePipeline({ ...args[0], savedAt: savedAt ?? args[0].savedAt });
+                const choice = summarizePipeline({
+                    ...args[0],
+                    savedAt: savedAt ?? args[0].savedAt,
+                });
                 const isSame = ({ path, viewType, teamId }) =>
-                    path === choice.path && viewType === choice.viewType && teamId === choice.teamId;
-                if (!this.state.pipelines.some((item) => isSame(item) && item.savedAt > choice.savedAt)) {
-                    this.state.pipelines = [choice, ...this.state.pipelines.filter((item) => !isSame(item))]
-                        .sort((a, b) => b.savedAt - a.savedAt);
+                    path === choice.path &&
+                    viewType === choice.viewType &&
+                    teamId === choice.teamId;
+                if (
+                    !this.state.pipelines.some(
+                        (item) => isSame(item) && item.savedAt > choice.savedAt
+                    )
+                ) {
+                    this.state.pipelines = [
+                        choice,
+                        ...this.state.pipelines.filter((item) => !isSame(item)),
+                    ].sort((a, b) => b.savedAt - a.savedAt);
                 }
             }
-            if (!this.state.evicted && (await store.getEvictionNotice({ isCurrent })) && isCurrent()) {
+            if (
+                !this.state.evicted &&
+                (await store.getEvictionNotice({ isCurrent })) &&
+                isCurrent()
+            ) {
                 this.state.evicted = true;
             }
         }
@@ -1432,8 +1727,15 @@ class CrmOfflineCoordinator {
             ? [...token.diskData.values()].sort((a, b) => a.key.localeCompare(b.key))
             : [];
         pipeline = { ...pipeline, bootData: diskKeys(data) };
-        if (this.ownerActive && !this.isPhoneOrApp() && this.canCapture() && this.isLoadCurrent(token) &&
-            token.network && !token.usedSavedSource && !token.readFailed) {
+        if (
+            this.ownerActive &&
+            !this.isPhoneOrApp() &&
+            this.canCapture() &&
+            this.isLoadCurrent(token) &&
+            token.network &&
+            !token.usedSavedSource &&
+            !token.readFailed
+        ) {
             this.pipelineCapture = { token, pipeline, access: token.access };
         }
         if (!(await this.capture("savePipeline", [pipeline], token, pipeline.savedAt))) {
@@ -1464,7 +1766,9 @@ class CrmOfflineCoordinator {
 
     async refreshSavedFacts(store, generation) {
         const revision = this.state.readRevision;
-        const isCurrent = () => !this.requiresNetworkRead() && this.isCurrent(generation) &&
+        const isCurrent = () =>
+            !this.requiresNetworkRead() &&
+            this.isCurrent(generation) &&
             this.state.readRevision === revision;
         if (!isCurrent()) {
             return;
@@ -1483,8 +1787,10 @@ class CrmOfflineCoordinator {
     }
 
     onCompaniesChanged() {
+        this.pendingSettledLeadDetails = undefined;
         this.companySelection = companyIds();
-        this.state.savedCompanyScopeChecked = !this.checkedCompanyScopes ||
+        this.state.savedCompanyScopeChecked =
+            !this.checkedCompanyScopes ||
             this.checkedCompanyScopes.has(this.companySelection.join(","));
         this.activePipeline = null;
         this.state.checking = false;
@@ -1492,8 +1798,8 @@ class CrmOfflineCoordinator {
         this.checkedCompanies = false;
         this.state.intakeReadiness = null;
         this.state.keyAvailable = false;
-        this.revokedSelection = this.companySelection.some((id) =>
-            this.allowedCompanies && !this.allowedCompanies.has(id)
+        this.revokedSelection = this.companySelection.some(
+            (id) => this.allowedCompanies && !this.allowedCompanies.has(id)
         );
         this.storeTask = null;
         this.state.pipelines = [];
@@ -1519,7 +1825,10 @@ class CrmOfflineCoordinator {
     }
 
     onOwnerEnded(owner, reason) {
-        if (this.disposed || (this.owner ? this.owner.epoch !== owner.epoch : !matchesOwner(owner))) {
+        if (
+            this.disposed ||
+            (this.owner ? this.owner.epoch !== owner.epoch : !matchesOwner(owner))
+        ) {
             return;
         }
         this.state.ownerActive = false;
@@ -1530,6 +1839,7 @@ class CrmOfflineCoordinator {
         this.state.peerReplayOutcome = null;
         this.queueProjection = null;
         this.queueRefresh = null;
+        this.pendingSettledLeadDetails = undefined;
         this.threadNotes = null;
         this.state.entries = [];
         this.state.pipelines = [];
@@ -1570,13 +1880,24 @@ class CrmOfflineCoordinator {
         }
         this.resetPipelineBootRequests();
         const view = this.loads.get("view");
-        const desktopNetwork = !this.isPhoneOrApp() && !this.isDegraded() && !this.revokedSelection &&
+        const desktopNetwork =
+            !this.isPhoneOrApp() &&
+            !this.isDegraded() &&
+            !this.revokedSelection &&
             (!this.checkingPipelineScope || this.state.checkingOnlineBoot);
-        const keepNetworkView = desktopNetwork && view && !view.readFailed &&
-            (view.networkRendered || (!view.usedSavedSource &&
-                (view.network || view.initialSource?.source === "network" ||
-                    (view.pending && (view.networkOnly || (!view.initialSource && view.ignoreInvalidatedHit)))))) &&
-            (this.isLoadCurrent(view) || (!this.owner && sameCompanies(this.companySelection, companyIds())));
+        const keepNetworkView =
+            desktopNetwork &&
+            view &&
+            !view.readFailed &&
+            (view.networkRendered ||
+                (!view.usedSavedSource &&
+                    (view.network ||
+                        view.initialSource?.source === "network" ||
+                        (view.pending &&
+                            (view.networkOnly ||
+                                (!view.initialSource && view.ignoreInvalidatedHit)))))) &&
+            (this.isLoadCurrent(view) ||
+                (!this.owner && sameCompanies(this.companySelection, companyIds())));
         if (!this.ownerActive) {
             if (keepNetworkView) {
                 this.retireProvenance(view);
@@ -1588,7 +1909,11 @@ class CrmOfflineCoordinator {
         const wasBlocked = this.state.savedScopeBlocked && !this.desktopCacheClear;
         const wasChecking = this.state.checking;
         const scopeCheck = this.scopeCheck;
-        const capture = !tables && keepNetworkView && this.pipelineCapture?.token === view && this.pipelineCapture;
+        const capture =
+            !tables &&
+            keepNetworkView &&
+            this.pipelineCapture?.token === view &&
+            this.pipelineCapture;
         this.desktopCacheClear = desktopNetwork && !this.checkingPipelineScope && !wasBlocked;
         this.state.savedScopeBlocked = true;
         if (keepNetworkView) {
@@ -1603,57 +1928,74 @@ class CrmOfflineCoordinator {
         this.state.leadIds = new Set();
         this.dropMail();
         const companies = this.companySelection;
-        const isCurrent = () => this.historyClear === clear && this.companySelection === companies &&
+        const isCurrent = () =>
+            this.historyClear === clear &&
+            this.companySelection === companies &&
             this.isCurrent(this.generation);
         const options = { allCompanies: true, preserveAccessSignature: true, isCurrent };
-        const clear = Promise.resolve(this.getStore()).then(async (store) => {
-            const access = capture && await capture.access;
-            const nextAccessVersion = access && this.isLoadCurrent(view) && randomUUID();
-            const clearedForCapture = nextAccessVersion && await store?.clearReadData({
-                ...options, accessVersion: access.version, nextAccessVersion,
-            });
-            const cleared = Boolean(clearedForCapture || (isCurrent() && await store?.clearReadData(options)));
-            if (!isCurrent()) {
-                return;
-            }
-            if (scopeCheck !== this.scopeCheck) {
+        const clear = Promise.resolve(this.getStore())
+            .then(async (store) => {
+                const access = capture && (await capture.access);
+                const nextAccessVersion = access && this.isLoadCurrent(view) && randomUUID();
+                const clearedForCapture =
+                    nextAccessVersion &&
+                    (await store?.clearReadData({
+                        ...options,
+                        accessVersion: access.version,
+                        nextAccessVersion,
+                    }));
+                const cleared = Boolean(
+                    clearedForCapture || (isCurrent() && (await store?.clearReadData(options)))
+                );
+                if (!isCurrent()) {
+                    return;
+                }
+                if (scopeCheck !== this.scopeCheck) {
+                    return cleared;
+                }
+                if (cleared && wasChecking && !this.offline.isOffline()) {
+                    const onlineBoot = desktopNetwork && this.state.checkingOnlineBoot;
+                    void this.offline.revalidateKeyed(HANDLER, { replace: true, onlineBoot });
+                } else if (cleared && !wasBlocked) {
+                    this.state.savedScopeBlocked = false;
+                    this.desktopCacheClear = false;
+                    if (!keepNetworkView && !desktopNetwork) {
+                        this.finishRevalidation();
+                    }
+                    if (clearedForCapture && this.isLoadCurrent(view)) {
+                        view.setAccessVersion(nextAccessVersion);
+                        view.diskData?.clear();
+                        const pipeline = { ...capture.pipeline, bootData: [] };
+                        void this.capture("savePipeline", [pipeline], view, pipeline.savedAt, {
+                            version: nextAccessVersion,
+                        });
+                    }
+                } else if (
+                    desktopNetwork &&
+                    !this.isDegraded() &&
+                    !this.revokedSelection &&
+                    (this.desktopCacheClear ||
+                        (scopeCheck === this.scopeCheck && this.state.checkingOnlineBoot))
+                ) {
+                    this.desktopCacheClear = true;
+                    const checkingOnlineBoot = this.state.checkingOnlineBoot;
+                    if (checkingOnlineBoot) {
+                        this.scopeCheck = null;
+                    }
+                    this.offline.invalidateKeyedReadiness(HANDLER);
+                    if (checkingOnlineBoot) {
+                        this.finishRevalidation();
+                    }
+                } else {
+                    this.withholdUnverifiedReads(isCurrent);
+                }
                 return cleared;
-            }
-            if (cleared && wasChecking && !this.offline.isOffline()) {
-                const onlineBoot = desktopNetwork && this.state.checkingOnlineBoot;
-                void this.offline.revalidateKeyed(HANDLER, { replace: true, onlineBoot });
-            } else if (cleared && !wasBlocked) {
-                this.state.savedScopeBlocked = false;
-                this.desktopCacheClear = false;
-                if (!keepNetworkView && !desktopNetwork) {
-                    this.finishRevalidation();
+            })
+            .finally(() => {
+                if (this.historyClear === clear) {
+                    this.historyClear = null;
                 }
-                if (clearedForCapture && this.isLoadCurrent(view)) {
-                    view.setAccessVersion(nextAccessVersion);
-                    view.diskData?.clear();
-                    const pipeline = { ...capture.pipeline, bootData: [] };
-                    void this.capture("savePipeline", [pipeline], view, pipeline.savedAt, { version: nextAccessVersion });
-                }
-            } else if (desktopNetwork && !this.isDegraded() && !this.revokedSelection &&
-                (this.desktopCacheClear || (scopeCheck === this.scopeCheck && this.state.checkingOnlineBoot))) {
-                this.desktopCacheClear = true;
-                const checkingOnlineBoot = this.state.checkingOnlineBoot;
-                if (checkingOnlineBoot) {
-                    this.scopeCheck = null;
-                }
-                this.offline.invalidateKeyedReadiness(HANDLER);
-                if (checkingOnlineBoot) {
-                    this.finishRevalidation();
-                }
-            } else {
-                this.withholdUnverifiedReads(isCurrent);
-            }
-            return cleared;
-        }).finally(() => {
-            if (this.historyClear === clear) {
-                this.historyClear = null;
-            }
-        });
+            });
         this.historyClear = clear;
         this.env.bus.trigger("CRM_OFFLINE:HISTORY_INVALIDATED");
     }
@@ -1664,8 +2006,11 @@ class CrmOfflineCoordinator {
     }
 
     isPipelineActionRequest(selector) {
-        return selector === "crm" || selector === PIPELINE ||
-            (typeof selector === "number" && selector === this.pipelineActionId());
+        return (
+            selector === "crm" ||
+            selector === PIPELINE ||
+            (typeof selector === "number" && selector === this.pipelineActionId())
+        );
     }
 
     isPipelineViewRequest({ context, options, views }) {
@@ -1673,9 +2018,11 @@ class CrmOfflineCoordinator {
             return false;
         }
         const actionId = this.pipelineActionId();
-        return (actionId === undefined || actionId === options.action_id) &&
+        return (
+            (actionId === undefined || actionId === options.action_id) &&
             sameCompanies(context.allowed_company_ids, this.companySelection) &&
-            views.some(([, type]) => type === "search");
+            views.some(([, type]) => type === "search")
+        );
     }
 
     trackPipelineBootRequest({ data, url, settings }) {
@@ -1684,8 +2031,11 @@ class CrmOfflineCoordinator {
         }
         if (url === PIPELINE_ACTION_URL && this.isPipelineActionRequest(data.params.action_id)) {
             this.pipelineActionRequest = { data, generation: this.generation };
-        } else if (url === PIPELINE_VIEWS_URL && data.params.model === LEAD &&
-            this.isPipelineViewRequest(data.params.kwargs)) {
+        } else if (
+            url === PIPELINE_VIEWS_URL &&
+            data.params.model === LEAD &&
+            this.isPipelineViewRequest(data.params.kwargs)
+        ) {
             this.pipelineViewRequest = { data, generation: this.generation };
         }
     }
@@ -1700,13 +2050,20 @@ class CrmOfflineCoordinator {
         if (!detail.error && !detail.settings?.silent) {
             const selector = detail.data?.params?.action_id;
             const action = detail.result;
-            if (this.secureContext && typeof selector === "number" &&
-                isCrmPipelineAction(action, selector) && action.path === "crm") {
+            if (
+                this.secureContext &&
+                typeof selector === "number" &&
+                isCrmPipelineAction(action, selector) &&
+                action.path === "crm"
+            ) {
                 this.pipelineActionRequest = { data: detail.data, generation: this.generation };
             }
-            if ([this.pipelineActionRequest, this.pipelineViewRequest].some(
-                (request) => request?.data === detail.data && request?.generation === this.generation
-            )) {
+            if (
+                [this.pipelineActionRequest, this.pipelineViewRequest].some(
+                    (request) =>
+                        request?.data === detail.data && request?.generation === this.generation
+                )
+            ) {
                 this.prepareRenderedShell();
             }
         }
@@ -1747,7 +2104,8 @@ class CrmOfflineCoordinator {
         const readiness = this.state.intakeReadiness;
         return this.ownerActive &&
             !this.requiresNetworkRead() &&
-            readiness?.ready && readiness.registryHash === (this.verifiedHash ?? session.registry_hash) &&
+            readiness?.ready &&
+            readiness.registryHash === (this.verifiedHash ?? session.registry_hash) &&
             sameCompanies(readiness.companyIds, companyIds())
             ? readiness
             : null;
@@ -1763,7 +2121,11 @@ class CrmOfflineCoordinator {
             const readiness = await journal?.getIntakeReadiness(owner, companies, registryHash);
             const key = readiness && (await getQueueKey());
             if (this.isCurrent(generation) && readiness?.ready && key) {
-                this.state.intakeReadiness = markRaw({ ...readiness, owner, companyIds: companies });
+                this.state.intakeReadiness = markRaw({
+                    ...readiness,
+                    owner,
+                    companyIds: companies,
+                });
                 this.state.keyAvailable = true;
             }
         } catch {
@@ -1781,7 +2143,11 @@ class CrmOfflineCoordinator {
             if (journal) {
                 await journal.setIntakeReadiness(owner, companies, registryHash, readiness);
                 if (readiness && this.isCurrent(generation)) {
-                    this.state.intakeReadiness = markRaw({ ...readiness, owner, companyIds: companies });
+                    this.state.intakeReadiness = markRaw({
+                        ...readiness,
+                        owner,
+                        companyIds: companies,
+                    });
                 }
             }
         } catch {
@@ -1792,19 +2158,24 @@ class CrmOfflineCoordinator {
     async requestReadiness({ owner, registryHash }, isCurrent, prepareKey) {
         const xhr = new browser.XMLHttpRequest();
         const subject = `${owner.db}:${owner.uid}`;
-        const result = await rpc(READY, { owner: subject }, { silent: true, xhr }).catch(async (error) => {
-            if (xhr.status === 404) {
-                return null;
-            }
-            if (isCurrent()) {
-                if (error.exceptionName === "odoo.addons.crm.controllers.offline.OfflineOwnerMismatch") {
-                    await endOfflineOwner("owner_changed");
-                } else {
-                    this.onCrmResponse({ error });
+        const result = await rpc(READY, { owner: subject }, { silent: true, xhr }).catch(
+            async (error) => {
+                if (xhr.status === 404) {
+                    return null;
                 }
+                if (isCurrent()) {
+                    if (
+                        error.exceptionName ===
+                        "odoo.addons.crm.controllers.offline.OfflineOwnerMismatch"
+                    ) {
+                        await endOfflineOwner("owner_changed");
+                    } else {
+                        this.onCrmResponse({ error });
+                    }
+                }
+                throw error;
             }
-            throw error;
-        });
+        );
         if (!isCurrent()) {
             return null;
         }
@@ -1812,7 +2183,15 @@ class CrmOfflineCoordinator {
             this.state.guardUnavailable = true;
             return null;
         }
-        const { ready, registry_hash, v, unsafe_paths, onchange_fields, access_signature, wrap_key } = result;
+        const {
+            ready,
+            registry_hash,
+            v,
+            unsafe_paths,
+            onchange_fields,
+            access_signature,
+            wrap_key,
+        } = result;
         this.state.guardUnavailable = !ready;
         return {
             report: { ready, registry_hash, v, unsafe_paths, onchange_fields, access_signature },
@@ -1823,7 +2202,9 @@ class CrmOfflineCoordinator {
     async ensureQueueKey(scope) {
         const { owner } = scope;
         const generation = this.generation;
-        const current = () => this.isCurrent(generation) && sameCompanies(scope.companyIds, companyIds()) &&
+        const current = () =>
+            this.isCurrent(generation) &&
+            sameCompanies(scope.companyIds, companyIds()) &&
             this.offline.getKeyedReadiness(HANDLER) === scope;
         if (!current() || this.isDegraded() || !(await isOwnerActive(owner))) {
             return;
@@ -1853,16 +2234,22 @@ class CrmOfflineCoordinator {
         }
     }
 
-    async recheckScope({ background = false } = {}) {
+    async recheckScope({ background = false, interruptedCheck } = {}) {
         while (this.historyClear) {
             await this.historyClear;
         }
         if (background && this.desktopCacheClear && !this.isDegraded()) {
             return;
         }
-        if (!this.disposed && this.ownerActive && this.state.savedScopeBlocked && !this.state.checking &&
-            !this.offline.isOffline()) {
-            void this.offline.revalidateKeyed(HANDLER);
+        const replace = Boolean(interruptedCheck && interruptedCheck === this.scopeCheck);
+        if (
+            !this.disposed &&
+            this.ownerActive &&
+            this.state.savedScopeBlocked &&
+            (!this.state.checking || replace) &&
+            !this.offline.isOffline()
+        ) {
+            void this.offline.revalidateKeyed(HANDLER, { replace });
         }
     }
 
@@ -1872,8 +2259,11 @@ class CrmOfflineCoordinator {
 
     pendingPipelineRead() {
         const token = this.loads.get("view");
-        return token?.pending && this.isLoadCurrent(token) &&
-            (token.held?.() || token.transportLoss < this.state.transportLoss) ? token : undefined;
+        return token?.pending &&
+            this.isLoadCurrent(token) &&
+            (token.held?.() || token.transportLoss < this.state.transportLoss)
+            ? token
+            : undefined;
     }
 
     beginRevalidation({ onlineBoot = false } = {}) {
@@ -1881,9 +2271,14 @@ class CrmOfflineCoordinator {
             return;
         }
         const pending = this.pendingPipelineRead();
-        const scopeCheck = (this.scopeCheck = { pendingPurge: this.historyClear });
+        const scopeCheck = (this.scopeCheck = {
+            pendingPurge: this.historyClear,
+            idsChecked: false,
+        });
         this.desktopCacheClear = false;
-        this.state.checkingOnlineBoot = onlineBoot && !this.isDegraded() &&
+        this.state.checkingOnlineBoot =
+            onlineBoot &&
+            !this.isDegraded() &&
             (!this.state.awaitingScope || (!this.isPhoneOrApp() && this.state.checkingOnlineBoot));
         this.state.checking = true;
         this.state.awaitingScope = true;
@@ -1901,11 +2296,20 @@ class CrmOfflineCoordinator {
         }
         const generation = this.generation;
         return () => {
-            if (!this.disposed && this.generation === generation && this.scopeCheck === scopeCheck &&
-                this.state.checking && (!this.historyClear || this.historyClear === scopeCheck.pendingPurge)) {
+            if (
+                !this.disposed &&
+                this.generation === generation &&
+                this.scopeCheck === scopeCheck &&
+                this.state.checking &&
+                (!this.historyClear || this.historyClear === scopeCheck.pendingPurge)
+            ) {
                 if (this.ownerActive) {
-                    this.state.scopeReason = getCrmOfflineReason("scope_unverified");
-                    void invalidateBootReadiness();
+                    if (scopeCheck.idsChecked && this.isDegraded()) {
+                        this.state.savedScopeBlocked = false;
+                    } else {
+                        this.state.scopeReason ||= getCrmOfflineReason("scope_unverified");
+                        void invalidateBootReadiness();
+                    }
                 }
                 this.finishRevalidation();
             }
@@ -1925,12 +2329,21 @@ class CrmOfflineCoordinator {
     }
 
     async revalidate(scope, current = () => true) {
-        if (!matchesOwner(scope.owner) || !this.ownerActive || scope.owner.epoch !== this.owner.epoch ||
-            !this.state.checking) {
+        if (
+            !matchesOwner(scope.owner) ||
+            !this.ownerActive ||
+            scope.owner.epoch !== this.owner.epoch ||
+            !this.state.checking
+        ) {
             return null;
         }
         const { generation, scopeCheck } = this;
-        const isCheckCurrent = () => current() && scopeCheck === this.scopeCheck && this.isCurrent(generation);
+        const { transportLoss } = this.state;
+        const isCheckCurrent = () =>
+            current() &&
+            scopeCheck === this.scopeCheck &&
+            this.isCurrent(generation) &&
+            transportLoss === this.state.transportLoss;
         let purge = this.historyClear ?? scopeCheck?.pendingPurge;
         while (purge) {
             const cleared = await purge;
@@ -1944,7 +2357,11 @@ class CrmOfflineCoordinator {
             return null;
         }
         this.state.bootOffline = false;
-        const answer = await this.requestReadiness(scope, isCurrent, this.strictDurability && this.state.availability);
+        const answer = await this.requestReadiness(
+            scope,
+            isCurrent,
+            this.strictDurability && this.state.availability
+        );
         if (!isCurrent()) {
             return null;
         }
@@ -1965,37 +2382,88 @@ class CrmOfflineCoordinator {
             return null;
         }
         const { ready, registry_hash, v, unsafe_paths, onchange_fields } = report;
-        const readiness = { ready, registry_hash, v, unsafe_paths, onchange_fields, registryHash: scope.registryHash };
+        const readiness = {
+            ready,
+            registry_hash,
+            v,
+            unsafe_paths,
+            onchange_fields,
+            registryHash: scope.registryHash,
+        };
         const priority = this.activePipeline ?? [];
         this.checkedCompanyScopes = new Set(
             checked.scopes.map(({ context }) => context.allowed_company_ids.join(","))
         );
-        this.state.savedCompanyScopeChecked = this.checkedCompanyScopes.has(this.companySelection.join(","));
-        this.state.savedScopeBlocked = false;
-        this.checkedCompanies = true;
+        this.state.savedCompanyScopeChecked = this.checkedCompanyScopes.has(
+            this.companySelection.join(",")
+        );
+        scopeCheck.idsChecked = true;
         this.state.scopeReason = "";
-        this.state.reason = "";
         checked.savedHistoryThrough = nextHistoryRequestOrder();
-        this.finishRevalidation();
+        if (
+            !(await this.refreshSavedLeads(checked, priority, generation, isCurrent)) ||
+            !isCurrent()
+        ) {
+            return null;
+        }
         if (key && !this.revokedSelection) {
             await this.saveIntakeReadiness(scope, readiness);
         }
-        if (!isCurrent()) {
+        const accessVersion = checked.accessVersion;
+        if (
+            !(await store.getAccessVersion({ isCurrent, accessVersion })) ||
+            !isCurrent() ||
+            this.isDegraded()
+        ) {
             return null;
         }
+        this.state.savedScopeBlocked = false;
+        this.checkedCompanies = true;
+        this.state.reason = "";
         this.state.keyAvailable = Boolean(key);
+        this.finishRevalidation();
         void this.refreshSavedFacts(store, generation);
-        if (this.isDegraded() || this.state.savedScopeBlocked) {
-            return null;
-        }
-        void this.refreshSavedLeads(checked, priority, generation);
+        void this.refreshSettledLeadDetails();
         return { ...readiness, ready: ready && Boolean(key), companyIds: scope.companyIds };
     }
 
+    async reloadRevokedCompanySelection(scope, selection, isCurrent) {
+        const { owner, companyIds: retained, revokedCompanyIds } = scope;
+        const revoked = selection.filter((id) => !this.allowedCompanies.has(id));
+        const stillAllowed = selection.filter((id) => this.allowedCompanies.has(id));
+        if (
+            this.companyReloadPending ||
+            !isCurrent() ||
+            !revoked.length ||
+            !sameCompanies(revoked, revokedCompanyIds) ||
+            (stillAllowed.length && !sameCompanies(stillAllowed, retained))
+        ) {
+            return;
+        }
+        await invalidateBootReadiness();
+        if (
+            !(await isOwnerActive(owner)) ||
+            !isCurrent() ||
+            !sameCompanies(selection, companyIds()) ||
+            this.companyReloadPending
+        ) {
+            return;
+        }
+        this.companyReloadPending = true;
+        if (retained.every((id) => user.allowedCompanies.some((company) => company.id === id))) {
+            await user.activateCompanies(retained, { includeChildCompanies: false, reload: true });
+        } else {
+            cookie.set("cids", retained.join("-"));
+            browser.location.reload();
+        }
+    }
+
     async revalidateData(store, scope, { access_signature: signature }, isCurrent) {
+        const selection = this.companySelection;
         const options = { isCurrent };
         const previous = await store.getAccessSignature(options);
-        const changed = previous !== signature ||
+        const changed =
+            previous !== signature ||
             (scope.registryChanged && scope.registryHash !== this.verifiedHash);
         const allowed = new Set(scope.allowedCompanyIds);
         if (!isCurrent()) {
@@ -2015,14 +2483,19 @@ class CrmOfflineCoordinator {
         if (!isCurrent()) {
             return;
         }
-        const invalidatedScope = changed || purged?.changed || this.revokedSelection || scope.revokedCompanyIds.length;
+        const invalidatedScope =
+            changed || purged?.changed || this.revokedSelection || scope.revokedCompanyIds.length;
         if (!purged || invalidatedScope) {
             this.invalidateReads();
         }
         if (purged && invalidatedScope) {
             this.notifyReadInvalidation();
         }
-        if (!purged || this.revokedSelection) {
+        if (!purged) {
+            return;
+        }
+        if (this.revokedSelection) {
+            await this.reloadRevokedCompanySelection(scope, selection, isCurrent);
             return;
         }
         const access = await store.getAccessVersion(options);
@@ -2047,16 +2520,31 @@ class CrmOfflineCoordinator {
                 this.invalidateReads(removed);
             }
         }
-        if (await store.saveAccessSignature(signature, { ...options, accessVersion: checked.accessVersion }) && isCurrent()) {
+        if (
+            (await store.saveAccessSignature(signature, {
+                ...options,
+                accessVersion: checked.accessVersion,
+            })) &&
+            isCurrent()
+        ) {
             this.verifiedHash = scope.registryHash;
             return checked;
         }
     }
 
     onWriteSettlement(entry, outcome, answer) {
-        const { value: { kind, request: { params } } } = entry;
+        const {
+            value: {
+                kind,
+                request: { params },
+            },
+        } = entry;
         const companies = (params.kwargs?.context ?? params.context)?.allowed_company_ids;
-        if (!this.ownerActive || entry.epoch !== this.owner.epoch || !sameCompanies(companies, companyIds())) {
+        if (
+            !this.ownerActive ||
+            entry.epoch !== this.owner.epoch ||
+            !sameCompanies(companies, companyIds())
+        ) {
             return;
         }
         if (answer?.applied) {
@@ -2065,23 +2553,78 @@ class CrmOfflineCoordinator {
         const ids = getCrmOperationLeadIds(entry.value).filter(Number.isSafeInteger);
         if (ids.length === 1 && outcome.reason === "lead_unavailable") {
             const [id] = ids;
-            const firstNoteNotFound = kind === "message_post" && answer?.refused &&
+            const firstNoteNotFound =
+                kind === "message_post" &&
+                answer?.refused &&
                 answer.error?.data?.context?.offline_refusal?.code === "NotFound";
-            if (firstNoteNotFound && !this.isDegraded() &&
-                this.canReadNoteThread(this.mail["mail.thread"].get({ model: LEAD, id }))) {
+            if (
+                firstNoteNotFound &&
+                !this.isDegraded() &&
+                this.canReadNoteThread(this.mail["mail.thread"].get({ model: LEAD, id }))
+            ) {
                 return this.checkFirstNoteRefusalReadAccess(id);
             }
             this.invalidateLead(id, { verifyNoteRead: kind === "message_post" });
         } else if (ids.length && outcome.state === "retired" && !answer?.applied) {
+            const stateChange = kind === "lost" || Object.hasOwn(WRITE_ACTIONS, params.method);
+            if (stateChange && !this.view?.operationFacts?.({ kind, params })) {
+                const pending = (this.pendingSettledLeadDetails ??= new Set());
+                ids.forEach((id) => pending.add(id));
+                void this.refreshSettledLeadDetails();
+            }
             const formSave = params.method === "web_save" || params.method === "web_save_multi";
-            this.env.bus.trigger("CRM_OFFLINE:LEADS_SETTLED", { ids, kind, formSave, withheld: outcome.withheld });
+            this.env.bus.trigger("CRM_OFFLINE:LEADS_SETTLED", {
+                ids,
+                kind,
+                formSave,
+                withheld: outcome.withheld,
+            });
+        }
+    }
+
+    async refreshSettledLeadDetails() {
+        const ids = this.pendingSettledLeadDetails;
+        const { generation } = this;
+        const { transportLoss } = this.state;
+        const isCurrent = () =>
+            this.isCurrent(generation) &&
+            !this.requiresNetworkRead() &&
+            !this.isDegraded() &&
+            this.state.transportLoss === transportLoss;
+        if (!ids?.size || !isCurrent()) {
+            return;
+        }
+        this.pendingSettledLeadDetails = undefined;
+        const context = { ...user.context, active_test: false };
+        try {
+            const store = await this.getStore();
+            const access = await store?.getAccessVersion({ isCurrent });
+            if (access && isCurrent()) {
+                await this.refreshLeadPages(
+                    { store, context, selected: true },
+                    [...ids],
+                    { accessVersion: access.version, detailsOnly: true },
+                    isCurrent
+                );
+            }
+        } catch (error) {
+            if (isCurrent() && !(error instanceof ConnectionLostError)) {
+                this.state.scopeReason = getCrmOfflineReason("scope_refresh_failed");
+            }
         }
     }
 
     async makeLeadSettlementNotice(owner, { value, creates }, outcome) {
         const denied = outcome.state === "rejected" && outcome.reason === "lead_unavailable";
-        const { request: { params }, kind } = value;
-        if (creates || (params.model !== LEAD && kind !== "lost") || (!denied && outcome.state !== "retired")) {
+        const {
+            request: { params },
+            kind,
+        } = value;
+        if (
+            creates ||
+            (params.model !== LEAD && kind !== "lost") ||
+            (!denied && outcome.state !== "retired")
+        ) {
             return;
         }
         const ids = getCrmOperationLeadIds(value).filter(Number.isSafeInteger);
@@ -2095,7 +2638,13 @@ class CrmOfflineCoordinator {
         }
         try {
             const formSave = params.method === "web_save" || params.method === "web_save_multi";
-            const payload = await new Crypto(key).encrypt({ ids, companies, denied, formSave, withheld: outcome.withheld });
+            const payload = await new Crypto(key).encrypt({
+                ids,
+                companies,
+                denied,
+                formSave,
+                withheld: outcome.withheld,
+            });
             return { name: HANDLER, payload };
         } catch (error) {
             if (!(error instanceof DOMException)) {
@@ -2112,7 +2661,11 @@ class CrmOfflineCoordinator {
 
     async onPeerLeadSettlement(owner, payload) {
         const current = () => this.ownerActive && owner.epoch === this.owner.epoch;
-        if (!current() || !(payload?.ciphertext instanceof ArrayBuffer) || !(payload?.iv instanceof Uint8Array)) {
+        if (
+            !current() ||
+            !(payload?.ciphertext instanceof ArrayBuffer) ||
+            !(payload?.iv instanceof Uint8Array)
+        ) {
             return;
         }
         const key = await getReadKey();
@@ -2128,7 +2681,11 @@ class CrmOfflineCoordinator {
             }
             throw error;
         }
-        if (!(await isOwnerActive(owner)) || !current() || !sameCompanies(settlement.companies, companyIds())) {
+        if (
+            !(await isOwnerActive(owner)) ||
+            !current() ||
+            !sameCompanies(settlement.companies, companyIds())
+        ) {
             return;
         }
         const ids = settlement.ids.filter((id) => !this.isLeadRevoked(id));
@@ -2137,15 +2694,18 @@ class CrmOfflineCoordinator {
         } else if (ids.length) {
             const { formSave, withheld } = settlement;
             this.env.bus.trigger("CRM_OFFLINE:LEADS_SETTLED", { ids, formSave, withheld });
+            void this.recheckScope({ background: true });
         }
     }
 
     async checkFirstNoteRefusalReadAccess(id) {
         const { generation } = this;
         const { readRevision } = this.state;
-        const isCurrent = () => this.isCurrent(generation) && this.state.readRevision === readRevision;
-        const canVerify = () => isCurrent() && Boolean(this.reviewLeadScope()) && !this.isDegraded();
-        if (await this.readNoteThreadAccess(id, canVerify).catch(() => false) && canVerify()) {
+        const isCurrent = () =>
+            this.isCurrent(generation) && this.state.readRevision === readRevision;
+        const canVerify = () =>
+            isCurrent() && Boolean(this.reviewLeadScope()) && !this.isDegraded();
+        if ((await this.readNoteThreadAccess(id, canVerify).catch(() => false)) && canVerify()) {
             return;
         }
         if (isCurrent()) {
@@ -2168,7 +2728,7 @@ class CrmOfflineCoordinator {
         const revision = this.state.readRevision;
         const isCurrent = () => this.isCurrent(generation);
         void Promise.resolve(this.getStore()).then(async (store) => {
-            const outcome = isCurrent() && await store?.invalidateLeads([id], { isCurrent });
+            const outcome = isCurrent() && (await store?.invalidateLeads([id], { isCurrent }));
             if (!isCurrent()) {
                 return;
             }
@@ -2179,16 +2739,24 @@ class CrmOfflineCoordinator {
             if (outcome.changed) {
                 this.notifyReadInvalidation();
             }
-            const canVerify = () => isCurrent() && this.state.readRevision === revision &&
-                Boolean(this.reviewLeadScope()) && !this.isDegraded();
+            const canVerify = () =>
+                isCurrent() &&
+                this.state.readRevision === revision &&
+                Boolean(this.reviewLeadScope()) &&
+                !this.isDegraded();
             if (verifyNoteRead && canVerify()) {
                 try {
-                    if (await this.readNoteThreadAccess(id, canVerify) && canVerify()) {
-                        this.state.revokedLeadIds = new Set([...this.state.revokedLeadIds].filter((leadId) => leadId !== id));
+                    if ((await this.readNoteThreadAccess(id, canVerify)) && canVerify()) {
+                        this.state.revokedLeadIds = new Set(
+                            [...this.state.revokedLeadIds].filter((leadId) => leadId !== id)
+                        );
                         this.env.bus.trigger("CRM_OFFLINE:REVALIDATED", { ids: [id] });
                     }
                 } catch (error) {
-                    if (!(error instanceof ConnectionLostError) && !LEAD_ERRORS.has(error.exceptionName)) {
+                    if (
+                        !(error instanceof ConnectionLostError) &&
+                        !LEAD_ERRORS.has(error.exceptionName)
+                    ) {
                         throw error;
                     }
                 }
@@ -2201,7 +2769,7 @@ class CrmOfflineCoordinator {
             return;
         }
         const { epoch } = this.owner;
-        const notice = blocked ? `blocked:${epoch}` : (evicted ? `evicted:${epoch}` : epoch);
+        const notice = blocked ? `blocked:${epoch}` : evicted ? `evicted:${epoch}` : epoch;
         if (this.readInvalidationChannel) {
             this.readInvalidationChannel.postMessage(notice);
         } else {
@@ -2259,6 +2827,15 @@ class CrmOfflineCoordinator {
         this.retireLoads();
         this.offline.retireSavedReadState();
         this.invalidateReads(undefined, { markRevoked: false, forward: false });
+        if (this.state.checking || (this.isPhoneOrApp() && this.state.crmActionActive)) {
+            const interruptedCheck = this.scopeCheck;
+            if (interruptedCheck) {
+                interruptedCheck.idsChecked = false;
+            }
+            void this.recheckScope({ background: true, interruptedCheck });
+        } else {
+            this.offline.invalidateKeyedReadiness(HANDLER);
+        }
     }
 
     invalidateReads(ids, { markRevoked = true, forward = true } = {}) {
@@ -2303,12 +2880,19 @@ class CrmOfflineCoordinator {
     }
 
     async checkSavedScopes(store, allowed, checked, isCurrent, collect) {
-        const scopes = await store.listCompanyScopes({ isCurrent, accessVersion: checked.accessVersion });
+        const scopes = await store.listCompanyScopes({
+            isCurrent,
+            accessVersion: checked.accessVersion,
+        });
         if (!scopes) {
             return false;
         }
         const selected = (companies) => sameCompanies(companies, this.companySelection);
-        for (const companies of [this.companySelection, ...scopes.filter((ids) => !selected(ids))]) {
+        const orm = this.revalidationOrm(this.orm, isCurrent);
+        for (const companies of [
+            this.companySelection,
+            ...scopes.filter((ids) => !selected(ids)),
+        ]) {
             if (!companies.every((id) => allowed.has(id))) {
                 return false;
             }
@@ -2324,7 +2908,11 @@ class CrmOfflineCoordinator {
                 const options = { isCurrent, accessVersion: checked.accessVersion };
                 const ids = [];
                 for (let i = 0; i < pagesPerRequest && after !== null; i++) {
-                    const page = await scopedStore.getRetainedLeadIds({ after, limit: ID_BATCH, ...options });
+                    const page = await scopedStore.getRetainedLeadIds({
+                        after,
+                        limit: ID_BATCH,
+                        ...options,
+                    });
                     if (!page || !isCurrent()) {
                         return false;
                     }
@@ -2332,9 +2920,14 @@ class CrmOfflineCoordinator {
                     ids.push(...page.ids);
                 }
                 if (ids.length) {
-                    const visible = new Set(await this.orm.search(LEAD, [["id", "in", ids]], { context }));
+                    const visible = new Set(
+                        await orm.search(LEAD, [["id", "in", ids]], { context })
+                    );
                     const missing = ids.filter((id) => !visible.has(id));
-                    if (!isCurrent() || !(await this.invalidateMissing(scope, missing, checked, isCurrent, collect))) {
+                    if (
+                        !isCurrent() ||
+                        !(await this.invalidateMissing(scope, missing, checked, isCurrent, collect))
+                    ) {
                         return false;
                     }
                 }
@@ -2344,12 +2937,20 @@ class CrmOfflineCoordinator {
         return isCurrent();
     }
 
-    async invalidateMissing({ store, selected }, ids, checked, isCurrent,
-        collect = (selected, ids) => this.invalidateReads(selected ? ids : [])) {
+    async invalidateMissing(
+        { store, selected },
+        ids,
+        checked,
+        isCurrent,
+        collect = (selected, ids) => this.invalidateReads(selected ? ids : [])
+    ) {
         if (!ids.length) {
             return true;
         }
-        const outcome = await store.invalidateLeads(ids, { isCurrent, accessVersion: checked.accessVersion });
+        const outcome = await store.invalidateLeads(ids, {
+            isCurrent,
+            accessVersion: checked.accessVersion,
+        });
         if (!outcome || !isCurrent()) {
             return false;
         }
@@ -2361,58 +2962,94 @@ class CrmOfflineCoordinator {
         return true;
     }
 
-    async refreshSavedLeads(checked, priority, generation) {
-        const isCurrent = () => this.isCurrent(generation) && !this.state.savedScopeBlocked;
+    async refreshSavedLeads(
+        checked,
+        priority,
+        generation,
+        isCurrent = () => this.isCurrent(generation) && !this.state.savedScopeBlocked
+    ) {
         try {
             for (const scope of checked.scopes) {
                 const first = new Set(scope.selected ? priority : []);
                 if (!(await this.refreshLeadPages(scope, [...first], checked, isCurrent))) {
-                    return;
+                    return false;
                 }
                 let after;
                 do {
-                    const page = await scope.store.getRetainedLeadIds({ after, limit: ID_BATCH,
-                        isCurrent, accessVersion: checked.accessVersion });
-                    if (!page || !isCurrent() || !(await this.refreshLeadPages(
-                        scope, page.ids.filter((id) => !first.has(id)), checked, isCurrent
-                    ))) {
-                        return;
+                    const page = await scope.store.getRetainedLeadIds({
+                        after,
+                        limit: ID_BATCH,
+                        isCurrent,
+                        accessVersion: checked.accessVersion,
+                    });
+                    if (
+                        !page ||
+                        !isCurrent() ||
+                        !(await this.refreshLeadPages(
+                            scope,
+                            page.ids.filter((id) => !first.has(id)),
+                            checked,
+                            isCurrent
+                        ))
+                    ) {
+                        return false;
                     }
                     after = page.next;
                 } while (after !== null);
             }
+            return isCurrent();
         } catch (error) {
-            if (isCurrent() && !(error instanceof ConnectionLostError)) {
+            if (isCurrent()) {
+                if (error instanceof ConnectionLostError) {
+                    throw error;
+                }
                 this.state.scopeReason = getCrmOfflineReason("scope_refresh_failed");
             }
+            return false;
         }
     }
 
     async refreshLeadPages(scope, ids, checked, isCurrent) {
         for (let offset = 0; offset < ids.length; offset += REFRESH_BATCH) {
-            if (!isCurrent() || this.isDegraded() || !(await this.refreshLeadBatch(
-                scope, ids.slice(offset, offset + REFRESH_BATCH), checked, isCurrent
-            ))) {
+            if (
+                !isCurrent() ||
+                this.isDegraded() ||
+                !(await this.refreshLeadBatch(
+                    scope,
+                    ids.slice(offset, offset + REFRESH_BATCH),
+                    checked,
+                    isCurrent
+                ))
+            ) {
                 return false;
             }
         }
         return isCurrent() && !this.isDegraded();
     }
 
-    revalidationOrm(orm = this.orm) {
+    revalidationRpc(send, url, params, settings, isCurrent) {
+        return rpcWithReadScope(
+            (route, data, options) => send(route, markKeyedRevalidationRequest(data), options),
+            url,
+            params,
+            settings,
+            isCurrent
+        );
+    }
+
+    revalidationOrm(orm = this.orm, isCurrent) {
         return Object.assign(Object.create(orm), {
-            rpc(url, params, settings) {
-                return orm.rpc(url, markKeyedRevalidationRequest(params), settings);
-            },
+            rpc: (url, params, settings) =>
+                this.revalidationRpc(orm.rpc.bind(orm), url, params, settings, isCurrent),
         });
     }
 
     async refreshLeadBatch(scope, ids, checked, isCurrent) {
         const { store, context, selected } = scope;
-        const orm = this.revalidationOrm();
+        const orm = this.revalidationOrm(this.orm, isCurrent);
         const { transportLoss } = this.state;
-        const canAcceptRefresh = () => isCurrent() && !this.isDegraded() &&
-            this.state.transportLoss === transportLoss;
+        const canAcceptRefresh = () =>
+            isCurrent() && !this.isDegraded() && this.state.transportLoss === transportLoss;
         let replacementVersions = [];
         const options = () => {
             const { accessVersion } = checked;
@@ -2422,21 +3059,38 @@ class CrmOfflineCoordinator {
             return { isCurrent, accessVersion, replacementVersions };
         };
         const read = async (batch, specification) => {
+            const requestOrder = [Date.now(), ...nextHistoryRequestOrder()];
             const records = await orm.webRead(LEAD, batch, { context, specification });
-            return { records, savedAt: Date.now() };
+            return { records, requestOrder, savedAt: Date.now() };
         };
-        const snapshots = new Map(await Promise.all(ids.map(async (id) => [id, {
-            id,
-            detail: await store.getLeadRefresh(id, options()),
-            history: await store.getHistoryRefresh(id, { ...options(), throughOrder: checked.savedHistoryThrough }),
-        }])));
+        const snapshots = new Map(
+            await Promise.all(
+                ids.map(async (id) => [
+                    id,
+                    {
+                        id,
+                        detail: await store.getLeadRefresh(id, options()),
+                        history:
+                            !checked.detailsOnly &&
+                            (await store.getHistoryRefresh(id, {
+                                ...options(),
+                                throughOrder: checked.savedHistoryThrough,
+                            })),
+                    },
+                ])
+            )
+        );
         const groups = new Map();
         for (const { id, detail } of snapshots.values()) {
             if (detail) {
                 const { specification } = detail;
                 const key = JSON.stringify(specification, (_key, value) =>
                     value && value.constructor === Object
-                        ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, value[key]]))
+                        ? Object.fromEntries(
+                              Object.keys(value)
+                                  .sort()
+                                  .map((key) => [key, value[key]])
+                          )
                         : value
                 );
                 if (!groups.has(key)) {
@@ -2453,7 +3107,8 @@ class CrmOfflineCoordinator {
         const discard = async (id, part, method, requireRemoval) => {
             const { snapshot } = snapshots.get(id)[part];
             const outcome = await this.discardRefreshedRead(scope, id, method, snapshot, checked, {
-                isCurrent, requireRemoval,
+                isCurrent,
+                requireRemoval,
             });
             if (outcome) {
                 superseded ||= !outcome.accessCurrent;
@@ -2461,7 +3116,12 @@ class CrmOfflineCoordinator {
             }
             return Boolean(outcome);
         };
-        const saveDetails = async (id, specification, record, savedAt, deniedFields) => {
+        const saveDetails = async (
+            id,
+            specification,
+            record,
+            { savedAt, requestOrder, deniedFields }
+        ) => {
             if (stopped || !isCurrent()) {
                 return;
             }
@@ -2476,23 +3136,40 @@ class CrmOfflineCoordinator {
                         fieldsRemoved = true;
                         replacementVersions = [...replacementVersions, accessVersion];
                         checked.accessVersion = accessVersion;
-                        this.invalidateReads(selected ? [id] : [], { markRevoked: false, forward: false });
+                        this.invalidateReads(selected ? [id] : [], {
+                            markRevoked: false,
+                            forward: false,
+                        });
                         this.notifyReadInvalidation();
                         reload ||= selected;
                     }
                 };
-                const saved = await store.saveLead(id, { specification, records: [record] }, {
-                    ...writeOptions, savedAt, snapshot, deniedFields, onDenialChecked,
-                    isCurrent: deniedFields?.size ? canAcceptRefresh : isCurrent,
-                });
+                const saved = await store.saveLead(
+                    id,
+                    { specification, records: [record] },
+                    {
+                        ...writeOptions,
+                        savedAt,
+                        requestOrder,
+                        snapshot,
+                        deniedFields,
+                        onDenialChecked,
+                        replaceOlder: checked.detailsOnly,
+                        isCurrent: deniedFields?.size ? canAcceptRefresh : isCurrent,
+                    }
+                );
                 if (saved || denialChecked) {
                     partial ||= saved && Boolean(deniedFields) && !fieldsRemoved;
                     return;
                 }
                 if (deniedFields?.size) {
-                    const access = canAcceptRefresh() && await store.getAccessVersion({ isCurrent: canAcceptRefresh });
+                    const access =
+                        canAcceptRefresh() &&
+                        (await store.getAccessVersion({ isCurrent: canAcceptRefresh }));
                     if (canAcceptRefresh()) {
-                        superseded = Boolean(access && access.version !== writeOptions.accessVersion);
+                        superseded = Boolean(
+                            access && access.version !== writeOptions.accessVersion
+                        );
                         if (!superseded) {
                             stopped = true;
                             this.blockSavedReadsAfterRefresh();
@@ -2507,39 +3184,50 @@ class CrmOfflineCoordinator {
                     return;
                 }
             }
-            stopped = !(await discard(id, "detail", "discardLeadDetails", Boolean(deniedFields?.size)));
+            stopped = !(await discard(
+                id,
+                "detail",
+                "discardLeadDetails",
+                Boolean(deniedFields?.size)
+            ));
         };
         for (const { specification, ids } of groups.values()) {
             if (superseded || !canAcceptRefresh()) {
                 break;
             }
-            await this.isolateAccessFailures(ids,
+            await this.isolateAccessFailures(
+                ids,
                 (batch) => read(batch, specification),
                 async (batch, result) => {
                     if (!result) {
                         const id = batch[0];
-                        const details = await this.readAuthorizedFields(read, id, specification, canAcceptRefresh);
+                        const details = await this.readAuthorizedFields(
+                            read,
+                            id,
+                            specification,
+                            canAcceptRefresh
+                        );
                         if (canAcceptRefresh()) {
                             if (details) {
-                                const { record, savedAt, deniedFields } = details;
-                                await saveDetails(id, specification, record, savedAt, deniedFields);
+                                await saveDetails(id, specification, details.record, details);
                             } else {
                                 missing.push(id);
                             }
                         }
                         return;
                     }
-                    const { records, savedAt } = result;
-                    const byId = new Map(records.map((record) => [record.id, record]));
+                    const byId = new Map(result.records.map((record) => [record.id, record]));
                     for (const id of batch) {
                         const record = byId.get(id);
                         if (record) {
-                            await saveDetails(id, specification, record, savedAt);
+                            await saveDetails(id, specification, record, result);
                         } else {
                             missing.push(id);
                         }
                     }
-                }, () => !stopped && !superseded && canAcceptRefresh());
+                },
+                () => !stopped && !superseded && canAcceptRefresh()
+            );
             if (stopped || !isCurrent()) {
                 return false;
             }
@@ -2553,7 +3241,7 @@ class CrmOfflineCoordinator {
         }
         reload ||= partial || missing.length > 0;
         const finish = async () => {
-            if (reload && isCurrent()) {
+            if (reload && !this.state.checking && isCurrent()) {
                 const generation = this.generation;
                 const currentStore = await this.getStore();
                 if (currentStore && isCurrent()) {
@@ -2563,19 +3251,17 @@ class CrmOfflineCoordinator {
             }
             return !superseded && canAcceptRefresh();
         };
-        if (superseded || !canAcceptRefresh()) {
+        if (superseded || !canAcceptRefresh() || checked.detailsOnly) {
             return finish();
         }
         const missingIds = new Set(missing);
-        const histories = [...snapshots.values()].filter(({ id, history }) => history && !missingIds.has(id));
+        const histories = [...snapshots.values()].filter(
+            ({ id, history }) => history && !missingIds.has(id)
+        );
         const patches = await this.refreshHistories(histories, context, canAcceptRefresh);
         const denied = [...patches].filter(([, patch]) => patch.denied).map(([id]) => id);
         if (denied.length && canAcceptRefresh()) {
-            const visibleIds = await orm.search(LEAD, [["id", "in", denied]], { context }).catch((error) => {
-                if (!(error instanceof ConnectionLostError)) {
-                    throw error;
-                }
-            });
+            const visibleIds = await orm.search(LEAD, [["id", "in", denied]], { context });
             if (visibleIds && canAcceptRefresh()) {
                 const visible = new Set(visibleIds);
                 const revoked = denied.filter((id) => !visible.has(id));
@@ -2596,8 +3282,13 @@ class CrmOfflineCoordinator {
                 return false;
             }
             const snapshot = denied ? undefined : snapshots.get(id).history.snapshot;
-            if (values.length && (superseded || !(await store.saveHistory(id, values, { ...options(), snapshot }))) &&
-                !denied && !(await discard(id, "history", "discardHistory"))) {
+            if (
+                values.length &&
+                (superseded ||
+                    !(await store.saveHistory(id, values, { ...options(), snapshot }))) &&
+                !denied &&
+                !(await discard(id, "history", "discardHistory"))
+            ) {
                 return false;
             }
         }
@@ -2648,6 +3339,9 @@ class CrmOfflineCoordinator {
     }
 
     blockSavedReadsAfterRefresh() {
+        if (this.state.checking) {
+            this.scopeCheck.idsChecked = false;
+        }
         this.state.savedScopeBlocked = true;
         this.state.scopeReason = getCrmOfflineReason("scope_refresh_failed");
     }
@@ -2682,14 +3376,25 @@ class CrmOfflineCoordinator {
 
     async readAuthorizedFields(read, id, specification, isCurrent) {
         let details;
-        await this.isolateAccessFailures([id], (batch) => read(batch, {}), (_batch, result) => {
-            const record = result?.records.find((record) => record.id === id);
-            if (record) {
-                details = { record, savedAt: result.savedAt, deniedFields: new Map() };
-            }
-        }, isCurrent);
+        await this.isolateAccessFailures(
+            [id],
+            (batch) => read(batch, {}),
+            (_batch, result) => {
+                const record = result?.records.find((record) => record.id === id);
+                if (record) {
+                    details = {
+                        record,
+                        savedAt: result.savedAt,
+                        requestOrder: result.requestOrder,
+                        deniedFields: new Map(),
+                    };
+                }
+            },
+            isCurrent
+        );
         if (details) {
-            await this.isolateAccessFailures(Object.entries(specification),
+            await this.isolateAccessFailures(
+                Object.entries(specification),
                 (fields) => read([id], Object.fromEntries(fields)),
                 (fields, result, deniedAt) => {
                     const record = result?.records.find((record) => record.id === id);
@@ -2699,42 +3404,65 @@ class CrmOfflineCoordinator {
                     } else if (deniedAt !== undefined) {
                         details.deniedFields.set(fields[0][0], deniedAt);
                     }
-                }, isCurrent);
+                },
+                isCurrent
+            );
         }
         return details;
     }
 
     async refreshHistories(histories, context, isCurrent) {
-        const metadata = (id, request_list) => ({ id, name: "mail.thread", params: { request_list } });
+        const metadata = (id, request_list) => ({
+            id,
+            name: "mail.thread",
+            params: { request_list },
+        });
         const requests = histories.flatMap(({ id, history: { requestList, windows } }) => [
             ...(requestList.length ? [metadata(id, requestList)] : []),
-            ...windows.map(({ before, after, around, limit }) => ({ id,
-                name: "/mail/thread/messages", params: { fetch_params: { before, after, around, limit } } })),
+            ...windows.map(({ before, after, around, limit }) => ({
+                id,
+                name: "/mail/thread/messages",
+                params: { fetch_params: { before, after, around, limit } },
+            })),
         ]);
         const patches = new Map();
-        const request = (batch) => rpc("/mail/store", markKeyedRevalidationRequest({
-            context, fetch_params: batch.map((item, index) => {
-                const { id, name, params } = item;
-                if (params.fetch_params) {
-                    item.requestOrder = nextHistoryRequestOrder();
-                }
-                return [name, { thread_model: LEAD, thread_id: id, ...params }, index + 1];
-            }),
-        }), { silent: true });
+        const request = (batch) =>
+            this.revalidationRpc(
+                rpc,
+                "/mail/store",
+                {
+                    context,
+                    fetch_params: batch.map((item, index) => {
+                        const { id, name, params } = item;
+                        if (params.fetch_params) {
+                            item.requestOrder = nextHistoryRequestOrder();
+                        }
+                        return [name, { thread_model: LEAD, thread_id: id, ...params }, index + 1];
+                    }),
+                },
+                { silent: true },
+                isCurrent
+            );
         const receive = async (batch, data) => {
             for (const [index, { id, name, params, requestOrder }] of batch.entries()) {
                 const fields = params.request_list;
                 if (!data && fields?.length > 1) {
                     const mid = Math.floor(fields.length / 2);
-                    await this.isolateAccessFailures([metadata(id, fields.slice(0, mid)),
-                        metadata(id, fields.slice(mid))], request, receive, isCurrent);
+                    await this.isolateAccessFailures(
+                        [metadata(id, fields.slice(0, mid)), metadata(id, fields.slice(mid))],
+                        request,
+                        receive,
+                        isCurrent
+                    );
                     continue;
                 }
                 if (!patches.has(id)) {
                     patches.set(id, { denied: false, values: [] });
                 }
                 const patch = patches.get(id);
-                const payload = data && this.mail.projectCrmChatter(name, data, id, params, index + 1, requestOrder);
+                const payload =
+                    data &&
+                    this.mail.projectCrmChatter(name, data, id, params, index + 1, requestOrder);
                 if (payload) {
                     patch.values.push(payload);
                 } else {
@@ -2742,8 +3470,17 @@ class CrmOfflineCoordinator {
                 }
             }
         };
-        for (let offset = 0; offset < requests.length && isCurrent() && !this.isDegraded(); offset += MAIL_BATCH) {
-            await this.isolateAccessFailures(requests.slice(offset, offset + MAIL_BATCH), request, receive, isCurrent);
+        for (
+            let offset = 0;
+            offset < requests.length && isCurrent() && !this.isDegraded();
+            offset += MAIL_BATCH
+        ) {
+            await this.isolateAccessFailures(
+                requests.slice(offset, offset + MAIL_BATCH),
+                request,
+                receive,
+                isCurrent
+            );
         }
         return patches;
     }
@@ -2780,14 +3517,31 @@ class CrmOfflineCoordinator {
                 "res.users",
                 [
                     ["share", "=", false],
-                    ["crm_team_member_ids", "any", [
-                        ["active", "=", true],
-                        ["crm_team_id", "any", [
+                    [
+                        "crm_team_member_ids",
+                        "any",
+                        [
                             ["active", "=", true],
-                            "|", ["company_id", "=", false], ["company_id", "in", this.companySelection],
-                            ["crm_team_member_ids", "any", [["user_id", "=", this.owner.uid], ["active", "=", true]]],
-                        ]],
-                    ]],
+                            [
+                                "crm_team_id",
+                                "any",
+                                [
+                                    ["active", "=", true],
+                                    "|",
+                                    ["company_id", "=", false],
+                                    ["company_id", "in", this.companySelection],
+                                    [
+                                        "crm_team_member_ids",
+                                        "any",
+                                        [
+                                            ["user_id", "=", this.owner.uid],
+                                            ["active", "=", true],
+                                        ],
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
                 ],
                 ["id", "display_name"],
             ],
@@ -2799,10 +3553,14 @@ class CrmOfflineCoordinator {
                         limit: PRIME_LIMIT,
                     });
                     const list = READ_LISTS[index];
-                    if (isCurrent() && (await store.savePrimedList(list, values, {
-                        accessVersion: access.version,
-                        isCurrent,
-                    })) && isCurrent()) {
+                    if (
+                        isCurrent() &&
+                        (await store.savePrimedList(list, values, {
+                            accessVersion: access.version,
+                            isCurrent,
+                        })) &&
+                        isCurrent()
+                    ) {
                         this.state.lists[list] = values;
                     }
                 } catch (error) {
@@ -2839,9 +3597,14 @@ class CrmOfflineCoordinator {
 
     loadPipelineViews(action, readCachedView) {
         const views = action.views.some(([, type]) => type === "search")
-            ? action.views : [...action.views, [action.search_view_id?.[0] || false, "search"]];
+            ? action.views
+            : [...action.views, [action.search_view_id?.[0] || false, "search"]];
         const context = makeContext([action.context], user.context);
-        const options = { actionId: action.id, loadActionMenus: action.target !== "new", loadIrFilters: true };
+        const options = {
+            actionId: action.id,
+            loadActionMenus: action.target !== "new",
+            loadIrFilters: true,
+        };
         const stop = readCachedView && setRPCDiskViewRead(readCachedView, { allowRam: true });
         try {
             return this.viewService.loadViews({ context, resModel: LEAD, views }, options);
@@ -2854,52 +3617,87 @@ class CrmOfflineCoordinator {
         const scope = getOfflineWorkerScope();
         const controller = this.action.currentController;
         const action = controller?.action;
-        if (!scope || registryHash !== session.registry_hash || controller?.virtual || action?.xml_id !== PIPELINE) {
+        if (
+            !scope ||
+            registryHash !== session.registry_hash ||
+            controller?.virtual ||
+            action?.xml_id !== PIPELINE
+        ) {
             return;
         }
         const journal = await getOfflineJournal();
         const ready = await journal?.getBootReadiness(scope, this.owner.epoch);
-        const saved = ready?.registryHash === registryHash && await store.getReadiness({ ...ready, scope }, options);
+        const saved =
+            ready?.registryHash === registryHash &&
+            (await store.getReadiness({ ...ready, scope }, options));
         if (!options.isCurrent() || this.action.currentController?.action !== action) {
             return;
         }
-        const refs = this.pipelineBootReferences({ actionId: action.id, viewType: controller.props?.type }, saved, action);
+        const refs = this.pipelineBootReferences(
+            { actionId: action.id, viewType: controller.props?.type },
+            saved,
+            action
+        );
         this.pipelineBootAction = { scope, registryHash, action, ...refs };
     }
 
     pipelineBootReferences(pipeline, saved, action) {
-        const requestRef = (url, request) => request?.generation === this.generation &&
+        const requestRef = (url, request) =>
+            request?.generation === this.generation &&
             getRPCDiskReference(url, request.data.params);
-        const context = { ...user.context, ...pick(action?.context ?? {}, "active_id", "active_ids") };
+        const context = {
+            ...user.context,
+            ...pick(action?.context ?? {}, "active_id", "active_ids"),
+        };
         delete context.params;
         const fieldsMatch = (reference) => {
             const params = cacheParams(reference);
-            return params.context?.uid === this.owner.uid &&
+            return (
+                params.context?.uid === this.owner.uid &&
                 sameCompanies(params.context.allowed_company_ids, this.companySelection) &&
-                [pipeline.actionId, PIPELINE, "crm"].includes(params.action_id);
+                [pipeline.actionId, PIPELINE, "crm"].includes(params.action_id)
+            );
         };
         const viewMatches = (reference) => {
             const { context, options, views } = cacheParams(reference).kwargs;
-            return context.uid === this.owner.uid && sameCompanies(context.allowed_company_ids, this.companySelection) &&
-                options.action_id === pipeline.actionId && Boolean(options.mobile) === this.ui.isSmall &&
-                views.some(([, type]) => type === pipeline.viewType);
+            return (
+                context.uid === this.owner.uid &&
+                sameCompanies(context.allowed_company_ids, this.companySelection) &&
+                options.action_id === pipeline.actionId &&
+                Boolean(options.mobile) === this.ui.isSmall &&
+                views.some(([, type]) => type === pipeline.viewType)
+            );
         };
-        const restored = saved?.actionParams && deepEqual(saved.actionParams.context, context) &&
+        const restored =
+            saved?.actionParams &&
+            deepEqual(saved.actionParams.context, context) &&
             getRPCDiskReference(PIPELINE_ACTION_URL, saved.actionParams);
         const scope = getOfflineWorkerScope();
         const prior = this.pipelineBootAction;
-        const preserved = prior?.scope === scope && prior.registryHash === session.registry_hash &&
-            prior.action === action ? prior : undefined;
+        const preserved =
+            prior?.scope === scope &&
+            prior.registryHash === session.registry_hash &&
+            prior.action === action
+                ? prior
+                : undefined;
         const aliases = ["crm", pipeline.actionId, PIPELINE].map((action_id) =>
             getRPCDiskReference(PIPELINE_ACTION_URL, { action_id, context })
         );
         return {
-            actions: [this.bootActionRead, requestRef(PIPELINE_ACTION_URL, this.pipelineActionRequest),
-                ...(preserved?.actions ?? []), restored, saved?.inputs?.action, ...aliases].filter(
-                (reference) => reference && fieldsMatch(reference)
-            ),
-            views: [this.bootViewRead, requestRef(PIPELINE_VIEWS_URL, this.pipelineViewRequest),
-                ...(preserved?.views ?? []), saved?.inputs?.view].filter((reference) => reference && viewMatches(reference)),
+            actions: [
+                this.bootActionRead,
+                requestRef(PIPELINE_ACTION_URL, this.pipelineActionRequest),
+                ...(preserved?.actions ?? []),
+                restored,
+                saved?.inputs?.action,
+                ...aliases,
+            ].filter((reference) => reference && fieldsMatch(reference)),
+            views: [
+                this.bootViewRead,
+                requestRef(PIPELINE_VIEWS_URL, this.pipelineViewRequest),
+                ...(preserved?.views ?? []),
+                saved?.inputs?.view,
+            ].filter((reference) => reference && viewMatches(reference)),
         };
     }
 
@@ -2907,9 +3705,16 @@ class CrmOfflineCoordinator {
         const inScope = (reference) => {
             const { context, kwargs } = cacheParams(reference);
             const scoped = context ?? kwargs?.context;
-            return scoped?.uid === this.owner.uid && sameCompanies(scoped.allowed_company_ids, this.companySelection);
+            return (
+                scoped?.uid === this.owner.uid &&
+                sameCompanies(scoped.allowed_company_ids, this.companySelection)
+            );
         };
-        return data.length > 0 && data.every(inScope) && readRPCDiskEntries(data, registryHash, readKey, notBefore);
+        return (
+            data.length > 0 &&
+            data.every(inScope) &&
+            readRPCDiskEntries(data, registryHash, readKey, notBefore)
+        );
     }
 
     async verifyPipelineDisk(pipeline, { actions, views }, registryHash, readKey, notBefore) {
@@ -2918,7 +3723,12 @@ class CrmOfflineCoordinator {
             for (const reference of references) {
                 if (!seen.has(reference.key)) {
                     seen.add(reference.key);
-                    const result = await readRPCDiskEntries([reference], registryHash, readKey, notBefore);
+                    const result = await readRPCDiskEntries(
+                        [reference],
+                        registryHash,
+                        readKey,
+                        notBefore
+                    );
                     if (matches(result?.[0])) {
                         return reference;
                     }
@@ -2926,7 +3736,10 @@ class CrmOfflineCoordinator {
             }
         };
         const [action, view] = await Promise.all([
-            firstCommitted(actions, (action) => action?.id === pipeline.actionId && action.path === "crm"),
+            firstCommitted(
+                actions,
+                (action) => action?.id === pipeline.actionId && action.path === "crm"
+            ),
             firstCommitted(views, (view) => Boolean(view?.views?.[pipeline.viewType]?.arch)),
         ]);
         if (!action || !view) {
@@ -2934,25 +3747,48 @@ class CrmOfflineCoordinator {
         }
         const actionParams = cacheParams(action);
         const viewParams = cacheParams(view);
-        const requests = pipelineBootRequests({ actionParams, viewParams }, pipeline.actionId, this.companySelection);
-        if (requests && await hasPipelineBootEntries(requests, pipeline, registryHash, notBefore)) {
+        const requests = pipelineBootRequests(
+            { actionParams, viewParams },
+            pipeline.actionId,
+            this.companySelection
+        );
+        if (
+            requests &&
+            (await hasPipelineBootEntries(requests, pipeline, registryHash, notBefore))
+        ) {
             const [actionKey, viewKey] = diskKeys([action, view]);
-            return { inputs: { action: actionKey, view: viewKey, data: pipeline.bootData }, actionParams, viewParams };
+            return {
+                inputs: { action: actionKey, view: viewKey, data: pipeline.bootData },
+                actionParams,
+                viewParams,
+            };
         }
     }
 
     async refreshPipelineBootEntries(pipeline, { actions, views }, isCurrent) {
         const actionParams = actions[0] && cacheParams(actions[0]);
         const viewParams = views[0] && cacheParams(views[0]);
-        const requests = pipelineBootRequests({ actionParams, viewParams }, pipeline.actionId, this.companySelection);
+        const requests = pipelineBootRequests(
+            { actionParams, viewParams },
+            pipeline.actionId,
+            this.companySelection
+        );
         if (!requests || !isCurrent()) {
             return false;
         }
         const refreshed = [];
-        await Promise.all(requests.map(([url, params]) => rpc(url, params, {
-            silent: true,
-            cache: { type: "disk", noCache: true, onDiskRead: (ref) => refreshed.push(ref) },
-        })));
+        await Promise.all(
+            requests.map(([url, params]) =>
+                rpc(url, params, {
+                    silent: true,
+                    cache: {
+                        type: "disk",
+                        noCache: true,
+                        onDiskRead: (ref) => refreshed.push(ref),
+                    },
+                })
+            )
+        );
         await waitForBootDiskWrites(refreshed);
         return isCurrent();
     }
@@ -2963,8 +3799,11 @@ class CrmOfflineCoordinator {
         const scope = getOfflineWorkerScope();
         const registration = this.bootWorkerRegistration;
         const registrationScope = registration?.scope.replace(/\/$/, "");
-        const workerForScope = () => workers?.controller ??
-            (registrationScope === `${browser.location.origin}${scope}` ? registration.active : null);
+        const workerForScope = () =>
+            workers?.controller ??
+            (registrationScope === `${browser.location.origin}${scope}`
+                ? registration.active
+                : null);
         const worker = workerForScope();
         const registryHash = session.registry_hash;
         const pipelineController = this.action.currentController;
@@ -2972,16 +3811,32 @@ class CrmOfflineCoordinator {
         const invalidation = this.pipelineBootInvalidation;
         const refreshAfter = invalidation?.after;
         const isCurrent = () =>
-            this.pipelineShell === shell && this.canCapture() && this.isLoadCurrent(token) &&
-            this.pipelineBootInvalidation === invalidation && workerForScope() === worker &&
-            this.action.currentController === pipelineController && getOfflineWorkerScope() === scope &&
-            registryHash === session.registry_hash && (!this.verifiedHash || registryHash === this.verifiedHash);
-        if (!worker || !scope || !registryHash || !data.length || action?.id !== pipeline.actionId ||
+            this.pipelineShell === shell &&
+            this.canCapture() &&
+            this.isLoadCurrent(token) &&
+            this.pipelineBootInvalidation === invalidation &&
+            workerForScope() === worker &&
+            this.action.currentController === pipelineController &&
+            getOfflineWorkerScope() === scope &&
+            registryHash === session.registry_hash &&
+            (!this.verifiedHash || registryHash === this.verifiedHash);
+        if (
+            !worker ||
+            !scope ||
+            !registryHash ||
+            !data.length ||
+            action?.id !== pipeline.actionId ||
             pipelineController?.props?.type !== pipeline.viewType ||
-            (scope === CRM_OFFLINE_SCOPE && !this.isCrmApp()) || !isCurrent()) {
+            (scope === CRM_OFFLINE_SCOPE && !this.isCrmApp()) ||
+            !isCurrent()
+        ) {
             return;
         }
-        const [store, access] = await Promise.all([this.getStore(), token.access, document.fonts?.ready]);
+        const [store, access] = await Promise.all([
+            this.getStore(),
+            token.access,
+            document.fonts?.ready,
+        ]);
         while (this.shellCapture && isCurrent()) {
             await this.shellCapture.promise;
         }
@@ -2999,13 +3854,15 @@ class CrmOfflineCoordinator {
             const getReady = () => journal.getBootReadiness(scope, epoch);
             const ready = await getReady();
             const generation = ready?.generation;
-            const generationIsCurrent = async () => (await getReady())?.generation === generation && isCurrent();
-            const saved = generation && await store.getReadiness({ ...ready, scope }, options);
+            const generationIsCurrent = async () =>
+                (await getReady())?.generation === generation && isCurrent();
+            const saved = generation && (await store.getReadiness({ ...ready, scope }, options));
             const readKey = await getReadKey();
             if (!isCurrent()) {
                 return;
             }
-            const dataAvailable = () => this.pipelineDataAvailable(data, registryHash, readKey, refreshAfter);
+            const dataAvailable = () =>
+                this.pipelineDataAvailable(data, registryHash, readKey, refreshAfter);
             const getReferences = () => this.pipelineBootReferences(pipeline, saved, action);
             const { actions, views } = getReferences();
             await waitForBootDiskWrites([...data, ...actions, ...views]);
@@ -3015,17 +3872,24 @@ class CrmOfflineCoordinator {
             const readInputs = (references = getReferences()) =>
                 this.verifyPipelineDisk(pipeline, references, registryHash, readKey, refreshAfter);
             let proof = await readInputs();
-            if (!proof && invalidation?.mayRefill &&
-                await this.refreshPipelineBootEntries(pipeline, getReferences(), isCurrent)) {
+            if (
+                !proof &&
+                invalidation?.mayRefill &&
+                (await this.refreshPipelineBootEntries(pipeline, getReferences(), isCurrent))
+            ) {
                 proof = await readInputs();
             }
             const inputs = proof?.inputs;
             const matchesBookmark = async () => {
                 const bookmark = await store.getPipeline(null, options);
-                return isCurrent() && bookmark?.actionId === pipeline.actionId &&
-                    bookmark.path === pipeline.path && bookmark.viewType === pipeline.viewType &&
+                return (
+                    isCurrent() &&
+                    bookmark?.actionId === pipeline.actionId &&
+                    bookmark.path === pipeline.path &&
+                    bookmark.viewType === pipeline.viewType &&
                     bookmark.teamId === pipeline.teamId &&
-                    JSON.stringify(bookmark.bootData) === JSON.stringify(inputs.data);
+                    JSON.stringify(bookmark.bootData) === JSON.stringify(inputs.data)
+                );
             };
             if (!inputs || !(await matchesBookmark()) || !(await generationIsCurrent())) {
                 return;
@@ -3036,21 +3900,34 @@ class CrmOfflineCoordinator {
             }
             const exactInputs = JSON.stringify(proof);
             const selected = { actions: [inputs.action], views: [inputs.view] };
-            const canPublishInputs = async () => isCurrent() && await dataAvailable() &&
-                JSON.stringify(await readInputs(selected)) === exactInputs && await matchesBookmark();
+            const canPublishInputs = async () =>
+                isCurrent() &&
+                (await dataAvailable()) &&
+                JSON.stringify(await readInputs(selected)) === exactInputs &&
+                (await matchesBookmark());
             if (generation) {
-                const sameInputs = deepEqual([saved?.inputs, saved?.actionParams, saved?.viewParams],
-                    [proof.inputs, proof.actionParams, proof.viewParams]);
+                const sameInputs = deepEqual(
+                    [saved?.inputs, saved?.actionParams, saved?.viewParams],
+                    [proof.inputs, proof.actionParams, proof.viewParams]
+                );
                 const cached = this.shellProof;
-                if (sameInputs && cached?.generation === generation && cached.assets === assets &&
-                    cached.worker === worker) {
+                if (
+                    sameInputs &&
+                    cached?.generation === generation &&
+                    cached.assets === assets &&
+                    cached.worker === worker
+                ) {
                     return;
                 }
                 const restored = await restoreOfflinePrecache({ ...ready, scope, epoch }, assets);
                 if (restored) {
                     this.shellProof = { generation, assets, worker };
-                    if (!sameInputs && await isOfflineBootReady(restored) && await canPublishInputs() &&
-                        await generationIsCurrent()) {
+                    if (
+                        !sameInputs &&
+                        (await isOfflineBootReady(restored)) &&
+                        (await canPublishInputs()) &&
+                        (await generationIsCurrent())
+                    ) {
                         await store.saveReadiness({ ...saved, ...restored, ...proof }, options);
                     }
                     return;
@@ -3063,13 +3940,23 @@ class CrmOfflineCoordinator {
             if (!ack) {
                 return;
             }
-            const current = () => isCurrent() && ack.scope === scope && ack.epoch === epoch &&
-                Boolean(ack.generation) && ack.registryHash === registryHash;
-            if (await setOfflineBootReady(ack, {
-                isCurrent: current,
-                save: async () => await canPublishInputs() &&
-                    store.saveReadiness({ ...ack, registryHash, ...proof }, { ...options, isCurrent: current }),
-            })) {
+            const current = () =>
+                isCurrent() &&
+                ack.scope === scope &&
+                ack.epoch === epoch &&
+                Boolean(ack.generation) &&
+                ack.registryHash === registryHash;
+            if (
+                await setOfflineBootReady(ack, {
+                    isCurrent: current,
+                    save: async () =>
+                        (await canPublishInputs()) &&
+                        store.saveReadiness(
+                            { ...ack, registryHash, ...proof },
+                            { ...options, isCurrent: current }
+                        ),
+                })
+            ) {
                 this.shellProof = { generation: ack.generation, assets, worker };
                 if (ack.previousGeneration && ack.previousGeneration !== ack.generation) {
                     await store.discardReadiness(scope, ack.previousGeneration, options);
@@ -3078,9 +3965,12 @@ class CrmOfflineCoordinator {
                 await store.discardReadiness(scope, ack.generation, options);
             }
         } catch (error) {
-            if (!(error instanceof ConnectionLostError) && !LEAD_ERRORS.has(error.exceptionName) &&
+            if (
+                !(error instanceof ConnectionLostError) &&
+                !LEAD_ERRORS.has(error.exceptionName) &&
                 !SESSION_ERRORS.has(error.exceptionName) &&
-                error.exceptionName !== "odoo.addons.web.controllers.action.MissingActionError") {
+                error.exceptionName !== "odoo.addons.web.controllers.action.MissingActionError"
+            ) {
                 throw error;
             }
         } finally {
@@ -3106,11 +3996,15 @@ class CrmOfflineCoordinator {
     refreshEntries(revision) {
         const owner = this.owner;
         const generation = this.generation;
-        const current = () => this.isCurrent(generation) && revision === this.offline.keyedRevision();
+        const current = () =>
+            this.isCurrent(generation) && revision === this.offline.keyedRevision();
         if (!current()) {
             return;
         }
-        if (this.queueRefresh?.revision === revision && this.queueRefresh.generation === generation) {
+        if (
+            this.queueRefresh?.revision === revision &&
+            this.queueRefresh.generation === generation
+        ) {
             return this.queueRefresh.task;
         }
         const task = (async () => {
@@ -3129,7 +4023,8 @@ class CrmOfflineCoordinator {
             }
             projection.revision = result?.revision;
             const pausedKey = projection.states.get("paused")?.values().next().value;
-            this.state.pauseReason = this.offline.getKeyedPauseReason(HANDLER) ||
+            this.state.pauseReason =
+                this.offline.getKeyedPauseReason(HANDLER) ||
                 (pausedKey ? projection.get(pausedKey).reason || "session_expired" : null);
             this.state.queueRevision = revision;
             if (this.queueRefresh?.task === task && !result && this.owner?.epoch === owner.epoch) {
@@ -3142,18 +4037,41 @@ class CrmOfflineCoordinator {
     }
 
     onQueuedEntry({ epoch, value, key, seq, time, state, reason, dependency, creates }) {
-        if (!this.isCurrent(this.generation) || epoch !== this.owner.epoch || this.state.pauseReason) {
+        if (
+            !this.isCurrent(this.generation) ||
+            epoch !== this.owner.epoch ||
+            this.state.pauseReason
+        ) {
             return;
         }
         const { params } = value.request;
-        if (!sameCompanies((params.kwargs?.context ?? params.context)?.allowed_company_ids, companyIds())) {
+        if (
+            !sameCompanies(
+                (params.kwargs?.context ?? params.context)?.allowed_company_ids,
+                companyIds()
+            )
+        ) {
             return;
         }
         this.clearTransientRefusal();
         const projection = this.queueProjection;
-        if (projection && this.state.queueRevision !== this.offline.keyedRevision() && !projection.get(key)) {
+        if (
+            projection &&
+            this.state.queueRevision !== this.offline.keyedRevision() &&
+            !projection.get(key)
+        ) {
             const route = crmOfflineOperations.project(value, creates);
-            projection.apply({ key, seq, time, state, reason, dependency, creates, name: HANDLER, route });
+            projection.apply({
+                key,
+                seq,
+                time,
+                state,
+                reason,
+                dependency,
+                creates,
+                name: HANDLER,
+                route,
+            });
         }
     }
 
@@ -3168,17 +4086,30 @@ class CrmOfflineCoordinator {
             return;
         }
         this.queueProjection?.apply({ key });
-        if (!details || !this.reviewLeadScope() || !sameCompanies(details.companies, companyIds()) ||
-            this.isLeadRevoked(details.leadId)) {
+        if (
+            !details ||
+            !this.reviewLeadScope() ||
+            !sameCompanies(details.companies, companyIds()) ||
+            this.isLeadRevoked(details.leadId)
+        ) {
             return;
         }
         const { leadId, messageId } = details;
-        this.env.bus.trigger("CRM_OFFLINE:NOTE_RETIRED", { leadId, messageId, generation: this.generation });
+        this.env.bus.trigger("CRM_OFFLINE:NOTE_RETIRED", {
+            leadId,
+            messageId,
+            generation: this.generation,
+        });
     }
 
     canReadNoteThread(thread) {
-        return thread?.model === LEAD && thread.id > 0 && thread.hasReadAccess === true &&
-            Boolean(this.reviewLeadScope()) && !this.isLeadRevoked(thread.id);
+        return (
+            thread?.model === LEAD &&
+            thread.id > 0 &&
+            thread.hasReadAccess === true &&
+            Boolean(this.reviewLeadScope()) &&
+            !this.isLeadRevoked(thread.id)
+        );
     }
 
     getThreadNotes(thread) {
@@ -3194,14 +4125,22 @@ class CrmOfflineCoordinator {
         }
         const notes = (this.threadNotes = { id, scope, revision, entries: [] });
         void this.getChatterEntries(id).then((entries) => {
-            if (this.threadNotes !== notes || !this.canReadNoteThread(thread) ||
-                this.reviewLeadScope() !== scope || this.offline.keyedRevision() !== revision) {
+            if (
+                this.threadNotes !== notes ||
+                !this.canReadNoteThread(thread) ||
+                this.reviewLeadScope() !== scope ||
+                this.offline.keyedRevision() !== revision
+            ) {
                 return;
             }
-            notes.entries = entries.filter(({ action, state, key }) =>
-                action === "note" && ["pending", "rejected"].includes(state) &&
-                !this.offline.isKeyedFirstAttempt(key)
-            ).map(({ key, state, input }) => ({ key, state, text: input?.noteText ?? "" }));
+            notes.entries = entries
+                .filter(
+                    ({ action, state, key }) =>
+                        action === "note" &&
+                        ["pending", "rejected"].includes(state) &&
+                        !this.offline.isKeyedFirstAttempt(key)
+                )
+                .map(({ key, state, input }) => ({ key, state, text: input?.noteText ?? "" }));
             if (notes.entries.length && this.queueProjection) {
                 this.state.entries = [...this.state.entries];
                 this.queueProjection.entries = this.state.entries;
@@ -3227,33 +4166,52 @@ class CrmOfflineCoordinator {
         route ??= crmOfflineOperations.project(entry.value, entry.creates);
         const { state, time, reason } = entry;
         const { ids, action, fields } = route;
-        const inScope = projected || route.companies
-            ? this._isReviewEntryInScope({ route })
-            : this.reviewLeadScope();
+        const inScope =
+            projected || route.companies
+                ? this._isReviewEntryInScope({ route })
+                : this.reviewLeadScope();
         const showTargets = inScope && state === "pending" && !LEAD_UNAVAILABLE_REASONS.has(reason);
-        const targets = showTargets ? ids.flatMap((id, index) =>
-            Number.isInteger(id) && !this.isLeadRevoked(id)
-                ? [{ id, fields: fields?.[fields.length === 1 ? 0 : index] ?? [] }]
-                : []
-        ) : [];
-        const retryable = entry.retryable ?? (projected &&
-            this.reviewRetryable?.revision === this.offline.keyedRevision() && this.reviewRetryable.keys.has(key));
+        const targets = showTargets
+            ? ids.flatMap((id, index) =>
+                  Number.isInteger(id) && !this.isLeadRevoked(id)
+                      ? [{ id, fields: fields?.[fields.length === 1 ? 0 : index] ?? [] }]
+                      : []
+              )
+            : [];
+        const retryable =
+            entry.retryable ??
+            (projected &&
+                this.reviewRetryable?.revision === this.offline.keyedRevision() &&
+                this.reviewRetryable.keys.has(key));
         const summary = {
-            key, seq, time, state, reason, action,
+            key,
+            seq,
+            time,
+            state,
+            reason,
+            action,
             ...(inScope && retryable && { retryable: true }),
             ...(targets.length && (ids.length === 1 ? { leadId: targets[0].id } : { targets })),
-            ...(showTargets && fields && (targets.length || entry.creates) && {
-                fields: entry.creates ? fields : targets.map((target) => target.fields),
-            }),
+            ...(showTargets &&
+                fields &&
+                (targets.length || entry.creates) && {
+                    fields: entry.creates ? fields : targets.map((target) => target.fields),
+                }),
         };
         if (!projected) {
-            const legacyNote = entry.value.kind === "message_post" && entry.value.noteText === undefined;
-            const showInput = inScope && (!legacyNote || route.companies) &&
+            const legacyNote =
+                entry.value.kind === "message_post" && entry.value.noteText === undefined;
+            const showInput =
+                inScope &&
+                (!legacyNote || route.companies) &&
                 (["rejected", "blocked"].includes(state) || (entry.creates && showTargets));
             const input = showInput ? crmOfflineOperations.describe(entry).input : undefined;
             return { ...summary, dependency, ...(input && { input }) };
         }
-        return { ...summary, dependencyAction: dependency && this._queueEntry(dependency)?.route?.action };
+        return {
+            ...summary,
+            dependencyAction: dependency && this._queueEntry(dependency)?.route?.action,
+        };
     }
 
     getEntries(leadId) {
@@ -3261,18 +4219,28 @@ class CrmOfflineCoordinator {
             return [];
         }
         const projection = this.queueProjection;
-        if (leadId && projection && (this.state.queueRevision === undefined || !this.reviewLeadScope())) {
+        if (
+            leadId &&
+            projection &&
+            (this.state.queueRevision === undefined || !this.reviewLeadScope())
+        ) {
             return [];
         }
-        const rows = leadId && projection ? projection.forTargets(companyIds(), [leadId]) : this.state.entries;
+        const rows =
+            leadId && projection
+                ? projection.forTargets(companyIds(), [leadId])
+                : this.state.entries;
         const entries = rows.map((entry) => this._describeEntry(entry));
         if (!leadId) {
             return entries;
         }
         return entries.flatMap((entry) => {
             const target = entry.targets?.find(({ id }) => id === leadId);
-            return target ? [{ ...entry, leadId, fields: [target.fields] }] :
-                entry.leadId === leadId ? [entry] : [];
+            return target
+                ? [{ ...entry, leadId, fields: [target.fields] }]
+                : entry.leadId === leadId
+                ? [entry]
+                : [];
         });
     }
 
@@ -3280,11 +4248,17 @@ class CrmOfflineCoordinator {
         const projection = this.queueProjection;
         if (!projection) {
             return this.getEntries(leadId).flatMap(({ state, key, fields, input }) =>
-                state === "pending" && key !== sendingKey ? fields?.flat() ?? input?.values?.flatMap(Object.keys) ?? [] : []
+                state === "pending" && key !== sendingKey
+                    ? fields?.flat() ?? input?.values?.flatMap(Object.keys) ?? []
+                    : []
             );
         }
-        if (this.state.queueRevision === undefined || !this.state.entries.length ||
-            !this.reviewLeadScope() || this.isLeadRevoked(leadId)) {
+        if (
+            this.state.queueRevision === undefined ||
+            !this.state.entries.length ||
+            !this.reviewLeadScope() ||
+            this.isLeadRevoked(leadId)
+        ) {
             return [];
         }
         // Queue revisions and row counts cover changes without tracking every route field.
@@ -3292,17 +4266,25 @@ class CrmOfflineCoordinator {
         const order = new Map();
         for (const key of projection.targets.get(queueBucket(companyIds(), leadId)) ?? []) {
             const { state, reason, route, seq } = entries[projection.slots.get(key)];
-            if (state !== "pending" || key === sendingKey || !route.fields || LEAD_UNAVAILABLE_REASONS.has(reason)) {
+            if (
+                state !== "pending" ||
+                key === sendingKey ||
+                !route.fields ||
+                LEAD_UNAVAILABLE_REASONS.has(reason)
+            ) {
                 continue;
             }
-            const fields = route.fields[route.fields.length === 1 ? 0 : route.ids.indexOf(leadId)] ?? [];
+            const fields =
+                route.fields[route.fields.length === 1 ? 0 : route.ids.indexOf(leadId)] ?? [];
             fields.forEach((field, index) => {
                 if (!order.has(field) || seq < order.get(field).seq) {
                     order.set(field, { seq, index });
                 }
             });
         }
-        return [...order].sort(([, a], [, b]) => a.seq - b.seq || a.index - b.index).map(([field]) => field);
+        return [...order]
+            .sort(([, a], [, b]) => a.seq - b.seq || a.index - b.index)
+            .map(([field]) => field);
     }
 
     getReviewEntry(key) {
@@ -3319,8 +4301,11 @@ class CrmOfflineCoordinator {
         }
         const revision = this.offline.keyedRevision();
         const scope = this.reviewLeadScope();
-        const current = () => this.ownerActive && !this.state.pauseReason &&
-            revision === this.offline.keyedRevision() && scope === this.reviewLeadScope();
+        const current = () =>
+            this.ownerActive &&
+            !this.state.pauseReason &&
+            revision === this.offline.keyedRevision() &&
+            scope === this.reviewLeadScope();
         const refreshed = await this.refreshEntries(revision);
         if (!current()) {
             return { entries: [] };
@@ -3332,21 +4317,34 @@ class CrmOfflineCoordinator {
         if (!current()) {
             return { entries: [] };
         }
-        const page = keys.slice(0, REVIEW_PAGE_SIZE).map((key) => this._queueEntry(key)).filter(Boolean);
-        const showCreate = (entry) => entry?.creates && entry.state === "pending" && this._canShowEntryDetail(entry);
-        const showInput = (entry) => ["rejected", "blocked"].includes(entry.state)
-            ? this._isReviewEntryInScope(entry)
-            : showCreate(entry);
+        const page = keys
+            .slice(0, REVIEW_PAGE_SIZE)
+            .map((key) => this._queueEntry(key))
+            .filter(Boolean);
+        const showCreate = (entry) =>
+            entry?.creates && entry.state === "pending" && this._canShowEntryDetail(entry);
+        const showInput = (entry) =>
+            ["rejected", "blocked"].includes(entry.state)
+                ? this._isReviewEntryInScope(entry)
+                : showCreate(entry);
         const dependencies = new Map();
         for (const entry of page) {
-            if (entry.dependency && entry.state === "pending" && this._canShowEntryDetail(entry) &&
-                showCreate(this._queueEntry(entry.dependency))) {
+            if (
+                entry.dependency &&
+                entry.state === "pending" &&
+                this._canShowEntryDetail(entry) &&
+                showCreate(this._queueEntry(entry.dependency))
+            ) {
                 dependencies.set(entry.key, entry.dependency);
             }
         }
-        const detailKeys = new Set([...page.filter(showInput).map(({ key }) => key), ...dependencies.values()]);
+        const detailKeys = new Set([
+            ...page.filter(showInput).map(({ key }) => key),
+            ...dependencies.values(),
+        ]);
         const details = detailKeys.size
-            ? await this.offline.keyedEntries(HANDLER, { keys: [...detailKeys], strict: true }) : [];
+            ? await this.offline.keyedEntries(HANDLER, { keys: [...detailKeys], strict: true })
+            : [];
         if (!current()) {
             return { entries: [] };
         }
@@ -3363,7 +4361,11 @@ class CrmOfflineCoordinator {
             if (summary?.state === entry.state && showInput(summary)) {
                 const input = crmOfflineOperations.describe(entry).input;
                 inputs.set(entry.key, input);
-                if (entry.creates && entry.state === "pending" && !LEAD_UNAVAILABLE_REASONS.has(entry.reason)) {
+                if (
+                    entry.creates &&
+                    entry.state === "pending" &&
+                    !LEAD_UNAVAILABLE_REASONS.has(entry.reason)
+                ) {
                     createNames.set(entry.key, input?.values?.[0]?.name);
                 }
             }
@@ -3391,25 +4393,43 @@ class CrmOfflineCoordinator {
             if (peerReplay?.token === token) {
                 this.state.peerReplay = { startedAt: peerReplay.startedAt };
                 const { connection, observedAt } = details ?? {};
-                if ((connection === "connected" || connection === "lost") && Number.isFinite(observedAt) &&
-                    observedAt >= Math.max(peerReplay.startedAt, peerReplayOutcome?.observedAt ?? 0)) {
+                if (
+                    (connection === "connected" || connection === "lost") &&
+                    Number.isFinite(observedAt) &&
+                    observedAt >= Math.max(peerReplay.startedAt, peerReplayOutcome?.observedAt ?? 0)
+                ) {
                     this.state.peerReplayOutcome = { connection, observedAt, key: peerReplay.key };
                 }
             }
-        } else if (details?.name === HANDLER && typeof details.key === "string" &&
-            (!peerReplay || startedAt > peerReplay.startedAt)) {
-            this.state.peerReplay = { key: details.key, first: details.first === true, token, startedAt };
+        } else if (
+            details?.name === HANDLER &&
+            typeof details.key === "string" &&
+            (!peerReplay || startedAt > peerReplay.startedAt)
+        ) {
+            this.state.peerReplay = {
+                key: details.key,
+                first: details.first === true,
+                token,
+                startedAt,
+            };
         }
     }
 
     activeReplayFlight() {
-        if (!this.ownerActive || this.state.pauseReason || this.offline.hasKeyedGuardHold(HANDLER)) {
+        if (
+            !this.ownerActive ||
+            this.state.pauseReason ||
+            this.offline.hasKeyedGuardHold(HANDLER)
+        ) {
             return null;
         }
         const local = this.offline.keyedSending();
         const peer = this.state.peerReplay;
         const flight = local
-            ? local.name === HANDLER && !this.offline.isOffline() && local !== this.interruptedReplayFlight && local
+            ? local.name === HANDLER &&
+              !this.offline.isOffline() &&
+              local !== this.interruptedReplayFlight &&
+              local
             : peer?.key && peer;
         return flight && this._queueEntry(flight.key)?.state === "pending" ? flight : null;
     }
@@ -3417,7 +4437,8 @@ class CrmOfflineCoordinator {
     updateReplayProgress() {
         const { entries, transportLoss } = this.state;
         const local = this.offline.keyedSending();
-        const interrupted = (this.offline.isOffline() && local) ||
+        const interrupted =
+            (this.offline.isOffline() && local) ||
             (this.replayTransportLoss ?? transportLoss) !== transportLoss;
         if (interrupted) {
             this.interruptedReplayFlight = local;
@@ -3426,9 +4447,11 @@ class CrmOfflineCoordinator {
         const flight = this.activeReplayFlight();
         const projection = this.state.queueRevision !== undefined && this.queueProjection;
         const pendingKeys = projection?.states?.get("pending");
-        const pending = entries.length && (projection
-            ? pendingKeys?.size ?? 0
-            : entries.filter(({ state }) => state === "pending").length);
+        const pending =
+            entries.length &&
+            (projection
+                ? pendingKeys?.size ?? 0
+                : entries.filter(({ state }) => state === "pending").length);
         if (!pending || !this.ownerActive || this.state.pauseReason || (interrupted && !flight)) {
             this.replayBatch = null;
         }
@@ -3451,46 +4474,71 @@ class CrmOfflineCoordinator {
     }
 
     getStatus(context = {}) {
-        const onCrmView = context?.onCrmView ||
+        const onCrmView =
+            context?.onCrmView ||
             (context?.crmOffline === this && context.config?.resModel === LEAD);
         const paused = this.ownerActive && this.state.pauseReason;
         const readable = this.ownerActive && !paused;
         const projection = this.state.queueRevision !== undefined && this.queueProjection;
         const states = projection?.states;
-        const count = (state) => readable && this.state.entries.length ? (states?.get(state)?.size ??
-            (projection ? 0 : this.state.entries.filter((entry) => entry.state === state).length)) : 0;
+        const count = (state) =>
+            readable && this.state.entries.length
+                ? states?.get(state)?.size ??
+                  (projection
+                      ? 0
+                      : this.state.entries.filter((entry) => entry.state === state).length)
+                : 0;
         const flight = this.activeReplayFlight();
         const pending = count("pending");
         const rejected = count("rejected") + count("blocked");
-        const sending = flight && this.state.sending?.key === flight.key ? this.state.sending : null;
-        const pendingKey = pending === 1 && (projection
-            ? states.get("pending").values().next().value
-            : this.state.entries.find(({ state }) => state === "pending").key);
-        const firstSubmission = pendingKey && (this.offline.isKeyedFirstAttempt(pendingKey) ||
-            (flight?.key === pendingKey && flight.first));
+        const sending =
+            flight && this.state.sending?.key === flight.key ? this.state.sending : null;
+        const pendingKey =
+            pending === 1 &&
+            (projection
+                ? states.get("pending").values().next().value
+                : this.state.entries.find(({ state }) => state === "pending").key);
+        const firstSubmission =
+            pendingKey &&
+            (this.offline.isKeyedFirstAttempt(pendingKey) ||
+                (flight?.key === pendingKey && flight.first));
         const backlog = rejected || pending > (firstSubmission ? 1 : 0);
         const degraded = this.isDegraded();
         const age = this.savedAge();
         const storageUnavailable = readable && this.offline.keyedStorageUnavailable();
         const { peerReplayOutcome, replayLossAt } = this.state;
-        const peerConnection = peerReplayOutcome?.observedAt > replayLossAt ? peerReplayOutcome : null;
+        const peerConnection =
+            peerReplayOutcome?.observedAt > replayLossAt ? peerReplayOutcome : null;
         const peerConnected = peerConnection?.connection === "connected";
-        const guardUnavailable = !flight && pending > 0 && (this.offline.hasKeyedGuardHold(HANDLER) ||
-            (this.state.guardUnavailable && !peerConnected)) ? crmOfflineOperations.reason("not_ready") : "";
-        const peerLost = peerConnection?.connection === "lost" &&
+        const guardUnavailable =
+            !flight &&
+            pending > 0 &&
+            (this.offline.hasKeyedGuardHold(HANDLER) ||
+                (this.state.guardUnavailable && !peerConnected))
+                ? crmOfflineOperations.reason("not_ready")
+                : "";
+        const peerLost =
+            peerConnection?.connection === "lost" &&
             this._queueEntry(peerConnection.key)?.state === "pending";
-        const connectionLost = !peerConnected &&
+        const connectionLost =
+            !peerConnected &&
             (this.offline.isOffline() || this.state.bootOffline || this.state.crmLost || peerLost);
         const waiting = !flight && !guardUnavailable && connectionLost;
         const connectionReason = getCrmOfflineReason("connection_lost");
-        const notice = this.state.scopeReason || (this.state.sessionExpired || degraded
-            ? this.state.navigationReason || this.state.reason ||
-              (!this.secureContext ? getCrmOfflineReason("insecure_context") : "")
-            : "");
-        const reason = storageUnavailable ? getCrmOfflineReason("not_available") :
-            (notice === connectionReason ? "" : notice) || (waiting ? connectionReason : "");
-        const visible = Boolean((onCrmView || this.isCrmAction()) &&
-            (this.state.sessionExpired || degraded || backlog || paused || age || reason));
+        const notice =
+            this.state.scopeReason ||
+            (this.state.sessionExpired || degraded
+                ? this.state.navigationReason ||
+                  this.state.reason ||
+                  (!this.secureContext ? getCrmOfflineReason("insecure_context") : "")
+                : "");
+        const reason = storageUnavailable
+            ? getCrmOfflineReason("not_available")
+            : (notice === connectionReason ? "" : notice) || (waiting ? connectionReason : "");
+        const visible = Boolean(
+            (onCrmView || this.isCrmAction()) &&
+                (this.state.sessionExpired || degraded || backlog || paused || age || reason)
+        );
         return {
             visible,
             ownerActive: this.ownerActive || (!this.secureContext && !this.owner),
@@ -3557,34 +4605,53 @@ class CrmOfflineCoordinator {
     }
 
     async openReviewLead(key, close) {
-        const getEntry = () => {
-            const entry = this._queueEntry(key);
-            return entry && this._describeEntry(entry);
-        };
-        const leadId = getEntry()?.leadId;
+        const leadId = this.getReviewEntry(key)?.leadId;
         const scope = this.reviewLeadScope();
         const degraded = this.isDegraded();
         const controller = degraded && this.action.currentController;
-        if (!leadId || !scope || !(await this.readReviewLeads([leadId], scope)).has(leadId)) {
-            return false;
-        }
-        if (this.reviewLeadScope() !== scope || getEntry()?.leadId !== leadId) {
+        const isCurrent = () =>
+            this.reviewLeadScope() === scope &&
+            this.getReviewEntry(key)?.leadId === leadId &&
+            (!degraded || this.canUseSavedData());
+        if (
+            !leadId ||
+            !scope ||
+            !(await this.readReviewLeads([leadId], scope)).has(leadId) ||
+            !isCurrent()
+        ) {
             return false;
         }
         if (degraded) {
             const action = controller?.action;
             if (
-                !action || this.action.currentController !== controller ||
-                action.type !== "ir.actions.act_window" || action.res_model !== LEAD ||
-                action.target === "new" || !action.views?.some(([, type]) => type === "form")
+                !action ||
+                this.action.currentController !== controller ||
+                action.type !== "ir.actions.act_window" ||
+                action.res_model !== LEAD ||
+                action.target === "new" ||
+                !action.views?.some(([, type]) => type === "form")
             ) {
                 this.announce("not_saved");
                 return false;
             }
-            await this.action.switchView("form", { resId: leadId });
-            const opened = this.action.currentController;
-            if (opened?.action !== action || opened.props?.type !== "form" || opened.props.resId !== leadId) {
-                return false;
+            const isOpen = (current) =>
+                current?.isMounted &&
+                current.action === action &&
+                current.props?.type === "form" &&
+                current.getLocalState?.()?.resId === leadId;
+            if (!isOpen(controller)) {
+                const opening =
+                    controller.props?.type === "form"
+                        ? this.openMountedReviewLead(controller, leadId, isCurrent)
+                        : openCrmBootPipelineLead(this, leadId, { isSelectionCurrent: isCurrent });
+                if (!opening) {
+                    this.announce("not_saved");
+                    return false;
+                }
+                const opened = await opening;
+                if (opened === false || !isCurrent() || !isOpen(this.action.currentController)) {
+                    return false;
+                }
             }
             close?.();
             return true;
@@ -3599,9 +4666,26 @@ class CrmOfflineCoordinator {
         return true;
     }
 
+    openMountedReviewLead(controller, leadId, isCurrent) {
+        const view = this.view;
+        const membershipIsCurrent = this.leadMembershipFence(leadId);
+        return view?.openSavedLead?.(
+            leadId,
+            () =>
+                controller.isMounted &&
+                this.action.currentController === controller &&
+                this.view === view &&
+                isCurrent() &&
+                membershipIsCurrent() &&
+                !this.isLeadRevoked(leadId)
+        );
+    }
+
     discard(key) {
         const entry = this._queueEntry(key);
-        return this.ownerActive && !this.state.pauseReason && ["rejected", "blocked"].includes(entry?.state)
+        return this.ownerActive &&
+            !this.state.pauseReason &&
+            ["rejected", "blocked"].includes(entry?.state)
             ? this.offline.discardKeyed(HANDLER, key)
             : Promise.resolve(false);
     }
@@ -3615,8 +4699,11 @@ class CrmOfflineCoordinator {
 
     pendingCreate(key) {
         const entry = this._queueEntry(key);
-        return Boolean(entry?.creates && entry.state === "pending" &&
-            (entry.route ? this._canShowEntryDetail(entry) : !this.state.pauseReason));
+        return Boolean(
+            entry?.creates &&
+                entry.state === "pending" &&
+                (entry.route ? this._canShowEntryDetail(entry) : !this.state.pauseReason)
+        );
     }
 
     hasPendingPreviewMove(key) {
@@ -3626,13 +4713,21 @@ class CrmOfflineCoordinator {
 
     hasPendingLeadEdits(id) {
         const projection = this.queueProjection;
-        if (!projection || this.state.guardUnavailable || this.state.queueRevision === undefined || !this.reviewLeadScope()) {
+        if (
+            !projection ||
+            this.state.guardUnavailable ||
+            this.state.queueRevision === undefined ||
+            !this.reviewLeadScope()
+        ) {
             return false;
         }
         for (const key of projection.targets.get(queueBucket(companyIds(), id)) ?? []) {
             const entry = projection.get(key);
-            if (entry.state === "pending" && (entry.route.action === "edit" || entry.route.action === "move") &&
-                this._canShowEntryDetail(entry)) {
+            if (
+                entry.state === "pending" &&
+                (entry.route.action === "edit" || entry.route.action === "move") &&
+                this._canShowEntryDetail(entry)
+            ) {
                 return true;
             }
         }
@@ -3643,8 +4738,11 @@ class CrmOfflineCoordinator {
         if (this.state.queueRevision === undefined || !this.reviewLeadScope()) {
             return [];
         }
-        return this.queueProjection?.forTargets(companyIds(), ids, stages, team)
-            .filter((entry) => this._canShowEntryDetail(entry)) ?? [];
+        return (
+            this.queueProjection
+                ?.forTargets(companyIds(), ids, stages, team)
+                .filter((entry) => this._canShowEntryDetail(entry)) ?? []
+        );
     }
 
     getRefusedEditLeadIds(readableIds) {
@@ -3668,7 +4766,8 @@ class CrmOfflineCoordinator {
 
     async getOverlays(token, { ids = [], stages, team } = {}) {
         const scope = this.reviewLeadScope();
-        const current = () => scope && this.reviewLeadScope() === scope && (!token || this.isLoadCurrent(token));
+        const current = () =>
+            scope && this.reviewLeadScope() === scope && (!token || this.isLoadCurrent(token));
         while (current()) {
             const revision = this.offline.keyedRevision();
             await this.refreshEntries(revision);
@@ -3679,7 +4778,10 @@ class CrmOfflineCoordinator {
                 continue;
             }
             const keys = this.getTargetEntries(ids, stages, team)
-                .filter(({ state, route }) => state === "pending" && ["edit", "move", "create"].includes(route.action))
+                .filter(
+                    ({ state, route }) =>
+                        state === "pending" && ["edit", "move", "create"].includes(route.action)
+                )
                 .map(({ key }) => key);
             const entries = keys.length ? await this.offline.keyedEntries(HANDLER, { keys }) : [];
             if (current() && revision === this.offline.keyedRevision()) {
@@ -3701,16 +4803,29 @@ class CrmOfflineCoordinator {
             return [];
         }
         const entries = this.getTargetEntries([leadId]);
-        const keys = this.queueProjection?.forTargets(companyIds(), [leadId])
-            .filter(({ route, state }) => route.action === "note" && ["pending", "rejected"].includes(state))
-            .map(({ key }) => key) ?? [];
+        const keys =
+            this.queueProjection
+                ?.forTargets(companyIds(), [leadId])
+                .filter(
+                    ({ route, state }) =>
+                        route.action === "note" && ["pending", "rejected"].includes(state)
+                )
+                .map(({ key }) => key) ?? [];
         const notes = keys.length ? await this.offline.keyedEntries(HANDLER, { keys }) : [];
-        if (!thread.exists() || !this.canReadNoteThread(thread) ||
-            this.reviewLeadScope() !== scope || this.offline.keyedRevision() !== revision) {
+        if (
+            !thread.exists() ||
+            !this.canReadNoteThread(thread) ||
+            this.reviewLeadScope() !== scope ||
+            this.offline.keyedRevision() !== revision
+        ) {
             return [];
         }
-        return [...notes.map((entry) => ({ key: entry.key, ...crmOfflineOperations.describe(entry) })),
-            ...entries.filter(({ route }) => route.action === "activity_done").map((entry) => this._describeEntry(entry))];
+        return [
+            ...notes.map((entry) => ({ key: entry.key, ...crmOfflineOperations.describe(entry) })),
+            ...entries
+                .filter(({ route }) => route.action === "activity_done")
+                .map((entry) => this._describeEntry(entry)),
+        ];
     }
 
     isLeadRevoked(id) {
@@ -3732,10 +4847,15 @@ class CrmOfflineCoordinator {
         const store = isCurrent() && (await this.getStore());
         const access = store && (await store.getAccessVersion({ isCurrent }));
         const values = reasons.map(([id, name]) => ({ id, name }));
-        if (access && isCurrent() && (await store.savePrimedList("lostReasons", values, {
-            accessVersion: access.version,
-            isCurrent,
-        })) && isCurrent()) {
+        if (
+            access &&
+            isCurrent() &&
+            (await store.savePrimedList("lostReasons", values, {
+                accessVersion: access.version,
+                isCurrent,
+            })) &&
+            isCurrent()
+        ) {
             this.state.lists.lostReasons = values;
         }
     }
@@ -3760,8 +4880,10 @@ class CrmOfflineCoordinator {
             salespeopleSaved: Boolean(this.getPrimedList("salespeople")?.length),
             ...facts,
             ...(degraded && this.requiresNetworkRead() && { saved: false }),
-            lostReasonsSaved: Boolean(lostReasons &&
-                (!facts.lostReasonId || lostReasons.some(({ id }) => id === facts.lostReasonId))),
+            lostReasonsSaved: Boolean(
+                lostReasons &&
+                    (!facts.lostReasonId || lostReasons.some(({ id }) => id === facts.lostReasonId))
+            ),
             degraded,
             protectOnline: this.isPhoneOrApp(),
             secureContext: this.secureContext,
@@ -3775,7 +4897,9 @@ class CrmOfflineCoordinator {
     capabilityContext(facts, degraded = this.isDegraded()) {
         return {
             ...this.viewCapabilityContext(facts, degraded),
-            readiness: this.state.checking ? null : this.offline.getKeyedIntakeReadiness(HANDLER, degraded),
+            readiness: this.state.checking
+                ? null
+                : this.offline.getKeyedIntakeReadiness(HANDLER, degraded),
             registryHash: this.verifiedHash ?? session.registry_hash,
         };
     }
@@ -3797,9 +4921,11 @@ class CrmOfflineCoordinator {
     hasPendingStateAction(ids) {
         const projection = this.queueProjection;
         if (!projection) {
-            return ids.some((id) => this.getEntries(id).some(({ state, action }) =>
-                state === "pending" && STATE_ACTIONS.has(action)
-            ));
+            return ids.some((id) =>
+                this.getEntries(id).some(
+                    ({ state, action }) => state === "pending" && STATE_ACTIONS.has(action)
+                )
+            );
         }
         if (this.state.queueRevision === undefined || !this.reviewLeadScope()) {
             return false;
@@ -3808,7 +4934,11 @@ class CrmOfflineCoordinator {
         return ids.some((id) => {
             for (const key of projection.targets.get(queueBucket(companies, id)) ?? []) {
                 const entry = projection.get(key);
-                if (entry.state === "pending" && STATE_ACTIONS.has(entry.route.action) && this._canShowEntryDetail(entry)) {
+                if (
+                    entry.state === "pending" &&
+                    STATE_ACTIONS.has(entry.route.action) &&
+                    this._canShowEntryDetail(entry)
+                ) {
                     return true;
                 }
             }
@@ -3835,10 +4965,15 @@ class CrmOfflineCoordinator {
             return false;
         }
         const facts = record.model.crmRecordFacts?.(record, { action });
-        return this.markerFor(action, action === A.LOST ? {
-            ...facts,
-            canWrite: this.canMarkLead(id) && facts?.canWrite,
-        } : facts);
+        return this.markerFor(
+            action,
+            action === A.LOST
+                ? {
+                      ...facts,
+                      canWrite: this.canMarkLead(id) && facts?.canWrite,
+                  }
+                : facts
+        );
     }
 
     leadHeaderAction({ type, name, special }, record) {
@@ -3875,9 +5010,18 @@ class CrmOfflineCoordinator {
 
     stageMarker(record, stages, disabled, nativeReadonly) {
         const { active, type, won_status } = record.data;
-        if (!this.isDegraded() || record.resModel !== LEAD || !record.resId || !this.isCrmAction() ||
-            nativeReadonly || !record.isInEdition || !record.model.crmCanEdit?.() ||
-            active !== true || type !== "opportunity" || (won_status !== "pending" && won_status !== "won")) {
+        if (
+            !this.isDegraded() ||
+            record.resModel !== LEAD ||
+            !record.resId ||
+            !this.isCrmAction() ||
+            nativeReadonly ||
+            !record.isInEdition ||
+            !record.model.crmCanEdit?.() ||
+            active !== true ||
+            type !== "opportunity" ||
+            (won_status !== "pending" && won_status !== "won")
+        ) {
             return false;
         }
         const stagesSaved = Boolean(stages?.some?.(({ id }) => id !== record.data.stage_id?.id));
@@ -3931,11 +5075,17 @@ class CrmOfflineCoordinator {
 
     getUnavailableReasons(actions) {
         if (actions) {
-            const reasons = actions.map(({ action, facts }) => this.getCapability(action, facts).reason);
+            const reasons = actions.map(
+                ({ action, facts }) => this.getCapability(action, facts).reason
+            );
             return [...new Set(reasons.filter(Boolean))].map(getCrmOfflineReason);
         }
-        return this.removeGate?.getUnavailableReasons() ??
-            getCrmOfflineControlReasons((action, { target, event }) => this.gateDecision(action, target, event));
+        return (
+            this.removeGate?.getUnavailableReasons() ??
+            getCrmOfflineControlReasons((action, { target, event }) =>
+                this.gateDecision(action, target, event)
+            )
+        );
     }
 
     getFieldDecision(name, facts = {}) {
@@ -3966,17 +5116,22 @@ class CrmOfflineCoordinator {
         if (!sameCompanies(context?.allowed_company_ids, companyIds()) || this.revokedSelection) {
             return this.refuseOrUseOnline(op, degraded, "not_available");
         }
-        const facts = this.isCrmAction() ? {
-            ...this.view?.operationFacts?.(op),
-            ...this.mail.crmChatterWriteFacts(op, this.state.historyControls),
-        } : {};
+        const facts = this.isCrmAction()
+            ? {
+                  ...this.view?.operationFacts?.(op),
+                  ...this.mail.crmChatterWriteFacts(op, this.state.historyControls),
+              }
+            : {};
         const action =
             (baseAction === A.FORM_CREATE && facts.action === A.QUICK_CREATE) ||
             (baseAction === A.FORM_SAVE && EDIT_CONTROLS.has(facts.action))
                 ? facts.action
                 : baseAction;
         const pendingStateAction = this.hasPendingStateAction(ids);
-        const contextFacts = this.viewCapabilityContext({ ...facts, pendingStateAction, lostReasonId: op.params.lost_reason_id }, degraded);
+        const contextFacts = this.viewCapabilityContext(
+            { ...facts, pendingStateAction, lostReasonId: op.params.lost_reason_id },
+            degraded
+        );
         const decision = getCrmOfflineWriteRoute(action, contextFacts);
         if (decision.status !== S.PROTECTED_WRITE) {
             return decision;
@@ -3984,7 +5139,13 @@ class CrmOfflineCoordinator {
         const { stagesSaved, salespeopleSaved, tagsSaved, keyAvailable } = contextFacts;
         return {
             ...decision,
-            policy: { stagesSaved, salespeopleSaved, tagsSaved, keyAvailable, quickCreate: action === A.QUICK_CREATE },
+            policy: {
+                stagesSaved,
+                salespeopleSaved,
+                tagsSaved,
+                keyAvailable,
+                quickCreate: action === A.QUICK_CREATE,
+            },
         };
     }
 
@@ -4002,8 +5163,9 @@ class CrmOfflineCoordinator {
             return true;
         }
         const app = action?.id && this.menu.getCurrentApp();
-        return app?.xmlid === CRM_MENU_XML_ID && this.menu.getAll().some(
-            (menu) => menu.appID === app.id && menu.actionID === action.id
+        return (
+            app?.xmlid === CRM_MENU_XML_ID &&
+            this.menu.getAll().some((menu) => menu.appID === app.id && menu.actionID === action.id)
         );
     }
 
@@ -4067,15 +5229,56 @@ class CrmOfflineCoordinator {
         this.removeGate?.refresh(selector);
     }
 
+    isStockWriteControl(action, target) {
+        const controller = this.action.currentController;
+        const leadAction = this.isCrmLeadAction();
+        const mergeButton = 'button[name="action_merge"][type="object"]';
+        const mergeLeads = '.o_field_widget[name="opportunity_ids"]';
+        const mergeRows = `${mergeLeads} :is(.o_list_record_remove:has(button), .o_field_x2many_list_row_add button)`;
+        if (target.closest(`${mergeButton}, ${mergeRows}`)) {
+            return (
+                controller?.action?.res_model === STOCK_MERGE_MODEL ||
+                (leadAction &&
+                    Boolean(target.closest(`.o_dialog:has(${mergeButton}):has(${mergeLeads})`)))
+            );
+        }
+        if (!leadAction || this.view || target.closest(".o_dialog")) {
+            return false;
+        }
+        if (action === A.FORM_SAVE) {
+            return true;
+        }
+        if (action !== A.CONNECTION_ACTION) {
+            return false;
+        }
+        const item = target.closest(
+            'span.o-dropdown-item.o_menu_item[role="menuitem"]:not([href], [data-action-id])'
+        );
+        if (!item) {
+            return false;
+        }
+        if (item.classList.contains(STOCK_MERGE_CLASS)) {
+            return (
+                controller?.props?.type === "list" &&
+                item.parentElement.matches(
+                    ".o-dropdown--menu[role=menu]:not(.o-dropdown--menu-submenu)"
+                )
+            );
+        }
+        return item.querySelector(":scope > [data-icon]")?.dataset.icon === "archive";
+    }
+
     gateDecision(action, target, event) {
+        if (this.isDegraded() && this.isStockWriteControl(action, target)) {
+            return { status: S.UNAVAILABLE, reason: "change_not_saved" };
+        }
         if (!this.isCrmLeadAction() && action !== A.RECOVERY && action !== A.SAVED_STATE) {
             return this.getCapability(A.UNAVAILABLE_VIEW);
         }
-        if (action === A.FORM_SAVE && !this.view && this.isDegraded()) {
-            return { status: S.UNAVAILABLE, reason: "change_not_saved" };
-        }
-        if (target.closest(PENDING_ARTICLE) &&
-            ![A.PENDING_LEAD, A.PENDING_STAGE_MOVE, A.RECOVERY].includes(action)) {
+        if (
+            target.closest(PENDING_ARTICLE) &&
+            ![A.PENDING_LEAD, A.PENDING_STAGE_MOVE, A.RECOVERY].includes(action)
+        ) {
             return { status: S.UNAVAILABLE, reason: "pending_create" };
         }
         if (action === A.SAVED_STATE && this.isUnavailableMenu(target)) {
@@ -4094,7 +5297,8 @@ class CrmOfflineCoordinator {
                 : { status: S.UNAVAILABLE };
         }
         const field = target.closest(".o_field_widget[name]");
-        const quickCreateInput = action === A.FORM_FIELD && field?.closest(".o_kanban_quick_create");
+        const quickCreateInput =
+            action === A.FORM_FIELD && field?.closest(".o_kanban_quick_create");
         const kind = quickCreateInput ? A.QUICK_CREATE : action;
         const provided = this.view?.controlFacts?.(kind, { target, event }) ?? {};
         if (quickCreateInput) {
@@ -4115,8 +5319,11 @@ class CrmOfflineCoordinator {
 
     isMarkedControl(action, target) {
         if (target.dataset.crmOfflineAction !== action) {
-            return action === A.NOTE && target.matches(".odoo-editor-editable") &&
-                target.closest("[data-crm-offline-editor]")?.dataset.crmOfflineEditor === action;
+            return (
+                action === A.NOTE &&
+                target.matches(".odoo-editor-editable") &&
+                target.closest("[data-crm-offline-editor]")?.dataset.crmOfflineEditor === action
+            );
         }
         return (
             target.hasAttribute("data-available-offline") ||
@@ -4149,15 +5356,20 @@ class CrmOfflineCoordinator {
 
     canOpenSavedPipelineView(viewType) {
         const action = this.action.currentController?.action;
-        return action?.xml_id === PIPELINE && this.canUseSavedData() &&
-            this.state.pipelines.some((pipeline) =>
-                pipeline.actionId === action.id && pipeline.viewType === viewType
-            );
+        return (
+            action?.xml_id === PIPELINE &&
+            this.canUseSavedData() &&
+            this.state.pipelines.some(
+                (pipeline) => pipeline.actionId === action.id && pipeline.viewType === viewType
+            )
+        );
     }
 
     isUnavailableMenu(target) {
         const menuId = target.closest("[data-menu-xmlid]")?.dataset.menuXmlid;
-        return Boolean(menuId && !["crm.crm_menu_root", "crm.menu_crm_opportunities"].includes(menuId));
+        return Boolean(
+            menuId && !["crm.crm_menu_root", "crm.menu_crm_opportunities"].includes(menuId)
+        );
     }
 
     isSavedDestination(target, facts) {
@@ -4169,7 +5381,9 @@ class CrmOfflineCoordinator {
         }
         const menuId = target.closest("[data-menu-xmlid]")?.dataset.menuXmlid;
         const menu = menuId && this.menu.getAll().find((item) => item.xmlid === menuId);
-        const href = (target.matches("li.o_back_button") ? target.querySelector(":scope > a[href]") : target)?.getAttribute("href");
+        const href = (
+            target.matches("li.o_back_button") ? target.querySelector(":scope > a[href]") : target
+        )?.getAttribute("href");
         const url = href ? new URL(href, browser.location.href) : null;
         if (url && (url.origin !== browser.location.origin || url.username || url.password)) {
             return false;

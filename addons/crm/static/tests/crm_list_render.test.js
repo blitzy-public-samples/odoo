@@ -25,22 +25,34 @@ class Lead extends models.Model {
     _name = "crm.lead";
     active = fields.Boolean({ default: true });
     name = fields.Char();
-    priority = fields.Selection({ selection: [["0", "Low"], ["1", "High"]] });
+    priority = fields.Selection({
+        selection: [
+            ["0", "Low"],
+            ["1", "High"],
+        ],
+    });
     _records = [
         { id: 1, name: "First", priority: "0" },
         { id: 2, name: "Second", priority: "1" },
     ];
     _views = {
         "list,1": '<list><field name="name"/><field name="priority" widget="priority"/></list>',
-        "list,2": '<list js_class="crm_list"><field name="name"/><field name="priority" widget="priority"/></list>',
+        "list,2":
+            '<list js_class="crm_list"><field name="name"/><field name="priority" widget="priority"/></list>',
         search: "<search/>",
     };
 }
 
 defineModels({ ...crmModels, CrmLead: Lead });
-defineActions([1, 2].map((id) => ({
-    id, name: "Leads", cache: true, res_model: "crm.lead", views: [[id, "list"]],
-})));
+defineActions(
+    [1, 2].map((id) => ({
+        id,
+        name: "Leads",
+        cache: true,
+        res_model: "crm.lead",
+        views: [[id, "list"]],
+    }))
+);
 
 describe.current.tags("desktop");
 
@@ -68,7 +80,11 @@ function countListRenders() {
 }
 
 async function mountHealthyDesktop() {
-    const cache = new RPCCache("crm_list_render", session.registry_hash, session.browser_cache_secret);
+    const cache = new RPCCache(
+        "crm_list_render",
+        session.registry_hash,
+        session.browser_cache_secret
+    );
     setRPCCache(cache);
     after(() => {
         cache.retire();

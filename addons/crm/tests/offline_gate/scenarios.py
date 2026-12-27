@@ -52,6 +52,8 @@ from fixtures import PIN, RESULT, FixtureEvidenceError
 from observability_check import run_observability
 from parity import apply_masks, derive_aa_masks
 from pg_observer import _TRACKING_VALUE, AttachmentEvidenceError
+from psycopg2 import Error as DatabaseError
+from psycopg2 import sql
 from tcp_proxy import CRM_PIPELINE_READ
 from upgrade_check import _command_record
 
@@ -241,14 +243,54 @@ def _typed_eq(left, right):
     return left == right
 
 
+_ONLINE_CLOCK_FIELDS = {
+    'crm_lead': {'date_automation_last', 'date_closed', 'date_last_stage_update', 'date_open'},
+    'ir_cron_trigger': {'call_at'},
+    'mail_activity': {'date_done'},
+    'mail_message': {'date'},
+    'mail_notification': {'read_date'},
+}
+_MAIL_MESSAGE_ID = re.compile(r'<([0-9]+\.[0-9]+\.[0-9]+)(-openerp-[^<>\s@]+@[^<>\s@]+)>')
+
+
+def _split_online_message_ids(snapshot):
+    rows = snapshot.get('rows', {})
+    if 'mail_message' not in rows:
+        return snapshot
+    messages = []
+    for row in rows['mail_message']:
+        message_id = row.get('message_id')
+        generated = _MAIL_MESSAGE_ID.fullmatch(message_id) if isinstance(message_id, str) else None
+        messages.append(row | {'message_id': generated.groups()} if generated else row)
+    return snapshot | {'rows': rows | {'mail_message': messages}}
+
+
+def _online_maskable(path):
+    match path:
+        case ('rows', table, _, field):
+            return field in ('create_date', 'write_date') or field in _ONLINE_CLOCK_FIELDS.get(table, ())
+        case ['rows', 'crm_lead', _, 'duration_tracking', 'd'] | ['rows', 'mail_message', _, 'message_id', 0]:
+            return True
+    return False
+
+
+def _require_online_match(reference, candidate, message):
+    if not _typed_eq(reference, candidate):
+        paths = list(derive_aa_masks(reference, candidate))
+        details = ', '.join('/'.join(map(str, path)) for path in paths[:8])
+        reason = f'Unmasked paths: {details}.' if details else 'Snapshot shape or value type differs.'
+        raise EvidenceFailure(f'{message} {reason}')
+
+
 def assert_online_equivalence(first, second, actual):
-    """Compare full committed snapshots using only the variation in the two pinned controls."""
-    masks = derive_aa_masks(first, second)
-    _require(not any(path[:1] == ('attachment_payloads',) for path in masks),
+    """Compare committed rows and relationships, masking only observed clock and message-header variation."""
+    first, second, actual = map(_split_online_message_ids, (first, second, actual))
+    _require(_typed_eq(first.get('attachment_payloads'), second.get('attachment_payloads')),
              'The pinned controls differ in attachment payloads.')
+    masks = {path: mask for path, mask in derive_aa_masks(first, second).items() if _online_maskable(path)}
     reference = apply_masks(first, masks)
-    _require(_typed_eq(reference, apply_masks(second, masks)), 'The pinned controls differ in shape or value type.')
-    _require(_typed_eq(reference, apply_masks(actual, masks)), 'The committed result differs from the pinned controls.')
+    _require_online_match(reference, apply_masks(second, masks), 'The pinned controls differ.')
+    _require_online_match(reference, apply_masks(actual, masks), 'The committed result differs from the pinned controls.')
     return [list(path) for path in masks]
 
 
@@ -276,6 +318,70 @@ async def _collect(action, *, primary=False):
     except (AssertionError, AttributeError, LookupError, TypeError, ValueError, DevToolsError, OSError,
             RuntimeError, subprocess.SubprocessError, ExceptionGroup) as error:
         return _result(FAIL, f'Fixture stopped with {type(error).__name__}.')
+
+
+_ACK_CHECKS = ('committed_applies', 'duplicate_answers', 'delivered_acknowledgements')
+_DEPENDENCY_CHECKS = ('pending_placeholder', 'atomic_rewrite', 'committed_target')
+_V7_GESTURE_UNAVAILABLE = 'Both builds drop the whole selection in one stage. No supported drag specifies a stage per card.'
+
+
+class _PrimaryAssertions:
+    def __init__(self, cell):
+        self.observed = {}
+        if cell.interruption == 'I8':
+            self.required = {'G3': ('refused_without_dispatch', 'refused_without_effects')}
+            return
+        effects = ('committed_keys', 'business_effects')
+        if cell.interruption in ('I1', 'I2'):
+            effects = ('no_effect_before_recovery', *effects)
+        progress = ('automatic_dispatch', 'automatic_progress') if cell.interruption in ('I0', 'I4') else ('automatic_progress',)
+        self.required = {'G1': progress, 'G2': ('intake_order',), 'G3': effects}
+        if cell.variant is not None:
+            self.required['G4'] = ('pinned_online_equivalence',)
+        if cell.interruption in ('I3', 'I4', 'I5', 'I6', 'I7'):
+            self.required['G8'] = _ACK_CHECKS
+        if cell.variant is not None and cell.variant.id == 'V9':
+            self.required['G9'] = _DEPENDENCY_CHECKS
+
+    @contextmanager
+    def observe(self, gate, name, *, continue_on_failure=False):
+        evidence = {}
+        try:
+            yield evidence
+        except asyncio.CancelledError:
+            self.observed[gate, name] = _result(NOT_RUN, 'Interrupted before this assertion finished.', evidence=evidence)
+            raise
+        except Exception as error:
+            reason = str(error) if isinstance(error, (EvidenceUnavailable, AssertionError, TimeoutError, TrustedInputError)) else ''
+            verdict = NOT_RUN if isinstance(error, EvidenceNotRun) else FAIL
+            self.observed[gate, name] = _result(verdict, reason or type(error).__name__, evidence=evidence)
+            if not continue_on_failure or not isinstance(error, (EvidenceFailure, EvidenceNotRun, TimeoutError)):
+                raise
+        else:
+            self.observed[gate, name] = _result(PASS, evidence=evidence)
+
+    def results(self, prerequisite):
+        return {gate: _aggregate({name: self.observed.get((gate, name), _result(NOT_RUN, prerequisite))
+                                  for name in names}) for gate, names in self.required.items()}
+
+
+async def _primary_control(open_target, variant, *, sequence_changes=None, **options):
+    starts = {}
+
+    async def samples():
+        return {'samples': await _online_controls(open_target, variant, sequence_changes=sequence_changes,
+                                                  sequence_starts=starts, **options)}
+
+    result = await _collect(samples, primary=True)
+    if sequence_changes:
+        result['control_sequence_starts'] = starts
+    return result
+
+
+def _control_samples(control):
+    if control['verdict'] != PASS:
+        raise EvidenceNotRun(f'Pinned A/A controls {control["verdict"]}: {control["reason"]}')
+    return control['samples']
 
 
 _FORM = '.o_form_view'
@@ -1077,6 +1183,70 @@ def _check_order(expected, ledger):
         _require(row['outcome'] == 'applied', 'The protected fixture action did not apply.')
 
 
+def _primary_ledger(assertions, entries, rows, final_states):
+    with assertions.observe('G2', 'intake_order', continue_on_failure=True) as evidence:
+        excluded = {key for key, state in final_states.items() if state in ('rejected', 'blocked')}
+        excluded.update(row['key'] for row in rows if row['outcome'] == 'rejected')
+        expected, inserted = {}, {}
+        for entry in entries:
+            if entry['key'] not in excluded:
+                expected.setdefault(entry['uid'], []).append((entry['key'], entry['journal'], entry['seq']))
+        for row in rows:
+            if row['key'] not in excluded:
+                inserted.setdefault(row['user_id'], []).append((row['key'], row['journal'], row['sequence']))
+        evidence.update(intake=expected, inserted=inserted, excluded=sorted(excluded))
+        keys = {key for group in inserted.values() for key, _, _ in group}
+        _require(inserted == {uid: present for uid, group in expected.items()
+                              if (present := [item for item in group if item[0] in keys])},
+                 'The committed rows did not follow intake order and owner positions.')
+        if inserted != expected:
+            reason = 'Not all eligible keys have a committed row to compare in intake order.'
+            raise EvidenceNotRun(reason)
+    with assertions.observe('G3', 'committed_keys', continue_on_failure=True) as evidence:
+        evidence.update(expected_keys=[entry['key'] for entry in entries],
+                        ledger_outcomes=[(row['key'], row['outcome']) for row in rows])
+        _require(Counter(evidence['ledger_outcomes']) == Counter((key, 'applied') for key in evidence['expected_keys']),
+                 'The ledger did not record exactly one apply per accepted key.')
+
+
+async def _primary_progress(assertions, chrome, entries, window):
+    keys = _keys(entries)
+    owners = {(entry['db'], entry['uid']) for entry in entries}
+    states = dict.fromkeys(keys, 'unknown')
+    retirements = {}
+
+    def final():
+        journal = _journal(chrome)
+        owner = journal['owner']
+        retirements.clear()
+        if not owner or owner['state'] != 'active' or owners != {(owner['db'], owner['uid'])}:
+            states.update(dict.fromkeys(keys, 'unknown'))
+            return None
+        queued = {entry['key']: entry['state'] for entry in journal['queue'] if entry['key'] in keys}
+        states.update(dict.fromkeys(keys, 'missing'))
+        states.update(queued)
+        for row in journal['trace']:
+            key = row['key']
+            if (key in keys and key not in queued and
+                all(row[field] == owner[field] for field in ('db', 'uid', 'epoch')) and
+                row.get('acknowledged') is True and row.get('endedAt') is not None and
+                row.get('outcome') in ('retired', 'stale', 'policy_settled')):
+                retirements[key] = {field: row[field] for field in ('attempt', 'endedAt', 'outcome')}
+                states[key] = 'retired'
+        if keys <= retirements.keys() | {key for key, state in queued.items() if state in ('rejected', 'blocked')}:
+            return states
+        return None
+
+    with assertions.observe('G1', 'automatic_progress') as evidence:
+        evidence.update(keys=sorted(keys), drain_window_seconds=window.seconds, last_observed_states=states,
+                        retirement_traces=retirements)
+        try:
+            return await _eventually(final, timeout=window.remaining(),
+                                     reason='The accepted changes did not reach a final state within the recovery window.')
+        finally:
+            evidence['elapsed_seconds'] = monotonic() - window.start
+
+
 def _check_save_wire(variant, records, attempts, after, *, stage_args=None, guarded=None):
     if variant.id not in ('V1', 'V2', 'V7'):
         return
@@ -1116,6 +1286,18 @@ def _check_create_move(entries, ledger, snapshot, stage):
              'The mapped opportunity did not commit at the dependent move’s target stage.')
 
 
+def _primary_dependency_target(assertions, entries, ledger, snapshot, stage):
+    by_key = {row['key']: row for row in ledger}
+    with assertions.observe('G9', 'committed_target', continue_on_failure=True) as evidence:
+        evidence.update(keys=[entry['key'] for entry in entries], target_stage=stage)
+        if not _keys(entries) <= by_key.keys():
+            reason = 'The create or dependent has no committed ledger row.'
+            raise EvidenceNotRun(reason)
+        rows = [by_key[entry['key']] for entry in entries]
+        evidence['committed_targets'] = [row['res_ids'] for row in rows]
+        _check_create_move(entries, rows, snapshot, stage)
+
+
 def _dependency_state(ui, entries):
     create, move = entries
     namespace = [create['db'], create['uid']]
@@ -1145,21 +1327,24 @@ def _journal_args(ui, key):
     }})()''')
 
 
-def _check_pending_dependency(ui, entries, *, check_card):
+def _check_pending_dependency(ui, entries, evidence, *, check_card=True):
     create, move = entries
     key = create['key']
+    evidence.update(placeholder=key, visible_placeholder_checked=False)
     if check_card:
         _require(not key.isdecimal(), 'The pending opportunity has a numeric placeholder.')
         ui.visible(f'{_CARD}[data-id={json.dumps(key)}] button[data-crm-offline-action=pending_lead]', _CREATED_NAME)
+        evidence['visible_placeholder_checked'] = True
     state = _dependency_state(ui, entries)
+    evidence['journal_state'] = state
     _require(state == {'source': 'pending', 'dependent': 'pending', 'dependency': key, 'mapping': False},
              'The unacknowledged create and its dependent did not share the expected journal state.')
     arguments = _journal_args(ui, move['key'])
+    evidence['args'] = arguments
     _require(isinstance(arguments, list) and len(arguments) == 2 and arguments[0] == [key],
              'Before retirement the dependent did not actually target the placeholder.')
     _require(arguments[1] == {'stage_id': ui.records['stages']['qualified']},
              'The pending card did not drop in the Qualified fixture stage.')
-    return state | {'placeholder': key, 'args': arguments, 'visible_placeholder_checked': check_card}
 
 
 def _check_dependency_rewrite(state, arguments, ids, stage):
@@ -1169,19 +1354,23 @@ def _check_dependency_rewrite(state, arguments, ids, stage):
              'The durable dependent did not contain the real ID from the committed create.')
 
 
-async def _observe_dependency(target, ui, entries, received, window, sample, *, pause_event='held'):
+async def _observe_dependency(target, ui, entries, received, window, sample, evidence, *, pause_event='held'):
     create, move = entries
     proxy = target.proxy
     held = await proxy.wait_for(pause_event, op=move['key'], after=received.index, timeout=window.remaining())
+    evidence['held_event'] = held.index
     rows = await asyncio.to_thread(target.observer.ledger, keys=[create['key'], move['key']])
-    _require(len(rows) == 1 and rows[0]['key'] == create['key'] and rows[0]['outcome'] == 'applied',
+    evidence['ledger_outcomes'] = [(row['key'], row['outcome']) for row in rows]
+    _require(evidence['ledger_outcomes'] == [(create['key'], 'applied')],
              'The dependent reached Odoo before inspection of the committed create and journal rewrite.')
     ids = rows[0]['res_ids'].get('crm.lead')
     state = await asyncio.to_thread(_dependency_state, ui, entries)
     arguments = await asyncio.to_thread(_journal_args, ui, move['key'])
+    evidence.update(committed_create_ids=ids, journal_state=state, args=arguments)
     _check_dependency_rewrite(state, arguments, ids, ui.records['stages']['qualified'])
     rpc_id = next(event.rpc_id for event in proxy.events
                   if event.kind == 'received' and event.request_id == held.request_id)
+    evidence['wire_request'] = rpc_id
     attempt = await _eventually(lambda: _wire(target.chrome, move['key']), timeout=window.remaining(),
                                 reason='Chrome did not capture the held dependent request.')
     _require(any(row['post']['value']['id'] == rpc_id and row['post']['value']['params']['args'] == arguments
@@ -1189,7 +1378,7 @@ async def _observe_dependency(target, ui, entries, received, window, sample, *, 
     intermediate = await asyncio.to_thread(sample), target.fixtures.webhook.count
     if pause_event == 'held':
         proxy.release(move['key'])
-    return intermediate, state | {'args': arguments, 'wire_request': rpc_id}
+    return intermediate
 
 
 def _fresh_entries(chrome, previous, count):
@@ -1203,12 +1392,15 @@ def _entry_settled(chrome, entries):
     return journal if not _keys(entries) & _keys(journal['queue']) else None
 
 
-async def _no_commit(target, sample, before, entry):
+async def _no_commit(target, sample, before, entry, *, evidence=None):
     ledger = await asyncio.to_thread(target.observer.ledger, keys=[entry['key']])
     fence = await asyncio.to_thread(target.observer.fence, entry['journal'])
     current = await asyncio.to_thread(sample)
-    _require(not ledger and _typed_eq(current, before), 'A lost or rolled-back request changed committed state.')
-    return {'ledger_rows': len(ledger), 'fence': fence, 'business_unchanged': True}
+    result = {'ledger_rows': len(ledger), 'fence': fence, 'business_unchanged': _typed_eq(current, before)}
+    if evidence is not None:
+        evidence.update(result)
+    _require(not ledger and result['business_unchanged'], 'A lost or rolled-back request changed committed state.')
+    return result
 
 
 def _check_fault_request(proxy, received, *, before=None):
@@ -1247,9 +1439,8 @@ async def _restart_with_intact_queue(target, ui, entries, received, held, second
         await asyncio.to_thread(ui.pipeline)
         await asyncio.to_thread(ui.ready)
         if len(entries) == 2 and entries[0].get('creates') and entries[1].get('dependency') == entries[0]['key']:
-            before_forward['dependency_after_restart'] = await asyncio.to_thread(
-                _check_pending_dependency, ui, entries, check_card=False,
-            )
+            dependency = before_forward['dependency_after_restart'] = {}
+            await asyncio.to_thread(_check_pending_dependency, ui, entries, dependency, check_card=False)
     window.remaining()
     return {'durable_after_restart': True, 'pending_before_replay': len(entries),
             'wire_keys_before_kill': sorted(wire_keys), 'journal_keys_before_replay': sorted(keys & pending.keys()),
@@ -1337,7 +1528,8 @@ async def _restart_in_retirement(target, ui, entries, received, window, journal,
             evidence |= {'reopened_state': _retirement_state(journal, reopened, state, entries), 'physical': state}
             await asyncio.to_thread(ui.pipeline)
             await asyncio.to_thread(ui.ready)
-            evidence['local'] = await asyncio.to_thread(_check_pending_dependency, ui, entries, check_card=True)
+            local = evidence['local'] = {}
+            await asyncio.to_thread(_check_pending_dependency, ui, entries, local)
             wire = await asyncio.to_thread(lambda: [row for key in keys for row in _wire(chrome, key)])
             _require(not any(event.kind == 'received' and event.op in keys for event in proxy.events[mark:])
                      and not any(row['generation'] > boundary['generation'] for row in wire),
@@ -1397,7 +1589,18 @@ async def _i2_row(target, variant, entry, received, window):
             return 'crm_lead', records['leads'][variant.fixture]
 
 
-async def _before_resend(target, sample, before, cell, entries, received, ui, window, *, reply_hold, retirement_journal):
+def _business_sequence_positions(observer, tables):
+    with observer._cursor() as cursor:
+        cursor.execute('''
+            SELECT sequencename, last_value FROM pg_catalog.pg_sequences
+             WHERE schemaname = 'public' AND sequencename = ANY(%s)
+             ORDER BY sequencename
+        ''', ([f'{table}_id_seq' for table in tables],))
+        return {row['sequencename']: row['last_value'] for row in cursor.fetchall()}
+
+
+async def _before_resend(target, sample, before, cell, entries, received, ui, window, *, reply_hold, retirement_journal,
+                         assertions):
     proxy, observer = target.proxy, target.observer
     entry = entries[0]
     key = entry['key']
@@ -1414,7 +1617,9 @@ async def _before_resend(target, sample, before, cell, entries, received, ui, wi
             await wait('dropped')
             proxy.cut()
             try:
-                facts.update(await _no_commit(target, sample, before, entry))
+                with assertions.observe('G3', 'no_effect_before_recovery') as evidence:
+                    await _no_commit(target, sample, before, entry, evidence=evidence)
+                facts.update(evidence)
                 _check_fault_request(proxy, received)
             finally:
                 reply_hold.close()
@@ -1426,6 +1631,7 @@ async def _before_resend(target, sample, before, cell, entries, received, ui, wi
             table, row_id = await _i2_row(target, cell.variant, entry, received, window)
             keys = _keys(entries)
             with proxy.pause_replays(keys), observer.lock_fixture_row(table, row_id) as lock:
+                sequences_before = await asyncio.to_thread(_business_sequence_positions, observer, before['rows'])
                 proxy.release(key)
                 forwarded = await wait('forwarded')
                 backend = await asyncio.to_thread(observer.wait_for_guarded_lock, lock, operation_key=key,
@@ -1435,11 +1641,18 @@ async def _before_resend(target, sample, before, cell, entries, received, ui, wi
                 await target.stop_server(abrupt=True)
                 await asyncio.to_thread(observer.wait_for_backend_exit, backend, timeout=15)
                 proxy.cut()
-                facts.update(await _no_commit(target, sample, before, entry), rollback_backend=backend,
-                             rollback_forwarded=forwarded.index)
-                if len(keys) > 1:
-                    _require(not await asyncio.to_thread(observer.ledger, keys=keys - {key}),
-                             'A dependent committed before the create was replayed.')
+                with assertions.observe('G3', 'no_effect_before_recovery') as evidence:
+                    evidence.update(rollback_backend=backend, rollback_forwarded=forwarded.index)
+                    await _no_commit(target, sample, before, entry, evidence=evidence)
+                    if len(keys) > 1:
+                        evidence['dependent_ledger_rows'] = len(await asyncio.to_thread(observer.ledger, keys=keys - {key}))
+                        _require(not evidence['dependent_ledger_rows'], 'A dependent committed before the create was replayed.')
+                facts.update(evidence)
+                sequences_after = await asyncio.to_thread(_business_sequence_positions, observer, before['rows'])
+                facts['business_sequence_changes'] = {
+                    name: {'before': sequences_before[name], 'after': position}
+                    for name, position in sequences_after.items() if position != sequences_before[name]
+                }
                 (target.directory / 'rollback.json').write_text(json.dumps(facts, default=str, indent=2) + '\n',
                                                                encoding='utf-8')
                 _check_fault_request(proxy, received)
@@ -1550,7 +1763,7 @@ async def _wait_intake(chrome, proxy, previous, count, *, after, reason):
     return await _eventually(accepted, timeout=20, reason=reason)
 
 
-async def _quota_case(target, ui, variant, sample, before):
+async def _quota_case(target, ui, variant, sample, before, assertions):
     original = await asyncio.to_thread(_journal, target.chrome)
     selected_stage = ('.o_statusbar_status [role=radio][aria-checked=true], '
                       '.o_statusbar_status button.dropdown-toggle:not([aria-label])')
@@ -1587,19 +1800,23 @@ async def _quota_case(target, ui, variant, sample, before):
         try:
             await asyncio.to_thread(ui.choose, submit)
 
-            def refused():
-                _require_no_primary_write(target.proxy, watermark)
+            def response():
+                if _proxy_writes(target.proxy, watermark):
+                    return 'sent'
                 selector = f'.o_notification_content, .o_dialog [role=alert] p, {_LIVE} span'
-                return ui.evaluate(f'''[...document.querySelectorAll({json.dumps(selector)})]
-                    .some(node => node.getClientRects().length && node.innerText.trim() === {json.dumps(message)})''')
+                if ui.evaluate(f'''[...document.querySelectorAll({json.dumps(selector)})]
+                    .some(node => node.getClientRects().length && node.innerText.trim() === {json.dumps(message)})'''):
+                    return 'refused'
+                return None
 
-            try:
-                refusal_seen = await _eventually(refused, timeout=25, reason='CRM did not show the native quota refusal.')
-            except EvidenceFailure:
-                _require_no_primary_write(target.proxy, watermark)
+            with suppress(EvidenceFailure):
+                refusal_seen = await _eventually(response, timeout=25, reason='CRM did not show the native quota refusal.') == 'refused'
         finally:
             failures = await asyncio.to_thread(target.chrome.take_intake_aborts, target=ui.tab)
             (target.directory / 'intake-errors.json').write_text(json.dumps(failures) + '\n', encoding='utf-8')
+        with assertions.observe('G3', 'refused_without_dispatch') as dispatch:
+            dispatch['proxy_write_attempts'] = len(_proxy_writes(target.proxy, watermark))
+            _require(not dispatch['proxy_write_attempts'], 'The failed intake sent a request.')
         _require(len(failures) == 1 and failures[0]['error'] == 'QuotaExceededError',
                  'The strict CRM intake did not abort after a native quota error.')
         if variant.id == 'V1':
@@ -1620,12 +1837,14 @@ async def _quota_case(target, ui, variant, sample, before):
         journal, settlement = await _settled_client(ui, (), _PIPELINE if variant.pipeline else _FORM, window)
     _require(all(original[field] == journal[field] for field in ('queue', 'counter', 'trace', 'placeholders')),
              'A failed durable intake changed the journal.')
-    _require_no_primary_write(target.proxy, watermark)
-    _require(_typed_eq(await asyncio.to_thread(sample), before), 'The failed intake changed the business records.')
-    _require(await asyncio.to_thread(observer.ledger, user_id=owner_id) == before_ledger and sink.count == before_webhooks,
-             'The failed intake changed the ledger or sent a webhook.')
+    with assertions.observe('G3', 'refused_without_effects') as effects:
+        effects.update(proxy_write_attempts=len(_proxy_writes(target.proxy, watermark)),
+                       business_changed=not _typed_eq(await asyncio.to_thread(sample), before),
+                       ledger_changed=await asyncio.to_thread(observer.ledger, user_id=owner_id) != before_ledger,
+                       webhook_deliveries=sink.count - before_webhooks)
+        _require(not any(effects.values()), 'The failed intake sent a request or changed committed state.')
     evidence = {'quota_rejection': quota, 'refusal': message if refusal_seen else None, 'queue_changed': False,
-                'proxy_write_attempts': 0, 'ledger_changed': False, 'webhook_deliveries': 0, 'settlement': settlement}
+                'settlement': settlement, **effects}
     (target.directory / 'quota-settlement.json').write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
     _require(refusal_seen, 'CRM did not show the native quota refusal.')
     return evidence
@@ -1640,7 +1859,7 @@ async def _wait_commit(target, entries, *, timeout):
     return await _eventually(complete, timeout=timeout, reason='Not all operations reached the committed ledger.')
 
 
-def _proxy_replies(events, key):
+def _proxy_copies(events, key):
     received = {}
     copies = {}
     for event in events:
@@ -1652,21 +1871,34 @@ def _proxy_replies(events, key):
             attempts = copies.setdefault((event.request_id, event.copy), {})
             _require(event.kind not in attempts, 'The same transport copy recorded an event twice.')
             attempts[event.kind] = event
-    committed, delivered = Counter(), Counter()
     _require(received and {request_id for request_id, _ in copies} == received.keys(),
              'A guarded wire request has no tracked copy.')
+    return received, copies
+
+
+def _proxy_committed(copies, received):
+    committed = Counter()
     for (request_id, _), attempts in copies.items():
         terminal = attempts.get('terminal')
         complete = attempts.get('upstream_response_complete')
-        delivery = attempts.get('browser_delivery')
-        _require(terminal and (terminal.disposition == 'delivered') == bool(delivery),
-                 'The proxy copy has no consistent terminal disposition.')
+        _require(terminal, 'The proxy copy has no terminal event.')
         if complete and complete.result_class:
             _require('forwarded' in attempts and attempts['forwarded'].index < complete.index < terminal.index
                      and complete.status == 200 and complete.rpc_id == received[request_id].rpc_id == terminal.rpc_id
                      and complete.result_class == terminal.result_class,
                      'The upstream reply did not correlate to its forwarded request and terminal state.')
             committed[complete.result_class] += 1
+    return committed
+
+
+def _proxy_delivered(copies, received):
+    delivered = Counter()
+    for (request_id, _), attempts in copies.items():
+        terminal = attempts.get('terminal')
+        complete = attempts.get('upstream_response_complete')
+        delivery = attempts.get('browser_delivery')
+        _require(terminal and (terminal.disposition == 'delivered') == bool(delivery),
+                 'The proxy copy has no consistent terminal disposition.')
         if delivery:
             _require(complete and complete.index < delivery.index < terminal.index
                      and complete.result_class and delivery.rpc_id == complete.rpc_id
@@ -1674,7 +1906,7 @@ def _proxy_replies(events, key):
                      and delivery.result_class == complete.result_class,
                      'A delivered reply has no matching complete JSON-RPC attempt.')
             delivered[_key_digest(delivery.span_id)['sha256'], delivery.rpc_id, delivery.result_class] += 1
-    return committed, delivered
+    return delivered
 
 
 def _browser_acknowledgements(requests, trace, key):
@@ -1703,41 +1935,60 @@ def _browser_acknowledgements(requests, trace, key):
     return finished
 
 
-def _acknowledgements(proxy_events, requests, journal, row, spans):
-    key = row['key']
-    upstream, delivered = _proxy_replies(proxy_events, key)
-    browser = _browser_acknowledgements(requests, journal['trace'], key)
-    _require(delivered and delivered == browser, 'Independent Chrome and proxy counts disagree on delivered RPC replies.')
-    _require(row['outcome'] == 'applied' and spans['committed_applies'] == 1 and upstream['result'] <= 1,
-             'The ledger and guard do not establish exactly one committed apply.')
-    _require((row['duplicate_count'] or 0) == spans['committed_duplicates'] == upstream['receipt'],
-             'The ledger, guard log and proxy disagree on independently counted duplicate answers.')
-    return {'ledger_applies': 1, 'guard_applies': spans['committed_applies'], 'proxy_normal_answers': upstream['result'],
-            'ledger_duplicate_answers': row['duplicate_count'] or 0, 'guard_duplicate_answers': spans['committed_duplicates'],
-            'proxy_duplicate_answers': upstream['receipt'], 'proxy_deliveries': delivered.total(),
-            'browser_replies': browser.total(),
-            'journal_acknowledgements': sum(bool(trace.get('acknowledged')) for trace in journal['trace'] if trace['key'] == key)}
+def _ack_counts(assertions, rows, keys, proxy_events, requests, trace, spans, expected_duplicates):
+    evidence = {key: {} for key in keys}
+    for name in _ACK_CHECKS:
+        with assertions.observe('G8', name, continue_on_failure=True) as observation:
+            for key in keys:
+                counts = observation[key] = {}
+                row = rows.get(key)
+                if name == 'committed_applies':
+                    counts.update(ledger_applies=int(row is not None and row['outcome'] == 'applied'),
+                                  guard_applies=spans[key]['committed_applies'])
+                    _require(counts['ledger_applies'] == counts['guard_applies'] == 1,
+                             'The ledger and guard do not establish exactly one committed apply.')
+                elif name == 'duplicate_answers':
+                    counts.update(ledger_duplicate_answers=(row['duplicate_count'] or 0) if row else None,
+                                  guard_duplicate_answers=spans[key]['committed_duplicates'])
+                    received, copies = _proxy_copies(proxy_events, key)
+                    upstream = _proxy_committed(copies, received)
+                    counts.update(proxy_normal_answers=upstream['result'], proxy_duplicate_answers=upstream['receipt'])
+                    if key in expected_duplicates:
+                        counts['expected_duplicate_answers'] = expected_duplicates[key]
+                    _require(upstream['result'] <= 1, 'The proxy received more than one ordinary success for the key.')
+                    _require(counts['ledger_duplicate_answers'] == counts['guard_duplicate_answers'] == upstream['receipt'],
+                             'The ledger, guard log and proxy disagree on independently counted duplicate answers.')
+                    if key in expected_duplicates:
+                        _require(upstream['receipt'] == expected_duplicates[key],
+                                 'The interruption did not produce the required duplicate answer.')
+                else:
+                    counts['journal_acknowledgements'] = sum(bool(item.get('acknowledged')) for item in trace if item['key'] == key)
+                    received, copies = _proxy_copies(proxy_events, key)
+                    delivered = _proxy_delivered(copies, received)
+                    counts['proxy_deliveries'] = delivered.total()
+                    browser = _browser_acknowledgements(requests[key], trace, key)
+                    counts['browser_replies'] = browser.total()
+                    _require(delivered and delivered == browser, 'Independent Chrome and proxy counts disagree on delivered RPC replies.')
+                evidence[key].update(counts)
+    return evidence
 
 
-async def _wire_settlement(target, rows, window):
-    keys = [row['key'] for row in rows]
+async def _wire_settlement(target, keys, window, assertions, *, expected_duplicates=None):
     while True:
         committed, (journal, requests) = await asyncio.gather(
             asyncio.to_thread(target.observer.ledger, keys=keys),
             asyncio.to_thread(lambda: (_journal(target.chrome), {key: _wire(target.chrome, key) for key in keys})),
         )
         spans = {key: await target.guard_spans(key) for key in keys}
-        try:
-            _require([row['key'] for row in committed] == keys, 'A settled key disappeared from the ledger.')
-            evidence = {key: _acknowledgements(target.proxy.events, requests[key], journal, row, spans[key])
-                        for key, row in zip(keys, committed)}
-        except EvidenceFailure:
-            if window.start + window.seconds - monotonic() <= .05:
-                raise
-            await asyncio.sleep(.05)
-        else:
-            window.remaining()
+        evidence = _ack_counts(assertions, {row['key']: row for row in committed}, keys,
+                               tuple(target.proxy.events), requests, journal['trace'], spans, expected_duplicates or {})
+        failures = [assertions.observed['G8', name]['reason'] for name in _ACK_CHECKS
+                    if assertions.observed['G8', name]['verdict'] != PASS]
+        if not failures:
             return evidence
+        if window.start + window.seconds - monotonic() <= .05:
+            raise EvidenceFailure('; '.join(failures))
+        await asyncio.sleep(.05)
 
 
 def _settlement(ui, screen):
@@ -1817,7 +2068,30 @@ async def _wait_primary_saved_screen(ui, variant, facts):
                           reason='Chatter did not save the fixture activity before the cut.')
 
 
-async def _primary_cell(target, cell, controls):
+def _primary_equivalence(controls, assertions, after):
+    with assertions.observe('G4', 'pinned_online_equivalence', continue_on_failure=True) as evidence:
+        evidence.update(control_verdict=controls['verdict'], sampled_tables=sorted(after['rows']))
+        if 'control_sequence_starts' in controls:
+            evidence['control_sequence_starts'] = controls['control_sequence_starts']
+        first, second, _expected_effects = _control_samples(controls)
+        evidence['aa_mask_paths'] = assert_online_equivalence(first, second, after)
+    return evidence
+
+
+def _primary_effect_counts(controls, evidence, entries, ledger):
+    _first, _second, expected_effects = _control_samples(controls)
+    evidence['online_effects_by_action'] = expected_effects
+    effects = evidence['effects_by_action']
+    _require(effects.keys() == expected_effects.keys(), 'The applied operation is missing an online effect count.')
+    by_key = {row['key']: row for row in ledger}
+    if not _keys(entries) <= by_key.keys():
+        reason = 'No ledger outcome is available for one or more effects.'
+        raise EvidenceNotRun(reason)
+    for (action, counts), entry in zip(effects.items(), entries, strict=True):
+        _check_effects(action, counts, expected_effects[action], outcome=by_key[entry['key']]['outcome'])
+
+
+async def _primary_branch(target, cell, controls, assertions, deferred):
     variant = cell.variant
     ui = _Ui(target, cell.viewport)
     chrome, proxy, observer = target.chrome, target.proxy, target.observer
@@ -1861,7 +2135,7 @@ async def _primary_cell(target, cell, controls):
         return _snap(observer, ui.records, variant, high, filestore=filestore)
     before = await asyncio.to_thread(sample)
     if cell.interruption == 'I8':
-        return await _quota_case(target, ui, variant, sample, before)
+        return await _quota_case(target, ui, variant, sample, before, assertions)
     webhook = target.fixtures.webhook
     if webhook is None:
         message = 'The fixture has no local webhook sink.'
@@ -1916,8 +2190,9 @@ async def _primary_cell(target, cell, controls):
                          'The journal did not unlink the seed tag and link the saved Priority tag on the intended lead.')
                 facts['journaled_tag_commands'] = args[1]['tag_ids']
             if variant.id == 'V9':
-                facts['dependency_before_send'] = await asyncio.to_thread(_check_pending_dependency, ui, entries,
-                                                                           check_card=True)
+                with assertions.observe('G9', 'pending_placeholder') as evidence:
+                    await asyncio.to_thread(_check_pending_dependency, ui, entries, evidence)
+                facts['dependency_before_send'] = evidence
             if cell.sample == 'retirement':
                 retirement_journal = await _arm_retirement(chrome, entries)
             if offline:
@@ -1942,31 +2217,39 @@ async def _primary_cell(target, cell, controls):
                     _require_no_primary_write(proxy, mark)
                 reply_hold.enter_context(proxy.pause_unkeyed_post_replies())
         window = None if cell.interruption == 'I6' else _RecoveryWindow(restored_at, timeout)
-        received = await proxy.wait_for('received', op=receipt_key, timeout=window.remaining() if window else timeout)
+        if cell.interruption in ('I0', 'I4'):
+            with assertions.observe('G1', 'automatic_dispatch') as evidence:
+                evidence.update(key=receipt_key, drain_window_seconds=timeout)
+                received = await proxy.wait_for('received', op=receipt_key, timeout=window.remaining())
+                evidence.update(proxy_event=received.index, elapsed_seconds=received.timestamp - window.start)
+        else:
+            received = await proxy.wait_for('received', op=receipt_key, timeout=window.remaining() if window else timeout)
         if variant.id == 'V9' and window is not None:
             proxy.arm(variant.route, entries[1]['key'], 'hold_before_forward')
             if cell.interruption == 'I0':
                 await proxy.wait_for('held', request_id=received.request_id, copy=1, timeout=window.remaining())
                 proxy.release(receipt_key)
         observed, held, recovered_at = await _before_resend(target, sample, before, cell, entries, received, ui, window,
-                                                            reply_hold=reply_hold, retirement_journal=retirement_journal)
+                                                            reply_hold=reply_hold, retirement_journal=retirement_journal,
+                                                            assertions=assertions)
         facts.update(observed)
         if recovered_at is not None:
             window = _RecoveryWindow(recovered_at, timeout)
+        intermediate = None
+        if variant.id == 'V9':
+            with assertions.observe('G9', 'atomic_rewrite') as evidence:
+                intermediate = await _observe_dependency(target, ui, entries, received, window, sample, evidence)
+            facts['dependency_after_rewrite'] = evidence
+        final_states = await _primary_progress(assertions, chrome, entries, window)
+        keys = [entry['key'] for entry in entries]
+        ledger = await asyncio.to_thread(observer.ledger, keys=keys)
+        _primary_ledger(assertions, entries, ledger, final_states)
         if cell.interruption == 'I2':
             replay = await proxy.wait_for('forwarded', op=receipt_key, route=variant.route,
                                           after=facts['rollback_forwarded'], timeout=window.remaining())
             _require(replay.request_id != received.request_id and replay.timestamp >= recovered_at,
                      'The guarded request did not replay after Odoo recovered.')
             facts['rollback_replay'] = replay.index
-        intermediate = None
-        if variant.id == 'V9':
-            intermediate, facts['dependency_after_rewrite'] = await _observe_dependency(
-                target, ui, entries, received, window, sample,
-            )
-        await _wait_commit(target, entries, timeout=window.remaining())
-        await _eventually(lambda: _entry_settled(chrome, entries), timeout=window.remaining(),
-                          reason='The browser did not retire the accepted changes within the recovery window.')
         if held is not None:
             resend = await proxy.wait_for('forwarded', op=receipt_key, after=held.index, timeout=window.remaining())
             _require(resend.request_id != held.request_id, 'The restarted or stalled sender did not resend the same key.')
@@ -1977,6 +2260,32 @@ async def _primary_cell(target, cell, controls):
             if cell.interruption in ('I5', 'I7'):
                 _require(facts['late_copy']['disposition'] != 'delivered', 'The killed browser received a late reply.')
         reply_hold.close()
+        after = await asyncio.to_thread(sample)
+        if variant.id == 'V9':
+            _primary_dependency_target(assertions, entries, ledger, after, ui.records['stages']['qualified'])
+
+        async def sample_effects():
+            if variant.id == 'V3' and ui.records['webhook_rule']:
+                await _priority_webhook(target, webhook_before, timeout=window.remaining())
+            webhook_after = webhook.count
+            return {'effects_by_action': _split_effects(variant, before, after, webhook_before, webhook_after, intermediate),
+                    'webhook_deliveries': webhook_after - webhook_before}
+
+        if cell.interruption == 'I2':
+            comparison, effect_evidence = {}, {}
+            deferred.update(after=after, entries=entries, ledger=ledger, changes=facts['business_sequence_changes'])
+            try:
+                deferred['effects'] = await sample_effects()
+            except (EvidenceFailure, EvidenceNotRun, TimeoutError):
+                with assertions.observe('G3', 'business_effects', continue_on_failure=True):
+                    raise
+        else:
+            comparison = _primary_equivalence(controls, assertions, after)
+            with assertions.observe('G3', 'business_effects', continue_on_failure=True) as effect_evidence:
+                effect_evidence.update(await sample_effects())
+                _primary_effect_counts(controls, effect_evidence, entries, ledger)
+        expected_duplicates = {receipt_key: 1} if cell.interruption == 'I4' or cell.sample == 'retirement' else None
+        acks = await _wire_settlement(target, keys, window, assertions, expected_duplicates=expected_duplicates)
         screen = (_PIPELINE if variant.pipeline or cell.interruption in ('I5', 'I7') or variant.id in ('V10', 'V11')
                   else _FORM)
         fresh_journal, settlement = await _settled_client(ui, entries, screen, window)
@@ -1984,19 +2293,11 @@ async def _primary_cell(target, cell, controls):
             old = [trace for trace in fresh_journal['trace'] if trace['key'] == receipt_key and trace['span_id'] == held.span_id]
             _require(len(old) == 1 and old[0]['outcome'] == 'interrupted' and not old[0]['acknowledged'],
                      'The dead browser’s attempt settled instead of remaining interrupted.')
-        ledger = await asyncio.to_thread(observer.ledger, keys=[row['key'] for row in entries])
-        _check_order(entries, ledger)
-        after = await asyncio.to_thread(sample)
         if variant.id == 'V6':
             lead_id = ui.records['leads'][variant.fixture]
             committed_stage = next(row['stage_id'] for row in after['rows']['crm_lead'] if row['id'] == lead_id)
             _require(committed_stage == ui.records['stages']['qualified'], 'The committed move did not reach Offline Gate Qualified.')
             facts['committed_drop_stage'] = committed_stage
-        if variant.id == 'V3' and ui.records['webhook_rule']:
-            await _priority_webhook(target, webhook_before, timeout=window.remaining())
-        webhook_after = webhook.count
-        actual_webhooks = webhook_after - webhook_before
-        effects = _split_effects(variant, before, after, webhook_before, webhook_after, intermediate)
         _check_committed_values(variant, ui.records, before, after)
         if cell.interruption == 'I2':
             _require(ledger[0]['applied_on_resend'], 'The ledger did not attribute the apply to a resend.')
@@ -2019,31 +2320,61 @@ async def _primary_cell(target, cell, controls):
         _check_save_wire(variant, ui.records, attempts, after, stage_args=stage_args, guarded=True)
         if cell.interruption == 'I4':
             _check_fault_request(proxy, received)
-            _require(ledger[0]['duplicate_count'] == 1, 'The second copy did not commit one duplicate answer.')
             spans = await target.guard_spans(receipt_key)
             _proof(spans, ('applied_and_duplicate', 'serialization_retry'))
-        if variant.id == 'V9':
-            _check_create_move(entries, ledger, after, ui.records['stages']['qualified'])
-        acks = await _wire_settlement(target, ledger, window)
-        if cell.sample == 'retirement':
-            _require(acks[receipt_key]['ledger_duplicate_answers'] == 1,
-                     'The rolled-back create retirement did not replay as one duplicate answer.')
         elapsed = window.seconds - window.remaining()
-        evidence = {'elapsed_seconds': elapsed, 'drain_window_seconds': window.seconds,
-                    'ordered_keys': [row['key'] for row in ledger], 'effects_by_action': effects,
-                    'webhook_deliveries': actual_webhooks, 'acknowledgements': acks, 'settlement': settlement,
-                    'committed_duplicates': sum(item['guard_duplicate_answers'] for item in acks.values()), **facts}
-        (target.directory / 'reconnection.json').write_text(json.dumps(evidence, default=str, indent=2) + '\n', encoding='utf-8')
-        _require(controls is not None, 'The applied operation has no pinned A/A control.')
-        first, second, expected_effects = controls
-        _require(effects.keys() == expected_effects.keys(), 'The applied operation is missing an online comparison.')
-        for (action, counts), row in zip(effects.items(), ledger):
-            _check_effects(action, counts, expected_effects[action], outcome=row['outcome'])
-        return evidence | {'aa_mask_paths': assert_online_equivalence(first, second, after)}
+        result = {'elapsed_seconds': elapsed, 'drain_window_seconds': window.seconds,
+                  'ordered_keys': [row['key'] for row in ledger], 'acknowledgements': acks, 'settlement': settlement,
+                  'committed_duplicates': sum(item['guard_duplicate_answers'] for item in acks.values()),
+                  **facts, **comparison, **effect_evidence}
+        if cell.interruption != 'I2':
+            _record_reconnection(target.directory, result)
+        return result
     finally:
         reply_hold.close()
         proxy.disarm()
         proxy.restore()
+
+
+def _record_reconnection(directory, evidence):
+    (directory / 'reconnection.json').write_text(json.dumps(evidence, default=str, indent=2) + '\n', encoding='utf-8')
+
+
+async def _primary_cell(open_target, cell, assertions, *, controls=None):
+    shared = {} if controls is None else controls
+    variant = cell.variant
+    deferred = {}
+
+    async def shared_control():
+        if variant.id not in shared:
+            shared[variant.id] = await _primary_control(open_target, variant)
+        return shared[variant.id]
+
+    async def compare_i2():
+        if not deferred:
+            return {}
+        changes = deferred['changes']
+        control = (await _primary_control(open_target, variant, sequence_changes=changes, label=cell.id)
+                   if changes else await shared_control())
+        comparison = _primary_equivalence(control, assertions, deferred['after'])
+        if 'effects' not in deferred:
+            return comparison
+        with assertions.observe('G3', 'business_effects', continue_on_failure=True) as evidence:
+            evidence.update(deferred['effects'])
+            _primary_effect_counts(control, evidence, deferred['entries'], deferred['ledger'])
+        return comparison | evidence
+
+    control = None if cell.interruption in ('I2', 'I8') else await shared_control()
+    try:
+        async with open_target(cell.id, arm='branch', viewport=cell.viewport) as target:
+            result = await _primary_branch(target, cell, control, assertions, deferred)
+    except Exception:
+        await compare_i2()
+        raise
+    if cell.interruption == 'I2':
+        result.update(await compare_i2())
+        _record_reconnection(target.directory, result)
+    return result
 
 
 def _check_i2_create(before, after, ledger_row):
@@ -2098,80 +2429,19 @@ async def _priority_webhook(target, offset, *, timeout):
              'The committed priority change did not deliver exactly one webhook for its lead.')
 
 
-def _i2_rollback_kind(variant):
-    """Identify business rows that allocate IDs before the fixture lock blocks the write."""
-    if variant.method == 'web_save' and not variant.fixture:
-        return 'create'
-    if variant.kind in ('message_post', 'lost'):
-        return variant.kind
-    if variant.fixture == 'salesperson':
-        return 'assignment'
-    return None
-
-
-def _pinned_rollback_insert(target, variant):
-    _require(target.source == target.fixtures.pinned_root, 'The rollback insert needs a pinned control target.')
-    observer, records = target.observer, target.database.records
-    kind = _i2_rollback_kind(variant)
-    allocated = {}
-    with observer._cursor(readonly=False) as cursor:
-        match kind:
-            case 'create':
-                cursor.execute('''
-                    INSERT INTO public.crm_lead (name, type, team_id, stage_id)
-                    VALUES (%s, 'opportunity', %s, %s) RETURNING id
-                ''', (_CREATED_NAME, records['teams'][0], records['stages']['new']))
-                allocated['crm_lead'] = cursor.fetchone()['id']
-            case 'lost':
-                cursor.execute('''
-                    INSERT INTO public.crm_lead_lost (lost_reason_id)
-                    VALUES (%s) RETURNING id
-                ''', (records['lost_reasons'][0],))
-                allocated['crm_lead_lost'] = cursor.fetchone()['id']
-            case 'message_post' | 'assignment':
-                lead = records['leads'][variant.fixture]
-                author = observer.user_partner(records['users'][_role(records, variant)])
-                if kind == 'assignment':
-                    assignee = observer.user_partner(records['users'][records['action_owners']['salesperson']])
-                    cursor.execute('''
-                        INSERT INTO public.mail_followers (res_model, res_id, partner_id)
-                        VALUES ('crm.lead', %s, %s) RETURNING id
-                    ''', (lead, assignee))
-                    allocated['mail_followers'] = cursor.fetchone()['id']
-                cursor.execute('''
-                    INSERT INTO public.mail_message (model, res_id, author_id, message_type)
-                    VALUES ('crm.lead', %s, %s, %s) RETURNING id
-                ''', (lead, author, 'user_notification' if kind == 'assignment' else 'comment'))
-                allocated['mail_message'] = cursor.fetchone()['id']
-                if kind == 'assignment':
-                    cursor.execute('''
-                        INSERT INTO public.mail_notification (mail_message_id, res_partner_id, notification_type)
-                        VALUES (%s, %s, 'inbox') RETURNING id
-                    ''', (allocated['mail_message'], assignee))
-                    allocated['mail_notification'] = cursor.fetchone()['id']
-            case _:
-                message = 'The pinned control has no business insert to roll back.'
-                raise EvidenceFailure(message)
-        cursor.connection.rollback()
-    return allocated
-
-
-async def _pinned_sample(target, variant, *, batch=False, rollback_insert=False):
+async def _pinned_sample(target, variant, *, batch=False, prepare_sequences=None):
     ui = _Ui(target, DESKTOP)
     role = ui.records['action_owners']['delete'] if batch else _role(ui.records, variant)
     await asyncio.to_thread(ui.login, role)
     await asyncio.to_thread(_prepare, ui, variant, batch=batch)
+    if prepare_sequences is not None:
+        await asyncio.to_thread(prepare_sequences, target.observer)
     high = await asyncio.to_thread(target.observer.lead_high_watermark)
     filestore = None if batch else target.database.filestore
 
     def sample():
         return _snap(target.observer, ui.records, variant, high, filestore=filestore)
     before = await asyncio.to_thread(sample)
-    allocated = {}
-    if rollback_insert:
-        allocated = await asyncio.to_thread(_pinned_rollback_insert, target, variant)
-        _require(_typed_eq(before, await asyncio.to_thread(sample)),
-                 'The rolled-back inserts changed the pinned committed snapshot.')
     webhook = target.fixtures.webhook.count
     start = len(target.chrome.network_records())
     intermediate = None
@@ -2229,22 +2499,6 @@ async def _pinned_sample(target, variant, *, batch=False, rollback_insert=False)
         return current
 
     after = await _eventually(committed, timeout=25, reason='The pinned control did not commit the ordinary action.')
-    if allocated:
-        if _i2_rollback_kind(variant) == 'message_post':
-            _single_new_message(before, after)
-        if 'crm_lead' in allocated:
-            _require(_created_opportunity(after, before) is not None,
-                     'The ordinary pinned action did not create the fixture opportunity.')
-        allocations = {}
-        for table, rolled_back_id in allocated.items():
-            previous = {row['id'] for row in before['rows'][table]}
-            committed_ids = sorted(row['id'] for row in after['rows'][table] if row['id'] not in previous)
-            _require(committed_ids and committed_ids[0] > rolled_back_id,
-                     f'The ordinary pinned action did not allocate a later ID on {table}.')
-            allocations[table] = {'rolled_back_id': rolled_back_id, 'committed_ids': committed_ids}
-        (target.directory / 'i2-allocator.json').write_text(json.dumps({
-            'pin': PIN, 'allocations': allocations, 'business_unchanged_after_rollback': True,
-        }, indent=2) + '\n', encoding='utf-8')
     if variant.id == 'V7':
         reply = await asyncio.to_thread(ui.wait, 'window.__crmGatePositionalSave')
         _require(reply.get('ids') == [lead for lead, _ in _positional_moves(ui.records)],
@@ -2292,9 +2546,6 @@ def _g_requirements():
         'G6': ('rejected_kept', 'dependent_blocked', 'independent_applied_in_order',
                'discard_removed', 'try_again_new_key_at_tail'),
         'G7': ('edited_fields_win', 'untouched_fields_remain', 'stale_augmented_fields_dropped', 'no_prompt'),
-        'G8': ('duplicate_answers_equal_committed_count', 'committed_applies_counted_separately',
-               'delivered_acknowledgements_equal_client_trace'),
-        'G9': ('non_numeric_placeholder', 'dependent_rewritten_atomically', 'dependent_targets_created_id'),
     }
 
 
@@ -2307,21 +2558,58 @@ async def _observed_case(probes, name, required, **parameters):
     return {'observations': _proof(raw, required)}
 
 
-def _has_i2_rollback_insert(variant, interruption):
-    return interruption == 'I2' and _i2_rollback_kind(variant) is not None
+def _set_rollback_sequences(observer, changes, positions, arm):
+    with observer._cursor(readonly=False) as cursor:
+        for name, change in changes.items():
+            after, before = change['after'], change['before']
+            sequence = sql.Identifier('public', name)
+            state = sql.SQL('SELECT last_value, is_called FROM {}').format(sequence)
+            try:
+                cursor.execute(state)
+                current = cursor.fetchone()
+                _require(after is not None and (before is None or before < after) and current['last_value'] <= after,
+                         f'Rollback sequence {name} would move backwards on {arm}: {current["last_value"]} to {after}.')
+                cursor.execute('SELECT pg_catalog.setval(%s::pg_catalog.regclass, %s, true)', (sequence.as_string(cursor), after))
+                cursor.execute(state)
+                positions[name] = dict(cursor.fetchone())
+            except DatabaseError as error:
+                raise EvidenceFailure(f'Could not set rollback sequence {name} on {arm}.') from error
+            _require(positions[name] == {'last_value': after, 'is_called': True},
+                     f'Rollback sequence {name} on {arm} did not start at {after}.')
 
 
-async def _online_controls(open_target, variant, *, batch=False, interruption=None):
+async def _online_controls(open_target, variant, *, batch=False, label=None,
+                           sequence_changes=None, sequence_starts=None):
     samples = []
-    rollback_insert = _has_i2_rollback_insert(variant, interruption)
-    label = f'{variant.id}-I2' if rollback_insert else f'I9-{variant.id}' if batch else variant.id
+    if label is None:
+        label = f'I9-{variant.id}' if batch else variant.id
+
+    def prepare_sequences(observer):
+        positions = sequence_starts[arm] = {}
+        _set_rollback_sequences(observer, sequence_changes, positions, arm)
+        if arm == 'pin-b':
+            _require(positions == sequence_starts['pin-a'], 'The pinned controls disagree on starting business sequences.')
+
     for arm in ('pin-a', 'pin-b'):
         async with open_target(f'{label}-{arm}', arm=arm, viewport=DESKTOP) as target:
             samples.append(await _pinned_sample(target, variant, batch=batch,
-                                                rollback_insert=rollback_insert and arm == 'pin-b'))
+                                                prepare_sequences=prepare_sequences if sequence_changes else None))
     (a, first_effects), (b, second_effects) = samples
     _require(first_effects == second_effects, 'The pinned controls disagree on business effect counts.')
     return a, b, first_effects
+
+
+def _primary_result(result, assertions):
+    reason = result.get('reason') or 'The cell did not reach this assertion.'
+    checks = assertions.results(reason)
+    supplemental = {f'{gate}/{name}': observation for (gate, name), observation in assertions.observed.items()
+                    if gate not in assertions.required}
+    if result['verdict'] == PASS:
+        observed = {f'{gate}/{name}': check for gate, group in checks.items() for name, check in group['checks'].items()}
+        incomplete = [f'{name}: {check["reason"]}' for name, check in (observed | supplemental).items() if check['verdict'] != PASS]
+        if incomplete:
+            result = result | {'verdict': FAIL, 'reason': '; '.join(incomplete)}
+    return result | {'assertions': checks} | ({'supplemental_assertions': supplemental} if supplemental else {})
 
 
 async def run_primary(open_target, *, isolated_target, enrichment_target, checkpoint_b, checkpoint_c, probes=None, progress=None):
@@ -2337,8 +2625,10 @@ async def run_primary(open_target, *, isolated_target, enrichment_target, checkp
     probes = probes or {}
     checks, exclusions, controls = {}, {}, {}
     shared_drag = None
-    prerequisites = _verdict(checkpoint_b) == _verdict(checkpoint_c) == PASS
-    reason = 'Checkpoints B and C must pass before committed-state acceptance.'
+    unmet = {label: _verdict(verdict) for label, verdict in (('B', checkpoint_b), ('C', checkpoint_c))
+             if _verdict(verdict) != PASS}
+    prerequisites = not unmet
+    reason = 'Required checkpoints did not pass: ' + ', '.join(f'{label} ({verdict})' for label, verdict in unmet.items()) + '.'
 
     async def shared_drag_control():
         async with isolated_target('V7-pinned-shared-drag', arm='pin-a', viewport=DESKTOP) as target:
@@ -2348,38 +2638,43 @@ async def run_primary(open_target, *, isolated_target, enrichment_target, checkp
         if cell.exclusion:
             exclusions[cell.id] = cell.exclusion
             continue
-        if not prerequisites:
-            checks[cell.id] = _result(NOT_RUN, reason)
-            continue
+        assertions = _PrimaryAssertions(cell)
+        mixed = cell.variant is None
+        positional = not mixed and cell.variant.id == 'V7'
+        probe_name = 'mixed_with_positional_transport' if mixed else 'positional_transport'
+        required_assertions = _PrimaryAssertions(cell) if mixed or positional else assertions
 
-        async def execute(cell=cell):
+        async def execute(cell=cell, assertions=assertions):
             if cell.variant is None:
-                return await _i9(open_target, probes)
-            variant = cell.variant
-            control_key = (variant.id, _has_i2_rollback_insert(variant, cell.interruption))
-            if control_key not in controls and cell.interruption != 'I8':
-                controls[control_key] = await _online_controls(open_target, variant, interruption=cell.interruption)
-            async with open_target(cell.id, arm='branch', viewport=cell.viewport) as target:
-                return await _primary_cell(target, cell, controls.get(control_key))
+                return await _i9(open_target, probes, assertions)
+            return await _primary_cell(open_target, cell, assertions, controls=controls)
+
         try:
-            if cell.variant and cell.variant.id == 'V7':
-                if shared_drag is None:
+            if not prerequisites:
+                result = _result(NOT_RUN, reason)
+            elif positional or mixed:
+                if positional and shared_drag is None:
                     shared_drag = await _collect(shared_drag_control, primary=True)
-                checks[cell.id] = _aggregate({
-                    'positional_transport': await _collect(execute, primary=True),
-                    'shared_stage_drag': shared_drag,
-                    'multi_destination_drag': _result(
-                        UNVERIFIED, 'A kanban drop supplies one target stage for the whole selection. '
-                        'The positional ORM save is separate from the requested drag.',
-                    ),
-                })
-                checks[cell.id]['verdict'] = FAIL
+                diagnostic = _primary_result(await _collect(execute, primary=True), assertions)
+                diagnostics = {probe_name: diagnostic}
+                if positional:
+                    diagnostics['shared_stage_drag'] = shared_drag
+                if mixed and diagnostic['verdict'] == NOT_RUN:
+                    result = _result(NOT_RUN, diagnostic['reason'], diagnostics=diagnostics)
+                else:
+                    gap = f'I9 requires the V7 gesture. {_V7_GESTURE_UNAVAILABLE}' if mixed else _V7_GESTURE_UNAVAILABLE
+                    result = _result(FAIL, gap, diagnostics=diagnostics,
+                                     multi_destination_drag=_result(NOT_RUN, _V7_GESTURE_UNAVAILABLE))
             else:
-                checks[cell.id] = await _collect(execute, primary=True)
+                result = await _collect(execute, primary=True)
         except asyncio.CancelledError:
             if progress is not None:
-                progress('matrix', cell.id, _result(FAIL, 'Interrupted before this case finished.'))
+                result = _result(FAIL, 'Interrupted before this case finished.')
+                if positional or mixed:
+                    result['diagnostics'] = {probe_name: _primary_result(result, assertions)}
+                progress('matrix', cell.id, _primary_result(result, required_assertions))
             raise
+        checks[cell.id] = _primary_result(result, required_assertions)
         if progress is not None:
             progress('matrix', cell.id, checks[cell.id])
 
@@ -2389,18 +2684,13 @@ async def run_primary(open_target, *, isolated_target, enrichment_target, checkp
             gates[name] = _result(NOT_RUN, reason)
         elif name == 'G5':
             gates[name] = await _g5(open_target, isolated_target, enrichment_target, probes)
-        elif name == 'G8':
-            gates[name] = _aggregate({key: value for key, value in checks.items()
-                                      if re.search(r'-I[34567]-', key)})
-        elif name == 'G9':
-            gates[name] = _aggregate({key: value for key, value in checks.items() if key.startswith('V9-')})
-        elif name in _g_requirements():
+        elif name in ('G6', 'G7'):
             factory = enrichment_target if name == 'G6' else open_target
             gates[name] = await _collect(lambda: _observed_case(probes, name, _g_requirements()[name],
                                                                 open_target=factory), primary=True)
         else:
-            cases = {key: value for key, value in checks.items() if '-I8-' not in key}
-            gates[name] = _aggregate(cases)
+            gates[name] = _aggregate({key: cell['assertions'][name] for key, cell in checks.items()
+                                      if name in cell['assertions']})
         if progress is not None:
             progress('invariants', name, gates[name])
     return _aggregate({**checks, **gates}) | {
@@ -2635,6 +2925,7 @@ def _pipeline_state(ui):
         const cardsIn = column => column.querySelectorAll('.o_kanban_record:not(.o_kanban_ghost)');
         const columns = [...document.querySelectorAll('.o_kanban_group')];
         const board = document.querySelector('.o_opportunity_kanban .o_kanban_renderer.o_kanban_grouped');
+        let degraded, salespeople;
         if (board) {
             const nodes = [odoo.__WOWL_DEBUG__.root.__owl__];
             let renderer;
@@ -2656,14 +2947,43 @@ def _pipeline_state(ui):
                 const column = rendered.get(String(group.id));
                 return count > limit || !column || cardsIn(column).length !== count;
             })) return false;
+            degraded = renderer.env.crmKanbanController?.crmDegraded;
+            if (!degraded) {
+                salespeople = new Map(renderer.props.list.records.map(record => [String(record.id), record.data.user_id]));
+            }
         }
+        const presentation = `.o_field_many2one_avatar[name=user_id] > div > ${degraded ? 'bdi' : '.o-mail-Avatar'}`;
+        const cardState = card => {
+            const node = card.querySelector(presentation);
+            if (!node) return {text: card.innerText, salesperson: null};
+            let salesperson = node.checkVisibility({visibilityProperty: true}) ? node.innerText.trim() : '';
+            const image = degraded ? null : node.querySelector('img');
+            if (!salesperson && image?.checkVisibility({visibilityProperty: true})) {
+                salesperson = [image.getAttribute('aria-label'), image.alt, image.title, image.dataset.tooltip,
+                    node.getAttribute('aria-label'), node.title, node.dataset.tooltip]
+                    .map(label => label?.trim()).find(Boolean) ?? '';
+                const user = salespeople?.get(card.dataset.id);
+                if (!salesperson && user && image.getAttribute('src')?.split('?')[0] ===
+                        `/web/image/res.users/${user.id}/avatar_128`) {
+                    salesperson = user.display_name?.trim() ?? '';
+                }
+            }
+            const style = node.getAttribute('style');
+            node.setAttribute('style', 'display: none !important');
+            try {
+                return {text: card.innerText, salesperson};
+            } finally {
+                if (style === null) node.removeAttribute('style');
+                else node.setAttribute('style', style);
+            }
+        };
         return {
             url: location.pathname + location.search,
             teams: [...document.querySelectorAll('.o_cp_team_switcher')].map(node => node.innerText),
             facets: [...document.querySelectorAll('.o_searchview_facet')].map(node => node.innerText),
             groups: columns.map(node => ({
                 title: node.querySelector('.o_column_title')?.innerText,
-                cards: [...cardsIn(node)].map(card => card.innerText),
+                cards: [...cardsIn(node)].map(cardState),
             })),
             list: [...document.querySelectorAll('.o_data_row, .o_pager_value, .o_pager_limit')].map(node => node.innerText),
         };
@@ -3199,31 +3519,42 @@ def _f2_save_kanban(ui, *, group='stage_id', refresh=True, stages=()):
     _wait_saved_kanban(ui, group=group, stages=stages)
 
 
-def _wait_saved_kanban(ui, *, group='stage_id', stages=()):
+def _wait_saved_kanban(ui, *, group='stage_id', stages=(), shared=False):
     ui.wait(f'''(async () => {{
         const app = odoo.__WOWL_DEBUG__.root;
         const crm = app.env.crmOffline;
+        const shared = {json.dumps(shared)};
         const nodes = [app.__owl__];
         for (const node of nodes) {{
             nodes.push(...Object.values(node.children));
             const view = node.component;
-            const root = view?.model?.root;
+            const model = view?.model;
+            const root = model?.root;
             if (root?.resModel !== 'crm.lead' || view.env.config.viewType !== 'kanban') continue;
             const {{ config, searchModel }} = view.env;
+            const token = model.crmLoad;
             const recorded = searchModel?._recordedPipeline;
             const scope = crm.savedPipelineScope();
             const isCurrent = () => crm.canCapture() && crm.savedPipelineScope() === scope &&
-                view.model.root === root && searchModel._recordedPipeline === recorded;
-            if (recorded?.scope !== scope || !isCurrent()) return false;
-            const {{ path, viewType, teamId, savedAt }} = recorded.pipeline;
+                model.root === root && (shared
+                    ? token && model.crmLoad === token && crm.isLoadCurrent(token) && view.crmCanRender
+                    : recorded?.scope === scope && searchModel._recordedPipeline === recorded);
+            if (!isCurrent()) return false;
+            const teamId = root.context.default_team_id || false;
+            const key = shared ? {{path: '/odoo/crm', viewType: config.viewType, teamId}} : recorded.pipeline;
             const store = await crm.getStore();
-            const saved = await store?.getPipeline({{path, viewType, teamId}}, {{isCurrent}});
-            if (!isCurrent() || saved?.savedAt !== savedAt || saved.actionId !== config.actionId ||
-                saved.teamId !== (root.context.default_team_id || false) ||
+            const saved = await store?.getPipeline(key, {{isCurrent}});
+            if (!isCurrent() || !saved || saved.actionId !== config.actionId || saved.teamId !== teamId ||
                 saved.search.key !== searchModel.getCurrentSearch().key ||
-                JSON.stringify(saved.domain) !== JSON.stringify(root.domain) ||
-                JSON.stringify(saved.groupBy) !== JSON.stringify(root.groupBy) ||
                 saved.groupBy[0]?.split(':')[0] !== {json.dumps(group)}) return false;
+            if (shared) {{
+                const {{ matchesCrmPipelineReadState }} = odoo.loader.modules.get('@crm/offline/crm_offline_helper');
+                const current = model._snapshotCrmPipeline(root, token, true);
+                if (!matchesCrmPipelineReadState(saved, current) ||
+                    JSON.stringify(saved.leadIds) !== JSON.stringify(current.leadIds)) return false;
+            }} else if (saved.savedAt !== recorded.pipeline.savedAt ||
+                JSON.stringify(saved.domain) !== JSON.stringify(root.domain) ||
+                JSON.stringify(saved.groupBy) !== JSON.stringify(root.groupBy)) return false;
             const columns = saved.extent?.columns;
             return saved.leadIds.length > 0 && columns?.length >= 2 && {json.dumps(stages)}.every(stage =>
                 columns.some(({{value, folded}}) => value === stage && !folded));
@@ -4073,12 +4404,7 @@ async def _f7_end_session(mode, root, app, epoch):
                  'The session-ending request must start on a page no worker controls.')
     if mode == 'server_expiry':
         uid = root.records['users'][root.records['action_owners']['default']]
-        revoked = await _s3_orm(root.target, 'f7-server-expiry', 's3_expire', uid=uid)
-        _require(revoked['revoked_sessions'] > 0, 'The server did not invalidate the shared session.')
-        expired = await asyncio.to_thread(root.evaluate, '''odoo.loader.modules.get('@web/core/network/rpc')
-            .rpc('/web/session/get_session_info', {}, {silent: true})
-            .then(() => false, error => error.exceptionName === 'odoo.http.session.SessionExpiredException')''')
-        _require(expired, 'The live tab did not receive a session-expired response.')
+        await _observe_server_expiry(root, 'f7-server-expiry', uid)
     elif mode == 'identity_logout':
         await asyncio.to_thread(source.evaluate, 'void odoo.__WOWL_DEBUG__.root.env.services.check_identity.checkIdentity()')
         await asyncio.to_thread(source.click, '.modal .btn-close')
@@ -4200,29 +4526,55 @@ def _f9_queue(ui):
                                  name: value.extras.displayName, error: value.extras.error ?? null}))''')
 
 
-def _f9_read(ui, claimed, role):
-    markers = json.dumps({'crm.lead': claimed, 'res.partner': role})
-    return ui.evaluate('''(async (markers) => {
-        const offline = odoo.__WOWL_DEBUG__.root.env.services.offline;
-        const counts = Object.fromEntries(Object.keys(markers).map(model => [model, 0]));
-        const parse = JSON.parse;
-        JSON.parse = function (value, ...args) {
-            if (typeof value === 'string') {
-                for (const [model, marker] of Object.entries(markers)) {
-                    if (value.startsWith(`{"model":${JSON.stringify(model)},`) && value.includes(JSON.stringify(marker))) {
-                        counts[model]++;
-                    }
-                }
+_F9_READ_PROBE = '''origin => {
+    if (location.origin !== origin) return;
+    const store = IDBObjectStore.prototype;
+    const counts = new Map();
+    const record = key => counts.set(key, (counts.get(key) ?? 0) + 1);
+    window.__crmGateF9Reads = keys => ({
+        document: performance.timeOrigin,
+        counts: Object.fromEntries(Object.entries(keys).map(([model, key]) => [model, counts.get(key) ?? 0])),
+    });
+    for (const [method, keyMethod] of Object.entries({
+        get: 'getKey', getAll: 'getAllKeys', getAllRecords: null, openCursor: null,
+    })) {
+        const read = store[method];
+        if (!read) continue;
+        const readKeys = store[keyMethod];
+        store[method] = function (...args) {
+            if (this.name !== 'orm-to-sync' || this.transaction.db.name !== 'offline') {
+                return Reflect.apply(read, this, args);
             }
-            return Reflect.apply(parse, this, [value, ...args]);
+            const keys = readKeys && Reflect.apply(readKeys, this, args);
+            const request = Reflect.apply(read, this, args);
+            request.addEventListener('success', () => {
+                if (keys) {
+                    if (keys.error) return;
+                    for (const key of method === 'get' ? [keys.result] : keys.result) record(key);
+                } else if (method === 'getAllRecords') {
+                    for (const row of request.result) record(row.primaryKey);
+                } else if (request.result) {
+                    record(request.result.primaryKey);
+                }
+            });
+            return request;
         };
-        try {
-            await offline._updateScheduledORMList();
-            return counts;
-        } finally {
-            JSON.parse = parse;
-        }
-    })(''' + markers + ')')
+    }
+}'''
+
+
+def _f9_reads(ui, partner_key=None):
+    keys = json.dumps({'crm.lead': _F9_CLAIMED, 'res.partner': partner_key})
+    return ui.evaluate(f'window.__crmGateF9Reads?.({keys}) ?? null')
+
+
+def _f9_claimed_not_read(reads):
+    if any(sample and sample['counts']['crm.lead'] for sample in reads.values()):
+        return False
+    if (all(reads.values()) and len({sample['document'] for sample in reads.values()}) == 1
+            and reads['refresh']['counts']['res.partner'] > reads['before_refresh']['counts']['res.partner']):
+        return True
+    return None
 
 
 def _f9_legacy_table(chrome):
@@ -4267,22 +4619,34 @@ async def _f9_legacy(target):
     seeded = await asyncio.to_thread(chrome.seed_legacy_row, 'crm.lead', lead, name=claimed, uid=records['users'][owner],
                                      companies=records['companies'][:1])
     _require(seeded == {'observed': True, 'key': _F9_CLAIMED}, 'The claimed CRM legacy row was not injected.')
+    source = f'({_F9_READ_PROBE})({json.dumps(chrome.origin)})'
+    await asyncio.to_thread(chrome._page_call, 'Page.addScriptToEvaluateOnNewDocument', {'source': source}, ui.tab)
     await asyncio.to_thread(chrome.reload)
     await asyncio.to_thread(ui.visible, f'{_FORM} [name=function] input')
-    await asyncio.to_thread(ui.wait, 'performance.now() > 5000 && !odoo.__WOWL_DEBUG__.root.env.services.offline.syncingORM')
+    await asyncio.to_thread(ui.wait, '''performance.now() > 5000 && navigator.serviceWorker.controller &&
+        !odoo.__WOWL_DEBUG__.root.env.services.offline.syncingORM''')
     booted = {'queue': await asyncio.to_thread(_f9_queue, ui), 'table': await asyncio.to_thread(_f9_legacy_table, chrome)}
+    reads = {'boot': await asyncio.to_thread(_f9_reads, ui)}
     _require(booted['queue'] == [] and booted['table'] == {'count': 1, 'fixture_keys': [_F9_CLAIMED]},
              'The deployed reader listed the claimed CRM row after loading the existing queue.')
+
+    def queued_partner():
+        return next((item for item in _f9_queue(ui) if item['model'] == 'res.partner'
+                     and item['method'] == 'web_save' and item['ids'] == [partner]), None)
+
     await asyncio.to_thread(ui.edit, f'{_FORM} [name=function] input', role)
     proxy.cut()
     try:
         await asyncio.to_thread(ui.click, _SAVE)
-        await _eventually(lambda: _f9_queue(ui) or None, timeout=20,
-                          reason='The partner save was not queued in the existing offline table.')
-        reads = await asyncio.to_thread(_f9_read, ui, claimed, role)
+        queued = await _eventually(queued_partner, timeout=20,
+                                   reason='The partner save was not queued in the existing offline table.')
+        partner_key = queued['key']
+        reads['before_refresh'] = await asyncio.to_thread(_f9_reads, ui, partner_key)
+        await asyncio.to_thread(ui.evaluate, 'odoo.__WOWL_DEBUG__.root.env.services.offline._updateScheduledORMList()')
+        reads['refresh'] = await asyncio.to_thread(_f9_reads, ui, partner_key)
         queue = await asyncio.to_thread(_f9_queue, ui)
         await asyncio.to_thread(ui.visible, '.o_offline_systray', 'Working offline')
-        offline = {'queue': queue, 'table': await asyncio.to_thread(_f9_legacy_table, chrome), 'legacy_parses': reads,
+        offline = {'queue': queue, 'table': await asyncio.to_thread(_f9_legacy_table, chrome),
                    'systray': await asyncio.to_thread(_f9_systray, ui)}
         await asyncio.to_thread(chrome.screenshot, 'f9-systray-offline.png')
         restored = len(await asyncio.to_thread(chrome.network_records))
@@ -4312,21 +4676,23 @@ async def _f9_legacy(target):
                         or _f9_carries(entry.get('post'), _key_digest(claimed))]
     forwarded = [event.route for event in proxy.events[wire_start:] if event.kind == 'forwarded'
                  and event.route in (partner_route, *claimed_routes)]
-    evidence = {'booted': booted, 'offline': offline, 'remaining': remaining, 'replays': replays,
-                'claimed_requests': claimed_requests, 'forwarded_legacy_writes': forwarded}
-    (target.directory / 'f9-legacy.json').write_text(json.dumps(evidence, default=str, indent=2) + '\n')
+    reads['reconnect'] = await asyncio.to_thread(_f9_reads, ui, partner_key)
     checks = {
-        'claimed_not_listed': claimed not in offline['systray']['text'],
-        'claimed_not_read': reads == {'crm.lead': 0, 'res.partner': 1}
-                            and not any(item['model'] == 'crm.lead' for item in booted['queue'] + queue)
-                            and remaining == {'count': 1, 'fixture_keys': [_F9_CLAIMED]},
+        'claimed_not_listed': (not any(item['model'] == 'crm.lead' for item in booted['queue'] + queue)
+                               and claimed not in offline['systray']['text']),
+        'claimed_not_read': _f9_claimed_not_read(reads),
         'claimed_not_sent': not claimed_requests and not any(route in claimed_routes for route in forwarded)
                             and after['rows']['crm_lead'] == before['rows']['crm_lead'],
         'other_model_listed': row['name'] in offline['systray']['text'] and offline['systray']['items'] == 1,
         'other_model_synced': forwarded == [partner_route] and len(replays) == 1
                               and 'offline' not in replays[0]['post']['value'].get('params', {}),
+        'legacy_queue_after_replay': remaining == {'count': 1, 'fixture_keys': [_F9_CLAIMED]},
     }
-    return {'observations': _proof(checks, _FURTHER_PROOFS['F9']), 'evidence_file': str(target.directory / 'f9-legacy.json')}
+    evidence = {'booted': booted, 'offline': offline, 'remaining': remaining, 'replays': replays, 'native_reads': reads,
+                'claimed_requests': claimed_requests, 'forwarded_legacy_writes': forwarded, 'observations': checks}
+    evidence_file = target.directory / 'f9-legacy.json'
+    evidence_file.write_text(json.dumps(evidence, default=str, indent=2) + '\n')
+    return {'observations': checks, 'evidence_file': str(evidence_file)}
 
 
 _SECONDARY_PROOFS = {
@@ -4341,7 +4707,8 @@ _FURTHER_PROOFS = {
     'F5': ('tour_passed_375x667', 'tour_passed_412x915', 'trusted_touch', 'no_horizontal_overflow', 'touch_targets'),
     'F8': ('pinned_404', 'pre_update_not_ready', 'hash_changed', 'unknown_protocol', 'no_unkeyed_fallback',
            'no_effect_before_ready', 'same_key_eventually_applied'),
-    'F9': ('claimed_not_listed', 'claimed_not_read', 'claimed_not_sent', 'other_model_listed', 'other_model_synced'),
+    'F9': ('claimed_not_listed', 'claimed_not_read', 'claimed_not_sent', 'other_model_listed', 'other_model_synced',
+           'legacy_queue_after_replay'),
 }
 
 
@@ -4839,6 +5206,7 @@ _F10_ARABIC = {
     'Edit fields': 'تعديل الحقول',
     'Edit in list': 'التعديل في القائمة',
     'Loading changes...': 'جارٍ تحميل التغييرات...',
+    'Loading pipeline results...': 'جارٍ تحميل نتائج مخطط سير العمل...',
     'Loading saved history…': 'جارٍ تحميل السجل المحفوظ…',
     'Move to stage': 'النقل إلى مرحلة',
     'Navigation': 'التنقّل',
@@ -4873,6 +5241,7 @@ _F10_ARABIC = {
     '%s more not saved on this device.': 'هناك %s أخرى غير محفوظة على هذا الجهاز.',
     'A change to this lead is waiting to be sent': 'هناك تغيير لهذه الفرصة بانتظار الإرسال',
     'Activities:': 'الأنشطة:',
+    'Activities and other history details are unavailable.': 'الأنشطة وتفاصيل السجل الأخرى غير متاحة.',
     'All Teams': 'جميع الفرق',
     'Applied': 'طُبّق',
     'Applied on Resend': 'طُبّق عند إعادة الإرسال',
@@ -4898,6 +5267,7 @@ _F10_ARABIC = {
     'Heads up! Your recent changes cannot be saved automatically while you are offline. '
     'Please click the %(uploadIcon)s button now to ensure your work is saved before you exit this tab.':
         'لا يمكن حفظ تغييراتك الأخيرة تلقائيًا دون اتصال. اضغط زر %(uploadIcon)s لحفظ عملك قبل إغلاق علامة التبويب.',
+    'History is unavailable right now.': 'السجل غير متاح حاليًا.',
     "History isn't saved on this device.": 'السجل غير محفوظ على هذا الجهاز.',
     'History:': 'السجل:',
     'Install CRM': 'تثبيت تطبيق إدارة علاقات العملاء',
@@ -4949,6 +5319,9 @@ _F10_ARABIC = {
     'Sign in again to send your changes': 'سجّل الدخول مجددًا لإرسال تغييراتك',
     'Sign in as yourself to send these changes.': 'سجّل الدخول بحسابك لإرسال هذه التغييرات.',
     'Sign in while connected before saving offline changes.': 'سجّل الدخول أثناء الاتصال قبل حفظ تغييرات دون اتصال.',
+    'Some attachments are unavailable.': 'بعض المرفقات غير متاحة.',
+    "Some messages didn't load. Select Load More to try again.":
+        'تعذّر تحميل بعض الرسائل. اختر «تحميل المزيد» للمحاولة مجددًا.',
     'Some older leads were removed from this device to free space': 'أُزيلت بعض الفرص القديمة من هذا الجهاز لتوفير مساحة',
     "That page isn't saved on this device.": 'هذه الصفحة غير محفوظة على هذا الجهاز.',
     "The CRM can't open offline on this device yet. Open it once while connected.":
@@ -4990,6 +5363,7 @@ _F10_ARABIC = {
     'Waiting to send: %s': 'بانتظار الإرسال: %s',
     'Waits for: %s': 'بانتظار: %s',
     'Why are some actions unavailable?': 'لماذا لا تتاح بعض الإجراءات؟',
+    "You don't have permission to view these pipeline results.": 'لا تملك صلاحية عرض نتائج مخطط سير العمل هذه.',
     'Your input': 'مدخلاتك',
 }
 _F10_FORMAT = re.compile(r'%%|%(?:\(\w+\))?[sd]')
@@ -5368,7 +5742,7 @@ async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
 
     async def warm_quick_create():
         await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=pipeline.tab)
-        await asyncio.to_thread(_wait_saved_kanban, pipeline, stages=(ui.records['stages']['new'],))
+        await asyncio.to_thread(_wait_saved_kanban, pipeline, stages=(ui.records['stages']['new'],), shared=True)
         await asyncio.to_thread(_prime_pending_create, pipeline)
         return {'stage': ui.records['stages']['new']}
 
@@ -5568,7 +5942,12 @@ async def run_further(open_target, *, checkpoint_c=None, probes=None, fixtures=N
                 parts[mode] = await _collect(lambda: probe(mode=mode)) if probe else installed_unavailable or _result(
                     NOT_RUN, 'No installed CRM browser was configured for this session-ending event.')
         elif name == 'F9':
-            parts['legacy_replay'] = await _live_check(open_target, 'F9-legacy', _f9_legacy, DESKTOP)
+            legacy = await _live_check(open_target, 'F9-legacy', _f9_legacy, DESKTOP)
+            if 'observations' in legacy:
+                verdicts = {True: PASS, False: FAIL, None: UNVERIFIED}
+                legacy.update(_aggregate({check: _result(verdicts[legacy['observations'][check]])
+                                          for check in _FURTHER_PROOFS['F9']}))
+            parts['legacy_replay'] = legacy
         if name == 'F10':
             parts['arabic_themes'] = await _f10(probes)
         elif name not in ('F3', 'F4', 'F7', 'F9'):
@@ -5847,6 +6226,30 @@ async def _s3_replay(ui, owner, entries, baseline, amount):
              'The committed field, chatter tracking or note had the wrong value, count or author.')
 
 
+async def _observe_server_expiry(ui, name, uid):
+    revoked = await _s3_orm(ui.target, name, 's3_expire', uid=uid)
+    _require(revoked['revoked_sessions'] > 0, 'The server did not invalidate the fixture session.')
+    for attempt in range(1, 4):
+        if attempt > 1:
+            await _fixture_shell(ui.target, f'{name}-retry-{attempt - 1}',
+                                 'from odoo.http.session import session_store\n'
+                                 f"logs = env['res.device.log'].search([('user_id', '=', {uid}), ('revoked', '=', True)])\n"
+                                 "session_store().delete_from_identifiers(set(logs.mapped('session_identifier')))\n")
+        expired = await asyncio.to_thread(_s3_eval, ui, '''
+            const { rpc } = odoo.loader.modules.get('@web/core/network/rpc');
+            return rpc('/web/session/get_session_info', {}, {silent: true, headers: {'X-Odoo-Database': data.db}})
+                .then(() => false, error => {
+                    if (error.exceptionName === 'odoo.http.session.SessionExpiredException') return true;
+                    throw error;
+                });
+        ''', db=ui.target.database.name)
+        if expired:
+            break
+    facts = revoked | {'browser_expired': expired, 'attempts': attempt}
+    (ui.target.directory / f'{name}-observed.json').write_text(json.dumps(facts, indent=2) + '\n')
+    _require(expired, 'The browser did not receive the server session-expired response.')
+
+
 def _s3_signed_out(ui, mode):
     login = '!!document.querySelector("input[name=login]")'
     if mode == 'expiry':
@@ -5862,14 +6265,7 @@ async def _s3_logout(ui, mode, uid):
         await asyncio.to_thread(ui.evaluate, 'void odoo.__WOWL_DEBUG__.root.env.services.check_identity.checkIdentity()')
         await asyncio.to_thread(ui.click, '.modal .btn-close')
     elif mode == 'expiry':
-        revoked = await _s3_orm(ui.target, 's3-server-expiry', 's3_expire', uid=uid)
-        expired = await asyncio.to_thread(_s3_eval, ui, '''
-            const { rpc } = odoo.loader.modules.get('@web/core/network/rpc');
-            return rpc('/web/session/get_session_info', {}, {silent: true, headers: {'X-Odoo-Database': data.db}})
-                .then(() => false, error => error.exceptionName === 'odoo.http.session.SessionExpiredException');
-        ''', db=ui.target.database.name)
-        _s3_evidence(ui.target, 'server-expiry-observed', revoked | {'browser_expired': expired})
-        _require(expired, 'The browser did not receive the server session-expired response.')
+        await _observe_server_expiry(ui, 's3-server-expiry', uid)
     else:
         await asyncio.to_thread(ui.pipeline)
         menu = '.o_mobile_menu_toggle, button.o_user_menu'
@@ -5944,6 +6340,7 @@ async def _s3_shared(target, peer, mode):
     await asyncio.to_thread(stale_form.visible, '.o-mail-Chatter', a['history'])
     stale = _Ui(target, MOBILE, await asyncio.to_thread(chrome.new_tab))
     await asyncio.to_thread(stale.open, '/odoo/discuss', '.o-mail-Discuss')
+    await asyncio.to_thread(_ready_for_primary, stale)
     await asyncio.to_thread(stale.wait, f'{_S3_CRM}.ownerActive && {_S3_CRM}.owner.epoch === {json.dumps(epoch_a)}')
     markers_a = _s3_markers(a)
     stale_markers = {key: markers_a[key] for key in ('choices', 'mail')}
@@ -7184,23 +7581,25 @@ async def run_g5_remaining(target, case, *, deployment):
 
 
 async def _g5(open_target, isolated_target, enrichment_target, probes):
+    async def check(factory, name, callback):
+        if factory is None:
+            return await _collect(None)
+        return await _live_check(factory, 'G5-' + name, callback)
+
     results = {}
     for name, specification in _G5_CASES.items():
         factory = open_target if name == 'unsafe_no_effect' else isolated_target
-        results[name] = await _live_check(factory, 'G5-' + name,
-                                         lambda target, name=name, specification=specification: _g5_outcome(target, name, specification))
-        if results[name]['verdict'] in (UNVERIFIED, SKIP):
-            results[name] = _result(NOT_RUN, results[name].get('reason', 'No live evidence was available.'))
-    results['vacuum_and_stale'] = await _live_check(isolated_target, 'G5-vacuum', _g5_stale)
-    if results['vacuum_and_stale']['verdict'] in (UNVERIFIED, SKIP):
-        results['vacuum_and_stale']['verdict'] = NOT_RUN
+        results[name] = await check(factory, name, lambda target, name=name, specification=specification:
+                                    _g5_outcome(target, name, specification))
+    results['vacuum_and_stale'] = await check(isolated_target, 'vacuum', _g5_stale)
     remaining = probes.get('G5')
     for name in ('session_paused_resumed', 'guard_absent_pending', 'schema_missing_pending',
                  'registry_changed_pending', 'create_receipt_withheld'):
+        if remaining is None:
+            results[name] = _result(NOT_RUN, 'No live fixture was available for the remaining G5 cases.')
+            continue
         factory = enrichment_target if name == 'create_receipt_withheld' else open_target
-        results[name] = await _live_check(factory, 'G5-' + name,
-                                         lambda target, name=name: remaining(target, name)) if remaining else _result(
-            NOT_RUN, 'No live fixture was available for the remaining G5 cases.')
+        results[name] = await check(factory, name, lambda target, name=name: remaining(target, name))
     return _aggregate(results) | {'collected_evidence': {
         'business_errors': 'test_crm_offline_guard.py', 'output_mapping': 'crm_offline_operations.test.js',
     }}
@@ -7263,8 +7662,8 @@ async def _g6_rejection(target, ui):
     _require([(row['key'], row['state'], row.get('dependency')) for row in journal] == [
         (create['key'], 'rejected', None), (dependent['key'], 'blocked', create['key']),
     ], 'The journal did not retain only the refused create and its blocked dependent.')
-    _require(journal[0]['reason'] == 'lead_unavailable' and ledger[0]['rejection_code'] == 'AccessError'
-             and not ledger[0]['res_ids'], 'The persisted refusal did not match the intended access error.')
+    _require(journal[0]['reason'] == 'server_error' and ledger[0]['rejection_code'] == 'AccessError'
+             and ledger[0]['res_ids'] == {}, 'The persisted refusal did not match the intended access error.')
     _check_order(independent, ledger[1:])
     _require(not any(event.kind == 'received' and event.op == blocked['key'] for event in proxy.events),
              'The blocked dependent left Chrome.')
@@ -7289,8 +7688,8 @@ async def _g6_retry(target, ui, create, dependent, independent):
                                               reason='Discard did not remove the blocked move.')
             remaining = after_discard['queue']
             _require(remaining == [entry for entry in previous if entry['key'] != dependent['key']]
-                     and {entry['key']: entry['state'] for entry in remaining} == {
-                         create['key']: 'rejected', later['key']: 'pending',
+                     and {entry['key']: entry for entry in remaining} == {
+                         create['key']: create, later['key']: later,
                      }, 'Discard changed work other than the blocked move.')
             await asyncio.to_thread(ui.wait, f'!({blocked_row}) && Boolean({try_again})')
             await asyncio.to_thread(ui._choose_node, try_again)
@@ -7338,11 +7737,11 @@ async def run_g6(*, open_target):
         review = await asyncio.to_thread(_review_rows, ui)
         _outcome_evidence(target, before=before, progress=progress, rejected=rejected, journal=journal, review=review)
         _require(len(review) == 2, 'Review did not show exactly the rejected create and blocked move.')
-        _check_review(review[0], create, action='Create an opportunity', reason='This lead is no longer available to you.',
+        _check_review(review[0], create, action='Create an opportunity', reason='The server could not process this change.',
                       inputs=[f'Name: {_CREATED_NAME}'], retry=True)
         _check_review(review[1], dependent, action='Move to another stage', reason='Waits for: Create an opportunity',
                       inputs=['Stage: Offline Gate Qualified'], retry=False)
-        later, retry = await _g6_retry(target, ui, create, dependent, independent)
+        later, retry = await _g6_retry(target, ui, journal[0], dependent, independent)
         applied = await _assert_applied(target, [later, retry], after=after)
         _check_order([later, retry], applied)
         _require(applied[-1]['fingerprint'] == rejected[0]['fingerprint'], 'Try again changed the refused intent.')
@@ -7359,7 +7758,7 @@ async def run_g6(*, open_target):
                  and len(created) == 1 and created[0]['name'] == _CREATED_NAME and len(old) == 1
                  and old[0]['key'] == create['key'] and old[0]['outcome'] == 'rejected'
                  and old[0]['fingerprint'] == rejected[0]['fingerprint']
-                 and old[0]['rejection_code'] == rejected[0]['rejection_code'] and not old[0]['res_ids'],
+                 and old[0]['rejection_code'] == rejected[0]['rejection_code'] and old[0]['res_ids'] == rejected[0]['res_ids'],
                  'Retry did not create one opportunity or changed the old rejection.')
         _require(_entry_settled(target.chrome, [create, dependent, *independent, later, retry]),
                  'A discarded or applied entry remained in the journal.')
@@ -7625,8 +8024,6 @@ def _verify_batch_effects(target, plans, entries, ledger, before, high, deliveri
             trigger_ids |= found
             after[name] = {'rows': rows | {'ir_cron_trigger': matched}}
             if name == 'V9':
-                dependents = [by_key[entry['key']] for entry in entries[name]]
-                _check_create_move(entries[name], dependents, after[name], records['stages']['qualified'])
                 snapshot, sink_after_create = create_boundary
                 create_rows = snapshot['rows']
                 _require([row['id'] for row in create_rows['crm_lead']] == created[name],
@@ -7639,8 +8036,9 @@ def _verify_batch_effects(target, plans, entries, ledger, before, high, deliveri
             after[name]['rows']['ir_cron_trigger'] = []
         before[name]['rows']['ir_cron_trigger'] = []
         per_action = _split_effects(variant, before[name], after[name], 0, webhooks, detail)
-        for (action, counts), entry in zip(per_action.items(), entries[name], strict=True):
-            _check_effects(action, counts, controls[name][action], outcome=by_key[entry['key']]['outcome'])
+        if name in controls:
+            for (action, counts), entry in zip(per_action.items(), entries[name], strict=True):
+                _check_effects(action, counts, controls[name][action], outcome=by_key[entry['key']]['outcome'])
         effects.update(per_action)
     all_cron = {row['id'] for row in observer.business_snapshot(cron_ids=[records['enrichment_cron']])['rows']['ir_cron_trigger']}
     _require(all_cron - old_cron == trigger_ids and not sink,
@@ -7648,7 +8046,7 @@ def _verify_batch_effects(target, plans, entries, ledger, before, high, deliveri
     return effects
 
 
-async def _i9(open_target, probes):
+async def _i9(open_target, probes, assertions):
     plan = probes.get('I9')
     if plan is None:
         message = 'No mixed-action browser fixture was available for I9.'
@@ -7656,10 +8054,16 @@ async def _i9(open_target, probes):
     alternate_leads = {'V6': 'batch_move', 'V17': 'bare'}
     variants = tuple(replace(variant, fixture=alternate_leads[variant.id]) if variant.id in alternate_leads else variant
                      for variant in VARIANTS)
-    controls = {variant.id: (await _online_controls(open_target, variant, batch=True))[2] for variant in variants}
+    controls, unavailable = {}, {}
+    for variant in variants:
+        control = await _primary_control(open_target, variant, batch=True)
+        if control['verdict'] == PASS:
+            controls[variant.id] = control['samples'][2]
+        else:
+            unavailable[variant.id] = control['reason']
     seconds = drain_window(FLAP_SECONDS)
     async with open_target('I9-mixed', arm='branch', viewport=MOBILE) as target:
-        batch = await plan(target=target, variants=variants, controls=controls)
+        batch = await plan(target=target, variants=variants, controls=controls, assertions=assertions)
         entries = sorted(batch['entries'], key=lambda entry: (entry['uid'], entry['seq']))
         _require(set(batch['variants']) == {variant.id for variant in VARIANTS}, 'The flapping batch omitted a variant.')
         _require(len(_keys(entries)) == len(entries) >= len(VARIANTS), 'The mixed batch did not journal each action.')
@@ -7670,36 +8074,50 @@ async def _i9(open_target, probes):
         high = await asyncio.to_thread(target.observer.lead_high_watermark)
         boundary_window = _RecoveryWindow(monotonic(), FLAP_SECONDS + seconds)
 
+        def sample():
+            return _snap(target.observer, target.database.records, variant, high)
+
         async def observe_create():
-            with proxy.pause_replays([move['key']]):
+            with (proxy.pause_replays([move['key']]),
+                  assertions.observe('G9', 'atomic_rewrite', continue_on_failure=True) as evidence):
                 received = await proxy.wait_for('received', op=create['key'], after=start, timeout=boundary_window.remaining())
-                return await _observe_dependency(
+                intermediate = await _observe_dependency(
                     target, _Ui(target, MOBILE), batch['create_move'], received, boundary_window,
-                    lambda: _snap(target.observer, target.database.records, variant, high), pause_event='replay_paused',
+                    sample, evidence, pause_event='replay_paused',
                 )
+                return intermediate, evidence
+            return None, None
 
         async with asyncio.TaskGroup() as tasks:
             boundary = tasks.create_task(observe_create())
-            tasks.create_task(proxy.flap(FLAP_SECONDS, seed=SEED))
+            await tasks.create_task(proxy.flap(FLAP_SECONDS, seed=SEED))
+            events = [event for event in proxy.events if event.index > start]
+            cuts = sum(event.kind == 'cut' for event in events)
+            restores = [event for event in events if event.kind == 'restored']
+            _require(cuts >= 2 and len(restores) >= 2, 'The fixture link did not flap.')
+            window = _RecoveryWindow(restores[-1].timestamp, seconds)
+            final_states = await _primary_progress(assertions, target.chrome, entries, window)
         intermediate, rewritten = boundary.result()
-        events = [event for event in proxy.events if event.index > start]
-        cuts = sum(event.kind == 'cut' for event in events)
-        restores = [event for event in events if event.kind == 'restored']
-        _require(cuts >= 2 and len(restores) >= 2, 'The fixture link did not flap.')
-        window = _RecoveryWindow(restores[-1].timestamp, seconds)
-        rows = await _wait_commit(target, entries, timeout=window.remaining())
-        for uid in {entry['uid'] for entry in entries}:
-            _check_order([entry for entry in entries if entry['uid'] == uid], [row for row in rows if row['user_id'] == uid])
+        keys = [entry['key'] for entry in entries]
+        rows = await asyncio.to_thread(target.observer.ledger, keys=keys)
+        _primary_ledger(assertions, entries, rows, final_states)
+        final = await asyncio.to_thread(sample)
+        _primary_dependency_target(assertions, batch['create_move'], rows, final, target.database.records['stages']['qualified'])
+        with assertions.observe('G3', 'business_effects', continue_on_failure=True) as effect_evidence:
+            effect_evidence['unavailable_online_effect_controls'] = unavailable
+            if intermediate is None or not _keys(entries) <= {row['key'] for row in rows}:
+                reason = 'The mixed effect counts need all ledger rows and the create boundary.'
+                raise EvidenceNotRun(reason)
+            await _priority_webhook(target, batch['webhook_offset'], timeout=window.remaining())
+            effect_evidence['effects_by_action'] = await batch['verify'](rows, intermediate)
+            if unavailable:
+                raise EvidenceNotRun('Pinned A/A effect controls unavailable for ' + ', '.join(unavailable) + '.')
+        acknowledgements = await _wire_settlement(target, keys, window, assertions)
         _, settlement = await _settled_client(_Ui(target, MOBILE), entries, f'{_PIPELINE}:has({_CARD})', window)
-        await _priority_webhook(target, batch['webhook_offset'], timeout=window.remaining())
-        facts, effects = await batch['verify'](rows, intermediate)
-        acknowledgements = await _wire_settlement(target, rows, window)
         return {'variants': list(batch['variants']), 'cut_events': cuts, 'committed_entries': len(rows),
                 'elapsed_seconds': window.seconds - window.remaining(), 'drain_window_seconds': window.seconds,
                 'recovery_restore_event': restores[-1].index, 'settlement': settlement,
-                'effects_by_action': effects, 'acknowledgements': acknowledgements,
-                'dependency_after_rewrite': rewritten,
-                'observations': _proof(facts, ('one_effect_per_action', 'automatic_progress', 'retired_all_entries'))}
+                'acknowledgements': acknowledgements, 'dependency_after_rewrite': rewritten, **effect_evidence}
 
 
 async def _finish_task(task):

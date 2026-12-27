@@ -52,13 +52,17 @@ export const crmOfflineReasons = Object.freeze({
     pending_state_action: _t("A change to this lead is waiting to be sent"),
     pending_create: _t("Available after this opportunity is sent."),
     missing_pipeline: _t("This pipeline isn't saved on this device."),
+    pipeline_loading: _t("Loading pipeline results..."),
+    pipeline_access_denied: _t("You don't have permission to view these pipeline results."),
     missing_lead: _t("This lead isn't saved on this device."),
     missing_history: _t("History isn't saved on this device."),
     history_gap: _t("Older messages aren't saved on this device."),
     held_read: _t("This needs the connection."),
     unsaved_page: _t("That page isn't saved on this device."),
     evicted: _t("Some older leads were removed from this device to free space"),
-    persistence_not_granted: _t("This browser may clear saved changes if the device runs low on space."),
+    persistence_not_granted: _t(
+        "This browser may clear saved changes if the device runs low on space."
+    ),
     list_write: _t("Change this from the lead while you're offline."),
     needs_connection: _t("Needs a connection."),
     change_not_saved: _t("This change needs a connection. It was not saved."),
@@ -96,7 +100,10 @@ export function formatSavedAge(savedAt) {
     if (saved.hasSame(today(), "day")) {
         return _t("Saved at %s", time);
     }
-    return _t("Saved %(weekday)s %(time)s", { weekday: formatDate(saved, { format: "ccc" }), time });
+    return _t("Saved %(weekday)s %(time)s", {
+        weekday: formatDate(saved, { format: "ccc" }),
+        time,
+    });
 }
 
 export const crmOfflineReviewActions = Object.freeze({
@@ -171,16 +178,20 @@ export function formatReviewField(field, value) {
         return _t("Cleared: %s", label);
     }
     if (field === "tag_ids") {
-        const delta = value.map(([command, id]) => command === x2ManyCommands.LINK
-            ? _t("Add %s", formatCount(id))
-            : _t("Remove %s", formatCount(id))
+        const delta = value.map(([command, id]) =>
+            command === x2ManyCommands.LINK
+                ? _t("Add %s", formatCount(id))
+                : _t("Remove %s", formatCount(id))
         );
         if (!delta.length) {
             return "";
         }
         value = formatList(delta);
-    } else if (field === "user_id" || field === "lost_reason_id" ||
-        (field === "stage_id" && typeof value === "number")) {
+    } else if (
+        field === "user_id" ||
+        field === "lost_reason_id" ||
+        (field === "stage_id" && typeof value === "number")
+    ) {
         value = formatCount(value);
     }
     return _t("%(field)s: %(value)s", { field: label, value });
@@ -216,7 +227,13 @@ export function formatUnsavedCount(count) {
     return count > 0 ? _t("%s more not saved on this device.", formatCount(count)) : "";
 }
 
-export function formatQueueStatus({ pending = 0, rejected = 0, sending, paused, ownerActive = true }) {
+export function formatQueueStatus({
+    pending = 0,
+    rejected = 0,
+    sending,
+    paused,
+    ownerActive = true,
+}) {
     if (!ownerActive) {
         return [crmOfflineReasons.owner_ended];
     }
@@ -237,7 +254,9 @@ export function formatQueueStatus({ pending = 0, rejected = 0, sending, paused, 
     } else if (pending > 0) {
         const count = formatCount(pending);
         labels.push(
-            pending === 1 ? _t("%s change waiting to send", count) : _t("%s changes waiting to send", count)
+            pending === 1
+                ? _t("%s change waiting to send", count)
+                : _t("%s changes waiting to send", count)
         );
     }
     if (rejected > 0) {

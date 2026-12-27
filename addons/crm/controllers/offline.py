@@ -270,7 +270,19 @@ def _recordable_business_failure(exc):
     return not isinstance(exc, HTTPException) or isinstance(exc, NotFound)
 
 
+def _target_refusal(exc):
+    exc._crm_offline_rejection = 'target'
+    return exc
+
+
+def _related_refusal(exc):
+    exc._crm_offline_rejection = 'business'
+    return exc
+
+
 def _refusal_reason(exc):
+    if reason := getattr(exc, '_crm_offline_rejection', None):
+        return reason
     if isinstance(exc, OfflineOperationRefused):
         return 'guard'
     if isinstance(exc, (AccessDenied, AccessError, MissingError)):
@@ -377,7 +389,7 @@ class _Operation:
             ON CONFLICT (key) DO NOTHING RETURNING id
         ''', self.key, uid, self.journal, self.sequence, self.fingerprint, self.kind,
             *(self.path[1:] if self.supported_path else (None, None)), outcome, code,
-            _canonical(self.targets) if self.targets else None, self.resend if outcome != 'rejected' else False,
+            _canonical(self.targets) if self.targets is not None else None, self.resend if outcome != 'rejected' else False,
             self.when, uid, uid)
         if arbitrate:
             query = SQL('WITH reserved AS (%s) SELECT id, pg_try_advisory_xact_lock(%s) FROM reserved', query, self.lock_id)
@@ -389,6 +401,8 @@ class _Operation:
 
     def reject(self, exc, reservation):
         code = _rejection_code(exc)
+        if getattr(exc, '_crm_offline_rejection', None) == 'business':
+            self.targets = {}
         # The session lock survives releasing the reservation for the independent insert.
         self.cr.execute(SQL('SELECT pg_advisory_lock(%s)', self.lock_id))
         try:
@@ -409,10 +423,10 @@ class _Operation:
             watermark = self.fence(cursor)
             if self.existing(cursor):
                 raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
-            if self.sequence <= watermark:
-                raise _fenced_refusal(OfflineOperationRefused(_STALE), self.key)
-            if not self.insert(cursor, 'rejected', _rejection_code(exc)):
+            if not (row_id := self.insert(cursor, 'rejected', _rejection_code(exc))):
                 raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
+            if self.sequence <= watermark:
+                cursor.execute(SQL("UPDATE crm_offline_operation SET confirmed_date = timezone('UTC', now()) WHERE id = %s", row_id))
             self.advance_fence(cursor, watermark)
         span.emit(f'refused:{code}')
         raise _fenced_refusal(exc, self.key, rejected=True)
@@ -432,6 +446,8 @@ class _Operation:
                 with self.env.registry.cursor() as cursor:
                     self.advance_fence(cursor, self.fence(cursor))
             exc = _stored_refusal(row['rejection_code'])
+            if row['res_ids'] == {} and _refusal_reason(exc) == 'target':
+                _related_refusal(exc)
             if isinstance(exc, _ActivityAlreadyDone):
                 span.emit(f'refused:{_STATE}')
                 return False
@@ -468,6 +484,18 @@ class _Operation:
             self.targets = {'crm.lead': self.args[0]}
         return _policy_refusal(self)
 
+    def classify_failure(self, exc):
+        if getattr(exc, '_crm_offline_rejection', None) or _refusal_reason(exc) != 'target':
+            return
+        if self.method == 'action_feedback':
+            if self._feedback is not None and self._feedback[1] != 'write':
+                return
+        else:
+            ids = [self.args[0]] if self.kind == 'message_post' else self.args[0]
+            if ids and _readable_ids(self.env, {self.model: ids})[self.model] != ids:
+                return
+        _related_refusal(exc)
+
     def apply_reserved(self, row_id, reservation, watermark, span):
         failure = None
         with self.cr.savepoint() as business:
@@ -487,15 +515,15 @@ class _Operation:
                 exc = failure
             else:
                 exc = OfflineOperationRefused(_INVALID)
+            self.classify_failure(exc)
             self.reject(exc, reservation)
             span.emit(f'rejected:{type(exc).__name__}')
             if isinstance(exc, _ActivityAlreadyDone):
                 return False
             if self.intake == 'online' and not self.resend:
                 exc._crm_offline_native = (
-                    (type(exc) is UnlinkBlockedError and self.method == 'web_unlink')
-                    or (type(exc) in (UserError, ValidationError)
-                        and (self.method in ('web_save', 'web_save_multi') or self.kind == 'message_post'))
+                    type(exc) is UnlinkBlockedError if self.method == 'web_unlink'
+                    else type(exc) in (UserError, ValidationError)
                 )
             raise _fenced_refusal(exc, self.key, rejected=True)
         self.save_result(row_id, event, ids)
@@ -505,16 +533,21 @@ class _Operation:
 
     def run(self, span):
         with self.cr.savepoint(flush=False) as reservation:
+            row = self.existing(self.cr)
+            if not row and (refusal := self.policy(self.kwargs)):
+                reservation.close()
+                return self.reject_ineligible(refusal, span)
             watermark = self.fence(self.cr)
-            if row := self.existing(self.cr):
+            if row:
                 if row['outcome'] == 'rejected':
                     reservation.close()
                 return self.replay(row, watermark, span)
             if self.sequence <= watermark:
+                # A rejection can commit below the fence without updating the journal row.
+                with self.env.registry.cursor() as cursor:
+                    if self.existing(cursor):
+                        raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
                 raise _fenced_refusal(OfflineOperationRefused(_STALE), self.key)
-            if refusal := self.policy(self.kwargs):
-                reservation.close()
-                return self.reject_ineligible(refusal, span)
             if row_id := self.insert(self.cr, 'applied'):
                 return self.apply_reserved(row_id, reservation, watermark, span)
             raise ConcurrencyError(_DISPOSITION_NOT_VISIBLE)
@@ -690,13 +723,17 @@ def _apply_feedback(operation, args, kwargs):
     cr = operation.cr
     activity, access = operation._feedback_target()
     if not activity:
-        raise _missing_record(operation.env)
+        raise _target_refusal(_missing_record(operation.env))
     if not access or (access == 'unlink' and activity.date_done):
-        raise AccessError(activity.env._('Access Denied'))
+        raise _target_refusal(AccessError(activity.env._('Access Denied')))
     if activity.res_model != 'crm.lead':
         raise OfflineOperationRefused(_UNSUPPORTED)
     if access == 'write':
-        _lock_rows(activity)
+        try:
+            _lock_rows(activity)
+        except MissingError as exc:
+            _target_refusal(exc)
+            raise
     if activity.date_done:
         raise _ActivityAlreadyDone()
     # The request still commits after False, so rolled-back activity callbacks must not run.
@@ -705,10 +742,10 @@ def _apply_feedback(operation, args, kwargs):
     try:
         if not (result := operation.apply('mail.activity', 'action_feedback', args, kwargs)):
             # Native completion returns no message for an ongoing activity only if its lead is gone.
-            raise _missing_record(operation.env)
+            raise _related_refusal(_missing_record(operation.env))
         if access != 'write':
             # Unlink access allows native orphan cleanup, not posting on a live lead.
-            raise AccessError(activity.env._('Access Denied'))
+            raise _target_refusal(AccessError(activity.env._('Access Denied')))
         cr.flush()
         activity_callbacks = cr.postcommit
     finally:
@@ -947,8 +984,7 @@ _PATHS = {
         _note_shape, {'crm.lead': ('message_post', '_get_allowed_message_params')},
     ),
     ('call_kw', 'mail.activity', 'action_feedback'): (
-        _activity_shape, {'mail.activity': ('action_feedback', '_action_done', 'action_archive', 'write', 'unlink'),
-                          'crm.lead': ('message_post_with_source',)},
+        _activity_shape, {'mail.activity': ('action_feedback', '_action_done', 'action_archive', 'write', 'unlink')},
     ),
 }
 
@@ -1103,9 +1139,9 @@ def _creation_action_hooks(env, model, method):
     return hooks
 
 
-def _creation_default_hooks(env, cls, *, guarded_lead=False):
+def _creation_default_hooks(env, cls, *, guarded=False):
     hooks = [(parent, 'default_get') for parent in cls._inherits]
-    expanding_types = ('one2many', 'many2many', 'properties') if guarded_lead else ('one2many', 'many2many')
+    expanding_types = ('one2many', 'many2many', 'properties') if guarded else ('one2many', 'many2many')
     fields = {field.name: field for field in cls._fields.values() if field.inverse or field.type in expanding_types}
     if not fields:
         return hooks
@@ -1114,10 +1150,15 @@ def _creation_default_hooks(env, cls, *, guarded_lead=False):
     ]).field_id.mapped('name')
     for name, field in fields.items():
         context_default = f'default_{name}' in env.context
+        if guarded and (cls._name, name) == ('crm.lead.lost', 'lead_ids'):
+            # The Lost route supplies the validated lead IDs as this default.
+            if field.type == 'many2many' and not field.inverse:
+                continue
+            return None
         if not (field.default or name in configured or context_default):
             continue
         # The guarded save boundary already restricts tag commands to links and unlinks.
-        if guarded_lead and context_default and name == 'tag_ids' and field.type == 'many2many' and not field.inverse:
+        if guarded and cls._name == 'crm.lead' and context_default and name == 'tag_ids' and field.type == 'many2many' and not field.inverse:
             continue
         if field.type in expanding_types:
             return None
@@ -1128,16 +1169,16 @@ def _creation_default_hooks(env, cls, *, guarded_lead=False):
     return hooks
 
 
-def _lead_creation_default_hooks(env, cls, allowed):
-    providers = (models.BaseModel.default_get, UtmMixin.default_get)
+def _guarded_creation_default_hooks(env, cls, allowed):
+    providers = (models.BaseModel.default_get,)
+    if cls._name == 'crm.lead':
+        providers += (UtmMixin.default_get,)
     if (_untrusted_method(cls, 'default_get', allowed)
             or any(base.__dict__['default_get'] not in providers for base in cls.__mro__ if 'default_get' in base.__dict__)):
         return None
-    if _untrusted_method(env.registry['ir.default'], '_get_model_defaults', allowed):
-        return None
     if any(field.default and not allowed.issuperset(field._modules) for field in cls._fields.values()):
         return None
-    if (hooks := _creation_default_hooks(env, cls, guarded_lead=True)) is None:
+    if (hooks := _creation_default_hooks(env, cls, guarded=True)) is None:
         return None
     hooks.extend((parent, 'write') for parent in cls._inherits)
     if cls.default_get is UtmMixin.default_get and (env.is_superuser() or not env.user.has_group('sales_team.group_sale_salesman')):
@@ -1148,8 +1189,8 @@ def _lead_creation_default_hooks(env, cls, allowed):
     return hooks
 
 
-def _literal_write_hooks(action):
-    if action.evaluation_type != 'value' or not action.update_path:
+def _object_write_hooks(action):
+    if not action.update_path:
         return None
     registry = action.env.registry
     path = action.update_path.split('.')
@@ -1165,8 +1206,14 @@ def _literal_write_hooks(action):
     if not field or field.name != action.update_field_id.name:
         return None
 
-    hooks = _write_field_hooks(registry, field, may_remove=action.update_m2m_operation != 'add')
-    if hooks is not None and action.update_property:
+    literal_add = action.evaluation_type == 'value' and action.update_m2m_operation == 'add'
+    hooks = _write_field_hooks(registry, field, may_remove=not literal_add)
+    if hooks is None:
+        return None
+    if action.evaluation_type == 'equation' and field.type in ('one2many', 'many2many'):
+        # The expression can return ORM commands beyond the literal operation setting.
+        hooks.extend((field.comodel_name, method) for method in ('create', 'write', 'unlink'))
+    if action.update_property:
         hooks.append((action.model_name, 'write'))
     return hooks
 
@@ -1174,7 +1221,7 @@ def _literal_write_hooks(action):
 def _action_hooks(action):
     state, model = action.state, action.model_name
     if state == 'object_write':
-        return _literal_write_hooks(action)
+        return _object_write_hooks(action)
     if state in ('object_create', 'object_copy'):
         target = action.crud_model_name
         if not target:
@@ -1228,10 +1275,12 @@ def _native_hooks(env, model, method):
                     yield model, 'message_post'
         if model == 'crm.lead':
             yield from _SCORING_HOOKS
+            yield model, '_message_log_batch'
             if method == 'create':
                 yield from ((model, inverse) for inverse in _CONTACT_INVERSES.values())
-                yield model, '_prepare_create_values'
-                yield model, '_add_missing_default_values'
+        if method == 'create' and model in ('crm.lead', 'crm.lead.lost'):
+            yield model, '_prepare_create_values'
+            yield model, '_add_missing_default_values'
     elif method == 'unlink':
         if issubclass(cls, env.registry['mail.thread']):
             yield from _THREAD_MUTATIONS['unlink']
@@ -1239,6 +1288,8 @@ def _native_hooks(env, model, method):
             yield 'calendar.event', 'write'
         elif model == 'mail.message':
             yield 'ir.attachment', 'unlink'
+    elif model == 'mail.activity' and method == '_action_done':
+        yield 'crm.lead', 'message_post_with_source'
     elif method in _CONTACT_INVERSES.values() and model == 'crm.lead':
         yield 'res.partner', 'write'
     elif method == 'message_post_with_source':
@@ -1277,22 +1328,22 @@ def _web_push_configured(env):
             and bool(env['mail.push.device'].sudo().search_count([], limit=1)))
 
 
-def _hook_effects(env, pending, allowed, rules):
+def _hook_effects(env, pending, origin_models, allowed, rules):
     visited_hooks, visited_models = set(), set()
     while pending:
         model, method = hook = pending.pop()
         if hook in visited_hooks:
             continue
         visited_hooks.add(hook)
-        if model not in env or _untrusted_method(env.registry[model], method, allowed):
+        if model not in env or (model in origin_models and _untrusted_method(env.registry[model], method, allowed)):
             return None
         if method == '_notify_thread_by_sms' and 'sms' in env['res.users']._fields['notification_type'].get_values(env):
             return None
         if model == 'crm.lead' and any(method == inverse and env.registry[model]._fields[name].inverse != inverse
                                        for name, inverse in _CONTACT_INVERSES.items()):
             return None
-        if hook == ('crm.lead', '_add_missing_default_values'):
-            if (default_hooks := _lead_creation_default_hooks(env, env.registry[model], allowed)) is None:
+        if model in origin_models and method == '_add_missing_default_values' and model in ('crm.lead', 'crm.lead.lost'):
+            if (default_hooks := _guarded_creation_default_hooks(env, env.registry[model], allowed)) is None:
                 return None
             pending.extend(default_hooks)
         elif method in ('name_create', 'copy', 'copy_data', 'default_get'):
@@ -1306,10 +1357,6 @@ def _hook_effects(env, pending, allowed, rules):
         actions = list(rules[model].action_server_ids)
         while actions:
             action = actions.pop()
-            action_class = env.registry[action._name]
-            runner = f'_run_action_{action.state}'
-            if any(_untrusted_method(action_class, name, allowed) for name in ('run', '_get_runner', runner, f'{runner}_multi')):
-                return None
             if action.state == 'multi':
                 actions.extend(action.child_ids)
             elif (hooks := _action_hooks(action)) is None:
@@ -1330,8 +1377,8 @@ def _unsafe_hook_effects(env, effects, push_configured=None):
     ))
 
 
-def _unsafe_hooks(env, pending, allowed, rules):
-    return _unsafe_hook_effects(env, _hook_effects(env, pending, allowed, rules))
+def _unsafe_hooks(env, pending, origin_models, allowed, rules):
+    return _unsafe_hook_effects(env, _hook_effects(env, pending, origin_models, allowed, rules))
 
 
 def _active_automation(env):
@@ -1402,9 +1449,9 @@ def _unsafe_paths(env, paths):
             yield name
             continue
         hooks = _path_hooks(path)
+        origin_models = _PATHS[path][1]
         save = path == ('call_kw', 'crm.lead', 'web_save')
-        base_hooks = [*hooks, *(('crm.lead', inverse) for inverse in _CONTACT_INVERSES.values())] if save else hooks
-        effects = _hook_effects(env, base_hooks, allowed, rules)
+        effects = _hook_effects(env, hooks.copy(), origin_models, allowed, rules)
         base_unsafe = _unsafe_hook_effects(env, effects, push_configured)
         if base_unsafe:
             yield name
@@ -1415,7 +1462,7 @@ def _unsafe_paths(env, paths):
             intents.update({('crm.lead', inverse): (f'field:{field}',) for field, inverse in _CONTACT_INVERSES.items()})
         notifies, enables_push = [], []
         for hook, suffixes in intents.items():
-            effects = _hook_effects(env, [*hooks, hook], allowed, rules)
+            effects = _hook_effects(env, [*hooks, hook], origin_models, allowed, rules)
             if _unsafe_hook_effects(env, effects, push_configured):
                 yield from (f'{name}:{suffix}' for suffix in suffixes)
             elif not base_unsafe:
@@ -1483,7 +1530,7 @@ def _unsafe_intent(operation):
     env = operation.env
     hooks = _path_hooks(operation.path)
     hooks.extend(_intent_hooks(operation))
-    return _unsafe_hooks(env, hooks, _allowed_modules(), _active_automation(env))
+    return _unsafe_hooks(env, hooks, _PATHS[operation.path][1], _allowed_modules(), _active_automation(env))
 
 
 def _schema_ready(env):
@@ -1604,7 +1651,7 @@ def _filter_offline_diagnostics(record):
 
 
 for _native_logger in (
-    'odoo.http', 'odoo.http.server', 'odoo.service.model', 'odoo.sql_db',
+    'odoo.api', 'odoo.http', 'odoo.http.server', 'odoo.service.model', 'odoo.sql_db',
     'odoo.addons.base.models.ir_http', 'odoo.addons.base.models.ir_actions',
 ):
     logging.getLogger(_native_logger).addFilter(_filter_offline_diagnostics)
@@ -1693,6 +1740,11 @@ class CrmOfflineDataSet(DataSet):
         context = dict(kwargs['context'] or {}, active_model='crm.lead', active_ids=lead_ids, default_lead_ids=lead_ids)
         values = {'lost_reason_id': reason, 'lost_feedback': feedback}
         [wizard] = self.call_kw('crm.lead.lost', 'web_save', [[], values], {'context': context, 'specification': {}})
+        saved = request.env['crm.lead.lost'].with_context(context).browse(wizard['id'])
+        saved.fetch(['lead_ids'])
+        # The relation cache includes leads that the recordset filters out.
+        if set(saved._cache.get('lead_ids', ())) != set(lead_ids):
+            raise OfflineOperationRefused(_STATE)
         return self.call_button('crm.lead.lost', 'action_lost_reason_apply', [[wizard['id']]], {'context': context})
 
     @http.route(_READY_PATH, type='jsonrpc', auth='user', methods=['POST'], readonly=_offline_write_cursor)

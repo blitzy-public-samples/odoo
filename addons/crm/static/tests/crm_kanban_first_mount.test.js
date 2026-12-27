@@ -42,7 +42,9 @@ const CARD = ".o_kanban_record";
 
 for (const replyDuringRender of [false, true]) {
     test.tags("desktop");
-    test(`CRM focuses search before setting up cards with a ${replyDuringRender ? "fast" : "held"} reply`, async () => {
+    test(`CRM sets up cards like stock Kanban with a ${
+        replyDuringRender ? "fast" : "held"
+    } reply`, async () => {
         let reply;
         let setups;
         let focusedAtSetup;
@@ -65,10 +67,10 @@ for (const replyDuringRender of [false, true]) {
             },
         });
 
-        async function measure(jsClass, releaseEarly) {
+        async function measure(jsClass) {
             reply = Promise.withResolvers();
             after(reply.resolve);
-            releaseDuringRender = releaseEarly ? reply.resolve : undefined;
+            releaseDuringRender = replyDuringRender ? reply.resolve : undefined;
             setups = 0;
             focusedAtSetup = true;
             await mountView({
@@ -83,7 +85,7 @@ for (const replyDuringRender of [false, true]) {
                 searchViewArch: `<search><field name="name"/></search>`,
             });
             expect(SEARCH).toBeFocused();
-            if (!releaseEarly) {
+            if (!replyDuringRender) {
                 expect(CARD).toHaveCount(0);
                 expect(setups).toBe(0);
                 reply.resolve();
@@ -91,13 +93,12 @@ for (const replyDuringRender of [false, true]) {
             await waitFor(`${CARD}:text(Second opportunity)`);
             expect(CARD).toHaveCount(2);
             expect(SEARCH).toBeFocused();
-            expect(focusedAtSetup).toBe(true);
             destroyApp();
-            return setups;
+            return { setups, focusedAtSetup };
         }
 
-        const stock = await measure(undefined, false);
-        expect(stock).toBe(2);
-        expect(await measure("crm_kanban", replyDuringRender)).toBe(stock);
+        const stock = await measure();
+        expect(stock.setups).toBe(2);
+        expect(await measure("crm_kanban")).toEqual(stock);
     });
 }

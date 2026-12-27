@@ -1,5 +1,24 @@
-import { after, animationFrame, expect, getFixture, globals, mockLocation, test, tick, waitUntil } from "@odoo/hoot";
-import { App, Component, EventBus, onMounted, onWillStart, signal, usePlugin, xml } from "@odoo/owl";
+import {
+    after,
+    animationFrame,
+    expect,
+    getFixture,
+    globals,
+    mockLocation,
+    test,
+    tick,
+    waitUntil,
+} from "@odoo/hoot";
+import {
+    App,
+    Component,
+    EventBus,
+    onMounted,
+    onWillStart,
+    signal,
+    usePlugin,
+    xml,
+} from "@odoo/owl";
 import {
     contains,
     getService,
@@ -159,8 +178,11 @@ function nativeStorage() {
 }
 
 function newPage(
-    responseStart = browser.performance.now(), noticeStorage = browser.localStorage,
-    requestStart = responseStart, journalOverrides = {}, pageBus = new EventBus(),
+    responseStart = browser.performance.now(),
+    noticeStorage = browser.localStorage,
+    requestStart = responseStart,
+    journalOverrides = {},
+    pageBus = new EventBus()
 ) {
     const pageRegistry = new Registry();
     const performance = {
@@ -210,7 +232,8 @@ function workerBoundary({ controlled = false, postMessage = () => {}, registrati
 }
 
 function workerRegistration(scope, postMessage = () => {}) {
-    const script = scope === ROOT_SCOPE ? "/web/service-worker.js" : "/crm/offline/service-worker.js";
+    const script =
+        scope === ROOT_SCOPE ? "/web/service-worker.js" : "/crm/offline/service-worker.js";
     return {
         scope: mockLocation.origin + scope,
         active: { scriptURL: mockLocation.origin + script, postMessage },
@@ -277,10 +300,12 @@ test("Online pages join the same epoch and a different user or database ends it"
     expect(await same.registerOnlineOwner()).toEqual(owner);
     expect(await same.isOwnerActive(owner)).toBe(true);
     let purgedOwner;
-    after(same.registerPurge((ended) => {
-        purgedOwner = ended;
-        expect.step("Withhold the previous owner in the peer");
-    }));
+    after(
+        same.registerPurge((ended) => {
+            purgedOwner = ended;
+            expect.step("Withhold the previous owner in the peer");
+        })
+    );
 
     async function nextNavigation(db, uid) {
         const { transitionAt, bootAt } = await storage.activeRecord();
@@ -316,7 +341,11 @@ test("Concurrent lookups of a missing menu cache complete without saved data", a
     nativeStorage();
     const { scope: first } = newPage();
     const { scope: second } = newPage();
-    const lookups = [[first, false], [second, false], [second, true]];
+    const lookups = [
+        [first, false],
+        [second, false],
+        [second, true],
+    ];
     const misses = await Promise.all(
         lookups.map(([scope, debug]) =>
             Promise.all([scope.readOfflineMenuCache(debug), scope.readOfflineMenuVersion()])
@@ -357,7 +386,9 @@ for (const transition of ["end", "owner change", "end and sign in again"]) {
 }
 
 for (const endSuccessor of [false, true]) {
-    test(`A shell whose scripts start after a later ${endSuccessor ? "activation and end" : "activation"} cannot acquire ownership`, async () => {
+    test(`A shell whose scripts start after a later ${
+        endSuccessor ? "activation and end" : "activation"
+    } cannot acquire ownership`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         onlineIdentity();
@@ -391,7 +422,9 @@ for (const endSuccessor of [false, true]) {
 }
 
 for (const existingOwner of [false, true]) {
-    test(`Concurrent same-owner online boots share an epoch after ${existingOwner ? "a switch" : "first use"}`, async () => {
+    test(`Concurrent same-owner online boots share an epoch after ${
+        existingOwner ? "a switch" : "first use"
+    }`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         if (existingOwner) {
@@ -407,7 +440,10 @@ for (const existingOwner of [false, true]) {
         await storage.journal(second);
         await Promise.all([first.captureOnlineOwner(), second.captureOnlineOwner()]);
         expect(await storage.keyRecords()).toHaveLength(existingOwner ? 2 : 0);
-        const [a, b] = await Promise.all([first.registerOnlineOwner(), second.registerOnlineOwner()]);
+        const [a, b] = await Promise.all([
+            first.registerOnlineOwner(),
+            second.registerOnlineOwner(),
+        ]);
         expect(a).toMatchObject({ db: "scope_test", uid: 27 });
         expect(b).toEqual(a);
         expect(await journal.getActiveOwner()).toEqual(a);
@@ -415,7 +451,9 @@ for (const existingOwner of [false, true]) {
 }
 
 for (const switching of [false, true]) {
-    test(`An owner stored without navigation timing ${switching ? "requires a fresh conflicting navigation" : "keeps its epoch and readiness"}`, async () => {
+    test(`An owner stored without navigation timing ${
+        switching ? "requires a fresh conflicting navigation" : "keeps its epoch and readiness"
+    }`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         onlineIdentity();
@@ -425,9 +463,18 @@ for (const switching of [false, true]) {
         await journal.setBootReady(owner, ROOT_SCOPE);
         const db = await requestResult(browser.indexedDB.open("offline_queue"));
         try {
-            await requestResult(db.transaction("scope", "readwrite").objectStore("scope").put({
-                ...owner, registryHash: session.registry_hash,
-            }, ["active"]));
+            await requestResult(
+                db
+                    .transaction("scope", "readwrite")
+                    .objectStore("scope")
+                    .put(
+                        {
+                            ...owner,
+                            registryHash: session.registry_hash,
+                        },
+                        ["active"]
+                    )
+            );
         } finally {
             db.close();
         }
@@ -614,7 +661,10 @@ test("A late read-key import cannot replace the newer shell's key in the same ep
     const release = Promise.withResolvers();
     patchWithCleanup(browser.crypto.subtle, {
         async importKey(...args) {
-            if (args[1] instanceof ArrayBuffer && new Uint8Array(args[1]).every((byte) => byte === 1)) {
+            if (
+                args[1] instanceof ArrayBuffer &&
+                new Uint8Array(args[1]).every((byte) => byte === 1)
+            ) {
                 started.resolve();
                 await release.promise;
             }
@@ -637,8 +687,12 @@ test("A late read-key import cannot replace the newer shell's key in the same ep
         release.resolve();
         expect(await pending).toEqual(owner);
         expect((await journal.getKeys(owner)).readKeyAt).toBe(newerAt);
-        expect(await new Crypto(await older.getReadKey()).decrypt(snapshot)).toEqual({ name: "New snapshot" });
-        expect((await journal.list(owner)).map(({ value }) => value)).toEqual([{ name: "Pending draft" }]);
+        expect(await new Crypto(await older.getReadKey()).decrypt(snapshot)).toEqual({
+            name: "New snapshot",
+        });
+        expect((await journal.list(owner)).map(({ value }) => value)).toEqual([
+            { name: "Pending draft" },
+        ]);
     } finally {
         release.resolve();
         await pending;
@@ -658,7 +712,9 @@ test("The first protected intake requires a recoverable key and current assuranc
     expect(await scope.prepareQueueKey("00")).toBe(null);
     expect(await scope.getQueueKey()).toBe(null);
     expect((await journal.getKeys(owner)).recoveryKey).toBe(undefined);
-    await expect(journal.intake(owner, operation, { assured: true })).rejects.toThrow("key_unavailable");
+    await expect(journal.intake(owner, operation, { assured: true })).rejects.toThrow(
+        "key_unavailable"
+    );
 
     expect((await scope.prepareQueueKey(WRAP_SECRET)).extractable).toBe(false);
     expect((await journal.getKeys(owner)).recoveryKey).toBe(undefined);
@@ -752,7 +808,9 @@ test("An invalid session scope never ends the active owner", async () => {
     const owner = await scope.registerOnlineOwner();
     const other = { uid: owner.uid + 1 };
     const invalid = [
-        null, [], {},
+        null,
+        [],
+        {},
         sessionInfo({ db: [] }),
         sessionInfo({ uid: "27" }),
         sessionInfo({ ...other, is_internal_user: "false" }),
@@ -761,11 +819,26 @@ test("An invalid session scope never ends the active owner", async () => {
         sessionInfo({ ...other, user_companies: { current_company: 1, allowed_companies: true } }),
         sessionInfo({ ...other, user_companies: { allowed_companies: { 1: {} } } }),
         sessionInfo({ ...other, user_companies: { current_company: 1, allowed_companies: {} } }),
-        sessionInfo({ ...other, user_companies: { current_company: 1, allowed_companies: { 3: {} } } }),
-        sessionInfo({ ...other, user_companies: { current_company: 1, allowed_companies: { 1: {}, "1e2": {} } } }),
-        sessionInfo({ ...other, user_companies: { current_company: 1, allowed_companies: { 1: {}, 3: null } } }),
-        sessionInfo({ ...other, user_companies: { current_company: "1", allowed_companies: { 1: {} } } }),
-        sessionInfo({ ...other, user_companies: { current_company: 0, allowed_companies: { 0: {} } } }),
+        sessionInfo({
+            ...other,
+            user_companies: { current_company: 1, allowed_companies: { 3: {} } },
+        }),
+        sessionInfo({
+            ...other,
+            user_companies: { current_company: 1, allowed_companies: { 1: {}, "1e2": {} } },
+        }),
+        sessionInfo({
+            ...other,
+            user_companies: { current_company: 1, allowed_companies: { 1: {}, 3: null } },
+        }),
+        sessionInfo({
+            ...other,
+            user_companies: { current_company: "1", allowed_companies: { 1: {} } },
+        }),
+        sessionInfo({
+            ...other,
+            user_companies: { current_company: 0, allowed_companies: { 0: {} } },
+        }),
     ];
     let info;
     onRpc("/web/session/get_session_info", () => info);
@@ -780,14 +853,21 @@ test("An invalid session scope never ends the active owner", async () => {
 });
 
 function missingDatabaseReply() {
-    return new Response("<p>No database is selected and the requested URL is not server-wide.</p>", {
-        status: 404,
-        headers: { "Content-Type": "text/html" },
-    });
+    return new Response(
+        "<p>No database is selected and the requested URL is not server-wide.</p>",
+        {
+            status: 404,
+            headers: { "Content-Type": "text/html" },
+        }
+    );
 }
 
 function expiredScopeError(code = 100) {
-    return makeServerError({ code, errorName: "odoo.http.session.SessionExpiredException", message: "Session expired" });
+    return makeServerError({
+        code,
+        errorName: "odoo.http.session.SessionExpiredException",
+        message: "Session expired",
+    });
 }
 
 for (const scenario of [
@@ -839,7 +919,10 @@ for (const scenario of [
                 return new Response("Not found", { status: 404 });
             }
             if (scenario === "incomplete proof") {
-                return sessionInfo({ uid: owner.uid + 1, user_companies: { allowed_companies: { 1: {} } } });
+                return sessionInfo({
+                    uid: owner.uid + 1,
+                    user_companies: { allowed_companies: { 1: {} } },
+                });
             }
             return sessionInfo();
         });
@@ -902,7 +985,9 @@ for (const scenario of [
         } else {
             expect(requests).toEqual([null, null]);
         }
-        expect([...attempts.values()].every((xhr) => xhr instanceof browser.XMLHttpRequest)).toBe(true);
+        expect([...attempts.values()].every((xhr) => xhr instanceof browser.XMLHttpRequest)).toBe(
+            true
+        );
         expect(new Set(attempts.values()).size).toBe(requests.length);
         const ids = [...attempts.keys()].slice(routed ? 1 : 0);
         expect(completions).toEqual(scenario === "routing error" ? ids.slice(0, -1) : ids);
@@ -921,7 +1006,8 @@ test("A no-database scope response can prove expiry only through the captured da
     await scope.prepareQueueKey(WRAP_SECRET);
     await journal.intake(owner, { value: { name: "Private draft" } }, { assured: true });
     const requests = [];
-    const wrongRoute = () => new Response("Not found", { status: 404, headers: { "Content-Type": "text/html" } });
+    const wrongRoute = () =>
+        new Response("Not found", { status: 404, headers: { "Content-Type": "text/html" } });
     let unscoped = missingDatabaseReply;
     let routed;
     onRpc("/web/session/get_session_info", (request) => {
@@ -937,7 +1023,9 @@ test("A no-database scope response can prove expiry only through the captured da
         wrongRoute,
         () => new Response("Conflicting database", { status: 403 }),
         () => sessionInfo({ db: "other_db", uid: owner.uid + 1 }),
-        () => { throw expiredScopeError(7); },
+        () => {
+            throw expiredScopeError(7);
+        },
     ]) {
         expect(await scope.checkOfflineScope()).toBe(null);
         expect(await journal.getActiveOwner()).toEqual(owner);
@@ -950,11 +1038,15 @@ test("A no-database scope response can prove expiry only through the captured da
     routed = () => sessionInfo();
     expect(await scope.checkOfflineScope()).toMatchObject({ owner });
     expect(requests.splice(0)).toEqual([null, owner.db]);
-    routed = () => { throw expiredScopeError(); };
+    routed = () => {
+        throw expiredScopeError();
+    };
     expect(await scope.checkOfflineScope()).toBe(null);
     expect(requests).toEqual([null, owner.db]);
     expect(await journal.getActiveOwner()).toBe(null);
-    expect(await storage.records("queue")).toMatchObject([{ state: "paused", reason: "session_expired" }]);
+    expect(await storage.records("queue")).toMatchObject([
+        { state: "paused", reason: "session_expired" },
+    ]);
 });
 
 test("An expiry reply from a superseded database retry cannot end the current scope", async () => {
@@ -1033,7 +1125,11 @@ test("An expired session pauses pending work before another page reads the owner
     after(() => rpcBus.removeEventListener("RPC:RESPONSE", forward));
 
     await expect(rpc(endpoint, {}, settings)).rejects.toThrow("Session expired");
-    expect(await ended.promise).toEqual({ endedOwner: owner, reason: "session_expired", notice: true });
+    expect(await ended.promise).toEqual({
+        endedOwner: owner,
+        reason: "session_expired",
+        notice: true,
+    });
     const rows = (await storage.records("queue")).sort((left, right) => left.seq - right.seq);
     expect(rows).toMatchObject([
         { seq: 1, state: "paused", reason: "session_expired" },
@@ -1077,7 +1173,9 @@ function workerMessage(serviceWorker, epoch, source = serviceWorker.controller) 
 }
 
 for (const controlled of [false, true]) {
-    test(`Only active offline registrations can signal an ended epoch in ${controlled ? "another worker's" : "an uncontrolled"} tab`, async () => {
+    test(`Only active offline registrations can signal an ended epoch in ${
+        controlled ? "another worker's" : "an uncontrolled"
+    } tab`, async () => {
         const storage = nativeStorage();
         const root = workerRegistration(ROOT_SCOPE);
         const scoped = workerRegistration("/scoped_app/crm");
@@ -1110,14 +1208,18 @@ for (const controlled of [false, true]) {
 }
 
 for (const channelThrows of [false, true]) {
-    test(`Storage withholds a prebound owner when BroadcastChannel ${channelThrows ? "throws" : "is absent"} and no worker is available`, async () => {
+    test(`Storage withholds a prebound owner when BroadcastChannel ${
+        channelThrows ? "throws" : "is absent"
+    } and no worker is available`, async () => {
         const storage = nativeStorage();
         patchWithCleanup(browser, {
-            BroadcastChannel: channelThrows ? class {
-                constructor() {
-                    throw new DOMException("Channel disabled", "SecurityError");
-                }
-            } : undefined,
+            BroadcastChannel: channelThrows
+                ? class {
+                      constructor() {
+                          throw new DOMException("Channel disabled", "SecurityError");
+                      }
+                  }
+                : undefined,
         });
         patchWithCleanup(browser.navigator, { serviceWorker: undefined });
         onlineIdentity();
@@ -1130,9 +1232,14 @@ for (const channelThrows of [false, true]) {
             removeItem(key) {
                 const oldValue = signal.get(key);
                 signal.delete(key);
-                browser.dispatchEvent(Object.assign(new Event("storage"), {
-                    key, storageArea: noticeStorage, oldValue, newValue: null,
-                }));
+                browser.dispatchEvent(
+                    Object.assign(new Event("storage"), {
+                        key,
+                        storageArea: noticeStorage,
+                        oldValue,
+                        newValue: null,
+                    })
+                );
             },
         };
         const { scope: interested } = newPage(undefined, noticeStorage);
@@ -1163,7 +1270,9 @@ for (const [bound, title] of [
     test(title, async () => {
         const storage = nativeStorage();
         const messages = [];
-        const unrelated = workerRegistration("/scoped_app/unrelated", (message) => messages.push(message));
+        const unrelated = workerRegistration("/scoped_app/unrelated", (message) =>
+            messages.push(message)
+        );
         workerBoundary({
             registrations: [
                 ...[ROOT_SCOPE, "/scoped_app/crm"].map((scope) =>
@@ -1209,13 +1318,15 @@ for (const [bound, title] of [
         await expect.waitForSteps(["Withhold the owner in the other page"]);
         expect(await other.registerOnlineOwner()).toBe(null);
     });
-
 }
 
 test("Only a registered offline worker can report that the current epoch ended", async () => {
     const storage = nativeStorage();
     const registration = workerRegistration(ROOT_SCOPE);
-    const worker = workerBoundary({ controlled: registration.active, registrations: [registration] });
+    const worker = workerBoundary({
+        controlled: registration.active,
+        registrations: [registration],
+    });
     onlineIdentity();
     const { scope } = newPage();
     const journal = await storage.journal(scope);
@@ -1272,11 +1383,17 @@ test("Ending after a journal failure still notifies both registrations and fence
     expect(await scope.getActiveOwner()).toBe(null);
     const ending = scope.endOfflineOwner();
     let completed = false;
-    void ending.then(() => { completed = true; });
+    void ending.then(() => {
+        completed = true;
+    });
     try {
         expect(scope.endOfflineOwner()).toBe(ending);
         expect(await retiring.promise).toBe(owner.epoch);
-        expect(await notified.promise).toEqual({ type: "offline_owner", state: "ended", epoch: owner.epoch });
+        expect(await notified.promise).toEqual({
+            type: "offline_owner",
+            state: "ended",
+            epoch: owner.epoch,
+        });
         expect(await otherStopped.promise).toEqual(owner);
         expect(await otherJournal.getActiveOwner()).toEqual(owner);
         expect(await other.getReadKey()).toBe(null);
@@ -1306,10 +1423,16 @@ test("A failed end retires both cached shells until a verified online boot rotat
     const keys = [`${prefix}candidate/`, `${prefix}boot/`, untouched];
     const cacheNames = ["odoo-sw-cache", "odoo-sw-cache:/scoped_app/crm"];
     const caches = await Promise.all(cacheNames.map((name) => window.caches.open(name)));
-    after(() => Promise.all(caches.flatMap((cache) =>
-        [...keys, `${prefix}retired/`].map((key) => cache.delete(key))
-    )));
-    await Promise.all(caches.flatMap((cache) => keys.map((key) => cache.put(key, new Response("saved")))));
+    after(() =>
+        Promise.all(
+            caches.flatMap((cache) =>
+                [...keys, `${prefix}retired/`].map((key) => cache.delete(key))
+            )
+        )
+    );
+    await Promise.all(
+        caches.flatMap((cache) => keys.map((key) => cache.put(key, new Response("saved"))))
+    );
 
     patchWithCleanup(journal._db, {
         transaction(stores, mode, options) {
@@ -1347,13 +1470,17 @@ test("A failed end retires both cached shells until a verified online boot rotat
     const { owner: nextUser } = await pending.activateOwner({ db: owner.db, uid: owner.uid + 1 });
     const at = await offlineJournal.getOfflineShellRetirement(owner.epoch);
     const navigationAt = browser.performance.timeOrigin + browser.performance.now();
-    expect(await pending.activateOwner(owner, navigationAt, { epoch: owner.epoch, at }))
-        .toEqual({ owner: null, previous: null });
+    expect(await pending.activateOwner(owner, navigationAt, { epoch: owner.epoch, at })).toEqual({
+        owner: null,
+        previous: null,
+    });
     expect(await pending.getActiveOwner()).toEqual(nextUser);
 });
 
 for (const snapshot of [false, true]) {
-    test(`Owner ${snapshot ? "snapshot" : "commit"} checks share only the same work batch`, async () => {
+    test(`Owner ${
+        snapshot ? "snapshot" : "commit"
+    } checks share only the same work batch`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         onlineIdentity();
@@ -1417,14 +1544,18 @@ test("A journal version change preserves local end hooks until the epoch is reti
     });
     const journal = await storage.journal(scope);
     const owner = await scope.registerOnlineOwner();
-    after(scope.registerPurge((affected, reason) => expect.step([affected, reason]), {
-        onUnboundVersionChange: true,
-    }));
+    after(
+        scope.registerPurge((affected, reason) => expect.step([affected, reason]), {
+            onUnboundVersionChange: true,
+        })
+    );
     after(scope.registerLocalOwnerEnd((reason) => expect.step(reason)));
     const unregister = scope.registerLocalOwnerEnd(() => expect.step("Unregistered listener"));
     unregister();
 
-    const upgraded = await requestResult(browser.indexedDB.open("offline_queue", journal._db.version + 1));
+    const upgraded = await requestResult(
+        browser.indexedDB.open("offline_queue", journal._db.version + 1)
+    );
     upgraded.close();
     expect.verifySteps([[null, "versionchange"]]);
     expect(scope.getBoundOfflineOwner()).toBe(null);
@@ -1446,7 +1577,9 @@ test("Session expiry fences the page before cache retirement and waits before na
     mockLocation.assign("/odoo");
     const retiring = Promise.withResolvers();
     const release = Promise.withResolvers();
-    workerBoundary({ registrations: [workerRegistration(ROOT_SCOPE, () => expect.step("Notify worker"))] });
+    workerBoundary({
+        registrations: [workerRegistration(ROOT_SCOPE, () => expect.step("Notify worker"))],
+    });
     onlineIdentity();
     const { scope } = newPage(undefined, undefined, undefined, {
         async clearOfflineShell(epoch) {
@@ -1457,12 +1590,17 @@ test("Session expiry fences the page before cache retirement and waits before na
     });
     const journal = await storage.journal(scope);
     const owner = await scope.registerOnlineOwner();
-    after(scope.registerPurge((owner, reason, _notice, completion) => {
-        expect.step(reason);
-        void completion.then(() => expect.step("Navigate"));
-    }));
+    after(
+        scope.registerPurge((owner, reason, _notice, completion) => {
+            expect.step(reason);
+            void completion.then(() => expect.step("Navigate"));
+        })
+    );
 
-    const navigation = scope.navigateAfterOfflineSignOut("Sign in again to send your changes", () => true);
+    const navigation = scope.navigateAfterOfflineSignOut(
+        "Sign in again to send your changes",
+        () => true
+    );
     const ending = scope.endOfflineOwner("session_expired");
     try {
         expect(scope.getBoundOfflineOwner()).toBe(null);
@@ -1487,7 +1625,10 @@ for (const mismatch of ["user", "database"]) {
         const { scope: first } = newPage();
         const journal = await storage.journal(first);
         const owner = await first.registerOnlineOwner();
-        onlineIdentity(mismatch === "user" ? "scope_test" : "other_db", mismatch === "user" ? 28 : 27);
+        onlineIdentity(
+            mismatch === "user" ? "scope_test" : "other_db",
+            mismatch === "user" ? 28 : 27
+        );
         const { scope: other } = newPage();
         await storage.journal(other);
         await other.endOfflineOwner();
@@ -1496,7 +1637,9 @@ for (const mismatch of ["user", "database"]) {
 }
 
 for (const wasBound of [false, true]) {
-    test(`A stale ${wasBound ? "bound" : "unbound"} tab cannot end a new epoch of the same owner`, async () => {
+    test(`A stale ${
+        wasBound ? "bound" : "unbound"
+    } tab cannot end a new epoch of the same owner`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         onlineIdentity();
@@ -1522,11 +1665,14 @@ for (const channelUnavailable of ["missing", "throws"]) {
     test(`Worker owner-end notices still work when BroadcastChannel ${channelUnavailable}`, async () => {
         const storage = nativeStorage();
         patchWithCleanup(browser, {
-            BroadcastChannel: channelUnavailable === "missing" ? undefined : class {
-                constructor() {
-                    throw new DOMException("Channel blocked", "SecurityError");
-                }
-            },
+            BroadcastChannel:
+                channelUnavailable === "missing"
+                    ? undefined
+                    : class {
+                          constructor() {
+                              throw new DOMException("Channel blocked", "SecurityError");
+                          }
+                      },
         });
         let worker;
         const root = workerRegistration(ROOT_SCOPE, (message) => {
@@ -1745,7 +1891,6 @@ async function seedBootInputs(scope, owner, missing) {
     }
 }
 
-
 const NEUTRAL_DOCUMENT = "<!DOCTYPE html><html><body>neutral fallback</body></html>";
 
 function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }) {
@@ -1784,7 +1929,11 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             throw new DOMException("Cache quota exceeded", "QuotaExceededError");
         }
         await nativeCachePut.call(this, key, response);
-        if (holdClientBinding && typeof key === "string" && key.endsWith(`/client/${holdClientBinding.id}`)) {
+        if (
+            holdClientBinding &&
+            typeof key === "string" &&
+            key.endsWith(`/client/${holdClientBinding.id}`)
+        ) {
             await holdUntilReleased(holdClientBinding.port);
         }
     };
@@ -1795,10 +1944,13 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
         const transaction = nativeTransaction.call(this, stores, mode, options);
         if (this.name === journalName && mode === "readwrite" && stores.includes("scope")) {
             if (ownerEndFails && stores.includes("placeholders")) {
-                transaction.addEventListener("abort", () => ownerEndAborts.push({
-                    version: this.version, durability: transaction.durability,
-                    stores: [...transaction.objectStoreNames],
-                }));
+                transaction.addEventListener("abort", () =>
+                    ownerEndAborts.push({
+                        version: this.version,
+                        durability: transaction.durability,
+                        stores: [...transaction.objectStoreNames],
+                    })
+                );
                 queueMicrotask(() => transaction.abort());
             } else if (readinessWriteFails && stores.length === 1) {
                 queueMicrotask(() => transaction.abort());
@@ -1833,7 +1985,9 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
                 if (bindingLookupFails && key.includes("/v1/client/")) {
                     throw new Error("Client binding lookup unavailable");
                 }
-                const response = await storage.match(new URL(key, origin), { cacheName: namespace + cacheName });
+                const response = await storage.match(new URL(key, origin), {
+                    cacheName: namespace + cacheName,
+                });
                 const responseURL = response?.headers.get(responseURLHeader);
                 if (responseURL && !response.url) {
                     Object.defineProperty(response, "url", { value: responseURL });
@@ -1844,7 +1998,8 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     });
     realm.addEventListener = (type, listener) => (listeners[type] = listener);
     realm.importScripts = (url) => nativeImport(new URL(url, origin).href);
-    realm.indexedDB.open = (name, ...args) => nativeOpen(name === "offline_queue" ? journalName : name, ...args);
+    realm.indexedDB.open = (name, ...args) =>
+        nativeOpen(name === "offline_queue" ? journalName : name, ...args);
     realm.fetch = async (request, options) => {
         const url = new URL(typeof request === "string" ? request : request.url, origin);
         network.push(url.pathname);
@@ -1852,9 +2007,13 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             return new Response(neutral, { headers: { "Content-Type": "text/html" } });
         }
         if (url.pathname === "/web/session/get_session_info") {
-            return Response.json(expiry ? {
-                error: { data: { name: "odoo.http.session.SessionExpiredException" } },
-            } : { result: {} });
+            return Response.json(
+                expiry
+                    ? {
+                          error: { data: { name: "odoo.http.session.SessionExpiredException" } },
+                      }
+                    : { result: {} }
+            );
         }
         if (request.mode === "navigate" && webResponse === "opaque") {
             return { type: "opaqueredirect", ok: false };
@@ -1872,10 +2031,21 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             body = webResponse?.resourceBodies?.[url.href] ?? "/* saved asset */";
             mime = webResponse?.resources?.[url.href] ?? "text/javascript";
             const assetRequest = new Request(url, options);
-            assetRequests.push({ url: url.href, cache: assetRequest.cache, credentials: assetRequest.credentials, redirect: assetRequest.redirect });
-        } else if (webResponse?.shell && (typeof request === "string" || request.mode === "navigate")) {
+            assetRequests.push({
+                url: url.href,
+                cache: assetRequest.cache,
+                credentials: assetRequest.credentials,
+                redirect: assetRequest.redirect,
+            });
+        } else if (
+            webResponse?.shell &&
+            (typeof request === "string" || request.mode === "navigate")
+        ) {
             const { declarations, shell, hold } = webResponse;
-            body = `<!DOCTYPE html><html><head><script src="${asset}"></script>${declarations ?? ""}<script>` +
+            body =
+                `<!DOCTYPE html><html><head><script src="${asset}"></script>${
+                    declarations ?? ""
+                }<script>` +
                 `odoo.__session_info__ = ${JSON.stringify(shell)};` +
                 "const { user_context } = odoo.__session_info__; odoo.loadMenusPromise = odoo.reloadMenus();" +
                 "</script></head><body>Saved pipeline</body></html>";
@@ -1902,11 +2072,14 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     };
     realm.importScripts("/web/static/src/service_worker.js");
     listen("message", async ({ data }) => {
-        const { type, source, message, request, clientId, resultingClientId, replacesClientId } = data;
+        const { type, source, message, request, clientId, resultingClientId, replacesClientId } =
+            data;
         try {
             if (data.windows) {
                 windows = data.windows.map((client) => ({
-                    type: "window", ...client, url: origin + client.url,
+                    type: "window",
+                    ...client,
+                    url: origin + client.url,
                     postMessage(value) {
                         const notice = [client.id, value.type, value.epoch];
                         if (client.noticeFails) {
@@ -1936,8 +2109,15 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             listeners[type]({
                 source: windows.find(({ id }) => id === source),
                 data: message,
-                request: request && { method: "GET", headers: new Headers(), ...request, url: new URL(request.url, origin).href },
-                clientId, resultingClientId, replacesClientId,
+                request: request && {
+                    method: "GET",
+                    headers: new Headers(),
+                    ...request,
+                    url: new URL(request.url, origin).href,
+                },
+                clientId,
+                resultingClientId,
+                replacesClientId,
                 ports: [{ postMessage: (data) => (ack = data) }],
                 waitUntil: (work) => waits.push(work),
                 respondWith: (work) => (result = work),
@@ -1945,11 +2125,19 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
             await Promise.all(waits);
             const response = await result;
             realm.postMessage({
-                ack, notices, failedNotices, ownerEndAborts, fenceWriteFailures,
-                intercepted: Boolean(result), network: network.slice(count), cacheCalls,
+                ack,
+                notices,
+                failedNotices,
+                ownerEndAborts,
+                fenceWriteFailures,
+                intercepted: Boolean(result),
+                network: network.slice(count),
+                cacheCalls,
                 assetRequests: assetRequests.slice(assetCount),
-                body: await response?.text?.(), mime: response?.headers?.get("content-type"),
-                responseURL: response?.url, responseType: response?.type,
+                body: await response?.text?.(),
+                mime: response?.headers?.get("content-type"),
+                responseURL: response?.url,
+                responseType: response?.type,
             });
             notices = [];
             failedNotices = [];
@@ -1971,7 +2159,8 @@ async function workerFixture(path = ROOT_SCOPE) {
     const asset = origin + "/web/assets/worker-boot-fixture.js";
     const namespace = `hoot-worker-${browser.crypto.randomUUID()}-`;
     const nativeCaches = Reflect.get(globals, "caches", window);
-    const cacheName = (scope) => namespace + (scope === ROOT_SCOPE ? "odoo-sw-cache" : `odoo-sw-cache:${scope}`);
+    const cacheName = (scope) =>
+        namespace + (scope === ROOT_SCOPE ? "odoo-sw-cache" : `odoo-sw-cache:${scope}`);
     after(async () => {
         for (const name of await nativeCaches.keys()) {
             if (name.startsWith(namespace)) {
@@ -1979,26 +2168,54 @@ async function workerFixture(path = ROOT_SCOPE) {
             }
         }
     });
-    return workerScopeFixture(path, { owner, journal, origin, asset, namespace, storage, nativeCaches, cacheName });
+    return workerScopeFixture(path, {
+        owner,
+        journal,
+        origin,
+        asset,
+        namespace,
+        storage,
+        nativeCaches,
+        cacheName,
+    });
 }
 
 async function workerScopeFixture(path, shared) {
     const { owner, journal, origin, asset, namespace, storage, nativeCaches, cacheName } = shared;
     const spawn = () => {
-        const config = { origin, path, namespace, journalName: storage.journalName, asset, neutral: NEUTRAL_DOCUMENT };
-        const source = new Blob([`(${isolatedWorker.toString()})(${JSON.stringify(config)})`], { type: "text/javascript" });
+        const config = {
+            origin,
+            path,
+            namespace,
+            journalName: storage.journalName,
+            asset,
+            neutral: NEUTRAL_DOCUMENT,
+        };
+        const source = new Blob([`(${isolatedWorker.toString()})(${JSON.stringify(config)})`], {
+            type: "text/javascript",
+        });
         const blob = URL.createObjectURL(source);
         const worker = new globals.Worker(blob);
-        after(() => { worker.terminate(); URL.revokeObjectURL(blob); });
-        return (type, data, transfers = []) => new Promise((resolve, reject) => {
-            worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
-            worker.onerror = ({ message }) => reject(new Error(message));
-            worker.postMessage({ type, ...data }, transfers);
+        after(() => {
+            worker.terminate();
+            URL.revokeObjectURL(blob);
         });
+        return (type, data, transfers = []) =>
+            new Promise((resolve, reject) => {
+                worker.onmessage = ({ data }) =>
+                    data.error ? reject(new Error(data.error)) : resolve(data);
+                worker.onerror = ({ message }) => reject(new Error(message));
+                worker.postMessage({ type, ...data }, transfers);
+            });
     };
     const bootURL = path === ROOT_SCOPE ? `${path}/crm` : path;
     const precursor = { id: "connected-document", url: bootURL };
-    const copy = { db: owner.db, uid: owner.uid, registry_hash: session.registry_hash, is_internal_user: true };
+    const copy = {
+        db: owner.db,
+        uid: owner.uid,
+        registry_hash: session.registry_hash,
+        is_internal_user: true,
+    };
     const run = spawn();
     const install = await run("install", { webResponse: { shell: copy } });
     const prepare = async (details = {}) => {
@@ -2008,27 +2225,61 @@ async function workerScopeFixture(path, shared) {
         await run("message", {
             source: source.id,
             windows: details.windows ?? [source],
-            message: { type: "offline_session", epoch, requestId, sessionInfo: details.copy ?? copy },
-            webResponse: { ...details.webResponse, shell: { ...(details.shell ?? copy), browser_cache_secret: READ_SECRET } },
+            message: {
+                type: "offline_session",
+                epoch,
+                requestId,
+                sessionInfo: details.copy ?? copy,
+            },
+            webResponse: {
+                ...details.webResponse,
+                shell: { ...(details.shell ?? copy), browser_cache_secret: READ_SECRET },
+            },
         });
         return run("message", {
             source: source.id,
-            message: { type: "offline_precache", epoch, requestId, urls: [asset], ...details.message },
+            message: {
+                type: "offline_precache",
+                epoch,
+                requestId,
+                urls: [asset],
+                ...details.message,
+            },
         });
     };
     const stage = async (details) => (await prepare(details)).ack;
     const navigation = ({ url = bootURL, ...event } = {}) => ({
         request: { mode: "navigate", destination: "document", url },
-        webResponse: null, resultingClientId: "offline-document", ...event,
+        webResponse: null,
+        resultingClientId: "offline-document",
+        ...event,
     });
     const navigate = (details) => run("fetch", navigation(details));
-    const settle = ({ epoch, requestId, generation }, windows = [precursor]) => run("message", {
-        windows, source: precursor.id,
-        message: { type: "offline_precache_settled", epoch, requestId, generation },
-    });
+    const settle = ({ epoch, requestId, generation }, windows = [precursor]) =>
+        run("message", {
+            windows,
+            source: precursor.id,
+            message: { type: "offline_precache_settled", epoch, requestId, generation },
+        });
     return {
-        owner, journal, storage, asset, run, spawn, prepare, stage, navigate, navigation, settle, cacheName,
-        nativeCaches, origin, bootURL, precursor, install, copy,
+        owner,
+        journal,
+        storage,
+        asset,
+        run,
+        spawn,
+        prepare,
+        stage,
+        navigate,
+        navigation,
+        settle,
+        cacheName,
+        nativeCaches,
+        origin,
+        bootURL,
+        precursor,
+        install,
+        copy,
         atScope: (path) => workerScopeFixture(path, shared),
     };
 }
@@ -2037,8 +2288,12 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
     test(`Worker handlers at ${path} publish the exact generation and reject incomplete or wrong-scope boots`, async () => {
         const f = await workerFixture(path);
         const cache = await f.nativeCaches.open(f.cacheName(path));
-        expect(f.install.network.toSorted()).toEqual(path === ROOT_SCOPE ? ["/odoo/offline"] : ["/odoo/offline", "/scoped_app/crm"]);
-        expect((await cache.keys()).map(({ url }) => new URL(url).pathname)).toEqual(["/odoo/offline"]);
+        expect(f.install.network.toSorted()).toEqual(
+            path === ROOT_SCOPE ? ["/odoo/offline"] : ["/odoo/offline", "/scoped_app/crm"]
+        );
+        expect((await cache.keys()).map(({ url }) => new URL(url).pathname)).toEqual([
+            "/odoo/offline",
+        ]);
         const first = await f.stage();
         expect(first).toMatchObject({ ready: true, scope: path, resources: [f.asset] });
         expect((await f.navigate()).body).toBe(NEUTRAL_DOCUMENT);
@@ -2048,7 +2303,9 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         expect(ready.body).toInclude(`data-odoo-offline-generation="${first.generation}"`);
         expect(ready.body).not.toInclude("browser_cache_secret");
         await f.navigate({ resultingClientId: "closed-document" });
-        expect((await f.navigate({ url: `${f.bootURL}?db=wrong_database` })).body).toBe(NEUTRAL_DOCUMENT);
+        expect((await f.navigate({ url: `${f.bootURL}?db=wrong_database` })).body).toBe(
+            NEUTRAL_DOCUMENT
+        );
         expect((await f.navigate({ url: "/web/other" })).body).toBe(NEUTRAL_DOCUMENT);
         const offline = { id: "offline-document", url: f.bootURL };
         const font = `${f.origin}/web/static/fonts/late.woff2`;
@@ -2058,13 +2315,18 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
             webResponse: { resources: { [font]: "font/woff2" } },
         });
         expect(next).toMatchObject({
-            ready: true, previousGeneration: first.generation, resources: [f.asset, font].sort(),
+            ready: true,
+            previousGeneration: first.generation,
+            resources: [f.asset, font].sort(),
         });
         expect((await f.navigate()).body).toInclude(first.generation);
         expect(await f.journal.setBootReady(f.owner, path, next, first.generation)).toBe(true);
         await f.settle(next, [f.precursor, offline]);
         const request = { url: f.asset, destination: "script" };
-        expect(await f.run("fetch", { clientId: offline.id, request })).toMatchObject({ body: "/* saved asset */", network: [] });
+        expect(await f.run("fetch", { clientId: offline.id, request })).toMatchObject({
+            body: "/* saved asset */",
+            network: [],
+        });
         expect(await f.journal.setBootReady(f.owner, path, false, first.generation)).toBe(false);
         await f.settle(next);
         const keys = await cache.keys();
@@ -2073,7 +2335,9 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         const resource = keys.filter(({ url }) => url.endsWith(encodeURIComponent(f.asset)));
         expect(resource.length).toBe(1);
         expect(resource[0].url).toInclude(first.generation);
-        expect(keys.some(({ url }) => url.endsWith(`/${next.generation}/${encodeURIComponent(font)}`))).toBe(true);
+        expect(
+            keys.some(({ url }) => url.endsWith(`/${next.generation}/${encodeURIComponent(font)}`))
+        ).toBe(true);
         expect(await cache.delete(resource[0])).toBe(true);
         expect((await f.navigate()).body).toBe(NEUTRAL_DOCUMENT);
         expect(await f.journal.getBootReadiness(path, f.owner.epoch)).toBe(undefined);
@@ -2085,11 +2349,19 @@ test("Precache uses normal HTTP caching for versioned public bundles and fonts",
     const script = `${f.origin}/web/assets/13579ac/web.assets_web.min.js`;
     const font = `${f.origin}/web/assets/13579ac/web.odoo_ui_icons.min.woff2`;
     const { ack, assetRequests } = await f.prepare({
-        message: { assets: [{ url: script, kind: "script" }, { url: font, kind: "font" }] },
+        message: {
+            assets: [
+                { url: script, kind: "script" },
+                { url: font, kind: "font" },
+            ],
+        },
         webResponse: {
             declarations: `<script src="${script}"></script>`,
             resources: { [script]: "text/javascript", [font]: "font/woff2" },
-            cacheControl: { [script]: "public, max-age=31536000, immutable", [font]: "public, max-age=31536000, immutable" },
+            cacheControl: {
+                [script]: "public, max-age=31536000, immutable",
+                [font]: "public, max-age=31536000, immutable",
+            },
         },
     });
     expect(ack).toMatchObject({ ready: true, resources: [script, font, f.asset].sort() });
@@ -2134,17 +2406,28 @@ test("Shell reuse checks the complete typed manifest and cache without fetching 
     await f.storage.journal(scope);
     expect(await scope.registerOnlineOwner()).toEqual(f.owner);
     const source = { id: "new-online-document", url: f.bootURL };
-    const capture = (declarations) => f.navigate({
-        windows: [source], resultingClientId: source.id, webResponse: { shell: f.copy, declarations },
-    });
+    const capture = (declarations) =>
+        f.navigate({
+            windows: [source],
+            resultingClientId: source.id,
+            webResponse: { shell: f.copy, declarations },
+        });
     await capture(fontLink(font));
     const resumed = f.spawn();
     const reuse = async (current, beforeReply) => {
         request = Promise.withResolvers();
         const result = scope.restoreOfflinePrecache(proof, current);
         const { message, port } = await Promise.race([request.promise, result]);
-        expect(message).toMatchObject({ type: "offline_precache", generation: proof.generation, assets: current });
-        const { ack, network } = await resumed("message", { windows: [source], source: source.id, message });
+        expect(message).toMatchObject({
+            type: "offline_precache",
+            generation: proof.generation,
+            assets: current,
+        });
+        const { ack, network } = await resumed("message", {
+            windows: [source],
+            source: source.id,
+            message,
+        });
         expect(network).toEqual([]);
         await beforeReply?.(ack);
         port.postMessage(ack);
@@ -2166,14 +2449,21 @@ test("Shell reuse checks the complete typed manifest and cache without fetching 
     ]) {
         expect(await reuse(current)).toBe(null);
     }
-    for (const changed of ["", fontLink(`${f.origin}/fonts/new.woff2`), fontLink(font).replace('as="font"', 'as="style"')]) {
+    for (const changed of [
+        "",
+        fontLink(`${f.origin}/fonts/new.woff2`),
+        fontLink(font).replace('as="font"', 'as="style"'),
+    ]) {
         await capture(changed);
         expect(await reuse(assets)).toBe(null);
     }
     await capture(fontLink(font));
     const entry = keys.find((key) => key.endsWith(`/${encodeURIComponent(font)}`));
     const saved = await cache.match(entry);
-    await cache.put(entry, new Response("Not a font", { headers: { "Content-Type": "text/html" } }));
+    await cache.put(
+        entry,
+        new Response("Not a font", { headers: { "Content-Type": "text/html" } })
+    );
     expect(await reuse(assets)).toBe(null);
     const wrongURL = "data:font/woff2,wrong-source";
     const wrongSource = await Reflect.get(globals, "fetch", window)(wrongURL);
@@ -2183,19 +2473,30 @@ test("Shell reuse checks the complete typed manifest and cache without fetching 
     await cache.delete(entry);
     expect(await reuse(assets)).toBe(null);
     await cache.put(entry, saved);
-    expect(await reuse(assets, async (ack) => {
-        expect(ack.ready).toBe(true);
-        await f.journal.setBootReady(f.owner, ROOT_SCOPE, false, proof.generation);
-    })).toBe(null);
+    expect(
+        await reuse(assets, async (ack) => {
+            expect(ack.ready).toBe(true);
+            await f.journal.setBootReady(f.owner, ROOT_SCOPE, false, proof.generation);
+        })
+    ).toBe(null);
 });
 
 test("Worker handlers correlate refusals without accepting malformed or unproven messages", async () => {
     const f = await workerFixture();
     expect(await f.stage({ message: { requestId: "not-a-worker-request" } })).toBe(undefined);
-    expect(await f.stage({ path: "/scoped_app/crm" })).toMatchObject({ ready: false, resources: [] });
-    expect(await f.stage({ path: `${f.bootURL}?db=wrong_database` })).toMatchObject({ ready: false });
+    expect(await f.stage({ path: "/scoped_app/crm" })).toMatchObject({
+        ready: false,
+        resources: [],
+    });
+    expect(await f.stage({ path: `${f.bootURL}?db=wrong_database` })).toMatchObject({
+        ready: false,
+    });
     expect(await f.stage({ epoch: browser.crypto.randomUUID() })).toMatchObject({ ready: false });
-    expect(await f.stage({ copy: { db: f.owner.db, uid: f.owner.uid + 1, registry_hash: session.registry_hash } })).toMatchObject({ ready: false });
+    expect(
+        await f.stage({
+            copy: { db: f.owner.db, uid: f.owner.uid + 1, registry_hash: session.registry_hash },
+        })
+    ).toMatchObject({ ready: false });
     const ready = await f.stage();
     await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null);
     const cache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
@@ -2203,7 +2504,11 @@ test("Worker handlers correlate refusals without accepting malformed or unproven
     await cache.put(manifest, Response.json({ html: "invalid", resources: [f.asset] }));
     expect((await f.navigate()).body).toBe(NEUTRAL_DOCUMENT);
     expect(await f.journal.isBootReady(ROOT_SCOPE, f.owner.epoch)).toBe(false);
-    const replacement = await f.journal.activateOwner({ db: f.owner.db, uid: f.owner.uid, registryHash: "changed-registry" });
+    const replacement = await f.journal.activateOwner({
+        db: f.owner.db,
+        uid: f.owner.uid,
+        registryHash: "changed-registry",
+    });
     expect(replacement.owner.epoch).toBe(f.owner.epoch);
     expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null)).toBe(false);
 });
@@ -2216,7 +2521,10 @@ test("An oversized resource inventory leaves the published shell ready", async (
     const urls = Array(257).fill(f.asset);
     const assets = Array(257).fill({ url: f.asset, kind: "script" });
     for (const inventory of [{ urls }, { assets }, { urls, assets: [assets[0]] }]) {
-        expect(await f.stage({ message: inventory })).toMatchObject({ ready: false, resources: [] });
+        expect(await f.stage({ message: inventory })).toMatchObject({
+            ready: false,
+            resources: [],
+        });
         expect(await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).toMatchObject({
             generation: ready.generation,
             resources: [f.asset],
@@ -2234,9 +2542,14 @@ test("Worker handlers verify nested session values and keep authenticated fields
         { allowed: { access: true, companies: [2, 1] } },
         { allowed: { access: true, companies: [1, 2], extra: true } },
     ]) {
-        expect(await f.stage({ shell, copy: { ...f.copy, fields: pageFields } })).toMatchObject({ ready: false });
+        expect(await f.stage({ shell, copy: { ...f.copy, fields: pageFields } })).toMatchObject({
+            ready: false,
+        });
     }
-    const ack = await f.stage({ shell, copy: { ...f.copy, fields: { allowed: { access: true, companies: [1, 2] } } } });
+    const ack = await f.stage({
+        shell,
+        copy: { ...f.copy, fields: { allowed: { access: true, companies: [1, 2] } } },
+    });
     expect(ack.ready).toBe(true);
     await f.journal.setBootReady(f.owner, ROOT_SCOPE, ack, null);
     expect((await f.navigate()).body).toInclude('"storeData":{"rep":"Saved session field"}');
@@ -2249,15 +2562,29 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         await f.journal.setBootReady(f.owner, path, first, null);
         const old = { id: "old-owner", url: f.bootURL };
         await f.navigate({ resultingClientId: old.id });
-        const { owner } = await f.journal.activateOwner({ db: f.owner.db, uid: f.owner.uid + 1, registryHash: "current-owner" });
+        const { owner } = await f.journal.activateOwner({
+            db: f.owner.db,
+            uid: f.owner.uid + 1,
+            registryHash: "current-owner",
+        });
         const source = { id: "connected-new-owner", url: f.bootURL };
         const copy = { ...f.copy, uid: owner.uid, registry_hash: "current-owner" };
-        const next = await f.stage({ epoch: owner.epoch, copy, shell: copy, source, windows: [old, source] });
+        const next = await f.stage({
+            epoch: owner.epoch,
+            copy,
+            shell: copy,
+            source,
+            windows: [old, source],
+        });
         expect(await f.journal.setBootReady(owner, path, next, null)).toBe(true);
 
         const replacement = { id: "neutral-replacement", url: f.bootURL };
         const windows = [old, source, replacement];
-        const denied = await f.navigate({ replacesClientId: old.id, resultingClientId: undefined, windows });
+        const denied = await f.navigate({
+            replacesClientId: old.id,
+            resultingClientId: undefined,
+            windows,
+        });
         expect(denied.body).toInclude("neutral fallback");
         expect(denied.body).not.toInclude("odoo.__session_info__");
         const marker = /src="([^"]+)"/.exec(denied.body)[1];
@@ -2268,39 +2595,95 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         expect((await (await cache.match(bindingKey(old.id))).json()).epoch).toBe(f.owner.epoch);
         await f.run("fetch", { clientId: replacement.id, request, clientLookupFails: true });
         expect(await cache.match(bindingKey(replacement.id))).toBe(undefined);
-        expect((await f.navigate({ replacesClientId: replacement.id, resultingClientId: undefined, clientLookupFails: true })).body).toInclude("neutral fallback");
-        expect(await f.run("fetch", { clientId: replacement.id, request })).toMatchObject({ mime: "image/svg+xml", network: [] });
-        expect(await (await cache.match(bindingKey(replacement.id))).json()).toMatchObject({ denied: true });
+        expect(
+            (
+                await f.navigate({
+                    replacesClientId: replacement.id,
+                    resultingClientId: undefined,
+                    clientLookupFails: true,
+                })
+            ).body
+        ).toInclude("neutral fallback");
+        expect(await f.run("fetch", { clientId: replacement.id, request })).toMatchObject({
+            mime: "image/svg+xml",
+            network: [],
+        });
+        expect(await (await cache.match(bindingKey(replacement.id))).json()).toMatchObject({
+            denied: true,
+        });
 
         const resumed = f.spawn();
         const later = { id: "another-neutral", url: f.bootURL };
-        const repeated = await resumed("fetch", f.navigation({ windows: [replacement, later], clientId: replacement.id, resultingClientId: undefined }));
+        const repeated = await resumed(
+            "fetch",
+            f.navigation({
+                windows: [replacement, later],
+                clientId: replacement.id,
+                resultingClientId: undefined,
+            })
+        );
         expect(repeated.body).not.toInclude("odoo.__session_info__");
         const nextMarker = /src="([^"]+)"/.exec(repeated.body)[1];
         await resumed("fetch", { clientId: later.id, request: { ...request, url: nextMarker } });
-        expect((await resumed("fetch", f.navigation({ replacesClientId: later.id, bindingLookupFails: true }))).body).toBe(NEUTRAL_DOCUMENT);
-        expect((await resumed("fetch", f.navigation({ replacesClientId: later.id, resultingClientId: undefined }))).body).toInclude("neutral fallback");
+        expect(
+            (
+                await resumed(
+                    "fetch",
+                    f.navigation({ replacesClientId: later.id, bindingLookupFails: true })
+                )
+            ).body
+        ).toBe(NEUTRAL_DOCUMENT);
+        expect(
+            (
+                await resumed(
+                    "fetch",
+                    f.navigation({ replacesClientId: later.id, resultingClientId: undefined })
+                )
+            ).body
+        ).toInclude("neutral fallback");
         const fresh = await resumed("fetch", f.navigation({ resultingClientId: undefined }));
         expect(fresh.body).toInclude(next.generation);
         const asset = /src="([^"]+)"/.exec(fresh.body)[1];
-        expect(await resumed("fetch", {
-            windows: [{ id: "fresh", url: f.bootURL }], clientId: "fresh", request: { url: asset, destination: "script" },
-        })).toMatchObject({ body: "/* saved asset */", network: [] });
+        expect(
+            await resumed("fetch", {
+                windows: [{ id: "fresh", url: f.bootURL }],
+                clientId: "fresh",
+                request: { url: asset, destination: "script" },
+            })
+        ).toMatchObject({ body: "/* saved asset */", network: [] });
     });
 }
 
 test("Worker handlers release dead navigation candidates and leave proven healthy assets to the browser", async () => {
     const f = await workerFixture();
-    const connected = await f.navigate({ resultingClientId: f.precursor.id, webResponse: { shell: f.copy } });
+    const connected = await f.navigate({
+        resultingClientId: f.precursor.id,
+        webResponse: { shell: f.copy },
+    });
     expect(connected.body).toInclude("Saved pipeline");
-    expect(await f.run("fetch", { clientId: f.precursor.id, request: { url: f.asset, destination: "script" } })).toMatchObject({ intercepted: false, network: [] });
+    expect(
+        await f.run("fetch", {
+            clientId: f.precursor.id,
+            request: { url: f.asset, destination: "script" },
+        })
+    ).toMatchObject({ intercepted: false, network: [] });
     await f.navigate({ resultingClientId: "new-connected", webResponse: { shell: f.copy } });
     const requestId = browser.crypto.randomUUID();
     const { epoch } = f.owner;
-    await f.run("message", { windows: [f.precursor], source: f.precursor.id, webResponse: null,
-        message: { type: "offline_session", epoch, requestId, sessionInfo: f.copy } });
-    expect((await f.run("message", { source: f.precursor.id,
-        message: { type: "offline_precache", epoch, requestId, urls: [f.asset] } })).ack).toMatchObject({ ready: false });
+    await f.run("message", {
+        windows: [f.precursor],
+        source: f.precursor.id,
+        webResponse: null,
+        message: { type: "offline_session", epoch, requestId, sessionInfo: f.copy },
+    });
+    expect(
+        (
+            await f.run("message", {
+                source: f.precursor.id,
+                message: { type: "offline_precache", epoch, requestId, urls: [f.asset] },
+            })
+        ).ack
+    ).toMatchObject({ ready: false });
 });
 
 test("Worker handlers bind a boot without resultingClientId and restore cache-first proof after suspension", async () => {
@@ -2316,14 +2699,27 @@ test("Worker handlers bind a boot without resultingClientId and restore cache-fi
     expect(loaded).toMatchObject({ body: "/* saved asset */", network: [] });
     const resumed = f.spawn();
     const untagged = { ...request, url: f.asset };
-    const healthy = await resumed("fetch", { windows: [offline, f.precursor], clientId: f.precursor.id, request: untagged });
+    const healthy = await resumed("fetch", {
+        windows: [offline, f.precursor],
+        clientId: f.precursor.id,
+        request: untagged,
+    });
     expect(healthy).toMatchObject({ intercepted: false, network: [] });
-    expect(await resumed("fetch", { clientId: offline.id, request })).toMatchObject({ body: "/* saved asset */", network: [] });
+    expect(await resumed("fetch", { clientId: offline.id, request })).toMatchObject({
+        body: "/* saved asset */",
+        network: [],
+    });
     const saved = await resumed("fetch", { clientId: offline.id, request: untagged });
     expect(saved).toMatchObject({ body: "/* saved asset */", network: [] });
     const image = { url: "/web/image/neutral-fixture", destination: "image" };
-    expect(await resumed("fetch", { clientId: offline.id, request: image })).toMatchObject({ mime: "image/svg+xml", network: [] });
-    expect(await resumed("fetch", { clientId: "healthy-client", request: image })).toMatchObject({ intercepted: false, network: [] });
+    expect(await resumed("fetch", { clientId: offline.id, request: image })).toMatchObject({
+        mime: "image/svg+xml",
+        network: [],
+    });
+    expect(await resumed("fetch", { clientId: "healthy-client", request: image })).toMatchObject({
+        intercepted: false,
+        network: [],
+    });
 });
 
 for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
@@ -2341,10 +2737,18 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         });
         const resources = [f.asset, url].sort();
         expect(ack).toMatchObject({ ready: true, resources });
-        expect(network).toEqual([f.bootURL, ...resources.map((resource) => new URL(resource).pathname)]);
-        expect(assetRequests).toEqual(resources.map((url) => ({
-            url, cache: "default", credentials: "omit", redirect: "error",
-        })));
+        expect(network).toEqual([
+            f.bootURL,
+            ...resources.map((resource) => new URL(resource).pathname),
+        ]);
+        expect(assetRequests).toEqual(
+            resources.map((url) => ({
+                url,
+                cache: "default",
+                credentials: "omit",
+                redirect: "error",
+            }))
+        );
         const cache = await f.nativeCaches.open(f.cacheName(path));
         const manifestKey = `${f.origin}/.odoo-offline-worker/v1/${f.owner.epoch}/generation/${ack.generation}/`;
         const manifest = await (await cache.match(manifestKey)).json();
@@ -2357,24 +2761,34 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
 
         expect(await f.journal.setBootReady(f.owner, path, ack, null)).toBe(true);
         await f.settle(ack);
-        const verify = () => f.run("message", {
-            windows: [f.precursor], source: f.precursor.id,
-            message: {
-                type: "offline_precache", epoch: f.owner.epoch, requestId: browser.crypto.randomUUID(),
-                generation: ack.generation, assets: [{ ...observed, kind: "image" }],
-            },
-        });
+        const verify = () =>
+            f.run("message", {
+                windows: [f.precursor],
+                source: f.precursor.id,
+                message: {
+                    type: "offline_precache",
+                    epoch: f.owner.epoch,
+                    requestId: browser.crypto.randomUUID(),
+                    generation: ack.generation,
+                    assets: [{ ...observed, kind: "image" }],
+                },
+            });
         expect(await verify()).toMatchObject({ ack: { ready: true, resources }, network: [] });
         expect((await f.navigate()).body).toInclude(ack.generation);
         const offline = { id: "offline-document", url: f.bootURL };
         const request = { url, destination: "image" };
         expect(await f.run("fetch", { clientId: offline.id, request })).toMatchObject({
-            body: svg, mime: "image/svg+xml", responseURL: url, network: [],
+            body: svg,
+            mime: "image/svg+xml",
+            responseURL: url,
+            network: [],
         });
 
         expect(await cache.delete(imageKey)).toBe(true);
         expect(await verify()).toMatchObject({ ack: { ready: false }, network: [] });
-        expect((await f.navigate({ windows: [offline], resultingClientId: "new-document" })).body).toBe(NEUTRAL_DOCUMENT);
+        expect(
+            (await f.navigate({ windows: [offline], resultingClientId: "new-document" })).body
+        ).toBe(NEUTRAL_DOCUMENT);
         expect(await f.journal.getBootReadiness(path, f.owner.epoch)).toBe(undefined);
         const fallback = await f.run("fetch", { clientId: offline.id, request });
         expect(fallback).toMatchObject({ mime: "image/svg+xml", responseURL: "", network: [] });
@@ -2397,16 +2811,26 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
         const result = await f.run("fetch", { windows: [offline], clientId: offline.id, request });
         expect(result).toMatchObject({ mime: "image/svg+xml", network: [] });
         expect(result.body.trim()).toBe((await stock.text()).trim());
-        expect(await f.run("fetch", { clientId: f.precursor.id, request })).toMatchObject({ intercepted: false, network: [] });
+        expect(await f.run("fetch", { clientId: f.precursor.id, request })).toMatchObject({
+            intercepted: false,
+            network: [],
+        });
         await f.journal.endOwner(f.owner.epoch);
-        expect(await f.run("fetch", { windows: [offline], clientId: offline.id, request })).toMatchObject({
-            intercepted: true, responseType: "error", body: "", network: [],
+        expect(
+            await f.run("fetch", { windows: [offline], clientId: offline.id, request })
+        ).toMatchObject({
+            intercepted: true,
+            responseType: "error",
+            body: "",
+            network: [],
         });
     });
 }
 
 for (const hasReplacementId of [true, false]) {
-    test(`A cold worker serves the first offline asset ${hasReplacementId ? "with" : "without"} a replacement ID`, async () => {
+    test(`A cold worker serves the first offline asset ${
+        hasReplacementId ? "with" : "without"
+    } a replacement ID`, async () => {
         const f = await workerFixture();
         const style = `${f.origin}/theme/pipeline.css?theme=dark`;
         const font = `${f.origin}/theme/pipeline.woff2`;
@@ -2432,35 +2856,61 @@ for (const hasReplacementId of [true, false]) {
         const descendant = { url: font, destination: "font", referrer: taggedStyle };
         if (hasReplacementId) {
             const onlineNavigation = f.navigation({
-                resultingClientId: "other-online-document", windows: [f.precursor], webResponse: { shell: f.copy },
+                resultingClientId: "other-online-document",
+                windows: [f.precursor],
+                webResponse: { shell: f.copy },
             });
             expect((await f.spawn()("fetch", onlineNavigation)).body).toInclude("Saved pipeline");
         } else {
             expect(await f.spawn()("fetch", { ...client, request: descendant })).toMatchObject({
-                responseType: "error", network: [],
+                responseType: "error",
+                network: [],
             });
         }
         const cold = f.spawn();
-        expect(await cold("fetch", {
-            ...client, clientLookupFails: hasReplacementId, request: { url: taggedScript, destination: "script" },
-        })).toMatchObject({ intercepted: true, body: "/* saved asset */", responseURL: "", network: [] });
-        expect(await cold("fetch", { ...client, request: { url: taggedStyle, destination: "style" } })).toMatchObject({
-            body: "/* saved asset */", responseURL: "", network: [],
+        expect(
+            await cold("fetch", {
+                ...client,
+                clientLookupFails: hasReplacementId,
+                request: { url: taggedScript, destination: "script" },
+            })
+        ).toMatchObject({
+            intercepted: true,
+            body: "/* saved asset */",
+            responseURL: "",
+            network: [],
         });
-        expect(await cold("fetch", { ...client, request: { url: style, destination: "style" } })).toMatchObject({
-            body: "/* saved asset */", responseURL: style, network: [],
+        expect(
+            await cold("fetch", { ...client, request: { url: taggedStyle, destination: "style" } })
+        ).toMatchObject({
+            body: "/* saved asset */",
+            responseURL: "",
+            network: [],
+        });
+        expect(
+            await cold("fetch", { ...client, request: { url: style, destination: "style" } })
+        ).toMatchObject({
+            body: "/* saved asset */",
+            responseURL: style,
+            network: [],
         });
 
         const resumed = f.spawn();
         expect(await resumed("fetch", { ...client, request: descendant })).toMatchObject({
-            intercepted: true, mime: "font/woff2", network: [],
+            intercepted: true,
+            mime: "font/woff2",
+            network: [],
         });
-        expect(await resumed("fetch", { ...client, request: { url: f.asset, destination: "script" } })).toMatchObject({
-            body: "/* saved asset */", network: [],
+        expect(
+            await resumed("fetch", { ...client, request: { url: f.asset, destination: "script" } })
+        ).toMatchObject({
+            body: "/* saved asset */",
+            network: [],
         });
         await f.journal.endOwner(f.owner.epoch);
         expect(await f.spawn()("fetch", { ...client, request: descendant })).toMatchObject({
-            responseType: "error", network: [],
+            responseType: "error",
+            network: [],
         });
     });
 }
@@ -2475,7 +2925,9 @@ test("Healthy RPC and typed static requests do not touch storage or fetch throug
         { url: f.asset, destination: "script" },
     ]) {
         expect(await f.spawn()("fetch", { clientId: f.precursor.id, request })).toMatchObject({
-            intercepted: false, network: [], cacheCalls: 0,
+            intercepted: false,
+            network: [],
+            cacheCalls: 0,
         });
     }
 });
@@ -2484,11 +2936,24 @@ for (const [kind, redirect, { intent, expiry, endsOwner = false } = {}] of [
     ["opaque, valid session", null, { intent: "/web/login" }],
     ["opaque, expired session", null, { expiry: true }],
     ["readable, authorized login redirect", "/web/login", { intent: "/web/login" }],
-    ["readable, requested login query and fragment", "/web/login?error=access", { intent: "web/login?error=access#form" }],
-    ["readable, redirected to login after expiry", "/web/login?redirect=%2Fodoo%2Fcrm", { endsOwner: true }],
-    ["readable, redirected to login instead of the requested login URL", "/web/login?redirect=%2Fodoo%2Fcrm", {
-        intent: "/web/login", endsOwner: true,
-    }],
+    [
+        "readable, requested login query and fragment",
+        "/web/login?error=access",
+        { intent: "web/login?error=access#form" },
+    ],
+    [
+        "readable, redirected to login after expiry",
+        "/web/login?redirect=%2Fodoo%2Fcrm",
+        { endsOwner: true },
+    ],
+    [
+        "readable, redirected to login instead of the requested login URL",
+        "/web/login?redirect=%2Fodoo%2Fcrm",
+        {
+            intent: "/web/login",
+            endsOwner: true,
+        },
+    ],
     ["readable, unrelated redirect", "/odoo/crm"],
 ]) {
     test(`Worker handlers preserve ${kind} and end the owner only on authoritative expiry`, async () => {
@@ -2496,7 +2961,10 @@ for (const [kind, redirect, { intent, expiry, endsOwner = false } = {}] of [
         const scopedPath = "/scoped_app/crm";
         const scoped = await f.atScope(scopedPath);
         const generations = [];
-        for (const [fixture, path] of [[f, ROOT_SCOPE], [scoped, scopedPath]]) {
+        for (const [fixture, path] of [
+            [f, ROOT_SCOPE],
+            [scoped, scopedPath],
+        ]) {
             const ack = await fixture.stage();
             expect(ack.ready).toBe(true);
             expect(await f.journal.setBootReady(f.owner, path, ack, null)).toBe(true);
@@ -2508,21 +2976,34 @@ for (const [kind, redirect, { intent, expiry, endsOwner = false } = {}] of [
         const otherEpoch = browser.crypto.randomUUID();
         await scopedCache.put(prefix + f.owner.epoch + "/sample/", new Response());
         await scopedCache.put(prefix + otherEpoch + "/sample/", new Response());
-        const open = [f.precursor, { id: "other-scope", url: scopedPath }, { id: "uncontrolled", url: "/web" }];
+        const open = [
+            f.precursor,
+            { id: "other-scope", url: scopedPath },
+            { id: "uncontrolled", url: "/web" },
+        ];
         const result = await f.navigate({
             url: intent ? `${f.bootURL}?redirect=${encodeURIComponent(intent)}` : f.bootURL,
-            replacesClientId: f.precursor.id, windows: open,
-            webResponse: redirect ? { redirect } : "opaque", expiry,
+            replacesClientId: f.precursor.id,
+            windows: open,
+            webResponse: redirect ? { redirect } : "opaque",
+            expiry,
         });
         expect(result).toMatchObject({ intercepted: true, network: [f.bootURL] });
         if (redirect) {
-            expect(result).toMatchObject({ responseURL: f.origin + redirect, body: "redirected page" });
+            expect(result).toMatchObject({
+                responseURL: f.origin + redirect,
+                body: "redirected page",
+            });
         } else {
             expect(result.responseType).toBe("opaqueredirect");
         }
-        expect(result.notices).toEqual(endsOwner ? open.map(({ id }) => [id, "offline_owner_ended", f.owner.epoch]) : []);
+        expect(result.notices).toEqual(
+            endsOwner ? open.map(({ id }) => [id, "offline_owner_ended", f.owner.epoch]) : []
+        );
         expect(Boolean(await f.journal.getActiveOwner())).toBe(!endsOwner);
-        expect(Boolean(await scopedCache.match(prefix + f.owner.epoch + "/sample/"))).toBe(!endsOwner);
+        expect(Boolean(await scopedCache.match(prefix + f.owner.epoch + "/sample/"))).toBe(
+            !endsOwner
+        );
         expect(Boolean(await scopedCache.match(prefix + otherEpoch + "/sample/"))).toBe(true);
         for (const [path, generation] of generations) {
             const ready = await f.journal.getBootReadiness(path, f.owner.epoch);
@@ -2536,7 +3017,9 @@ for (const [kind, redirect, { intent, expiry, endsOwner = false } = {}] of [
         const { body } = await f.navigate();
         if (!redirect || endsOwner) {
             expect(body).toBe(NEUTRAL_DOCUMENT);
-            expect((await scoped.spawn()("fetch", scoped.navigation())).body).toBe(NEUTRAL_DOCUMENT);
+            expect((await scoped.spawn()("fetch", scoped.navigation())).body).toBe(
+                NEUTRAL_DOCUMENT
+            );
         } else {
             expect(body).toInclude(generations[0][1]);
         }
@@ -2549,7 +3032,9 @@ for (const failedWrite of ["journal readiness", "Cache Storage fence"]) {
         const root = await f.atScope(ROOT_SCOPE);
         const rootCache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
         const scopedCache = await f.nativeCaches.open(f.cacheName(f.bootURL));
-        const fenceKey = `${f.origin}/.odoo-offline-worker/v1/${f.owner.epoch}/redirect-fence/${encodeURIComponent(f.bootURL)}`;
+        const fenceKey = `${f.origin}/.odoo-offline-worker/v1/${
+            f.owner.epoch
+        }/redirect-fence/${encodeURIComponent(f.bootURL)}`;
         const fault = {
             readinessWriteFails: failedWrite === "journal readiness",
             fenceWriteFails: failedWrite === "Cache Storage fence",
@@ -2563,43 +3048,87 @@ for (const failedWrite of ["journal readiness", "Cache Storage fence"]) {
         expect(await f.journal.setBootReady(f.owner, f.bootURL, scopedReady, null)).toBe(true);
         expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, rootReady, null)).toBe(true);
         await f.settle(scopedReady, windows);
-        const assetKeys = async () => (await scopedCache.keys()).map(({ url }) => url).filter((url) => url.includes("/generation/"));
+        const assetKeys = async () =>
+            (await scopedCache.keys())
+                .map(({ url }) => url)
+                .filter((url) => url.includes("/generation/"));
         const beforeRedirect = await assetKeys();
         expect(beforeRedirect).toHaveLength(2);
-        expect((await f.navigate({ resultingClientId: offline.id, windows })).body).toInclude(scopedReady.generation);
-        await f.navigate({ resultingClientId: preceding.id, windows, webResponse: { shell: f.copy } });
-        let redirect = await f.navigate({ url: `${f.bootURL}?db=another-db`, windows, webResponse: "opaque" });
+        expect((await f.navigate({ resultingClientId: offline.id, windows })).body).toInclude(
+            scopedReady.generation
+        );
+        await f.navigate({
+            resultingClientId: preceding.id,
+            windows,
+            webResponse: { shell: f.copy },
+        });
+        let redirect = await f.navigate({
+            url: `${f.bootURL}?db=another-db`,
+            windows,
+            webResponse: "opaque",
+        });
         expect(redirect).toMatchObject({ responseType: "opaqueredirect", network: [f.bootURL] });
         expect(await rootCache.match(fenceKey)).toBe(undefined);
-        redirect = await f.navigate({ resultingClientId: "redirected", windows, webResponse: "opaque", ...fault });
+        redirect = await f.navigate({
+            resultingClientId: "redirected",
+            windows,
+            webResponse: "opaque",
+            ...fault,
+        });
         expect(redirect).toMatchObject({
-            responseType: "opaqueredirect", network: [f.bootURL], notices: [], fenceWriteFailures: Number(fault.fenceWriteFails),
+            responseType: "opaqueredirect",
+            network: [f.bootURL],
+            notices: [],
+            fenceWriteFailures: Number(fault.fenceWriteFails),
         });
         expect(Boolean(await rootCache.match(fenceKey))).toBe(!fault.fenceWriteFails);
         expect(await f.journal.getActiveOwner()).toEqual(f.owner);
-        expect((await f.journal.getBootReadiness(f.bootURL, f.owner.epoch)).generation).toBe(scopedReady.generation);
-        expect((await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).generation).toBe(rootReady.generation);
+        expect((await f.journal.getBootReadiness(f.bootURL, f.owner.epoch)).generation).toBe(
+            scopedReady.generation
+        );
+        expect((await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).generation).toBe(
+            rootReady.generation
+        );
         expect((await f.navigate({ windows })).body).toBe(NEUTRAL_DOCUMENT);
         if (!fault.fenceWriteFails) {
             expect((await root.spawn()("fetch", root.navigation())).body).toBe(NEUTRAL_DOCUMENT);
         }
-        expect(await f.run("fetch", {
-            clientId: offline.id, request: { url: f.asset, destination: "script" },
-        })).toMatchObject({ intercepted: true, body: "/* saved asset */", network: [] });
-        const verify = (source) => f.run("message", {
-            source: source.id, windows,
-            message: { type: "offline_precache", epoch: f.owner.epoch, requestId: browser.crypto.randomUUID(),
-                generation: scopedReady.generation, assets: [{ url: f.asset, kind: "script" }] },
-        });
+        expect(
+            await f.run("fetch", {
+                clientId: offline.id,
+                request: { url: f.asset, destination: "script" },
+            })
+        ).toMatchObject({ intercepted: true, body: "/* saved asset */", network: [] });
+        const verify = (source) =>
+            f.run("message", {
+                source: source.id,
+                windows,
+                message: {
+                    type: "offline_precache",
+                    epoch: f.owner.epoch,
+                    requestId: browser.crypto.randomUUID(),
+                    generation: scopedReady.generation,
+                    assets: [{ url: f.asset, kind: "script" }],
+                },
+            });
         expect(await verify(preceding)).toMatchObject({ ack: { ready: false }, network: [] });
         expect(await f.stage({ source: preceding, windows })).toMatchObject({ ready: false });
         expect((await f.navigate({ windows })).body).toBe(NEUTRAL_DOCUMENT);
-        const online = await f.navigate({ resultingClientId: fresh.id, windows, webResponse: { shell: f.copy } });
+        const online = await f.navigate({
+            resultingClientId: fresh.id,
+            windows,
+            webResponse: { shell: f.copy },
+        });
         expect(online).toMatchObject({ network: [f.bootURL], notices: [] });
         expect(online.body).toInclude("Saved pipeline");
-        expect(await verify(fresh)).toMatchObject({ ack: { ready: true, generation: scopedReady.generation }, network: [] });
+        expect(await verify(fresh)).toMatchObject({
+            ack: { ready: true, generation: scopedReady.generation },
+            network: [],
+        });
         expect((await f.navigate({ windows })).body).toInclude(scopedReady.generation);
-        expect((await root.spawn()("fetch", root.navigation())).body).toInclude(rootReady.generation);
+        expect((await root.spawn()("fetch", root.navigation())).body).toInclude(
+            rootReady.generation
+        );
         expect(await assetKeys()).toEqual(beforeRedirect);
     });
 }
@@ -2609,19 +3138,32 @@ test("Only a later same-version server shell lifts the opaque redirect fence", a
     const ready = await f.stage();
     expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null)).toBe(true);
     const { port1, port2 } = new globals.MessageChannel();
-    after(() => { port1.close(); port2.close(); });
-    const started = new Promise((resolve) => { port1.onmessage = resolve; });
-    const pending = f.spawn()("fetch", f.navigation({
-        resultingClientId: "held-online-document", webResponse: { shell: f.copy, hold: port2 },
-    }), [port2]);
+    after(() => {
+        port1.close();
+        port2.close();
+    });
+    const started = new Promise((resolve) => {
+        port1.onmessage = resolve;
+    });
+    const pending = f.spawn()(
+        "fetch",
+        f.navigation({
+            resultingClientId: "held-online-document",
+            webResponse: { shell: f.copy, hold: port2 },
+        }),
+        [port2]
+    );
     await started;
     expect(await f.navigate({ webResponse: "opaque" })).toMatchObject({
-        responseType: "opaqueredirect", network: [f.bootURL],
+        responseType: "opaqueredirect",
+        network: [f.bootURL],
     });
     port1.postMessage("release");
     expect((await pending).body).toInclude("Saved pipeline");
     expect((await f.navigate()).body).toBe(NEUTRAL_DOCUMENT);
-    await f.navigate({ webResponse: { shell: { ...f.copy, registry_hash: "different-registry" } } });
+    await f.navigate({
+        webResponse: { shell: { ...f.copy, registry_hash: "different-registry" } },
+    });
     expect((await f.navigate()).body).toBe(NEUTRAL_DOCUMENT);
     await f.navigate({ webResponse: { shell: f.copy } });
     expect((await f.navigate()).body).toInclude(ready.generation);
@@ -2634,20 +3176,34 @@ test("A cross-scope redirect withholds a protected boot that was still being bou
     expect(await f.journal.setBootReady(f.owner, ROOT_SCOPE, ready, null)).toBe(true);
     const id = "held-offline-document";
     const { port1, port2 } = new globals.MessageChannel();
-    after(() => { port1.close(); port2.close(); });
-    const started = new Promise((resolve) => { port1.onmessage = resolve; });
-    const pending = f.spawn()("fetch", f.navigation({
-        resultingClientId: id, holdClientBinding: { id, port: port2 },
-    }), [port2]);
+    after(() => {
+        port1.close();
+        port2.close();
+    });
+    const started = new Promise((resolve) => {
+        port1.onmessage = resolve;
+    });
+    const pending = f.spawn()(
+        "fetch",
+        f.navigation({
+            resultingClientId: id,
+            holdClientBinding: { id, port: port2 },
+        }),
+        [port2]
+    );
     await started;
     expect(await scoped.navigate({ webResponse: "opaque" })).toMatchObject({
-        responseType: "opaqueredirect", network: [scoped.bootURL], notices: [],
+        responseType: "opaqueredirect",
+        network: [scoped.bootURL],
+        notices: [],
     });
     port1.postMessage("release");
     expect((await pending).body).toBe(NEUTRAL_DOCUMENT);
     const cache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
     expect(await cache.match(`${f.origin}/.odoo-offline-worker/v1/client/${id}`)).toBe(undefined);
-    expect((await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).generation).toBe(ready.generation);
+    expect((await f.journal.getBootReadiness(ROOT_SCOPE, f.owner.epoch)).generation).toBe(
+        ready.generation
+    );
 });
 
 test("Worker expiry retires both shells when the journal write and a window notification fail", async () => {
@@ -2658,7 +3214,10 @@ test("Worker expiry retires both shells when the journal write and a window noti
     const prefix = `${f.origin}/.odoo-offline-worker/v1/${owner.epoch}/`;
     const rootOffline = { id: "offline-root", url: root.bootURL };
     const offline = { id: "offline-scoped", url: f.bootURL };
-    const scopes = [[root, ROOT_SCOPE, rootOffline], [f, scopedPath, offline]];
+    const scopes = [
+        [root, ROOT_SCOPE, rootOffline],
+        [f, scopedPath, offline],
+    ];
     const rootCache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
     const retirementKey = prefix + "retired/";
     for (const [fixture, path, client] of scopes) {
@@ -2667,7 +3226,10 @@ test("Worker expiry retires both shells when the journal write and a window noti
         expect(ack).toMatchObject({ ready: true, scope: path });
         expect(await journal.setBootReady(owner, path, ack, null)).toBe(true);
         await fixture.settle(ack);
-        const { body } = await fixture.navigate({ resultingClientId: client.id, windows: [client] });
+        const { body } = await fixture.navigate({
+            resultingClientId: client.id,
+            windows: [client],
+        });
         expect(body).toInclude(ack.generation);
         expect(body).toInclude(`"storeData":${JSON.stringify(storeData)}`);
     }
@@ -2677,16 +3239,21 @@ test("Worker expiry retires both shells when the journal write and a window noti
     const windows = [f.precursor, { ...offline, noticeFails: true }, rootOffline];
     const login = `/web/login?redirect=${encodeURIComponent(f.bootURL)}`;
     const result = await f.navigate({
-        replacesClientId: offline.id, windows, webResponse: { redirect: login }, ownerEndFails: true,
+        replacesClientId: offline.id,
+        windows,
+        webResponse: { redirect: login },
+        ownerEndFails: true,
     });
     expect(result).toMatchObject({
         responseURL: f.origin + login,
         network: [f.bootURL],
-        ownerEndAborts: [{
-            version: 3,
-            durability: "strict",
-            stores: ["counters", "placeholders", "queue", "scope"],
-        }],
+        ownerEndAborts: [
+            {
+                version: 3,
+                durability: "strict",
+                stores: ["counters", "placeholders", "queue", "scope"],
+            },
+        ],
         failedNotices: [[offline.id, "offline_owner_ended", owner.epoch]],
         notices: [
             [f.precursor.id, "offline_owner_ended", owner.epoch],
@@ -2702,31 +3269,55 @@ test("Worker expiry retires both shells when the journal write and a window noti
     expect(Number.isFinite(at) && at > 0).toBe(true);
     for (const [fixture, path, client] of scopes) {
         const cache = await f.nativeCaches.open(f.cacheName(path));
-        const ownerKeys = (await cache.keys()).map(({ url }) => url).filter((url) => url.startsWith(prefix));
+        const ownerKeys = (await cache.keys())
+            .map(({ url }) => url)
+            .filter((url) => url.startsWith(prefix));
         expect(ownerKeys).toEqual(path === ROOT_SCOPE ? [retirementKey] : []);
         const resumed = fixture.spawn();
-        expect((await resumed("fetch", fixture.navigation({ windows: [client] }))).body)
-            .toBe(NEUTRAL_DOCUMENT);
-        expect(await resumed("fetch", {
-            clientId: client.id, request: { url: f.asset, destination: "script" },
-        })).toMatchObject({ intercepted: true, body: "", network: [] });
+        expect((await resumed("fetch", fixture.navigation({ windows: [client] }))).body).toBe(
+            NEUTRAL_DOCUMENT
+        );
+        expect(
+            await resumed("fetch", {
+                clientId: client.id,
+                request: { url: f.asset, destination: "script" },
+            })
+        ).toMatchObject({ intercepted: true, body: "", network: [] });
     }
 
     const signedIn = { id: "signed-in-document", url: f.bootURL };
     const navigationAt = browser.performance.timeOrigin + browser.performance.now();
-    expect((await f.navigate({
-        resultingClientId: signedIn.id, windows: [offline, signedIn], webResponse: { shell: f.copy },
-    })).body).toInclude("Saved pipeline");
-    const { owner: successor } = await journal.activateOwner({
-        ...owner, registryHash: f.copy.registry_hash,
-    }, navigationAt, { epoch: owner.epoch, at });
+    expect(
+        (
+            await f.navigate({
+                resultingClientId: signedIn.id,
+                windows: [offline, signedIn],
+                webResponse: { shell: f.copy },
+            })
+        ).body
+    ).toInclude("Saved pipeline");
+    const { owner: successor } = await journal.activateOwner(
+        {
+            ...owner,
+            registryHash: f.copy.registry_hash,
+        },
+        navigationAt,
+        { epoch: owner.epoch, at }
+    );
     expect(successor.epoch).not.toBe(owner.epoch);
-    const ready = await f.stage({ epoch: successor.epoch, source: signedIn, windows: [offline, signedIn] });
+    const ready = await f.stage({
+        epoch: successor.epoch,
+        source: signedIn,
+        windows: [offline, signedIn],
+    });
     expect(ready).toMatchObject({ ready: true });
     expect(await journal.setBootReady(successor, scopedPath, ready, null)).toBe(true);
-    expect((await f.navigate({ replacesClientId: offline.id, windows: [offline, signedIn] })).body)
-        .toBe(NEUTRAL_DOCUMENT);
-    expect((await f.navigate({ resultingClientId: "fresh-scoped" })).body).toInclude(ready.generation);
+    expect(
+        (await f.navigate({ replacesClientId: offline.id, windows: [offline, signedIn] })).body
+    ).toBe(NEUTRAL_DOCUMENT);
+    expect((await f.navigate({ resultingClientId: "fresh-scoped" })).body).toInclude(
+        ready.generation
+    );
 });
 
 test("Worker handlers keep the old document fenced after rotation and relay explicit end across scopes", async () => {
@@ -2735,21 +3326,42 @@ test("Worker handlers keep the old document fenced after rotation and relay expl
     await old.journal.setBootReady(old.owner, ROOT_SCOPE, ack, null);
     await old.navigate({ resultingClientId: "old-tab" });
     await old.journal.endOwner(old.owner.epoch);
-    expect((await old.navigate({ replacesClientId: "old-tab", resultingClientId: "neutral-tab" })).body).toBe(NEUTRAL_DOCUMENT);
-    const { owner } = await old.journal.activateOwner({ db: old.owner.db, uid: old.owner.uid + 1, registryHash: "current-owner" });
+    expect(
+        (await old.navigate({ replacesClientId: "old-tab", resultingClientId: "neutral-tab" })).body
+    ).toBe(NEUTRAL_DOCUMENT);
+    const { owner } = await old.journal.activateOwner({
+        db: old.owner.db,
+        uid: old.owner.uid + 1,
+        registryHash: "current-owner",
+    });
     const other = { id: "current-tab", url: old.bootURL };
     const stale = { id: "neutral-tab", url: old.bootURL };
     const windows = [stale, other, { id: "uncontrolled", url: "/web" }];
     const requestId = browser.crypto.randomUUID();
-    const shell = { db: owner.db, uid: owner.uid, registry_hash: "current-owner", is_internal_user: true };
-    await old.run("message", { source: other.id, windows, webResponse: { shell },
-        message: { type: "offline_session", epoch: owner.epoch, requestId, sessionInfo: shell } });
-    const next = (await old.run("message", { source: other.id,
-        message: { type: "offline_precache", epoch: owner.epoch, requestId, urls: [old.asset] } })).ack;
+    const shell = {
+        db: owner.db,
+        uid: owner.uid,
+        registry_hash: "current-owner",
+        is_internal_user: true,
+    };
+    await old.run("message", {
+        source: other.id,
+        windows,
+        webResponse: { shell },
+        message: { type: "offline_session", epoch: owner.epoch, requestId, sessionInfo: shell },
+    });
+    const next = (
+        await old.run("message", {
+            source: other.id,
+            message: { type: "offline_precache", epoch: owner.epoch, requestId, urls: [old.asset] },
+        })
+    ).ack;
     expect(next.ready).toBe(true);
     await old.journal.setBootReady(owner, ROOT_SCOPE, next, null);
-    const ended = await old.run("message", { source: "uncontrolled",
-        message: { type: "offline_owner_ended", epoch: old.owner.epoch } });
+    const ended = await old.run("message", {
+        source: "uncontrolled",
+        message: { type: "offline_owner_ended", epoch: old.owner.epoch },
+    });
     expect(ended.notices.map(([id]) => id)).toEqual(windows.map(({ id }) => id));
     expect((await old.navigate({ replacesClientId: stale.id })).body).toBe(NEUTRAL_DOCUMENT);
     expect((await old.navigate()).body).toInclude(next.generation);
@@ -2770,7 +3382,11 @@ function acknowledge(port, { epoch, requestId }, resources, details = {}) {
     });
 }
 
-for (const [path, notify] of [["/odoo", true], ["/scoped_app/crm", true], ["/scoped_app/other", false]]) {
+for (const [path, notify] of [
+    ["/odoo", true],
+    ["/scoped_app/crm", true],
+    ["/scoped_app/other", false],
+]) {
     test(`An online boot at ${path} only notifies a CRM offline worker`, async () => {
         const storage = nativeStorage();
         onlineIdentity();
@@ -2811,7 +3427,9 @@ test("Only the current precache acknowledgement can mark the saved shell ready",
     const owner = await scope.registerOnlineOwner();
     await seedBootInputs(scope, owner);
     const { subtle, getRandomValues } = browser.crypto;
-    patchWithCleanup(browser, { crypto: { subtle, getRandomValues: getRandomValues.bind(browser.crypto) } });
+    patchWithCleanup(browser, {
+        crypto: { subtle, getRandomValues: getRandomValues.bind(browser.crypto) },
+    });
     const pending = scope.precacheOfflineShell({
         scope: ROOT_SCOPE,
         urls: [asset, asset, "/web/dataset/call_kw"],
@@ -2819,10 +3437,13 @@ test("Only the current precache acknowledgement can mark the saved shell ready",
     try {
         const { message, port } = await Promise.race([request.promise, pending]);
         expect(messages.map(({ type }) => type)).toEqual([
-            "offline_owner", "offline_session", "offline_precache",
+            "offline_owner",
+            "offline_session",
+            "offline_precache",
         ]);
         expect(messages[1]).toMatchObject({
-            epoch: owner.epoch, requestId: message.requestId,
+            epoch: owner.epoch,
+            requestId: message.requestId,
             sessionInfo: { db: owner.db, uid: owner.uid, registry_hash: session.registry_hash },
         });
         expect(Object.hasOwn(messages[1].sessionInfo, "browser_cache_secret")).toBe(false);
@@ -2843,12 +3464,17 @@ test("Only the current precache acknowledgement can mark the saved shell ready",
         expect(await scope.setOfflineBootReady(ack)).toBe(true);
         expect(await journal.isBootReady(ROOT_SCOPE, owner.epoch)).toBe(true);
         expect(messages.at(-1)).toEqual({
-            type: "offline_precache_settled", epoch: owner.epoch,
-            requestId: ack.requestId, generation: ack.generation,
+            type: "offline_precache_settled",
+            epoch: owner.epoch,
+            requestId: ack.requestId,
+            generation: ack.generation,
         });
         request = Promise.withResolvers();
         const restore = scope.restoreOfflinePrecache(ack);
-        const { message: restored, port: restorePort } = await Promise.race([request.promise, restore]);
+        const { message: restored, port: restorePort } = await Promise.race([
+            request.promise,
+            restore,
+        ]);
         expect(restored.requestId).not.toBe(ack.requestId);
         acknowledge(restorePort, restored, [asset], { generation: ack.generation });
         expect(await restore).toMatchObject({ epoch: owner.epoch, generation: ack.generation });
@@ -2879,9 +3505,13 @@ test("Page and worker publish and reuse a shell generation without native random
     await seedBootInputs(scope, owner);
 
     const assets = [{ url: f.asset, kind: "script" }];
-    const dispatch = (message, extra) => f.run("message", {
-        source: f.precursor.id, windows: [f.precursor], message, ...extra,
-    });
+    const dispatch = (message, extra) =>
+        f.run("message", {
+            source: f.precursor.id,
+            windows: [f.precursor],
+            message,
+            ...extra,
+        });
     const reply = async ({ message, port }) => {
         const { ack } = await dispatch(message);
         port.postMessage(ack);
@@ -2911,7 +3541,9 @@ test("Page and worker publish and reuse a shell generation without native random
         expect(reuse.message.requestId).not.toBe(ack.requestId);
         await reply(reuse);
         expect(await restoring).toMatchObject({ generation: ack.generation, resources: [f.asset] });
-        expect((await f.navigate()).body).toInclude(`data-odoo-offline-generation="${ack.generation}"`);
+        expect((await f.navigate()).body).toInclude(
+            `data-odoo-offline-generation="${ack.generation}"`
+        );
     } finally {
         await scope.invalidateBootReadiness(ROOT_SCOPE);
     }
@@ -2940,7 +3572,9 @@ test("An active registration without a controller can precache after a refused a
     const owner = await scope.registerOnlineOwner();
     expect(await scope.precacheOfflineShell({ urls: [asset] })).toBe(null);
     expect(await scope.precacheOfflineShell({ urls: [asset] })).toMatchObject({
-        epoch: owner.epoch, ready: true, resources: [asset],
+        epoch: owner.epoch,
+        ready: true,
+        resources: [asset],
     });
     expect(workers.controller).toBe(null);
 });
@@ -2954,7 +3588,11 @@ async function markedBoot(missing) {
     const owner = await online.registerOnlineOwner();
     await seedBootInputs(online, owner, missing);
     const generation = browser.crypto.randomUUID();
-    await journal.setBootReady(owner, ROOT_SCOPE, { generation, registryHash: session.registry_hash, resources: [] });
+    await journal.setBootReady(owner, ROOT_SCOPE, {
+        generation,
+        registryHash: session.registry_hash,
+        resources: [],
+    });
 
     const before = Array.from(document.body.childNodes);
     after(() => document.body.replaceChildren(...before));
@@ -2976,7 +3614,12 @@ test("Cold intake binding requires the active boot generation", async () => {
     const { scope, journal, owner } = await markedBoot();
     expect(await scope.hasTrustedOfflineBinding(owner)).toBe(true);
     const ready = await journal.getBootReadiness(ROOT_SCOPE, owner.epoch);
-    await journal.setBootReady(owner, ROOT_SCOPE, { ...ready, generation: browser.crypto.randomUUID() }, ready.generation);
+    await journal.setBootReady(
+        owner,
+        ROOT_SCOPE,
+        { ...ready, generation: browser.crypto.randomUUID() },
+        ready.generation
+    );
     expect(await scope.hasTrustedOfflineBinding(owner)).toBe(false);
     expect(await scope.getBoundOfflineOwner()).toEqual(owner);
 });
@@ -3099,8 +3742,27 @@ function expectBootFallback() {
     return action;
 }
 
-for (const [missing, late] of [[null, false], ["action", false], ["view", false], ["action", true], ["view", true]]) {
-    test(`Marked startup ${missing ? `falls back for a ${missing} ${late ? "evicted after preflight" : "missing before mount"}` : "loads saved route and translations"}`, async () => {
+for (const [missing, late] of [
+    [null, false],
+    ["action", false],
+    ["view", false],
+    ["action", true],
+    ["view", true],
+]) {
+    test(`Marked startup ${
+        missing
+            ? `falls back for a ${missing} ${
+                  late ? "evicted after preflight" : "missing before mount"
+              }`
+            : "loads saved route and translations"
+    }`, async () => {
+        const { localStorage, Storage } = browser;
+        patchWithCleanup(browser, {
+            Storage: {
+                [Symbol.hasInstance]: (storage) =>
+                    storage === localStorage || storage instanceof Storage,
+            },
+        });
         patchWithCleanup(TRANSLATIONS.modules.web, {
             messages: [{ id: "Pipeline", string: "Saved pipeline" }],
         });
@@ -3137,10 +3799,15 @@ for (const [missing, late] of [[null, false], ["action", false], ["view", false]
         checks.add("test.crm_readiness", async ({ readRouteRpc }) => {
             expect.step("Run prerequisite checks");
             const translations = new IndexedDB("localization", session.registry_hash);
-            await translations.delete(translationURL, JSON.stringify({ lang: jsToPyLocale(user.lang) }));
+            await translations.delete(
+                translationURL,
+                JSON.stringify({ lang: jsToPyLocale(user.lang) })
+            );
             for (const [name, url, params, result] of requests) {
                 try {
-                    expect(await readRouteRpc(url, params, { cache: { type: "disk" } })).toEqual(result);
+                    expect(await readRouteRpc(url, params, { cache: { type: "disk" } })).toEqual(
+                        result
+                    );
                 } catch (error) {
                     expect(error.url).toBe(params.method ?? url);
                     expect(name).toBe(missing);
@@ -3194,10 +3861,14 @@ for (const [missing, late] of [[null, false], ["action", false], ["view", false]
         });
         const mounted = await boot(BootClient);
         const diskSource = { source: "disk", savedAt };
-        expect(sources).toEqual(!missing ? [diskSource, diskSource] : late && missing === "view" ? [diskSource] : []);
+        expect(sources).toEqual(
+            !missing ? [diskSource, diskSource] : late && missing === "view" ? [diskSource] : []
+        );
         expect(await journal.isBootReady(ROOT_SCOPE, owner.epoch)).toBe(!missing);
         if (missing) {
-            expect(routeError?.url).toBe(late ? (missing === "action" ? actionURL : "get_views") : undefined);
+            expect(routeError?.url).toBe(
+                late ? (missing === "action" ? actionURL : "get_views") : undefined
+            );
             expect(mounted).toBe(null);
             expect(document.querySelector(".test-offline-web-client")).toBe(null);
             expectBootFallback();
@@ -3275,20 +3946,23 @@ test("Ending a captured mount drops its model and late RPC data, not the success
     await storage.journal(scope);
     await scope.registerOnlineOwner();
     let mounts = 0;
-    const boot = bootEntrypoint({
-        ...scope,
-        registerLocalOwnerEnd: (fn) => mounts ? () => {} : scope.registerLocalOwnerEnd(fn),
-    }, async (Client, target) => {
-        mounts++;
-        const app = new App({});
-        after(() => {
-            if (!app.destroyed) {
-                app.destroy();
-            }
-        });
-        const root = await app.createRoot(Client).mount(target);
-        return { app, root };
-    });
+    const boot = bootEntrypoint(
+        {
+            ...scope,
+            registerLocalOwnerEnd: (fn) => (mounts ? () => {} : scope.registerLocalOwnerEnd(fn)),
+        },
+        async (Client, target) => {
+            mounts++;
+            const app = new App({});
+            after(() => {
+                if (!app.destroyed) {
+                    app.destroy();
+                }
+            });
+            const root = await app.createRoot(Client).mount(target);
+            return { app, root };
+        }
+    );
     class Previous extends Component {
         static template = xml`<div class="previous-owner-model">Previous owner record</div>`;
     }
@@ -3325,13 +3999,11 @@ test("Ending a captured mount drops its model and late RPC data, not the success
 });
 
 test("A peer owner end hides memoized autocomplete choices and discards a late result", () =>
-    autocompleteOwnerEnd("notice")
-);
+    autocompleteOwnerEnd("notice"));
 
 for (const handoff of ["logout_pending", "signed_out", "replacement", "disconnected replacement"]) {
     test(`Reopening memoized autocomplete before notice with ${handoff}`, () =>
-        autocompleteOwnerEnd(handoff)
-    );
+        autocompleteOwnerEnd(handoff));
 }
 
 function useNativeAutocompleteStorage(scope) {
@@ -3344,14 +4016,18 @@ function useNativeAutocompleteStorage(scope) {
     ScopedOfflinePlugin.sequence = OfflinePlugin.sequence - 1;
     patchWithCleanup(services, {
         items() {
-            return super.items().map((plugin) => plugin === OfflinePlugin ? ScopedOfflinePlugin : plugin);
+            return super
+                .items()
+                .map((plugin) => (plugin === OfflinePlugin ? ScopedOfflinePlugin : plugin));
         },
     });
 }
 
 async function writeAutocompleteChoice(offline, owner, label) {
     const table = offline._readTable(owner, "res.partner");
-    await offline._idb.write(table, [{ key: 7, value: await new Crypto(READ_SECRET).encrypt(label) }]);
+    await offline._idb.write(table, [
+        { key: 7, value: await new Crypto(READ_SECRET).encrypt(label) },
+    ]);
 }
 
 function clearAutocompleteStorage(offline) {
@@ -3489,7 +4165,9 @@ for (const boundary of ["purge", "reconnect"]) {
         patchWithCleanup(getService("orm"), {
             async call(model, method, args, kwargs) {
                 if (model === "res.partner" && method === "web_name_search") {
-                    throw new ConnectionLostError("/web/dataset/call_kw/res.partner/web_name_search");
+                    throw new ConnectionLostError(
+                        "/web/dataset/call_kw/res.partner/web_name_search"
+                    );
                 }
                 return super.call(model, method, args, kwargs);
             },
@@ -3571,7 +4249,8 @@ async function autocompleteOwnerEnd(handoff) {
     const journal = await storage.journal(scope);
     const owner = await scope.registerOnlineOwner();
     const notices = new browser.BroadcastChannel(CHANNEL);
-    const publishNotice = () => notices.postMessage({ type: "offline_owner_ended", epoch: owner.epoch });
+    const publishNotice = () =>
+        notices.postMessage({ type: "offline_owner_ended", epoch: owner.epoch });
     const navigations = [];
     const logoutRequests = [];
     patchWithCleanup(mockLocation, { assign: (url) => navigations.push(url) });
@@ -3618,41 +4297,46 @@ async function autocompleteOwnerEnd(handoff) {
     const requested = Promise.withResolvers();
     after(() => late.resolve([]));
     let navigationTask;
-    const boot = bootEntrypoint({
-        ...scope,
-        navigateAfterOfflineSignOut(...args) {
-            return (navigationTask = scope.navigateAfterOfflineSignOut(...args));
+    const boot = bootEntrypoint(
+        {
+            ...scope,
+            navigateAfterOfflineSignOut(...args) {
+                return (navigationTask = scope.navigateAfterOfflineSignOut(...args));
+            },
         },
-    }, async (Client, target) => {
-        useNativeAutocompleteStorage(scope);
-        const app = await makeTestApp();
-        getService(UIPlugin).isSmall.set(false);
-        const offline = getService(OfflinePlugin);
-        await writeAutocompleteChoice(offline, owner, label);
-        patchWithCleanup(offline, {
-            async searchMany2XRecords(model, query) {
-                expect.step([model, query]);
-                return super.searchMany2XRecords(model, query);
-            },
-        });
-        offline.setOffline(true);
-        await offline.getVisitedStatus();
-        patchWithCleanup(getService("orm"), {
-            async call(model, method, args, kwargs) {
-                if (model === "res.partner" && method === "web_name_search") {
-                    expect.step(kwargs.name || "offline lookup");
-                    if (kwargs.name) {
-                        requested.resolve();
-                        return late.promise;
+        async (Client, target) => {
+            useNativeAutocompleteStorage(scope);
+            const app = await makeTestApp();
+            getService(UIPlugin).isSmall.set(false);
+            const offline = getService(OfflinePlugin);
+            await writeAutocompleteChoice(offline, owner, label);
+            patchWithCleanup(offline, {
+                async searchMany2XRecords(model, query) {
+                    expect.step([model, query]);
+                    return super.searchMany2XRecords(model, query);
+                },
+            });
+            offline.setOffline(true);
+            await offline.getVisitedStatus();
+            patchWithCleanup(getService("orm"), {
+                async call(model, method, args, kwargs) {
+                    if (model === "res.partner" && method === "web_name_search") {
+                        expect.step(kwargs.name || "offline lookup");
+                        if (kwargs.name) {
+                            requested.resolve();
+                            return late.promise;
+                        }
+                        throw new ConnectionLostError(
+                            "/web/dataset/call_kw/res.partner/web_name_search"
+                        );
                     }
-                    throw new ConnectionLostError("/web/dataset/call_kw/res.partner/web_name_search");
-                }
-                return super.call(model, method, args, kwargs);
-            },
-        });
-        const root = await app.createRoot(Client).mount(target);
-        return { app, root };
-    });
+                    return super.call(model, method, args, kwargs);
+                },
+            });
+            const root = await app.createRoot(Client).mount(target);
+            return { app, root };
+        }
+    );
     const { app } = await boot(AutocompleteClient);
     const savedInput = document.querySelector("#saved-choice");
     const dropdown = ".o-autocomplete--dropdown-menu";
@@ -3679,7 +4363,11 @@ async function autocompleteOwnerEnd(handoff) {
     await requested.promise;
     expect(savedChoice()).toBeVisible();
     let endedReason;
-    after(scope.registerLocalOwnerEnd((reason) => { endedReason = reason; }));
+    after(
+        scope.registerLocalOwnerEnd((reason) => {
+            endedReason = reason;
+        })
+    );
     let successor;
     let successorScope;
     if (handoff !== "notice") {
@@ -3727,9 +4415,17 @@ async function autocompleteOwnerEnd(handoff) {
         expect(savedChoice()).toBe(null);
     }
     expect(app.destroyed).toBe(true);
-    expect(endedReason).toBe(successor ? "owner_changed" : handoff === "signed_out" ? "session_expired" : "logout_pending");
+    expect(endedReason).toBe(
+        successor
+            ? "owner_changed"
+            : handoff === "signed_out"
+            ? "session_expired"
+            : "logout_pending"
+    );
     const recovery = document.querySelector("main button");
-    expect(recovery).toHaveText(successor ? "Open Odoo" : handoff === "signed_out" ? "Sign in" : "Retry logout");
+    expect(recovery).toHaveText(
+        successor ? "Open Odoo" : handoff === "signed_out" ? "Sign in" : "Retry logout"
+    );
 
     late.resolve([{ id: 8, display_name: "Late salesperson" }]);
     await animationFrame();
@@ -3770,8 +4466,15 @@ test("A page without journal storage cannot gain offline authority", async () =>
     await scope.endOfflineOwner();
 });
 
-for (const [owned, outcome] of [[true, "success"], [true, "rejection"], [false, "rejection"], [false, "HTTP 403"]]) {
-    test(`The initiating menu keeps baseline logout for ${owned ? "an owner" : "no owner"} and ${outcome}`, async () => {
+for (const [owned, outcome] of [
+    [true, "success"],
+    [true, "rejection"],
+    [false, "rejection"],
+    [false, "HTTP 403"],
+]) {
+    test(`The initiating menu keeps baseline logout for ${
+        owned ? "an owner" : "no owner"
+    } and ${outcome}`, async () => {
         const storage = nativeStorage();
         workerBoundary();
         onlineIdentity();
@@ -3810,13 +4513,16 @@ for (const [owned, outcome] of [[true, "success"], [true, "rejection"], [false, 
                     return super.fetch(url, options);
                 }
                 expect(options.method).toBe("POST");
-                expect([...options.body.entries()]).toEqual([["csrf_token", "csrf-for-logout-test"]]);
+                expect([...options.body.entries()]).toEqual([
+                    ["csrf_token", "csrf-for-logout-test"],
+                ]);
                 requested.resolve();
                 return response.promise;
             },
         });
         const logout = item.callback();
-        const rejected = outcome === "rejection" && expect(logout).rejects.toThrow("Connection interrupted");
+        const rejected =
+            outcome === "rejection" && expect(logout).rejects.toThrow("Connection interrupted");
         await requested.promise;
         const recovery = () => document.querySelector("main button[data-available-offline]");
         const shell = () => Boolean(document.querySelector(".hoot-logout-shell"));
@@ -3857,9 +4563,14 @@ for (const outcome of ["completed", "failed", "interrupted", "expired", "superse
             removeItem(key) {
                 const oldValue = signal.get(key);
                 signal.delete(key);
-                browser.dispatchEvent(Object.assign(new Event("storage"), {
-                    key, storageArea: noticeStorage, oldValue, newValue: null,
-                }));
+                browser.dispatchEvent(
+                    Object.assign(new Event("storage"), {
+                        key,
+                        storageArea: noticeStorage,
+                        oldValue,
+                        newValue: null,
+                    })
+                );
             },
         };
         const { scope: initiator } = newPage(undefined, noticeStorage);
@@ -3874,7 +4585,11 @@ for (const outcome of ["completed", "failed", "interrupted", "expired", "superse
         patchWithCleanup(session, { browser_cache_secret: undefined });
         const boot = bootEntrypoint(peer, async (Client, target) => {
             const app = new App({});
-            after(() => { if (!app.destroyed) { app.destroy(); } });
+            after(() => {
+                if (!app.destroyed) {
+                    app.destroy();
+                }
+            });
             const root = await app.createRoot(Client).mount(target);
             return { app, root };
         });
@@ -3942,7 +4657,9 @@ for (const outcome of ["completed", "failed", "interrupted", "expired", "superse
             let successor;
             if (outcome === "superseded") {
                 ({ owner: successor } = await journal.activateOwner({
-                    db: owner.db, uid: owner.uid + 1, registryHash: session.registry_hash,
+                    db: owner.db,
+                    uid: owner.uid + 1,
+                    registryHash: session.registry_hash,
                 }));
             }
             response.resolve(loginUrl);

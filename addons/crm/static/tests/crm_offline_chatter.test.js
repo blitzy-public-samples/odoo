@@ -16,15 +16,40 @@ import {
 } from "@mail/../tests/mail_test_helpers";
 import { Store } from "@mail/model/store";
 import { prettifyMessageText, trimEmptyBlocksAround } from "@mail/utils/common/format";
-import { after, before, beforeEach, describe, expect, freezeTime, globals, mockDate, test, waitUntil } from "@odoo/hoot";
+import {
+    after,
+    before,
+    beforeEach,
+    describe,
+    expect,
+    freezeTime,
+    globals,
+    mockDate,
+    test,
+    waitUntil,
+} from "@odoo/hoot";
 import { advanceFrame, click, queryAll } from "@odoo/hoot-dom";
 import { markup, Resource, signal } from "@odoo/owl";
 import {
-    contains as containsWeb, destroyApp, getService, makeMockServer, makeTestApp, mockService, onRpc, patchWithCleanup,
+    MockServer,
+    contains as containsWeb,
+    destroyApp,
+    getService,
+    makeMockServer,
+    makeTestApp,
+    mockService,
+    onRpc,
+    patchWithCleanup,
 } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
-import { ConnectionLostError, makeErrorFromResponse, RPCError, rpc, rpcBus } from "@web/core/network/rpc";
+import {
+    ConnectionLostError,
+    makeErrorFromResponse,
+    RPCError,
+    rpc,
+    rpcBus,
+} from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { getOfflineJournal, prepareQueueKey } from "@web/core/offline/offline_scope";
 import { Registry, registry } from "@web/core/registry";
@@ -45,6 +70,17 @@ const AFTERNOON = "2026-02-03T14:00:00Z";
 const CHATTER_FORM = `<form><sheet><field name="name"/></sheet><chatter/></form>`;
 
 defineCrmModels();
+
+onRpc("/web/webclient/load_menus", async function (request) {
+    const ownerHeader = "X-Odoo-Menu-Owner";
+    if (request.headers.get(ownerHeader) !== "1") {
+        return;
+    }
+    const { db, userId } = MockServer.state;
+    return Response.json(await this.loadMenus(), {
+        headers: { [ownerHeader]: JSON.stringify([db, userId]) },
+    });
+});
 
 beforeEach(() => {
     patchWithCleanup(browser, { requestIdleCallback: (callback) => queueMicrotask(callback) });
@@ -166,19 +202,31 @@ test("Capture only the requested lead fields and message window", () => {
                 defaultSubject: "Harbor",
                 suggestedSubject: "Not requested",
                 activities: [11],
+                attachments: [41],
             }),
             threadRow(2, { defaultSubject: "Hill", activities: [12] }),
         ],
         [ACTIVITY]: [activity(11, 1, "Call Harbor"), activity(12, 2, "Call Hill")],
-        [MESSAGE]: [message(31, 2, "Hill note"), message(32, 1, "Harbor note")],
+        [MESSAGE]: [
+            message(31, 2, "Hill note"),
+            { ...message(32, 1, "Harbor note"), attachment_ids: [41] },
+        ],
+        "ir.attachment": [{ id: 41, name: "Harbor.txt" }],
         DataResponse: [
             { id: 4, messages: [31] },
             { id: 5, messages: [32] },
             { id: 6, messages: [] },
         ],
     };
-    const metadata = captureChatterMetadata(data, 1, ["defaultSubject", "activities"]);
+    const metadata = captureChatterMetadata(data, 1, [
+        "defaultSubject",
+        "activities",
+        "attachments",
+    ]);
     expect(metadata.fields.defaultSubject.values).toEqual({ defaultSubject: "Harbor" });
+    expect(metadata.fields.attachments.related["ir.attachment"]).toEqual([
+        { id: 41, name: "Harbor.txt" },
+    ]);
     expect(Object.hasOwn(metadata.fields, "suggestedSubject")).toBe(false);
     expect(metadata.activities.map(({ id }) => id)).toEqual([11]);
     const bounds = { before: 35, after: 20, around: undefined, limit: 2 };
@@ -207,7 +255,10 @@ test("Save batched chatter by lead and replay only saved ranges", async () => {
         ],
         [ACTIVITY]: [...activities, activity(13, other, "Call Hill")],
         [MESSAGE]: [
-            ...page.map((id) => ({ ...message(id, lead, `Harbor note ${id}`), author_id: partner })),
+            ...page.map((id) => ({
+                ...message(id, lead, `Harbor note ${id}`),
+                author_id: partner,
+            })),
             message(50, other, "Hill note"),
         ],
         "res.partner": [{ id: partner, name: authorName }],
@@ -336,43 +387,63 @@ function mountReply(requests, lead, getMessages = () => [], getActivities = () =
 }
 
 function chatterRpcError(id, exceptionName, message) {
-    return new Response(JSON.stringify({
-        jsonrpc: "2.0", id, error: { code: 200, message, data: { name: exceptionName, message } },
-    }));
+    return new Response(
+        JSON.stringify({
+            jsonrpc: "2.0",
+            id,
+            error: { code: 200, message, data: { name: exceptionName, message } },
+        })
+    );
 }
 
 for (const revoked of [false, true]) {
-    test(revoked ? "Chatter keeps CRM guidance for a revoked lead" :
-        "A healthy deletion leaves missing chatter to native Mail", async () => {
-        const { lead, crm, mail } = await setupChatter();
-        let readable = true;
-        captureReply([], (chatter) => ({
-            [THREAD]: [threadRow(lead, { hasReadAccess: readable, hasWriteAccess: readable })],
-            DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
-                .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
-        }));
-        await openFormView(LEAD, lead, { arch: CHATTER_FORM });
-        await contains(".o-mail-Chatter-logNote:not([disabled])");
-        if (!revoked) {
-            await getService("orm").unlink(LEAD, [lead]);
+    test(
+        revoked
+            ? "Chatter keeps CRM guidance for a revoked lead"
+            : "A healthy deletion leaves missing chatter to native Mail",
+        async () => {
+            const { lead, crm, mail } = await setupChatter();
+            let readable = true;
+            captureReply([], (chatter) => ({
+                [THREAD]: [threadRow(lead, { hasReadAccess: readable, hasWriteAccess: readable })],
+                DataResponse: chatter
+                    .filter(([name]) => name === MESSAGES_ROUTE)
+                    .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
+            }));
+            await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+            await contains(".o-mail-Chatter-logNote:not([disabled])");
+            if (!revoked) {
+                await getService("orm").unlink(LEAD, [lead]);
+            }
+            readable = false;
+            await mail.fetchStoreData(THREAD, {
+                thread_model: LEAD,
+                thread_id: lead,
+                request_list: [],
+            });
+            await waitUntil(
+                () => mail[THREAD].get({ model: LEAD, id: lead })?.hasReadAccess === false
+            );
+            if (revoked) {
+                crm.state.revokedLeadIds = new Set([lead]);
+                await contains(".o-mail-Chatter [role=status]", {
+                    text: "This lead is no longer available to you.",
+                });
+                expect(".o-mail-Chatter-content").toHaveCount(0);
+            } else {
+                await contains(".o-mail-Chatter-logNote[disabled]");
+                expect(".o-mail-Chatter-content").toHaveCount(1);
+                expect(".o-mail-Chatter [role=status]").toHaveCount(0);
+                expect(".o_crm_offline_helper").toHaveCount(0);
+            }
         }
-        readable = false;
-        await mail.fetchStoreData(THREAD, { thread_model: LEAD, thread_id: lead, request_list: [] });
-        await waitUntil(() => mail[THREAD].get({ model: LEAD, id: lead })?.hasReadAccess === false);
-        if (revoked) {
-            crm.state.revokedLeadIds = new Set([lead]);
-            await contains(".o-mail-Chatter [role=status]", { text: "This lead is no longer available to you." });
-            expect(".o-mail-Chatter-content").toHaveCount(0);
-        } else {
-            await contains(".o-mail-Chatter-logNote[disabled]");
-            expect(".o-mail-Chatter-content").toHaveCount(1);
-            expect(".o-mail-Chatter [role=status]").toHaveCount(0);
-            expect(".o_crm_offline_helper").toHaveCount(0);
-        }
-    });
+    );
 }
 
-for (const [suffix, startRevalidation] of [["", false], [" during startup readiness", true]]) {
+for (const [suffix, startRevalidation] of [
+    ["", false],
+    [" during startup readiness", true],
+]) {
     test(`A denied Contact suggestion does not block live CRM chatter${suffix}`, async () => {
         const { lead, crm, mail, store, captures } = await setupChatter();
         const key = { model: LEAD, id: lead };
@@ -400,12 +471,15 @@ for (const [suffix, startRevalidation] of [["", false], [" during startup readin
                 return chatterRpcError(id, "odoo.exceptions.AccessError", "Contact read denied");
             }
             return {
-                [THREAD]: [threadRow(lead, {
-                    ...(requested.includes("activities") && { activities: [11] }),
-                })],
+                [THREAD]: [
+                    threadRow(lead, {
+                        ...(requested.includes("activities") && { activities: [11] }),
+                    }),
+                ],
                 [ACTIVITY]: [activity(11, lead, "Call Harbor")],
                 [MESSAGE]: [message(40, lead, "Authorized note")],
-                DataResponse: current.filter(([name]) => name === MESSAGES_ROUTE)
+                DataResponse: current
+                    .filter(([name]) => name === MESSAGES_ROUTE)
                     .map(([, , id]) => ({ id, _resolve: true, messages: [40] })),
             };
         });
@@ -419,12 +493,16 @@ for (const [suffix, startRevalidation] of [["", false], [" during startup readin
         await Promise.all(captures);
         expect(crm.state.checking).toBe(startRevalidation);
         expect(crm.generation).toBe(generation + Number(startRevalidation));
-        expect((await store.getHistoryMetadata(lead)).fields.suggestedRecipients.value.values).toEqual({
+        expect(
+            (await store.getHistoryMetadata(lead)).fields.suggestedRecipients.value.values
+        ).toEqual({
             suggestedRecipients: startRevalidation ? suggestedRecipients : [],
         });
         const denied = requests.findIndex((fields) => fields.includes("suggestedRecipients"));
         expect(denied).toBeGreaterThan(-1);
-        expect(requests[denied + 1]).toEqual(requests[denied].filter((field) => field !== "suggestedRecipients"));
+        expect(requests[denied + 1]).toEqual(
+            requests[denied].filter((field) => field !== "suggestedRecipients")
+        );
     });
 }
 
@@ -455,7 +533,9 @@ for (const transition of [
         const requests = [];
         onRpc("/mail/store", async (request) => {
             const { id, params } = await request.json();
-            const entry = params.fetch_params.find((entry) => Array.isArray(entry) && entry[0] === THREAD);
+            const entry = params.fetch_params.find(
+                (entry) => Array.isArray(entry) && entry[0] === THREAD
+            );
             if (!entry) {
                 return;
             }
@@ -482,7 +562,9 @@ for (const transition of [
             };
         });
         await mail.fetchStoreData(THREAD, {
-            thread_model: LEAD, thread_id: lead, request_list: ["suggestedRecipients", "activities"],
+            thread_model: LEAD,
+            thread_id: lead,
+            request_list: ["suggestedRecipients", "activities"],
         });
         const thread = mail[THREAD].get({ model: LEAD, id: lead });
         if (transition === "invalidates reads during the retry") {
@@ -495,7 +577,9 @@ for (const transition of [
         }
         expect(requests).toEqual([["suggestedRecipients", "activities"], ["activities"]]);
         expect(captures).toEqual([]);
-        expect((await store.getHistoryMetadata(lead)).fields.suggestedRecipients.value.values).toEqual({
+        expect(
+            (await store.getHistoryMetadata(lead)).fields.suggestedRecipients.value.values
+        ).toEqual({
             suggestedRecipients,
         });
     });
@@ -506,24 +590,38 @@ test("Recover a mixed CRM batch without removing authorized Contact suggestions"
     const requests = [];
     onRpc("/mail/store", async (request) => {
         const { id, params } = await request.json();
-        const metadata = params.fetch_params.filter((entry) => Array.isArray(entry) && entry[0] === THREAD);
+        const metadata = params.fetch_params.filter(
+            (entry) => Array.isArray(entry) && entry[0] === THREAD
+        );
         if (!metadata.length) {
             return;
         }
-        const recipients = metadata.filter(([, params]) => params.request_list.includes("suggestedRecipients"));
+        const recipients = metadata.filter(([, params]) =>
+            params.request_list.includes("suggestedRecipients")
+        );
         requests.push(recipients.map(([, params]) => params.thread_id));
         if (recipients.some(([, params]) => params.thread_id === lead)) {
             return chatterRpcError(id, "odoo.exceptions.AccessError", "Contact read denied");
         }
-        return { [THREAD]: metadata.map(([, params]) => threadRow(params.thread_id, {
-            ...(params.request_list.includes("suggestedRecipients") && {
-                suggestedRecipients: [{ name: "Available Contact" }],
-            }),
-        })) };
+        return {
+            [THREAD]: metadata.map(([, params]) =>
+                threadRow(params.thread_id, {
+                    ...(params.request_list.includes("suggestedRecipients") && {
+                        suggestedRecipients: [{ name: "Available Contact" }],
+                    }),
+                })
+            ),
+        };
     });
-    await Promise.all([lead, other].map((id) => mail.fetchStoreData(THREAD, {
-        thread_model: LEAD, thread_id: id, request_list: ["suggestedRecipients"],
-    })));
+    await Promise.all(
+        [lead, other].map((id) =>
+            mail.fetchStoreData(THREAD, {
+                thread_model: LEAD,
+                thread_id: id,
+                request_list: ["suggestedRecipients"],
+            })
+        )
+    );
     expect(requests).toEqual([[lead, other], [], [lead], [other]]);
     expect(mail[THREAD].get({ model: LEAD, id: lead }).suggestedRecipients).toEqual([]);
     expect(mail[THREAD].get({ model: LEAD, id: other }).suggestedRecipients).toEqual([
@@ -542,7 +640,9 @@ for (const [label, model, exceptionName, attempts] of [
         const requests = [];
         onRpc("/mail/store", async (request) => {
             const { id, params } = await request.json();
-            const entry = params.fetch_params.find((entry) => Array.isArray(entry) && entry[0] === THREAD);
+            const entry = params.fetch_params.find(
+                (entry) => Array.isArray(entry) && entry[0] === THREAD
+            );
             if (!entry) {
                 return;
             }
@@ -550,13 +650,23 @@ for (const [label, model, exceptionName, attempts] of [
             requests.push(fields);
             if (fields.includes("suggestedRecipients")) {
                 crm.beginRevalidation();
-                return chatterRpcError(id, `odoo.exceptions.${exceptionName}`, "Original chatter error");
+                return chatterRpcError(
+                    id,
+                    `odoo.exceptions.${exceptionName}`,
+                    "Original chatter error"
+                );
             }
-            return { [THREAD]: [{ model, id: recordId, hasReadAccess: false, hasWriteAccess: false }] };
+            return {
+                [THREAD]: [{ model, id: recordId, hasReadAccess: false, hasWriteAccess: false }],
+            };
         });
-        await expect(mail.fetchStoreData(THREAD, {
-            thread_model: model, thread_id: recordId, request_list: ["suggestedRecipients"],
-        })).rejects.toThrow("Original chatter error");
+        await expect(
+            mail.fetchStoreData(THREAD, {
+                thread_model: model,
+                thread_id: recordId,
+                request_list: ["suggestedRecipients"],
+            })
+        ).rejects.toThrow("Original chatter error");
         expect(requests).toHaveLength(attempts);
         expect(mail[THREAD].get({ model, id: recordId })).toBe(undefined);
     });
@@ -567,26 +677,49 @@ test("A denied non-CRM request still rejects a mixed chatter batch during startu
     const requests = [];
     onRpc("/mail/store", async (request) => {
         const { id, params } = await request.json();
-        const metadata = params.fetch_params.filter((entry) => Array.isArray(entry) && entry[0] === THREAD);
+        const metadata = params.fetch_params.filter(
+            (entry) => Array.isArray(entry) && entry[0] === THREAD
+        );
         if (!metadata.length) {
             return;
         }
-        requests.push(metadata.map(([, { thread_model, request_list }]) => [thread_model, request_list]));
+        requests.push(
+            metadata.map(([, { thread_model, request_list }]) => [thread_model, request_list])
+        );
         if (requests.length === 1) {
             crm.beginRevalidation();
         }
-        return chatterRpcError(id, "odoo.exceptions.AccessError", "Unrelated Contact thread denied");
+        return chatterRpcError(
+            id,
+            "odoo.exceptions.AccessError",
+            "Unrelated Contact thread denied"
+        );
     });
     const results = await Promise.allSettled([
-        mail.fetchStoreData(THREAD, { thread_model: LEAD, thread_id: lead, request_list: ["suggestedRecipients"] }),
-        mail.fetchStoreData(THREAD, { thread_model: "res.partner", thread_id: partner, request_list: ["activities"] }),
+        mail.fetchStoreData(THREAD, {
+            thread_model: LEAD,
+            thread_id: lead,
+            request_list: ["suggestedRecipients"],
+        }),
+        mail.fetchStoreData(THREAD, {
+            thread_model: "res.partner",
+            thread_id: partner,
+            request_list: ["activities"],
+        }),
     ]);
     expect(results.map(({ reason }) => reason?.message)).toEqual([
-        "Unrelated Contact thread denied", "Unrelated Contact thread denied",
+        "Unrelated Contact thread denied",
+        "Unrelated Contact thread denied",
     ]);
     expect(requests).toEqual([
-        [[LEAD, ["suggestedRecipients"]], ["res.partner", ["activities"]]],
-        [[LEAD, []], ["res.partner", ["activities"]]],
+        [
+            [LEAD, ["suggestedRecipients"]],
+            ["res.partner", ["activities"]],
+        ],
+        [
+            [LEAD, []],
+            ["res.partner", ["activities"]],
+        ],
     ]);
 });
 
@@ -596,7 +729,9 @@ for (const scopeChange of ["owner ends", "companies switch", "lead is revoked"])
         const requests = [];
         onRpc("/mail/store", async (request) => {
             const { id, params } = await request.json();
-            const entry = params.fetch_params.find((entry) => Array.isArray(entry) && entry[0] === THREAD);
+            const entry = params.fetch_params.find(
+                (entry) => Array.isArray(entry) && entry[0] === THREAD
+            );
             if (!entry) {
                 return;
             }
@@ -620,9 +755,13 @@ for (const scopeChange of ["owner ends", "companies switch", "lead is revoked"])
             }
             return { [THREAD]: [threadRow(lead)] };
         });
-        await expect(mail.fetchStoreData(THREAD, {
-            thread_model: LEAD, thread_id: lead, request_list: ["suggestedRecipients", "activities"],
-        })).rejects.toThrow("Contact read denied");
+        await expect(
+            mail.fetchStoreData(THREAD, {
+                thread_model: LEAD,
+                thread_id: lead,
+                request_list: ["suggestedRecipients", "activities"],
+            })
+        ).rejects.toThrow("Contact read denied");
         expect(requests).toEqual([["suggestedRecipients", "activities"], ["activities"]]);
         expect(mail[THREAD].get({ model: LEAD, id: lead })).toBe(undefined);
     });
@@ -674,8 +813,12 @@ test("Show separate history ages, saved notes, gaps, and evicted history", async
     const thread = getService("mail.store")[THREAD].get({ model: LEAD, id: lead });
     expect(messageIds(await thread.fetchMessagesData({ fetchParams: { before: 35 } }))).toEqual([]);
     await advanceFrame();
-    expect(".o_crm_offline_history_age").toHaveText(`History: ${formatSavedAge(Date.parse(MORNING))}`);
-    expect(".o_crm_offline_activity_age").toHaveText(`Activities: ${formatSavedAge(Date.parse(AFTERNOON))}`);
+    expect(".o_crm_offline_history_age").toHaveText(
+        `History: ${formatSavedAge(Date.parse(MORNING))}`
+    );
+    expect(".o_crm_offline_activity_age").toHaveText(
+        `Activities: ${formatSavedAge(Date.parse(AFTERNOON))}`
+    );
     expect(".o_crm_offline_history_gap").toHaveText("Older messages aren't saved on this device.");
     await openFormView(LEAD, other, { arch: CHATTER_FORM });
     await contains(".o_crm_offline_helper", { text: "History isn't saved on this device." });
@@ -697,10 +840,12 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
         if (mode === "phone" || recovered) {
             patchWithCleanup(crm, { isPhoneOrApp: () => true });
         }
-        const windows = [100, 70].map((start) => Array.from({ length: 15 }, (_, offset) => {
-            const id = start - offset;
-            return { ...message(id, lead, `Note ${id}`), related: {} };
-        }));
+        const windows = [100, 70].map((start) =>
+            Array.from({ length: 15 }, (_, offset) => {
+                const id = start - offset;
+                return { ...message(id, lead, `Note ${id}`), related: {} };
+            })
+        );
         const rows = windows.flat();
         const notes = rows.map(({ id }) => `Note ${id}`);
         const requests = [];
@@ -710,15 +855,27 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
         const network = Promise.withResolvers();
         if (showsSaved || recovered) {
             const details = { id: lead, display_name: "Saved Harbor", name: "Saved Harbor" };
-            expect(await store.saveLead(lead, {
-                specification: { display_name: {}, name: {} }, records: [details],
-            })).toBe(true);
-            const savedWindows = recovered ? [{ window: { limit: 30, messages: [
-                { ...message(80, lead, "Saved before recovery"), related: {} },
-            ] } }] : [
-                { window: { after: 85, limit: 30, messages: windows[0] } },
-                { window: { before: 71, limit: 30, messages: windows[1] } },
-            ];
+            expect(
+                await store.saveLead(lead, {
+                    specification: { display_name: {}, name: {} },
+                    records: [details],
+                })
+            ).toBe(true);
+            const savedWindows = recovered
+                ? [
+                      {
+                          window: {
+                              limit: 30,
+                              messages: [
+                                  { ...message(80, lead, "Saved before recovery"), related: {} },
+                              ],
+                          },
+                      },
+                  ]
+                : [
+                      { window: { after: 85, limit: 30, messages: windows[0] } },
+                      { window: { before: 71, limit: 30, messages: windows[1] } },
+                  ];
             expect(await store.saveHistory(lead, savedWindows, { savedAt })).toBe(true);
             crm.state.bootOffline = true;
             after(network.resolve);
@@ -746,7 +903,9 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
                 callback(performance.now());
             }
         };
-        await openFormView(LEAD, lead, { arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">') });
+        await openFormView(LEAD, lead, {
+            arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+        });
         const body = ".o-mail-Thread .o-mail-Message-body";
         const busy = '.o-mail-Thread[aria-busy="true"]';
         const gap = ".o_crm_offline_history_gap";
@@ -758,7 +917,11 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
             crm.invalidateReads();
             expect(mail[THREAD].get({ model: LEAD, id: lead })).toBe(undefined);
             expect(requests).toEqual([]);
-            Object.assign(crm.state, { bootOffline: false, savedScopeBlocked: false, savedCompanyScopeChecked: true });
+            Object.assign(crm.state, {
+                bootOffline: false,
+                savedScopeBlocked: false,
+                savedCompanyScopeChecked: true,
+            });
             crm.finishRevalidation();
             network.resolve();
         }
@@ -817,8 +980,14 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
         expect('.o-mail-Thread button:contains("Load More")').toHaveCount(1);
         if (showsSaved) {
             expect(gap).toHaveCount(1);
-            const entries = queryAll(`${body}, ${gap}`).map((element) => element.textContent.trim());
-            expect(entries).toEqual([...notes.slice(0, 15), "Older messages aren't saved on this device.", ...notes.slice(15)]);
+            const entries = queryAll(`${body}, ${gap}`).map((element) =>
+                element.textContent.trim()
+            );
+            expect(entries).toEqual([
+                ...notes.slice(0, 15),
+                "Older messages aren't saved on this device.",
+                ...notes.slice(15),
+            ]);
             expect(historyAge).toHaveText(age);
             expect(requests).toEqual([]);
         } else {
@@ -830,7 +999,9 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
 }
 
 for (const concurrent of [false, true]) {
-    test(`Capture independent windows at idle from ${concurrent ? "out-of-order replies" : "one reply"}`, async () => {
+    test(`Capture independent windows at idle from ${
+        concurrent ? "out-of-order replies" : "one reply"
+    }`, async () => {
         const { lead, partner, crm, mail, store, captures } = await setupChatter();
         const requests = [];
         const callbacks = [];
@@ -864,11 +1035,15 @@ for (const concurrent of [false, true]) {
         const channels = [...crm.loads.keys()];
         const ages = Object.keys(crm.state.ages);
         try {
-            const older = thread.fetchMessagesData({ fetchParams: { after: 20, before: 40, limit: 5 } });
+            const older = thread.fetchMessagesData({
+                fetchParams: { after: 20, before: 40, limit: 5 },
+            });
             if (concurrent) {
                 await entered.promise;
             }
-            const newer = thread.fetchMessagesData({ fetchParams: { after: 70, before: 90, limit: 5 } });
+            const newer = thread.fetchMessagesData({
+                fetchParams: { after: 70, before: 90, limit: 5 },
+            });
             if (concurrent) {
                 await newer;
                 held.resolve();
@@ -896,41 +1071,53 @@ for (const concurrent of [false, true]) {
 }
 
 for (const clear of [false, true]) {
-    test(clear ? "Do not restore a pre-drop idle reply after clearing the cache" :
-        "Show the saved history age when an authorized idle capture commits after the drop", async () => {
-        const { lead, crm, store, captures } = await setupChatter();
-        const callbacks = [];
-        const row = message(40, lead, "Note loaded before the drop");
-        mockDate(MORNING);
-        patchWithCleanup(browser, { requestIdleCallback: (callback) => callbacks.push(callback) });
-        mountReply([], lead, () => [row]);
-        try {
-            await openFormView(LEAD, lead, { arch: CHATTER_FORM });
-            await contains(".o-mail-Message-body", { text: row.body[1] });
-            expect(await store.getHistoryPage(lead, { limit: 30 })).toBe(undefined);
-            crm.state.crmLost = true;
-            await contains(".o_crm_offline_helper", { text: "History isn't saved on this device." });
-            if (clear) {
-                rpcBus.trigger("CLEAR-CACHES");
-                await crm.historyClear;
+    test(
+        clear
+            ? "Do not restore a pre-drop idle reply after clearing the cache"
+            : "Show the saved history age when an authorized idle capture commits after the drop",
+        async () => {
+            const { lead, crm, store, captures } = await setupChatter();
+            const callbacks = [];
+            const row = message(40, lead, "Note loaded before the drop");
+            mockDate(MORNING);
+            patchWithCleanup(browser, {
+                requestIdleCallback: (callback) => callbacks.push(callback),
+            });
+            mountReply([], lead, () => [row]);
+            try {
+                await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+                await contains(".o-mail-Message-body", { text: row.body[1] });
+                expect(await store.getHistoryPage(lead, { limit: 30 })).toBe(undefined);
+                crm.state.crmLost = true;
+                await contains(".o_crm_offline_helper", {
+                    text: "History isn't saved on this device.",
+                });
+                if (clear) {
+                    rpcBus.trigger("CLEAR-CACHES");
+                    await crm.historyClear;
+                }
+            } finally {
+                callbacks.splice(0).forEach((callback) => callback());
             }
-        } finally {
-            callbacks.splice(0).forEach((callback) => callback());
+            const saved = await Promise.all(captures);
+            if (clear) {
+                expect(saved).not.toInclude(true);
+                expect(await store.getHistory(lead)).toBe(undefined);
+                await contains(".o_crm_offline_helper", {
+                    text: "History isn't saved on this device.",
+                });
+                expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
+            } else {
+                expect(saved).toInclude(true);
+                const page = await store.getHistoryPage(lead, { limit: 30 });
+                expect(messageIds(page)).toEqual([row.id]);
+                await contains(".o-mail-Message-body", { text: row.body[1], count: 1 });
+                expect(".o_crm_offline_history_age").toHaveText(
+                    `History: ${formatSavedAge(page.savedAt)}`
+                );
+            }
         }
-        const saved = await Promise.all(captures);
-        if (clear) {
-            expect(saved).not.toInclude(true);
-            expect(await store.getHistory(lead)).toBe(undefined);
-            await contains(".o_crm_offline_helper", { text: "History isn't saved on this device." });
-            expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
-        } else {
-            expect(saved).toInclude(true);
-            const page = await store.getHistoryPage(lead, { limit: 30 });
-            expect(messageIds(page)).toEqual([row.id]);
-            await contains(".o-mail-Message-body", { text: row.body[1], count: 1 });
-            expect(".o_crm_offline_history_age").toHaveText(`History: ${formatSavedAge(page.savedAt)}`);
-        }
-    });
+    );
 }
 
 test("Save and reopen a chatter window without native randomUUID", async () => {
@@ -957,7 +1144,9 @@ test("Save and reopen a chatter window without native randomUUID", async () => {
 });
 
 for (const newestFirst of [true, false]) {
-    test(`Keep a newer empty overlap when ${newestFirst ? "newer" : "older"} history saves first`, async () => {
+    test(`Keep a newer empty overlap when ${
+        newestFirst ? "newer" : "older"
+    } history saves first`, async () => {
         const { lead, crm, mail, store, captures, captureTimes } = await setupChatter();
         const requests = [];
         const callbacks = [];
@@ -980,9 +1169,13 @@ for (const newestFirst of [true, false]) {
             return { DataResponse: [{ id, _resolve: true, messages: [] }] };
         });
         try {
-            const older = thread.fetchMessagesData({ fetchParams: { after: 20, before: 41, limit: 5 } });
+            const older = thread.fetchMessagesData({
+                fetchParams: { after: 20, before: 41, limit: 5 },
+            });
             await entered.promise;
-            const newer = thread.fetchMessagesData({ fetchParams: { after: 33, before: 45, limit: 5 } });
+            const newer = thread.fetchMessagesData({
+                fetchParams: { after: 33, before: 45, limit: 5 },
+            });
             expect(messageIds(await newer)).toEqual([]);
             mockDate(AFTERNOON);
             held.resolve();
@@ -1003,10 +1196,12 @@ for (const newestFirst of [true, false]) {
         expect(messageIds(history)).toEqual([30]);
         expect(captureTimes[0]).toBeLessThan(Date.parse(AFTERNOON));
         expect(captureTimes[1]).not.toBeLessThan(Date.parse(AFTERNOON));
-        expect(history.windows.map(({ lower, upper, savedAt }) => [lower, upper, savedAt])).toEqual([
-            [21, 33, captureTimes[1]],
-            [34, 44, captureTimes[0]],
-        ]);
+        expect(history.windows.map(({ lower, upper, savedAt }) => [lower, upper, savedAt])).toEqual(
+            [
+                [21, 33, captureTimes[1]],
+                [34, 44, captureTimes[0]],
+            ]
+        );
         crm.state.crmLost = true;
         expect(messageIds(await thread.fetchMessagesData())).toEqual([30]);
         expect(requests).toHaveLength(2);
@@ -1030,8 +1225,16 @@ for (const change of ["access revocation", "company change", "load generation re
                 ],
                 [ACTIVITY]: [{ ...activity(11, lead, "Private activity"), attachment_ids: [43] }],
                 [MESSAGE]: [
-                    { ...message(31, lead, "Private note"), attachment_ids: [41], author_id: partner },
-                    { ...message(32, partner, "Partner note", "res.partner"), attachment_ids: [42], author_id: partner },
+                    {
+                        ...message(31, lead, "Private note"),
+                        attachment_ids: [41],
+                        author_id: partner,
+                    },
+                    {
+                        ...message(32, partner, "Partner note", "res.partner"),
+                        attachment_ids: [42],
+                        author_id: partner,
+                    },
                 ],
                 "ir.attachment": [
                     { id: 41, name: "Private attachment" },
@@ -1039,23 +1242,39 @@ for (const change of ["access revocation", "company change", "load generation re
                     { id: 43, name: "Private activity attachment" },
                 ],
                 "res.partner": [{ id: partner, name: "Shared author" }],
-                DataResponse: chatter.filter(([, , id]) => id).map(([, params, id]) => ({
-                    id,
-                    _resolve: true,
-                    count: 1,
-                    messages: [params.thread_model === LEAD ? 31 : 32],
-                })),
+                DataResponse: chatter
+                    .filter(([, , id]) => id)
+                    .map(([, params, id]) => ({
+                        id,
+                        _resolve: true,
+                        count: 1,
+                        messages: [params.thread_model === LEAD ? 31 : 32],
+                    })),
             };
         });
         const metadata = mail.fetchStoreData(THREAD, {
-            thread_model: LEAD, thread_id: lead, request_list: ["activities"],
+            thread_model: LEAD,
+            thread_id: lead,
+            request_list: ["activities"],
         });
-        const page = mail.fetchStoreData(MESSAGES_ROUTE, {
-            thread_model: LEAD, thread_id: lead, fetch_params: { limit: thread.initialFetchLimit },
-        }, { requestData: true });
-        const search = mail.fetchStoreData(MESSAGES_ROUTE, {
-            thread_model: LEAD, thread_id: lead, fetch_params: { search_filter: "notes" },
-        }, { requestData: true });
+        const page = mail.fetchStoreData(
+            MESSAGES_ROUTE,
+            {
+                thread_model: LEAD,
+                thread_id: lead,
+                fetch_params: { limit: thread.initialFetchLimit },
+            },
+            { requestData: true }
+        );
+        const search = mail.fetchStoreData(
+            MESSAGES_ROUTE,
+            {
+                thread_model: LEAD,
+                thread_id: lead,
+                fetch_params: { search_filter: "notes" },
+            },
+            { requestData: true }
+        );
         const otherPage = unrelated.fetchMessagesData();
         try {
             expect(await received.promise).toHaveLength(4);
@@ -1075,7 +1294,12 @@ for (const change of ["access revocation", "company change", "load generation re
         } finally {
             release.resolve();
         }
-        const [, stalePage, staleSearch, livePage] = await Promise.all([metadata, page, search, otherPage]);
+        const [, stalePage, staleSearch, livePage] = await Promise.all([
+            metadata,
+            page,
+            search,
+            otherPage,
+        ]);
         expect(messageIds(stalePage)).toEqual([]);
         expect(staleSearch.count).toBe(0);
         expect(messageIds(staleSearch)).toEqual([]);
@@ -1137,66 +1361,396 @@ test("A held CRM message reply cannot reach a retired thread", async () => {
 });
 
 for (const clear of [false, true]) {
-    test(clear ? "Cache clear offline shows missing history, not an empty thread" :
-        "Reconnect hides the saved timeline until a full authorized replacement arrives", async () => {
-        const { lead, crm, mail, store } = await setupChatter();
-        const entered = Promise.withResolvers();
-        const release = Promise.withResolvers();
-        const old = message(30, lead, "Saved older message");
-        const recent = message(80, lead, "Saved recent message");
-        for (const [row, after, before] of [[old, 20, 40], [recent, 70, 90]]) {
-            expect(await store.saveHistory(lead, { window: {
-                before, after, limit: 5, messages: [{ ...row, related: {} }],
-            } })).toBe(true);
+    test(
+        clear
+            ? "Cache clear offline shows missing history, not an empty thread"
+            : "Reconnect hides the saved timeline until an authorized message page arrives",
+        async () => {
+            const { lead, crm, mail, store } = await setupChatter();
+            const entered = Promise.withResolvers();
+            const release = Promise.withResolvers();
+            const old = message(30, lead, "Saved older message");
+            const recent = message(80, lead, "Saved recent message");
+            for (const [row, after, before] of [
+                [old, 20, 40],
+                [recent, 70, 90],
+            ]) {
+                expect(
+                    await store.saveHistory(lead, {
+                        window: {
+                            before,
+                            after,
+                            limit: 5,
+                            messages: [{ ...row, related: {} }],
+                        },
+                    })
+                ).toBe(true);
+            }
+            const degraded = signal(true);
+            patchWithCleanup(crm, { isDegraded: degraded });
+            captureReply([], async (chatter) => {
+                const page = chatter.find(([name]) => name === MESSAGES_ROUTE);
+                if (page) {
+                    entered.resolve(page);
+                }
+                await release.promise;
+                return {
+                    [THREAD]: [threadRow(lead)],
+                    [MESSAGE]: [message(95, lead, "Authorized replacement")],
+                    DataResponse: chatter
+                        .filter(([, , id]) => id)
+                        .map(([, , id]) => ({
+                            id,
+                            _resolve: true,
+                            messages: [95],
+                        })),
+                };
+            });
+            await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+            await contains(".o-mail-Message-body", { text: "Saved recent message" });
+            const timeline = queryAll(
+                ".o-mail-Thread-content .o-mail-Message-body, .o_crm_offline_history_gap"
+            );
+            expect(timeline.map((element) => element.textContent.trim())).toEqual([
+                "Older messages aren't saved on this device.",
+                "Saved recent message",
+                "Older messages aren't saved on this device.",
+                "Saved older message",
+                "Older messages aren't saved on this device.",
+            ]);
+            if (clear) {
+                rpcBus.trigger("CLEAR-CACHES");
+                await contains(".o_crm_offline_helper", {
+                    text: "History isn't saved on this device.",
+                });
+                expect(".o-mail-Thread-empty").not.toHaveText(/No messages yet/);
+                expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
+            } else {
+                degraded.set(false);
+                crm.state.awaitingScope = true;
+                await contains("[role=status]", {
+                    text: "Checking access and refreshing history…",
+                });
+                expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
+                crm.state.checking = true;
+                crm.state.awaitingScope = false;
+                mail.env.bus.trigger("CRM_OFFLINE:REVALIDATED");
+                crm.state.checking = false;
+                try {
+                    const [, params] = await entered.promise;
+                    expect(params.fetch_params.after).toBe(undefined);
+                    await advanceFrame();
+                    expect(".o-mail-Message-body").toHaveCount(0);
+                } finally {
+                    release.resolve();
+                }
+                await contains(".o-mail-Message-body", {
+                    text: "Authorized replacement",
+                    count: 1,
+                });
+                expect(".o-mail-Message-body").toHaveText("Authorized replacement");
+            }
         }
-        const degraded = signal(true);
-        patchWithCleanup(crm, { isDegraded: degraded });
-        captureReply([], async (chatter) => {
-            entered.resolve(chatter);
-            await release.promise;
-            return {
-                [THREAD]: [threadRow(lead)],
-                [MESSAGE]: [message(95, lead, "Authorized replacement")],
-                DataResponse: chatter.filter(([, , id]) => id).map(([, , id]) => ({
-                    id, _resolve: true, messages: [95],
+    );
+}
+
+test("A healthy desktop lead shows the native transcript and all authorized message attachments", async () => {
+    const { lead, mail } = await setupChatter();
+    const requests = [];
+    const attachments = [
+        { id: 83, name: "Lead file.txt", mimetype: "text/plain" },
+        { id: 84, name: "Linked file.txt", mimetype: "text/plain" },
+    ];
+    const messages = [
+        { ...message(81, lead, "Note with both files"), attachment_ids: [83, 84] },
+        message(80, lead, '<a href="/web/content/84" data-attachment-id="84">Linked file</a>'),
+        message(79, lead, "Plain note"),
+    ];
+    captureReply(requests, (chatter) => ({
+        [THREAD]: chatter
+            .filter(([name]) => name === THREAD)
+            .map(() => threadRow(lead, { attachments: [83] })),
+        [MESSAGE]: messages,
+        "ir.attachment": attachments,
+        DataResponse: chatter
+            .filter(([name]) => name === MESSAGES_ROUTE)
+            .map(([, , id]) => ({
+                id,
+                _resolve: true,
+                messages: messageIds({ messages }),
+            })),
+    }));
+    await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+    const bodies = ".o-mail-Message-body";
+    await contains(bodies, { count: 3 });
+    expect(queryAll(bodies).map((node) => node.textContent.trim())).toEqual([
+        "Note with both files",
+        "Linked file",
+        "Plain note",
+    ]);
+    expect('.o-mail-Message-body a[href="/web/content/84"]').toHaveCount(1);
+    for (const { name } of attachments) {
+        expect(`.o-mail-Message .o-mail-AttachmentContainer[title="${name}"]`).toHaveCount(1);
+    }
+    expect(mail[THREAD].get({ model: LEAD, id: lead }).attachments.map(({ id }) => id)).toEqual([
+        83,
+    ]);
+    expect(".o-mail-Chatter [role=status], .modal").toHaveCount(0);
+    expect(requests.map(([name]) => name).sort()).toEqual([MESSAGES_ROUTE, THREAD]);
+    expect(requests.find(([name]) => name === MESSAGES_ROUTE)[1].fetch_params).toEqual({
+        limit: 30,
+    });
+});
+
+test("A desktop history replacement drops retired replies and restores authorized file notes", async () => {
+    const { lead, crm, mail } = await setupChatter();
+    const receivedMetadata = Promise.withResolvers();
+    const releaseMetadata = Promise.withResolvers();
+    const receivedPage = Promise.withResolvers();
+    const releasePage = Promise.withResolvers();
+    after(() => {
+        releaseMetadata.resolve();
+        releasePage.resolve();
+    });
+    const key = { model: LEAD, id: lead };
+    let stage = "initial";
+    let retiredReplacement;
+    patchWithCleanup(Chatter.prototype, {
+        replaceCrmHistory() {
+            const replacing = super.replaceCrmHistory(...arguments);
+            if (stage === "retired") {
+                retiredReplacement = replacing;
+            }
+            return replacing;
+        },
+    });
+    patchWithCleanup(mail, {
+        async fetchStoreData(name, params) {
+            const hold = stage === "retired" && name === THREAD && params.thread_id === lead;
+            const result = await super.fetchStoreData(...arguments);
+            if (hold) {
+                receivedMetadata.resolve();
+                await releaseMetadata.promise;
+            }
+            return result;
+        },
+    });
+    onRpc("/mail/store", async (request) => {
+        const { id, params } = await request.json();
+        const requests = params.fetch_params.filter(
+            (item) =>
+                Array.isArray(item) && item[1]?.thread_model === LEAD && item[1]?.thread_id === lead
+        );
+        if (!requests.length) {
+            return;
+        }
+        const whenRequested = stage;
+        const metadata = requests.some(([name]) => name === THREAD);
+        const pages = requests.filter(([name]) => name === MESSAGES_ROUTE);
+        if (metadata && whenRequested === "denied") {
+            return chatterRpcError(id, "odoo.exceptions.AccessError", "Restricted details");
+        }
+        if (pages.length && whenRequested === "retired") {
+            receivedPage.resolve();
+            await releasePage.promise;
+        }
+        const [note, file, body] = {
+            initial: [81, 83, "Initial file note"],
+            retired: [85, 86, "Retired file note"],
+            denied: [87, 88, "Denied file note"],
+            recovered: [89, 90, "Recovered file note"],
+        }[whenRequested];
+        return {
+            ...(metadata && { [THREAD]: [threadRow(lead, { attachments: [] })] }),
+            ...(pages.length && {
+                [MESSAGE]: [
+                    message(91, lead, "Plain note"),
+                    { ...message(note, lead, body), attachment_ids: [file] },
+                ],
+                "ir.attachment": [{ id: file, name: `${body}.txt`, mimetype: "text/plain" }],
+                DataResponse: pages.map(([, , id]) => ({
+                    id,
+                    _resolve: true,
+                    messages: [91, note],
                 })),
+            }),
+        };
+    });
+    const body = ".o-mail-Message-body";
+    const status = ".o-mail-Chatter [role=status]";
+    await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+    await contains(body, { text: "Initial file note" });
+
+    stage = "retired";
+    mail.env.bus.trigger("CRM_OFFLINE:REVALIDATED");
+    await Promise.all([receivedMetadata.promise, receivedPage.promise]);
+    const retired = mail[THREAD].get(key);
+    crm.invalidateReads([lead], { forward: false });
+    expect(retired.exists()).toBe(false);
+    await contains(status, { text: "This lead is no longer available to you." });
+    expect(body).toHaveCount(0);
+
+    stage = "denied";
+    crm.state.revokedLeadIds = new Set();
+    crm.onPeerReadInvalidation(crm.owner.epoch);
+    await contains(status, { text: "Activities and other history details are unavailable." });
+    await contains(body, { text: "Plain note", count: 1 });
+    expect(body).toHaveCount(1);
+    expect(mail["ir.attachment"].get(88)?.name).toBe(undefined);
+
+    stage = "recovered";
+    crm.onPeerRPCCacheRevocation();
+    crm.onPeerReadInvalidation(crm.owner.epoch);
+    expect(crm.requiresNetworkRead()).toBe(true);
+    await contains(body, { text: "Recovered file note", count: 1 });
+    await contains('.o-mail-Message .o-mail-AttachmentContainer[title="Recovered file note.txt"]');
+    const recovered = mail[THREAD].get(key);
+    releasePage.resolve();
+    releaseMetadata.resolve();
+    await retiredReplacement;
+    await advanceFrame();
+    expect(mail[THREAD].get(key).eq(recovered)).toBe(true);
+    expect(mail[MESSAGE].get(85)).toBe(undefined);
+    expect(mail["ir.attachment"].get(86)).toBe(undefined);
+    expect(queryAll(body).map((node) => node.textContent.trim())).toEqual([
+        "Plain note",
+        "Recovered file note",
+    ]);
+    expect(`${status}, .modal`).toHaveCount(0);
+});
+
+for (const [flow, denied] of [
+    ["reopen", "activities"],
+    ["reopen", "attachments"],
+    ["reconnect", "activities"],
+    ["reconnect", "attachments"],
+    ["reconnect", "messages"],
+]) {
+    test(`An authorized lead stays usable when ${denied} fail on ${flow}`, async () => {
+        const { lead, other, crm, mail, captures } = await setupChatter();
+        const degraded = signal(false);
+        patchWithCleanup(crm, { isDegraded: degraded });
+        const independentActivity =
+            flow === "reconnect" &&
+            denied === "attachments" &&
+            activity(82, lead, "Independently loaded activity");
+        let refused = false;
+        const refusedRead = Promise.withResolvers();
+        const releaseRefusal = Promise.withResolvers();
+        after(releaseRefusal.resolve);
+        onRpc("/mail/store", async (request) => {
+            const { id, params } = await request.json();
+            const chatter = params.fetch_params.filter(
+                (item) => Array.isArray(item) && item[1]?.thread_model === LEAD
+            );
+            if (!chatter.length) {
+                return;
+            }
+            const fails = chatter.some(
+                ([name, data]) =>
+                    data.thread_id === lead &&
+                    (denied === "messages"
+                        ? name === MESSAGES_ROUTE
+                        : data.request_list?.includes(denied))
+            );
+            if (refused && fails) {
+                refusedRead.resolve();
+                await releaseRefusal.promise;
+                return chatterRpcError(
+                    id,
+                    denied === "messages"
+                        ? "odoo.exceptions.UserError"
+                        : "odoo.exceptions.AccessError",
+                    "Technical read details"
+                );
+            }
+            return {
+                [THREAD]: chatter
+                    .filter(([name]) => name === THREAD)
+                    .map(([, { thread_id }]) =>
+                        threadRow(thread_id, {
+                            activities: !refused && thread_id === lead ? [81] : [],
+                            attachments: !refused && thread_id === lead ? [83] : [],
+                        })
+                    ),
+                [ACTIVITY]: refused ? [] : [activity(81, lead, "Previously visible activity")],
+                [MESSAGE]: [
+                    message(refused ? 95 : 80, lead, refused ? "Authorized note" : "Saved note"),
+                    { ...message(79, lead, "Note with a linked file"), attachment_ids: [83] },
+                ],
+                "ir.attachment": [{ id: 83, name: "Restricted file.txt", mimetype: "text/plain" }],
+                DataResponse: chatter
+                    .filter(([name]) => name === MESSAGES_ROUTE)
+                    .map(([, data, id]) => ({
+                        id,
+                        _resolve: true,
+                        messages: data.thread_id === lead ? [refused ? 95 : 80, 79] : [],
+                    })),
             };
         });
         await openFormView(LEAD, lead, { arch: CHATTER_FORM });
-        await contains(".o-mail-Message-body", { text: "Saved recent message" });
-        const timeline = queryAll(".o-mail-Thread-content .o-mail-Message-body, .o_crm_offline_history_gap");
-        expect(timeline.map((element) => element.textContent.trim())).toEqual([
-            "Older messages aren't saved on this device.",
-            "Saved recent message",
-            "Older messages aren't saved on this device.",
-            "Saved older message",
-            "Older messages aren't saved on this device.",
-        ]);
-        if (clear) {
-            rpcBus.trigger("CLEAR-CACHES");
-            await contains(".o_crm_offline_helper", { text: "History isn't saved on this device." });
-            expect(".o-mail-Thread-empty").not.toHaveText(/No messages yet/);
-            expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
+        await contains(".o-mail-Activity", { text: "Previously visible activity" });
+        await contains(".o-mail-Message-body", { text: "Saved note" });
+        await contains('.o-mail-Message .o-mail-AttachmentContainer[title="Restricted file.txt"]');
+        await Promise.all(captures);
+
+        if (flow === "reopen") {
+            await openFormView(LEAD, other, { arch: CHATTER_FORM });
+            refused = true;
+            await openFormView(LEAD, lead, { arch: CHATTER_FORM });
         } else {
-            degraded.set(false);
+            degraded.set(true);
+            await contains(".o_crm_offline_history_age");
+            await contains(
+                '.o-mail-Message .o-mail-AttachmentContainer[title="Restricted file.txt"]'
+            );
             crm.state.awaitingScope = true;
-            await contains("[role=status]", { text: "Checking access and refreshing history…" });
-            expect(".o-mail-Message-body, .o_crm_offline_history_age").toHaveCount(0);
-            crm.state.checking = true;
+            degraded.set(false);
+            await contains(".o-mail-Chatter [role=status]", {
+                text: "Checking access and refreshing history…",
+            });
+            expect(".o-mail-Activity, .o-mail-Message-body").toHaveCount(0);
+            refused = true;
+            crm.dropMail([lead]);
             crm.state.awaitingScope = false;
             mail.env.bus.trigger("CRM_OFFLINE:REVALIDATED");
-            crm.state.checking = false;
-            try {
-                const chatter = await entered.promise;
-                expect(chatter.find(([name]) => name === MESSAGES_ROUTE)[1].fetch_params.after).toBe(undefined);
-                await advanceFrame();
-                expect(".o-mail-Message-body").toHaveCount(0);
-            } finally {
-                release.resolve();
-            }
-            await contains(".o-mail-Message-body", { text: "Authorized replacement", count: 1 });
-            expect(".o-mail-Message-body").toHaveText("Authorized replacement");
         }
+        await refusedRead.promise;
+        if (independentActivity) {
+            mail.insert({
+                [THREAD]: [threadRow(lead, { activities: [independentActivity.id] })],
+                [ACTIVITY]: [independentActivity],
+            });
+        }
+        const partial = flow === "reconnect" && denied !== "messages";
+        if (partial) {
+            await contains(".o-mail-Message-body", { text: "Authorized note", count: 1 });
+            expect(".o-mail-Activity, .o-mail-Message .o-mail-AttachmentList").toHaveCount(0);
+            expect(".o-mail-Chatter").not.toHaveText(/Restricted file|Note with a linked file/);
+        }
+        releaseRefusal.resolve();
+        await contains(".o-mail-Chatter [role=status]", {
+            text: partial
+                ? "Activities and other history details are unavailable."
+                : "History is unavailable right now.",
+        });
+        await contains('.o_field_widget[name="name"] input:not([readonly])', { value: "Harbor" });
+        if (independentActivity) {
+            const thread = mail[THREAD].get({ model: LEAD, id: lead });
+            expect(thread.sortedActivities.map(({ id }) => id)).toEqual([independentActivity.id]);
+        }
+        expect(".o-mail-ActivityList, .o-mail-Activity, .o-mail-Thread-error, .modal").toHaveCount(
+            0
+        );
+        if (partial) {
+            await contains(".o-mail-Message-body", { text: "Authorized note", count: 1 });
+        } else {
+            expect(".o-mail-Message-body").toHaveCount(0);
+        }
+        expect(".o-mail-Message .o-mail-AttachmentList").toHaveCount(0);
+        expect(".o-mail-Chatter").not.toHaveText(
+            /Checking access|Technical read details|Saved note|Restricted file|Note with a linked file/
+        );
     });
 }
 
@@ -1204,30 +1758,60 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
     const { lead, crm, mail, store } = await setupChatter();
     const offlineRead = Promise.withResolvers();
     const onlineRead = Promise.withResolvers();
+    const metadataReply = Promise.withResolvers();
     after(() => {
         offlineRead.resolve();
         onlineRead.resolve();
+        metadataReply.resolve();
     });
     let leadReads = 0;
     onRpc(LEAD, "web_read", async ({ parent }) => {
         await (++leadReads === 1 ? offlineRead.promise : onlineRead.promise);
         return parent();
     });
-    expect(await store.saveLead(lead, {
-        specification: { display_name: {}, name: {} },
-        records: [{ id: lead, display_name: "Saved Harbor", name: "Saved Harbor" }],
-    })).toBe(true);
-    expect(await store.saveHistory(lead, { window: {
-        limit: 30, messages: [{ ...message(80, lead, "Saved note"), related: {} }],
-    } })).toBe(true);
+    expect(
+        await store.saveLead(lead, {
+            specification: { display_name: {}, name: {} },
+            records: [{ id: lead, display_name: "Saved Harbor", name: "Saved Harbor" }],
+        })
+    ).toBe(true);
+    expect(
+        await store.saveHistory(lead, {
+            window: {
+                limit: 30,
+                messages: [{ ...message(80, lead, "Saved note"), related: {} }],
+            },
+        })
+    ).toBe(true);
     const requests = [];
-    captureReply(requests, (chatter) => ({
-        [THREAD]: [threadRow(lead, { followersCount: 3 })],
-        [MESSAGE]: [message(95, lead, "Current note")],
-        DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE).map(([, , id]) => ({
-            id, _resolve: true, messages: [95],
-        })),
-    }));
+    captureReply(requests, async (chatter) => {
+        const metadata = chatter.some(([name]) => name === THREAD);
+        if (metadata) {
+            await metadataReply.promise;
+        }
+        return {
+            ...(metadata && {
+                [THREAD]: [threadRow(lead, { followersCount: 3, attachments: [81] })],
+            }),
+            [MESSAGE]: [
+                message(95, lead, "Current note"),
+                { ...message(94, lead, "Note with a visible file"), attachment_ids: [81] },
+                { ...message(93, lead, "Note with a withheld file"), attachment_ids: [82] },
+                message(92, lead, '<img data-attachment-id="82" alt="Withheld image"/>'),
+            ],
+            "ir.attachment": [
+                { id: 81, name: "Visible file.txt", mimetype: "text/plain" },
+                { id: 82, name: "Withheld file.txt", mimetype: "text/plain" },
+            ],
+            DataResponse: chatter
+                .filter(([name]) => name === MESSAGES_ROUTE)
+                .map(([, , id]) => ({
+                    id,
+                    _resolve: true,
+                    messages: [95, 94, 93, 92],
+                })),
+        };
+    });
     crm.state.bootOffline = true;
     const diskDetails = Promise.withResolvers();
     after(diskDetails.resolve);
@@ -1241,10 +1825,13 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
             return super.readSaved(method, ...args);
         },
     });
-    const opening = openFormView(LEAD, lead, { arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">') });
+    const opening = openFormView(LEAD, lead, {
+        arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+    });
     await waitUntil(() => savedReads.includes("getLead"));
     expect(savedReads.filter((name) => name.startsWith("getHistory"))).toEqual([
-        "getHistoryMetadata", "getHistoryPage",
+        "getHistoryPage",
+        "getHistoryMetadata",
     ]);
     diskDetails.resolve();
     await opening;
@@ -1257,7 +1844,11 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
     await contains(".o-mail-Chatter", { count: 0 });
     crm.invalidateReads();
     expect(mail[THREAD].get({ model: LEAD, id: lead })).toBe(undefined);
-    Object.assign(crm.state, { bootOffline: false, savedScopeBlocked: false, savedCompanyScopeChecked: true });
+    Object.assign(crm.state, {
+        bootOffline: false,
+        savedScopeBlocked: false,
+        savedCompanyScopeChecked: true,
+    });
     crm.finishRevalidation();
     await waitUntil(() => leadReads === 2);
     expect(".o-mail-Chatter").toHaveCount(0);
@@ -1267,7 +1858,22 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
     await contains(`${name} input`, { value: "Harbor" });
     await contains(".o-mail-Message-body", { text: "Current note" });
     expect(".o-mail-Message-body").toHaveText("Current note");
-    expect(".o-mail-Followers-counter").toHaveText("3");
+    expect(
+        ".o-mail-Message .o-mail-AttachmentContainer, .o-mail-Message img[alt='Withheld image']"
+    ).toHaveCount(0);
+    expect(mail["ir.attachment"].get(81)?.name).toBe(undefined);
+    expect(mail["ir.attachment"].get(82)?.name).toBe(undefined);
+    expect(".o-mail-Followers-counter").toHaveCount(0);
+    metadataReply.resolve();
+    await contains(".o-mail-Followers-counter", { text: "3" });
+    await contains('.o-mail-Message .o-mail-AttachmentContainer[title="Visible file.txt"]');
+    await contains('.o-mail-Chatter [role="status"]', {
+        text: "Some attachments are unavailable.",
+    });
+    expect(".o-mail-Message .o-mail-AttachmentContainer").toHaveCount(1);
+    expect(mail["ir.attachment"].get(82)?.name).toBe(undefined);
+    expect(".o-mail-Message img[alt='Withheld image']").toHaveCount(0);
+    expect(".o-mail-Chatter").not.toHaveText(/Note with a withheld file|Withheld file/);
     expect(".o_crm_offline_history_age").toHaveCount(0);
     expect(requests.filter(([route]) => route === MESSAGES_ROUTE)).toHaveLength(1);
     const metadata = requests.filter(([route]) => route === THREAD);
@@ -1277,19 +1883,39 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
 });
 
 for (const evictOpenedLead of [false, true]) {
-    test(`Opening saved chatter while quota evicts ${evictOpenedLead ? "that lead" : "other leads"}`, async () => {
+    test(`Opening saved chatter while quota evicts ${
+        evictOpenedLead ? "that lead" : "other leads"
+    }`, async () => {
         const { lead, other, crm, store } = await setupChatter();
         const specification = { display_name: {}, name: {} };
-        const details = (id, name) => ({ specification, records: [{ id, display_name: name, name }] });
+        const details = (id, name) => ({
+            specification,
+            records: [{ id, display_name: name, name }],
+        });
         const savedAt = Date.now();
         expect(await store.saveLead(lead, details(lead, "Saved Harbor"), { savedAt })).toBe(true);
-        expect(await store.saveHistory(lead, { window: {
-            limit: 30, messages: [{ ...message(80, lead, "Saved note"), related: {} }],
-        } }, { savedAt })).toBe(true);
-        const older = evictOpenedLead ? [] : await getService("orm").create(LEAD,
-            Array.from({ length: 10 }, () => ({ name: "Older lead" })));
+        expect(
+            await store.saveHistory(
+                lead,
+                {
+                    window: {
+                        limit: 30,
+                        messages: [{ ...message(80, lead, "Saved note"), related: {} }],
+                    },
+                },
+                { savedAt }
+            )
+        ).toBe(true);
+        const older = evictOpenedLead
+            ? []
+            : await getService("orm").create(
+                  LEAD,
+                  Array.from({ length: 10 }, () => ({ name: "Older lead" }))
+              );
         for (const id of older) {
-            expect(await store.saveLead(id, details(id, "Older lead"), { savedAt: savedAt - 1 })).toBe(true);
+            expect(
+                await store.saveLead(id, details(id, "Older lead"), { savedAt: savedAt - 1 })
+            ).toBe(true);
         }
         const entered = Promise.withResolvers();
         const release = Promise.withResolvers();
@@ -1324,7 +1950,9 @@ for (const evictOpenedLead of [false, true]) {
             },
         });
         crm.state.bootOffline = true;
-        const opening = openFormView(LEAD, lead, { arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">') });
+        const opening = openFormView(LEAD, lead, {
+            arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+        });
         try {
             expect((await entered.promise)?.data).toEqual(details(lead, "Saved Harbor"));
             const writes = evictOpenedLead ? 2 : 1;
@@ -1408,12 +2036,13 @@ function mockQueueProjection(crm, entries = []) {
             reset: true,
             revision: offline.keyedRevision(),
             entries: entries.map(({ value, ...entry }) => ({
-                ...entry, name: "crm", route: crmOfflineOperations.project(value),
+                ...entry,
+                name: "crm",
+                route: crmOfflineOperations.project(value),
             })),
         }),
-        keyedEntries: async (name, { keys } = {}) => name === "crm"
-            ? entries.filter(({ key }) => !keys || keys.includes(key))
-            : [],
+        keyedEntries: async (name, { keys } = {}) =>
+            name === "crm" ? entries.filter(({ key }) => !keys || keys.includes(key)) : [],
     });
     return (next) => {
         entries = next;
@@ -1508,7 +2137,9 @@ test("Keep the cold note draft editable after a refusal and show it when queued"
     seedIntakeReadiness(crm);
     patchWithCleanup(crm.offline, {
         getKeyedIntakeReadiness(name, degraded) {
-            return degraded && name === "crm" ? crm.getOfflineIntake() : super.getKeyedIntakeReadiness(...arguments);
+            return degraded && name === "crm"
+                ? crm.getOfflineIntake()
+                : super.getKeyedIntakeReadiness(...arguments);
         },
     });
     const refused = Promise.withResolvers();
@@ -1552,7 +2183,10 @@ test("Keep guarded notes inside the mail post mutex", async () => {
     const first = noteParams(lead, "First note");
     const second = noteParams(other, "Second note");
     const result = { store_data: { [MESSAGE]: [message(80, lead, "First note")] }, message_id: 80 };
-    const secondResult = { store_data: { [MESSAGE]: [message(81, other, "Second note")] }, message_id: 81 };
+    const secondResult = {
+        store_data: { [MESSAGE]: [message(81, other, "Second note")] },
+        message_id: 81,
+    };
     const seen = [];
     const unkeyed = [];
     onRpc(NOTE_ROUTE, () => unkeyed.push(NOTE_ROUTE));
@@ -1604,7 +2238,11 @@ test("Keep healthy desktop and non-CRM notes on the normal mail route", async ()
 test("Keep desktop Composer sends on the native route without extra writes", async () => {
     const { lead, crm, store } = await setupChatter();
     mountReply([], lead);
-    patchWithCleanup(emojiLoader, { get loaded() { return true; } });
+    patchWithCleanup(emojiLoader, {
+        get loaded() {
+            return true;
+        },
+    });
     patchWithCleanup(store, {
         saveChatterDraft() {
             expect.step("Unexpected draft save before sending");
@@ -1749,17 +2387,24 @@ for (const variant of ["matching", "withheld", "wrong key", "retired scope"]) {
             await waitUntil(() => !crm.offline.keyedSending());
             const journal = await getOfflineJournal();
             const traces = await journal.listTraces(crm.owner);
-            expect(traces.filter(({ span_id }) => span_id === replay.params.offline.trace.span_id))
-                .toMatchObject([{ key, outcome: "mismatch", acknowledged: true }]);
+            expect(
+                traces.filter(({ span_id }) => span_id === replay.params.offline.trace.span_id)
+            ).toMatchObject([{ key, outcome: "mismatch", acknowledged: true }]);
             expect(crm.offline.isOffline()).toBe(false);
             expect(crm.getEntries()).toMatchObject([{ key, state: "pending" }]);
-            expect(await crm.offline.keyedEntries("crm")).toMatchObject([{ key, state: "pending" }]);
+            expect(await crm.offline.keyedEntries("crm")).toMatchObject([
+                { key, state: "pending" },
+            ]);
             expect(aroundFetches()).toEqual([]);
         } else {
             await waitUntil(() => !crm.getEntries().length);
         }
         first.reply({
-            offline_applied: { key, res_ids: { [MESSAGE]: wrongKey ? [] : [81] }, withheld: wrongKey },
+            offline_applied: {
+                key,
+                res_ids: { [MESSAGE]: wrongKey ? [] : [81] },
+                withheld: wrongKey,
+            },
         });
         await waitUntil(() => !crm.getEntries().length);
         if (variant === "matching") {
@@ -1806,14 +2451,22 @@ test("Keep a refused CRM Composer draft editable and recover it only in its scop
     const draft = "Preserve this note & its text";
     const refusal = String(crmOfflineOperations.reason("refused"));
     const serverDetail = "Note validation detail";
-    patchWithCleanup(emojiLoader, { get loaded() { return true; } });
-    installSender(crm, () => Promise.resolve({
-        refused: true,
-        error: makeErrorFromResponse({
-            code: 0, message: serverDetail, data: { name: "odoo.exceptions.ValidationError", message: serverDetail },
-        }),
-        safeMessage: refusal,
-    }));
+    patchWithCleanup(emojiLoader, {
+        get loaded() {
+            return true;
+        },
+    });
+    installSender(crm, () =>
+        Promise.resolve({
+            refused: true,
+            error: makeErrorFromResponse({
+                code: 0,
+                message: serverDetail,
+                data: { name: "odoo.exceptions.ValidationError", message: serverDetail },
+            }),
+            safeMessage: refusal,
+        })
+    );
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
     await contains(".o-mail-Chatter-logNote:not([disabled])");
     await click(".o-mail-Chatter-logNote");
@@ -1858,7 +2511,7 @@ test("Log a first offline text note without waiting for cold emoji data", async 
     const { lead, crm, mail, store } = await setupChatter();
     mountReply([], lead);
     onRpc("/web/webclient/version_info", () =>
-        crm.offline.isOffline() ? new Response("", { status: 502 }) : ({})
+        crm.offline.isOffline() ? new Response("", { status: 502 }) : {}
     );
     const metadata = captureChatterMetadata({ [THREAD]: [threadRow(lead)] }, lead, []);
     expect(await store.saveHistory(lead, metadata)).toBe(true);
@@ -1881,7 +2534,7 @@ test("Log a first offline text note without waiting for cold emoji data", async 
     seedIntakeReadiness(crm);
     patchWithCleanup(crm, { noteMarker: () => ({ available: "note" }) });
     let cut = true;
-    onRpc("/web/webclient/version_info", () => cut ? new Response("", { status: 502 }) : ({}));
+    onRpc("/web/webclient/version_info", () => (cut ? new Response("", { status: 502 }) : {}));
     await crm.offline.checkConnection();
     await contains(".o-mail-Chatter-logNote:not([disabled])");
     await click(".o-mail-Chatter-logNote");
@@ -1892,7 +2545,9 @@ test("Log a first offline text note without waiting for cold emoji data", async 
     await contains(".o_crm_offline_note_status", { text: "Waiting to send", count: 1 });
     const [entry] = await crm.offline.keyedEntries("crm");
     const coldPostData = entry.value.request.params.post_data;
-    expect(coldPostData.body).toInclude("First cold &lt;em&gt;note&lt;/em&gt; &amp; :smile: :-) :unknown_shortcut");
+    expect(coldPostData.body).toInclude(
+        "First cold &lt;em&gt;note&lt;/em&gt; &amp; :smile: :-) :unknown_shortcut"
+    );
     expect(coldPostData.subtype_xmlid).toBe("mail.mt_note");
     expect(entry.value.noteText).toBe(draft);
     expect(attempts).toEqual([]);
@@ -1906,7 +2561,9 @@ test("Log a first offline text note without waiting for cold emoji data", async 
     const attempt = await waitUntil(() => attempts[0]);
     expect(attempt.params.post_data).toEqual(coldPostData);
     expect(Object.hasOwn(attempt.params, "noteText")).toBe(false);
-    attempt.reply({ offline_applied: { key: entry.key, res_ids: { [MESSAGE]: [] }, withheld: true } });
+    attempt.reply({
+        offline_applied: { key: entry.key, res_ids: { [MESSAGE]: [] }, withheld: true },
+    });
     await waitUntil(() => !crm.getEntries().length);
     expect(await crm.offline.keyedEntries("crm")).toEqual([]);
 
@@ -1925,7 +2582,10 @@ test("Degraded note formatting matches every loaded canonical emoji alias", asyn
     const { lead, crm, mail } = await setupChatter();
     const thread = mail[THREAD].insert(threadRow(lead));
     await emojiLoader.load();
-    const aliases = emojiLoader.emojis.flatMap(({ shortcodes, emoticons }) => [...shortcodes, ...emoticons]);
+    const aliases = emojiLoader.emojis.flatMap(({ shortcodes, emoticons }) => [
+        ...shortcodes,
+        ...emoticons,
+    ]);
     const body = prettifyMessageText(aliases.join(" "), { thread });
     const postData = { isNote: true, attachments: [] };
     const online = await mail.getMessagePostParams({ body, postData, thread });
@@ -1964,7 +2624,9 @@ test("Committed CRM revocations retire peer reads without echoing record data", 
     const saved = (id) => ({ specification: { name: {} }, records: [{ id, name: "Saved" }] });
     await store.saveLead(lead, saved(lead));
     await store.saveLead(other, saved(other));
-    expect(await crm.invalidateMissing(scoped, [lead], { accessVersion: version }, current)).toBe(true);
+    expect(await crm.invalidateMissing(scoped, [lead], { accessVersion: version }, current)).toBe(
+        true
+    );
     await waitUntil(() => notices.length);
     expect(notices).toEqual([crm.owner.epoch]);
     expect(await store.getLead(lead)).toBe(undefined);
@@ -1998,11 +2660,22 @@ for (const outcome of ["authorized", "field denied", "lead missing"]) {
         const { lead, other, crm, store } = await setupChatter();
         const fieldDenied = outcome === "field denied";
         const leadMissing = outcome === "lead missing";
-        const specification = fieldDenied ? { name: {}, partner_id: { fields: { ref: {} } } } : { name: {} };
-        await store.saveLead(lead, { specification, records: [{ id: lead, name: "Saved lead" }] },
-            { savedAt: Date.parse(MORNING) });
-        await store.saveLead(other, { specification: { name: {}, email_from: {} },
-            records: [{ id: other, name: "Saved other lead" }] }, { savedAt: Date.parse(MORNING) });
+        const specification = fieldDenied
+            ? { name: {}, partner_id: { fields: { ref: {} } } }
+            : { name: {} };
+        await store.saveLead(
+            lead,
+            { specification, records: [{ id: lead, name: "Saved lead" }] },
+            { savedAt: Date.parse(MORNING) }
+        );
+        await store.saveLead(
+            other,
+            {
+                specification: { name: {}, email_from: {} },
+                records: [{ id: other, name: "Saved other lead" }],
+            },
+            { savedAt: Date.parse(MORNING) }
+        );
         const started = Promise.withResolvers();
         const reply = Promise.withResolvers();
         after(reply.resolve);
@@ -2027,24 +2700,33 @@ for (const outcome of ["authorized", "field denied", "lead missing"]) {
         const { version } = await store.getAccessVersion();
         const scope = { store, selected: true, context: user.context };
         const generation = crm.generation;
-        const refresh = crm.refreshLeadBatch(scope, [lead, other], { accessVersion: version },
-            () => crm.isCurrent(generation));
+        const refresh = crm.refreshLeadBatch(scope, [lead, other], { accessVersion: version }, () =>
+            crm.isCurrent(generation)
+        );
         await started.promise;
         const savedAt = Date.parse(AFTERNOON);
         const record = { id: lead, name: "Edited lead", phone: "5550100" };
-        const captured = { specification: { ...specification, phone: {} }, records: [
-            fieldDenied ? { ...record, partner_id: { id: 7, ref: "Private" } } : record,
-        ] };
-        expect(await crm.capture("saveLead", [lead, captured], crm.beginLoad(), savedAt)).toBe(true);
+        const captured = {
+            specification: { ...specification, phone: {} },
+            records: [fieldDenied ? { ...record, partner_id: { id: 7, ref: "Private" } } : record],
+        };
+        expect(await crm.capture("saveLead", [lead, captured], crm.beginLoad(), savedAt)).toBe(
+            true
+        );
         mockDate("2026-02-03T15:00:00Z");
         reply.resolve();
         expect(await refresh).toBe(true);
         crm.state.crmLost = true;
         expect(crm.isLeadRevoked(lead)).toBe(leadMissing);
         const token = crm.beginLoad();
-        expect(await crm.readSaved("getLead", [lead], token)).toEqual(leadMissing ? undefined : {
-            savedAt, data: { specification: captured.specification, records: [record] },
-        });
+        expect(await crm.readSaved("getLead", [lead], token)).toEqual(
+            leadMissing
+                ? undefined
+                : {
+                      savedAt,
+                      data: { specification: captured.specification, records: [record] },
+                  }
+        );
         expect(crm.state.leadIds.has(lead)).toBe(!leadMissing);
         expect(await crm.readSaved("getLead", [other])).toMatchObject({
             data: { records: [{ id: other, name: "Refreshed other lead" }] },
@@ -2053,19 +2735,33 @@ for (const outcome of ["authorized", "field denied", "lead missing"]) {
 }
 
 for (const accessChanged of [false, true]) {
-    test(`A held history refresh ${accessChanged ? "withholds a replacement from an older access version" :
-        "preserves newer chatter and its saved time"}`, async () => {
+    test(`A held history refresh ${
+        accessChanged
+            ? "withholds a replacement from an older access version"
+            : "preserves newer chatter and its saved time"
+    }`, async () => {
         const { lead, other, crm, store } = await setupChatter();
-        await store.saveHistory(lead, captureChatterMetadata({
-            [THREAD]: [threadRow(lead, { defaultSubject: "Saved subject" })],
-        }, lead, ["defaultSubject"]), { savedAt: Date.parse(MORNING) });
+        await store.saveHistory(
+            lead,
+            captureChatterMetadata(
+                {
+                    [THREAD]: [threadRow(lead, { defaultSubject: "Saved subject" })],
+                },
+                lead,
+                ["defaultSubject"]
+            ),
+            { savedAt: Date.parse(MORNING) }
+        );
         const started = Promise.withResolvers();
         const reply = Promise.withResolvers();
         after(reply.resolve);
         const ids = [lead];
         if (accessChanged) {
             ids.push(other);
-            await store.saveLead(other, { specification: { name: {} }, records: [{ id: other, name: "Other" }] });
+            await store.saveLead(other, {
+                specification: { name: {} },
+                records: [{ id: other, name: "Other" }],
+            });
             patchWithCleanup(crm.orm, {
                 async webRead() {
                     started.resolve();
@@ -2088,9 +2784,18 @@ for (const accessChanged of [false, true]) {
         const refresh = crm.refreshLeadBatch(scope, ids, checked, () => crm.isCurrent(generation));
         await started.promise;
         const savedAt = Date.parse(AFTERNOON);
-        const captured = captureChatterMetadata({ [THREAD]: [threadRow(lead, {
-            defaultSubject: "New subject", followersCount: 2,
-        })] }, lead, ["defaultSubject", "followers"]);
+        const captured = captureChatterMetadata(
+            {
+                [THREAD]: [
+                    threadRow(lead, {
+                        defaultSubject: "New subject",
+                        followersCount: 2,
+                    }),
+                ],
+            },
+            lead,
+            ["defaultSubject", "followers"]
+        );
         const token = crm.beginHistoryLoad(lead);
         token.readRevision = crm.state.readRevision;
         expect(await crm.capture("saveHistory", [lead, captured], token, savedAt)).toBe(true);
@@ -2098,10 +2803,12 @@ for (const accessChanged of [false, true]) {
         reply.resolve();
         expect(await refresh).toBe(!accessChanged);
         expect(checked.accessVersion !== version).toBe(accessChanged);
-        expect(await store.getHistoryMetadata(lead)).toMatchObject({ fields: {
-            defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt },
-            followers: { value: { values: { followersCount: 2 } }, savedAt },
-        } });
+        expect(await store.getHistoryMetadata(lead)).toMatchObject({
+            fields: {
+                defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt },
+                followers: { value: { values: { followersCount: 2 } }, savedAt },
+            },
+        });
         crm.state.crmLost = true;
         expect(Boolean(await crm.readSaved("getHistoryMetadata", [lead]))).toBe(!accessChanged);
     });
@@ -2111,13 +2818,21 @@ for (const owner of ["the same lead", "another lead"]) {
     test(`A field denial on ${owner} keeps chatter saved during that refresh`, async () => {
         const { lead, other, crm, store } = await setupChatter();
         const deniedId = owner === "the same lead" ? lead : other;
-        const metadata = (defaultSubject) => captureChatterMetadata({
-            [THREAD]: [threadRow(lead, { defaultSubject })],
-        }, lead, ["defaultSubject"]);
+        const metadata = (defaultSubject) =>
+            captureChatterMetadata(
+                {
+                    [THREAD]: [threadRow(lead, { defaultSubject })],
+                },
+                lead,
+                ["defaultSubject"]
+            );
         const specification = { name: {}, phone: {} };
         for (const id of [lead, other]) {
-            await store.saveLead(id, { specification, records: [{ id, name: "Saved lead", phone: "5550100" }] },
-                { savedAt: Date.parse(MORNING) });
+            await store.saveLead(
+                id,
+                { specification, records: [{ id, name: "Saved lead", phone: "5550100" }] },
+                { savedAt: Date.parse(MORNING) }
+            );
         }
         await store.saveHistory(lead, metadata("Saved subject"), { savedAt: Date.parse(MORNING) });
         const savedAt = Date.parse(AFTERNOON);
@@ -2128,14 +2843,24 @@ for (const owner of ["the same lead", "another lead"]) {
                     if (ids.length === 1 && Object.keys(requested).length === 1) {
                         const token = crm.beginHistoryLoad(lead);
                         token.readRevision = crm.state.readRevision;
-                        expect(await crm.capture("saveHistory", [lead, metadata("New subject")], token, savedAt)).toBe(true);
+                        expect(
+                            await crm.capture(
+                                "saveHistory",
+                                [lead, metadata("New subject")],
+                                token,
+                                savedAt
+                            )
+                        ).toBe(true);
                     }
                     throw Object.assign(new Error("Phone is not readable"), {
                         exceptionName: "odoo.exceptions.AccessError",
                     });
                 }
                 return ids.map((id) => ({
-                    id, ...Object.fromEntries(Object.keys(requested).map((name) => [name, "Current value"])),
+                    id,
+                    ...Object.fromEntries(
+                        Object.keys(requested).map((name) => [name, "Current value"])
+                    ),
                 }));
             },
         });
@@ -2144,18 +2869,32 @@ for (const owner of ["the same lead", "another lead"]) {
         const scope = { store, selected: true, context: user.context };
         const generation = crm.generation;
         const checked = { accessVersion: version };
-        expect(await crm.refreshLeadBatch(scope, [lead, other], checked, () => crm.isCurrent(generation))).toBe(true);
+        expect(
+            await crm.refreshLeadBatch(scope, [lead, other], checked, () =>
+                crm.isCurrent(generation)
+            )
+        ).toBe(true);
         expect(checked.accessVersion).not.toBe(version);
         expect(crm.state.savedScopeBlocked).toBe(false);
         crm.state.crmLost = true;
-        expect((await crm.readSaved("getLead", [deniedId])).data.records).toEqual([{ id: deniedId, name: "Current value" }]);
+        expect((await crm.readSaved("getLead", [deniedId])).data.records).toEqual([
+            { id: deniedId, name: "Current value" },
+        ]);
         expect(await crm.readSaved("getHistoryMetadata", [lead])).toMatchObject({
-            fields: { defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt } },
+            fields: {
+                defaultSubject: { value: { values: { defaultSubject: "New subject" } }, savedAt },
+            },
         });
     });
 }
 
-for (const failure of ["details", "history", "changed version", "unavailable cleanup", "details during a recut"]) {
+for (const failure of [
+    "details",
+    "history",
+    "changed version",
+    "unavailable cleanup",
+    "details during a recut",
+]) {
     test(`Authorized CRM refresh with ${failure} leaves no obsolete snapshot displayable`, async () => {
         const { lead, crm, store } = await setupChatter();
         const accessSignature = "unchanged access";
@@ -2163,7 +2902,9 @@ for (const failure of ["details", "history", "changed version", "unavailable cle
         const detail = (name) => ({ specification, records: [{ id: lead, name }] });
         await store.saveAccessSignature(accessSignature);
         await store.saveLead(lead, detail("Old name"));
-        await store.saveHistory(lead, { fields: { defaultSubject: { values: { defaultSubject: "Old subject" } } } });
+        await store.saveHistory(lead, {
+            fields: { defaultSubject: { values: { defaultSubject: "Old subject" } } },
+        });
         const generation = crm.generation;
         const isCurrent = () => crm.isCurrent(generation);
         const companies = crm.companySelection;
@@ -2175,16 +2916,29 @@ for (const failure of ["details", "history", "changed version", "unavailable cle
             async webRead() {
                 expect.step("authorized details");
                 if (failure === "changed version") {
-                    await store.clearReadData({ allCompanies: true, preserveAccessSignature: true });
+                    await store.clearReadData({
+                        allCompanies: true,
+                        preserveAccessSignature: true,
+                    });
                     await store.saveLead(lead, detail("New generation"));
                 }
                 return detail("Current name").records;
             },
         });
-        captureReply([], () => ({ [THREAD]: [threadRow(lead, { defaultSubject: "Current subject" })] }));
-        const checked = await crm.revalidateData(store, {
-            companyIds: companies, allowedCompanyIds: companies, revokedCompanyIds: [], registryHash: session.registry_hash,
-        }, { access_signature: accessSignature }, isCurrent);
+        captureReply([], () => ({
+            [THREAD]: [threadRow(lead, { defaultSubject: "Current subject" })],
+        }));
+        const checked = await crm.revalidateData(
+            store,
+            {
+                companyIds: companies,
+                allowedCompanyIds: companies,
+                revokedCompanyIds: [],
+                registryHash: session.registry_hash,
+            },
+            { access_signature: accessSignature },
+            isCurrent
+        );
         const { accessVersion } = checked;
         const scopedStore = checked.scopes[0].store;
         if (failure === "history") {
@@ -2204,7 +2958,9 @@ for (const failure of ["details", "history", "changed version", "unavailable cle
                     return false;
                 },
                 discardLeadDetails(...args) {
-                    return failure === "unavailable cleanup" ? undefined : super.discardLeadDetails(...args);
+                    return failure === "unavailable cleanup"
+                        ? undefined
+                        : super.discardLeadDetails(...args);
                 },
             });
         }
@@ -2213,8 +2969,13 @@ for (const failure of ["details", "history", "changed version", "unavailable cle
         const refreshed = recut
             ? await crm.refreshSavedLeads(checked, [lead], generation)
             : await crm.refreshLeadBatch(checked.scopes[0], [lead], checked, isCurrent);
-        const failedWrite = failure === "history" ? "history replacement failed" : "detail replacement failed";
-        expect.verifySteps(["confirmed visible IDs", "authorized details", ...(failure === "changed version" ? [] : [failedWrite])]);
+        const failedWrite =
+            failure === "history" ? "history replacement failed" : "detail replacement failed";
+        expect.verifySteps([
+            "confirmed visible IDs",
+            "authorized details",
+            ...(failure === "changed version" ? [] : [failedWrite]),
+        ]);
         expect(crm.ownerActive).toBe(true);
         expect(crm.isLeadRevoked(lead)).toBe(false);
         if (failure === "changed version") {
@@ -2239,7 +3000,15 @@ for (const failure of ["details", "history", "changed version", "unavailable cle
             } else {
                 expect(await store.getLead(lead)).toBe(undefined);
                 expect(await store.getHistoryMetadata(lead)).toMatchObject({
-                    fields: { defaultSubject: { value: { values: { defaultSubject: recut ? "Old subject" : "Current subject" } } } },
+                    fields: {
+                        defaultSubject: {
+                            value: {
+                                values: {
+                                    defaultSubject: recut ? "Old subject" : "Current subject",
+                                },
+                            },
+                        },
+                    },
                 });
             }
         }
@@ -2265,9 +3034,17 @@ for (const slice of ["details", "history"]) {
         const generation = crm.generation;
         const isCurrent = () => crm.isCurrent(generation);
         const companies = crm.companySelection;
-        const checked = await crm.revalidateData(store, {
-            companyIds: companies, allowedCompanyIds: companies, revokedCompanyIds: [], registryHash: session.registry_hash,
-        }, { access_signature: accessSignature }, isCurrent);
+        const checked = await crm.revalidateData(
+            store,
+            {
+                companyIds: companies,
+                allowedCompanyIds: companies,
+                revokedCompanyIds: [],
+                registryHash: session.registry_hash,
+            },
+            { access_signature: accessSignature },
+            isCurrent
+        );
         const { accessVersion } = checked;
         const invalidateOther = async () => {
             const outcome = await store.invalidateLeads([other]);
@@ -2292,7 +3069,9 @@ for (const slice of ["details", "history"]) {
         });
         mail[THREAD].insert(threadRow(lead, { defaultSubject: "Old subject" }));
         const historyLoad = crm.beginHistoryLoad(lead);
-        expect(await crm.refreshLeadBatch(checked.scopes[0], [lead], checked, isCurrent)).toBe(false);
+        expect(await crm.refreshLeadBatch(checked.scopes[0], [lead], checked, isCurrent)).toBe(
+            false
+        );
         expect(checked.accessVersion).toBe(accessVersion);
         expect(await store.getLead(other)).toBe(undefined);
         expect(crm.ownerActive).toBe(true);
@@ -2301,7 +3080,9 @@ for (const slice of ["details", "history"]) {
             expect(await store.getLead(lead)).toBe(undefined);
             expect(await store.getHistoryMetadata(lead)).not.toBe(undefined);
         } else {
-            expect(await store.getLead(lead)).toMatchObject({ data: details(lead, "Current name") });
+            expect(await store.getLead(lead)).toMatchObject({
+                data: details(lead, "Current name"),
+            });
             expect(await store.getHistoryMetadata(lead)).toBe(undefined);
         }
         expect(crm.isLoadCurrent(historyLoad)).toBe(false);
@@ -2320,7 +3101,9 @@ describe("Background lead freshness", () => {
         const names = new Set();
         const connections = new Set();
         patchWithCleanup(window, {
-            get crypto() { return crypto; },
+            get crypto() {
+                return crypto;
+            },
             BroadcastChannel: class {
                 constructor(name) {
                     return new NativeBroadcastChannel(prefix + name);
@@ -2343,12 +3126,18 @@ describe("Background lead freshness", () => {
             for (const connection of connections) {
                 connection.close();
             }
-            await Promise.all([...names].map((name) => new Promise((resolve, reject) => {
-                const request = factory.deleteDatabase(name);
-                request.onsuccess = resolve;
-                request.onerror = () => reject(request.error);
-                request.onblocked = () => reject(new Error(`Test database is still open: ${name}`));
-            })));
+            await Promise.all(
+                [...names].map(
+                    (name) =>
+                        new Promise((resolve, reject) => {
+                            const request = factory.deleteDatabase(name);
+                            request.onsuccess = resolve;
+                            request.onerror = () => reject(request.error);
+                            request.onblocked = () =>
+                                reject(new Error(`Test database is still open: ${name}`));
+                        })
+                )
+            );
         });
     }
 
@@ -2389,7 +3178,13 @@ describe("Background lead freshness", () => {
         const { version: accessVersion } = await store.getAccessVersion();
         const scope = { store, selected: true, context: user.context };
         const generation = crm.generation;
-        return { crm, store, scope, checked: { accessVersion }, isCurrent: () => crm.isCurrent(generation) };
+        return {
+            crm,
+            store,
+            scope,
+            checked: { accessVersion },
+            isCurrent: () => crm.isCurrent(generation),
+        };
     }
 
     function accessError() {
@@ -2399,7 +3194,9 @@ describe("Background lead freshness", () => {
     }
 
     for (const partial of [false, true]) {
-        test(`A delayed ${partial ? "partial" : "batched"} refresh preserves newer foreground details and age`, async () => {
+        test(`A delayed ${
+            partial ? "partial" : "batched"
+        } refresh preserves newer foreground details and age`, async () => {
             const { crm, store, scope, checked, isCurrent } = await setupRefresh();
             const [first, racing] = partial ? [3, 4] : [1, 2];
             const fields = { name: "Background", phone: "Saved phone", email_from: "Latest email" };
@@ -2419,7 +3216,12 @@ describe("Background lead freshness", () => {
             const commitForeground = async () => {
                 mockDate("2026-02-04T10:42:02");
                 foregroundSavedAt = Date.now();
-                expect(await saveLead(racing, foregroundData, { accessVersion, savedAt: foregroundSavedAt })).toBe(true);
+                expect(
+                    await saveLead(racing, foregroundData, {
+                        accessVersion,
+                        savedAt: foregroundSavedAt,
+                    })
+                ).toBe(true);
                 mockDate("2026-02-04T10:42:03");
             };
             patchWithCleanup(crm.orm, {
@@ -2432,7 +3234,9 @@ describe("Background lead freshness", () => {
                             await commitForeground();
                         }
                     }
-                    const values = Object.fromEntries(Object.keys(requested).map((key) => [key, fields[key]]));
+                    const values = Object.fromEntries(
+                        Object.keys(requested).map((key) => [key, fields[key]])
+                    );
                     return ids.map((id) => ({ id, ...values }));
                 },
             });
@@ -2444,15 +3248,25 @@ describe("Background lead freshness", () => {
                     const saved = await super.saveLead(id, data, options);
                     expect.step([id, options.savedAt, saved]);
                     if (partial && id === racing) {
-                        expect(data.records).toEqual([{ id, name: fields.name, email_from: fields.email_from }]);
+                        expect(data.records).toEqual([
+                            { id, name: fields.name, email_from: fields.email_from },
+                        ]);
                     }
                     return saved;
                 },
             });
-            expect(await crm.refreshLeadBatch(scope, [first, racing], checked, isCurrent)).toBe(true);
-            expect.verifySteps([[first, fetchedAt, true], [racing, fetchedAt, false]]);
+            expect(await crm.refreshLeadBatch(scope, [first, racing], checked, isCurrent)).toBe(
+                true
+            );
+            expect.verifySteps([
+                [first, fetchedAt, true],
+                [racing, fetchedAt, false],
+            ]);
             expect(await store.getLead(first)).toMatchObject({ savedAt: fetchedAt });
-            expect(await store.getLead(racing)).toEqual({ data: foregroundData, savedAt: foregroundSavedAt });
+            expect(await store.getLead(racing)).toEqual({
+                data: foregroundData,
+                savedAt: foregroundSavedAt,
+            });
             expect((await store.getAccessVersion()).version).toBe(accessVersion);
         });
     }
@@ -2462,7 +3276,9 @@ describe("Background lead freshness", () => {
         const id = 5;
         const specification = { name: {} };
         const accessVersion = checked.accessVersion;
-        expect(await store.saveLead(id, { specification, records: [{ id, name: "Saved" }] })).toBe(true);
+        expect(await store.saveLead(id, { specification, records: [{ id, name: "Saved" }] })).toBe(
+            true
+        );
         patchWithCleanup(crm.orm, {
             async webRead(_model, ids, { specification }) {
                 expect.step([ids, specification]);
@@ -2470,7 +3286,10 @@ describe("Background lead freshness", () => {
             },
         });
         expect(await crm.refreshLeadBatch(scope, [id], checked, isCurrent)).toBe(true);
-        expect.verifySteps([[[id], specification], [[id], {}]]);
+        expect.verifySteps([
+            [[id], specification],
+            [[id], {}],
+        ]);
         expect(await store.getLead(id)).toBe(undefined);
         expect(crm.isLeadRevoked(id)).toBe(true);
         expect(checked.accessVersion).not.toBe(accessVersion);
@@ -2478,7 +3297,13 @@ describe("Background lead freshness", () => {
 });
 
 for (const outcome of [
-    "denied", "older denial", "empty result", "interrupted", "other company scope", "unavailable write", "changed version",
+    "denied",
+    "older denial",
+    "empty result",
+    "interrupted",
+    "other company scope",
+    "unavailable write",
+    "changed version",
 ]) {
     test(`A partial lead refresh handles field evidence: ${outcome}`, async () => {
         const { lead, other, crm, store: activeStore } = await setupChatter();
@@ -2486,21 +3311,29 @@ for (const outcome of [
         const companies = [...user.context.allowed_company_ids, 99];
         const otherStore = await activeStore.forCompanyScope(companies);
         const store = selected ? activeStore : otherStore;
-        const context = selected ? user.context : { ...user.context, allowed_company_ids: companies };
+        const context = selected
+            ? user.context
+            : { ...user.context, allowed_company_ids: companies };
         const scope = { store, selected, context };
         const generation = crm.generation;
         const { version: accessVersion } = await store.getAccessVersion();
         const checked = { accessVersion };
         const specification = { name: {}, phone: {}, email_from: {} };
         const snapshot = (id, values) => ({ specification, records: [{ id, ...values }] });
-        const foreground = { name: "Foreground name", phone: "Saved phone", email_from: "Foreground email" };
+        const foreground = {
+            name: "Foreground name",
+            phone: "Saved phone",
+            email_from: "Foreground email",
+        };
         const otherLead = snapshot(other, { name: "Other lead", phone: "Other phone" });
         const notices = [];
         const viewport = [];
         const peer = new browser.BroadcastChannel(crm.readInvalidationChannel.name);
         after(() => peer.close());
         peer.addEventListener("message", ({ data }) => notices.push(data));
-        crm.env.bus.addEventListener("CRM_OFFLINE:READ_DATA_INVALIDATED", ({ detail }) => viewport.push(detail.ids));
+        crm.env.bus.addEventListener("CRM_OFFLINE:READ_DATA_INVALIDATED", ({ detail }) =>
+            viewport.push(detail.ids)
+        );
         freezeTime();
         mockDate("2026-02-04T10:42:00Z");
         expect(await store.saveLead(lead, snapshot(lead, { name: "Saved name" }))).toBe(true);
@@ -2519,7 +3352,9 @@ for (const outcome of [
         let foregroundSavedAt;
         const saveForeground = async () => {
             foregroundSavedAt = Date.now();
-            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(true);
+            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(
+                true
+            );
         };
         onRpc("/web/dataset/call_kw/crm.lead/web_read", async (request) => {
             const { id, params } = await request.json();
@@ -2527,7 +3362,9 @@ for (const outcome of [
             if (fields.length === 1 && fields[0] === "phone") {
                 expect.step("phone checked separately");
                 mockDate("2026-02-04T10:42:03Z");
-                return outcome === "empty result" ? [] : chatterRpcError(id, "odoo.exceptions.AccessError", "Phone denied");
+                return outcome === "empty result"
+                    ? []
+                    : chatterRpcError(id, "odoo.exceptions.AccessError", "Phone denied");
             }
             if (fields.includes("phone")) {
                 return chatterRpcError(id, "odoo.exceptions.AccessError", "Field read denied");
@@ -2543,21 +3380,31 @@ for (const outcome of [
                 } else if (outcome === "interrupted") {
                     crm.state.transportLoss++;
                 } else if (outcome === "changed version") {
-                    expect(await otherStore.clearReadData({ nextAccessVersion: "new access version" })).toBe(true);
+                    expect(
+                        await otherStore.clearReadData({ nextAccessVersion: "new access version" })
+                    ).toBe(true);
                 }
             }
-            return [{ id: lead, ...Object.fromEntries(fields.map((name) => [name, "Older background value"])) }];
+            return [
+                {
+                    id: lead,
+                    ...Object.fromEntries(fields.map((name) => [name, "Older background value"])),
+                },
+            ];
         });
         const blocked = outcome === "unavailable write";
-        expect(await crm.refreshLeadBatch(scope, [lead], checked, () => crm.isCurrent(generation)))
-            .toBe(!blocked && outcome !== "interrupted" && outcome !== "changed version");
+        expect(
+            await crm.refreshLeadBatch(scope, [lead], checked, () => crm.isCurrent(generation))
+        ).toBe(!blocked && outcome !== "interrupted" && outcome !== "changed version");
         expect.verifySteps(["phone checked separately"]);
         const removed = outcome === "denied" || outcome === "other company scope";
         const expected = { ...foreground };
         if (removed) {
             delete expected.phone;
             await waitUntil(() => notices.length);
-            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(false);
+            expect(await store.saveLead(lead, snapshot(lead, foreground), { accessVersion })).toBe(
+                false
+            );
             expect(checked.accessVersion).not.toBe(accessVersion);
         } else {
             expect(checked.accessVersion).toBe(accessVersion);
@@ -2571,11 +3418,18 @@ for (const outcome of [
             expect(crm.state.savedScopeBlocked).toBe(false);
         }
         expect(viewport).toEqual(removed ? [selected ? [lead] : []] : blocked ? [undefined] : []);
-        expect(notices).toEqual(removed ? [crm.owner.epoch] : blocked ? [`blocked:${crm.owner.epoch}`] : []);
-        expect(await store.getLead(lead)).toEqual({ data: snapshot(lead, expected), savedAt: foregroundSavedAt });
+        expect(notices).toEqual(
+            removed ? [crm.owner.epoch] : blocked ? [`blocked:${crm.owner.epoch}`] : []
+        );
+        expect(await store.getLead(lead)).toEqual({
+            data: snapshot(lead, expected),
+            savedAt: foregroundSavedAt,
+        });
         expect(await store.getLead(other)).toMatchObject({ data: otherLead });
         if (!selected) {
-            expect(await activeStore.getLead(lead)).toMatchObject({ data: snapshot(lead, foreground) });
+            expect(await activeStore.getLead(lead)).toMatchObject({
+                data: snapshot(lead, foreground),
+            });
         }
         expect(crm.isLeadRevoked(lead)).toBe(false);
     });
@@ -2587,7 +3441,10 @@ test("A partial history update does not prove stale chatter is gone", async () =
     after(() => peer.close());
     const notices = [];
     peer.addEventListener("message", ({ data }) => notices.push(data));
-    await store.saveLead(other, { specification: { name: {} }, records: [{ id: other, name: "Other lead" }] });
+    await store.saveLead(other, {
+        specification: { name: {} },
+        records: [{ id: other, name: "Other lead" }],
+    });
     await store.saveHistory(lead, {
         fields: { defaultSubject: { values: { defaultSubject: "Old subject" } } },
     });
@@ -2600,7 +3457,9 @@ test("A partial history update does not prove stale chatter is gone", async () =
     const generation = crm.generation;
     const isCurrent = () => crm.isCurrent(generation);
     const scope = { store, selected: true, context: user.context };
-    expect(await crm.refreshLeadBatch(scope, [lead], { accessVersion: version }, isCurrent)).toBe(false);
+    expect(await crm.refreshLeadBatch(scope, [lead], { accessVersion: version }, isCurrent)).toBe(
+        false
+    );
     expect(crm.ownerActive).toBe(true);
     expect(crm.state.savedScopeBlocked).toBe(true);
     expect(await store.getHistoryMetadata(lead)).toMatchObject({
@@ -2626,7 +3485,7 @@ test("Reconnect and recut keep the authorized lead after a Contact read is denie
             return (refresh = super.refreshSavedLeads(...args));
         },
     });
-    onRpc("/web/webclient/version_info", () => cut ? new Response("", { status: 502 }) : ({}));
+    onRpc("/web/webclient/version_info", () => (cut ? new Response("", { status: 502 }) : {}));
     onRpc("/mail/store", async (request) => {
         const { id, params } = await request.json();
         const chatter = params.fetch_params.filter(
@@ -2641,13 +3500,18 @@ test("Reconnect and recut keep the authorized lead after a Contact read is denie
             return chatterRpcError(id, "odoo.exceptions.AccessError", "Contact read denied");
         }
         return {
-            [THREAD]: [threadRow(lead, {
-                ...(fields.includes("activities") && { activities: [11] }),
-                ...(fields.includes("suggestedRecipients") && { suggestedRecipients: [{ name: "Old Contact" }] }),
-            })],
+            [THREAD]: [
+                threadRow(lead, {
+                    ...(fields.includes("activities") && { activities: [11] }),
+                    ...(fields.includes("suggestedRecipients") && {
+                        suggestedRecipients: [{ name: "Old Contact" }],
+                    }),
+                }),
+            ],
             [ACTIVITY]: [activity(11, lead, "Call Harbor")],
             [MESSAGE]: [message(40, lead, "Authorized note")],
-            DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
+            DataResponse: chatter
+                .filter(([name]) => name === MESSAGES_ROUTE)
                 .map(([, , id]) => ({ id, _resolve: true, messages: [40] })),
         };
     });
@@ -2657,7 +3521,12 @@ test("Reconnect and recut keep the authorized lead after a Contact read is denie
     expect((await store.getHistoryMetadata(lead)).fields.suggestedRecipients.value.values).toEqual({
         suggestedRecipients: [{ name: "Old Contact" }],
     });
-    expect(await store.saveLead(lead, { specification: { name: {} }, records: [{ id: lead, name: "Harbor" }] })).toBe(true);
+    expect(
+        await store.saveLead(lead, {
+            specification: { name: {} },
+            records: [{ id: lead, name: "Harbor" }],
+        })
+    ).toBe(true);
 
     cut = true;
     await crm.offline.checkConnection();
@@ -2674,7 +3543,10 @@ test("Reconnect and recut keep the authorized lead after a Contact read is denie
     expect(".modal, .o_crm_offline_history_age").toHaveCount(0);
     expect(crm.isLeadRevoked(lead)).toBe(false);
     expect((await store.getLead(lead)).data.records).toEqual([{ id: lead, name: "Harbor" }]);
-    expect((await store.getHistoryMetadata(lead)).fields.suggestedRecipients?.value.values.suggestedRecipients ?? []).toEqual([]);
+    expect(
+        (await store.getHistoryMetadata(lead)).fields.suggestedRecipients?.value.values
+            .suggestedRecipients ?? []
+    ).toEqual([]);
     expect(mail[THREAD].get({ model: LEAD, id: lead }).suggestedRecipients).toEqual([]);
 
     cut = true;
@@ -2688,16 +3560,18 @@ async function checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground) {
     const { lead, crm, store, mail, captures } = await setupChatter();
     const readinessChecks = mockChatterReadiness();
     let cut = false;
-    onRpc("/web/webclient/version_info", () => cut ? new Response("", { status: 502 }) : ({}));
+    onRpc("/web/webclient/version_info", () => (cut ? new Response("", { status: 502 }) : {}));
     onRpc(NOTE_ROUTE, () => expect.step("Unexpected unguarded note post"));
     const attempts = await startNoteSender(crm, { useServiceReadiness: true });
     const saved = message(30, lead, "Saved before the outage");
     const posted = message(80, lead, "Replayed note");
     const leadThread = threadRow(lead);
-    expect(await store.saveHistory(lead, {
-        ...captureChatterMetadata({ [THREAD]: [leadThread] }, lead, []),
-        window: { limit: 30, messages: [{ ...saved, related: {} }] },
-    })).toBe(true);
+    expect(
+        await store.saveHistory(lead, {
+            ...captureChatterMetadata({ [THREAD]: [leadThread] }, lead, []),
+            window: { limit: 30, messages: [{ ...saved, related: {} }] },
+        })
+    ).toBe(true);
 
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
@@ -2710,17 +3584,29 @@ async function checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground) {
         }
         const windows = chatter.filter(([name]) => name === MESSAGES_ROUTE);
         const around = windows.filter(([, { fetch_params }]) => fetch_params.around);
-        if (committed && windows.length && !around.length && context?.active_test !== false &&
-            readinessChecks() === 3 && !crm.state.checking && !crm.state.awaitingScope) {
+        if (
+            committed &&
+            windows.length &&
+            !around.length &&
+            context?.active_test !== false &&
+            readinessChecks() === 3 &&
+            !crm.state.checking &&
+            !crm.state.awaitingScope
+        ) {
             entered.resolve(windows.map(([, { fetch_params }]) => fetch_params));
             await release.promise;
         }
         aroundFetches.push(...around.map(([, { fetch_params }]) => fetch_params));
         return {
             [THREAD]: [leadThread],
-            [MESSAGE]: [...(around.length ? [posted] : []), ...(around.length < windows.length ? [saved] : [])],
+            [MESSAGE]: [
+                ...(around.length ? [posted] : []),
+                ...(around.length < windows.length ? [saved] : []),
+            ],
             DataResponse: windows.map(([, { fetch_params }, id]) => ({
-                id, _resolve: true, messages: [fetch_params.around ? posted.id : saved.id],
+                id,
+                _resolve: true,
+                messages: [fetch_params.around ? posted.id : saved.id],
             })),
         };
     });
@@ -2745,13 +3631,20 @@ async function checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground) {
     after(allowPostReplayRefresh.resolve);
     after(recoveredSavedLeadRefresh.resolve);
     patchWithCleanup(crm, {
-        refreshSavedLeads(...args) {
-            const recovered = readinessChecks() === 3;
-            savedLeadRefresh = recovered && refreshAfterForeground
-                ? allowPostReplayRefresh.promise.then(() => super.refreshSavedLeads(...args))
-                : super.refreshSavedLeads(...args);
-            if (recovered) {
-                recoveredSavedLeadRefresh.resolve(savedLeadRefresh);
+        refreshSavedLeads(checked, priority, generation, isCurrent) {
+            savedLeadRefresh = super.refreshSavedLeads(checked, priority, generation, isCurrent);
+            if (readinessChecks() === 3) {
+                recoveredSavedLeadRefresh.resolve(
+                    refreshAfterForeground
+                        ? savedLeadRefresh.then(
+                              (refreshed) =>
+                                  refreshed &&
+                                  allowPostReplayRefresh.promise.then(() =>
+                                      super.refreshSavedLeads(checked, priority, generation)
+                                  )
+                          )
+                        : savedLeadRefresh
+                );
             }
             return savedLeadRefresh;
         },
@@ -2835,8 +3728,9 @@ async function checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground) {
 for (const refreshAfterForeground of [false, true]) {
     const title = "Show the replayed note when CRM traffic recovers after scope revalidation";
     test.config({ timeout: 15_000 });
-    test(refreshAfterForeground ? `${title} with a later background refresh` : title,
-        () => checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground));
+    test(refreshAfterForeground ? `${title} with a later background refresh` : title, () =>
+        checkReplayedNoteAfterScopeRevalidation(refreshAfterForeground)
+    );
 }
 
 test("Share the queue projection when showing pending notes for the open lead", async () => {
@@ -2854,7 +3748,9 @@ test("Share the queue projection when showing pending notes for the open lead", 
         key: `note-${leadId}`,
         state: "pending",
         value: crmOfflineOperations.prepare({
-            kind: "message_post", params: noteParams(leadId, `<p>${text}</p>`), noteText: text,
+            kind: "message_post",
+            params: noteParams(leadId, `<p>${text}</p>`),
+            noteText: text,
         }),
     });
     const entry = note(lead, "Pending Harbor note");
@@ -2903,7 +3799,11 @@ test("Share the queue projection when showing pending notes for the open lead", 
 test("Keep the first healthy CRM Composer note out of backlog before and after its reply", async () => {
     const { lead, crm, mail } = await setupChatter();
     mountReply([], lead);
-    patchWithCleanup(emojiLoader, { get loaded() { return true; } });
+    patchWithCleanup(emojiLoader, {
+        get loaded() {
+            return true;
+        },
+    });
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
     await contains(".o-mail-Chatter-logNote:not([disabled])");
     await Promise.all([mail.isReadyPromise, mail.messagingMenu.initializeCountersFetcher.fetch()]);
@@ -2916,10 +3816,15 @@ test("Keep the first healthy CRM Composer note out of backlog before and after i
     const key = first.params.offline.op;
     await waitUntil(() => crm.getStatus().sending?.key === key);
     expect(crm.getStatus().sending).toEqual({ key, current: 1, total: 1 });
-    expect(await crm.offline.keyedEntries("crm", { keys: [key] })).toMatchObject([{ key, state: "pending" }]);
+    expect(await crm.offline.keyedEntries("crm", { keys: [key] })).toMatchObject([
+        { key, state: "pending" },
+    ]);
     expect(crm.offline.isKeyedFirstAttempt(key)).toBe(true);
     expect(".o_crm_offline_note_status").toHaveCount(0);
-    first.reply({ store_data: { [MESSAGE]: [message(80, lead, "Healthy first note")] }, message_id: 80 });
+    first.reply({
+        store_data: { [MESSAGE]: [message(80, lead, "Healthy first note")] },
+        message_id: 80,
+    });
     await contains(".o-mail-Message[data-persistent] .o-mail-Message-body", {
         text: "Healthy first note",
         count: 1,
@@ -2938,13 +3843,21 @@ test("Restore a refused note only on its readable thread without identifying tha
     const journal = await getOfflineJournal();
     await prepareQueueKey("42".repeat(32));
     const owner = await journal.getActiveOwner();
-    const { key } = await journal.intake(owner, {
-        value: {
-            ...crmOfflineOperations.prepare({ kind: "message_post", params: noteParams(lead, body), noteText }),
-            name: "crm",
-            intake: "offline",
+    const { key } = await journal.intake(
+        owner,
+        {
+            value: {
+                ...crmOfflineOperations.prepare({
+                    kind: "message_post",
+                    params: noteParams(lead, body),
+                    noteText,
+                }),
+                name: "crm",
+                intake: "offline",
+            },
         },
-    }, { assured: true, project: crmOfflineOperations.project });
+        { assured: true, project: crmOfflineOperations.project }
+    );
     async function refreshProjection() {
         const revision = crm.offline.keyedRevision() + 1;
         crm.offline.keyedRevision.set(revision);
@@ -2955,11 +3868,15 @@ test("Restore a refused note only on its readable thread without identifying tha
     let readable = true;
     const historyRequests = [];
     captureReply(historyRequests, (chatter) => ({
-        [THREAD]: chatter.filter(([name]) => name === THREAD)
-            .map(([, { thread_id }]) => threadRow(thread_id, {
-                hasReadAccess: thread_id !== lead || readable,
-            })),
-        DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
+        [THREAD]: chatter
+            .filter(([name]) => name === THREAD)
+            .map(([, { thread_id }]) =>
+                threadRow(thread_id, {
+                    hasReadAccess: thread_id !== lead || readable,
+                })
+            ),
+        DataResponse: chatter
+            .filter(([name]) => name === MESSAGES_ROUTE)
             .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
     }));
     await openFormView(LEAD, other, { arch: CHATTER_FORM });
@@ -2978,7 +3895,9 @@ test("Restore a refused note only on its readable thread without identifying tha
     expect(summary).toMatchObject({ key, action: "note", state: "rejected" });
     expect(summary.leadId).toBe(undefined);
     expect(summary.input).toBe(undefined);
-    const { entries: [review] } = await crm.getReviewPage();
+    const {
+        entries: [review],
+    } = await crm.getReviewPage();
     expect(review).toMatchObject({ key, action: "note", state: "rejected", input: { noteText } });
     expect(review.leadId).toBe(undefined);
     const thread = mail[THREAD].get({ model: LEAD, id: lead });
@@ -3005,19 +3924,25 @@ test("Chatter distinguishes legacy text, authored text, and status-only journal 
     await prepareQueueKey("42".repeat(32));
     const owner = await journal.getActiveOwner();
     const legacyText = "Call next week to review plans\n<Café> & &lt; later\nCheck 🙂";
-    const legacyParams = noteParams(lead,
+    const legacyParams = noteParams(
+        lead,
         '<p>Call <strong>next</strong> week to <a href="/crm/notes/123">review plans</a></p>' +
-        '<!-- draft metadata --><div title="Price > cost">&lt;Café&gt; &amp; &amp;lt; later<br>Check &#x1f642;</div>');
+            '<!-- draft metadata --><div title="Price > cost">&lt;Café&gt; &amp; &amp;lt; later<br>Check &#x1f642;</div>'
+    );
     const noteText = "Authored <em>note</em> & follow-up";
     const authoredParams = noteParams(lead, "<p>Different wire text</p>");
     async function intake(params, noteText) {
-        const entry = await journal.intake(owner, {
-            value: {
-                ...crmOfflineOperations.prepare({ kind: "message_post", params, noteText }),
-                name: "crm",
-                intake: "offline",
+        const entry = await journal.intake(
+            owner,
+            {
+                value: {
+                    ...crmOfflineOperations.prepare({ kind: "message_post", params, noteText }),
+                    name: "crm",
+                    intake: "offline",
+                },
             },
-        }, { assured: true, project: crmOfflineOperations.project });
+            { assured: true, project: crmOfflineOperations.project }
+        );
         after(async () => {
             if (!(await journal.settle(owner, entry.key, { state: "retired" }))) {
                 await journal.discard(owner, entry.key);
@@ -3033,7 +3958,9 @@ test("Chatter distinguishes legacy text, authored text, and status-only journal 
     const { key: legacyKey } = await intake(legacyParams);
     const { key: authoredKey } = await intake(authoredParams, noteText);
     const { key: intentionallyEmptyKey } = await intake(authoredParams, "");
-    const { key: textlessKey } = await intake(noteParams(lead, "<p>&nbsp;<br></p><!-- draft metadata -->"));
+    const { key: textlessKey } = await intake(
+        noteParams(lead, "<p>&nbsp;<br></p><!-- draft metadata -->")
+    );
     await refreshProjection();
     mountReply([], lead, () => [message(80, lead, "<p><strong>Server note</strong></p>")]);
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
@@ -3045,7 +3972,8 @@ test("Chatter distinguishes legacy text, authored text, and status-only journal 
     await contains(status, { text: "Waiting to send", count: 4 });
     const thread = mail[THREAD].get({ model: LEAD, id: lead });
     await waitUntil(() => crm.getThreadNotes(thread).length === 4);
-    const byKey = () => Object.fromEntries(crm.getThreadNotes(thread).map((note) => [note.key, note]));
+    const byKey = () =>
+        Object.fromEntries(crm.getThreadNotes(thread).map((note) => [note.key, note]));
     expect(byKey()).toEqual({
         [legacyKey]: { key: legacyKey, state: "pending", text: legacyText },
         [authoredKey]: { key: authoredKey, state: "pending", text: noteText },
@@ -3057,9 +3985,13 @@ test("Chatter distinguishes legacy text, authored text, and status-only journal 
     expect(`${legacyBody} br`).toHaveCount(2);
     expect(authoredBody).toHaveText(noteText);
     expect(`${localBody} a, ${localBody} em, ${localBody} strong`).toHaveCount(0);
-    expect(".o-mail-Message[data-persistent] .o-mail-Message-body strong").toHaveText("Server note");
+    expect(".o-mail-Message[data-persistent] .o-mail-Message-body strong").toHaveText(
+        "Server note"
+    );
 
-    expect(await journal.settle(owner, legacyKey, { state: "rejected", reason: "refused" })).toBe(true);
+    expect(await journal.settle(owner, legacyKey, { state: "rejected", reason: "refused" })).toBe(
+        true
+    );
     await refreshProjection();
     await contains(status, { text: "Not sent", count: 1 });
     expect(`${status}:text("Waiting to send")`).toHaveCount(3);
@@ -3068,7 +4000,9 @@ test("Chatter distinguishes legacy text, authored text, and status-only journal 
     expect(localBody).toHaveCount(2);
     expect(`${legacyBody} br`).toHaveCount(2);
     expect(authoredBody).toHaveText(noteText);
-    const projected = new Map((await crm.getChatterEntries(lead)).map(({ key, input }) => [key, input]));
+    const projected = new Map(
+        (await crm.getChatterEntries(lead)).map(({ key, input }) => [key, input])
+    );
     expect(projected.get(legacyKey)).toEqual({ noteText: legacyText });
     expect(projected.get(intentionallyEmptyKey)).toEqual({ noteText: "" });
     expect(projected.get(textlessKey)).toBe(undefined);
@@ -3092,8 +4026,13 @@ test("A retired Lost reloads open history without reloading chatter for an ordin
         return {
             [THREAD]: [threadRow(lead)],
             [MESSAGE]: snapshot,
-            DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
-                .map(([, , id]) => ({ id, _resolve: true, messages: snapshot.map(({ id }) => id) })),
+            DataResponse: chatter
+                .filter(([name]) => name === MESSAGES_ROUTE)
+                .map(([, , id]) => ({
+                    id,
+                    _resolve: true,
+                    messages: snapshot.map(({ id }) => id),
+                })),
         };
     });
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
@@ -3104,7 +4043,9 @@ test("A retired Lost reloads open history without reloading chatter for an ordin
         epoch: crm.owner.epoch,
         value: { kind, request: { params } },
     });
-    crm.onWriteSettlement(entry("orm", { model: LEAD, args: [[lead]], kwargs: { context } }), { state: "retired" });
+    crm.onWriteSettlement(entry("orm", { model: LEAD, args: [[lead]], kwargs: { context } }), {
+        state: "retired",
+    });
     crm.onWriteSettlement(entry("lost", { lead_ids: [other], context }), { state: "retired" });
     await advanceFrame();
     expect(requests).toHaveLength(count);
@@ -3123,7 +4064,9 @@ test("A retired Lost reloads open history without reloading chatter for an ordin
 });
 
 for (const holdScopeRead of [false, true]) {
-    test(`A retired Lost reconciles the open form and chatter ${holdScopeRead ? "during" : "after"} an authorization read`, async () => {
+    test(`A retired Lost reconciles the open form and chatter ${
+        holdScopeRead ? "during" : "after"
+    } an authorization read`, async () => {
         const { lead, crm } = await setupChatter();
         const scopeReply = Promise.withResolvers();
         after(scopeReply.resolve);
@@ -3141,7 +4084,10 @@ for (const holdScopeRead of [false, true]) {
         let settlementReads = 0;
         onRpc(LEAD, "web_read", async ({ parent }) => {
             const snapshotLost = lost;
-            const records = (await parent()).map((record) => ({ ...record, active: !snapshotLost }));
+            const records = (await parent()).map((record) => ({
+                ...record,
+                active: !snapshotLost,
+            }));
             if (scopeRead && !snapshotLost) {
                 authorizationReads++;
                 if (holdScopeRead) {
@@ -3161,8 +4107,13 @@ for (const holdScopeRead of [false, true]) {
             return {
                 [THREAD]: [threadRow(lead)],
                 [MESSAGE]: rows,
-                DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
-                    .map(([, , id]) => ({ id, _resolve: true, messages: rows.map(({ id }) => id) })),
+                DataResponse: chatter
+                    .filter(([name]) => name === MESSAGES_ROUTE)
+                    .map(([, , id]) => ({
+                        id,
+                        _resolve: true,
+                        messages: rows.map(({ id }) => id),
+                    })),
             };
         });
         await openFormView(LEAD, lead, {
@@ -3174,7 +4125,7 @@ for (const holdScopeRead of [false, true]) {
         });
         const name = '.o_field_widget[name="name"] input';
         const restore = 'button[name="action_restore"]';
-        const closingNote = '.o-mail-Message-body:has(br)';
+        const closingNote = ".o-mail-Message-body:has(br)";
         await contains(".o-mail-Message-body", { text: "Original note" });
         await controller.model.load();
         await contains(".o-mail-Message-body", { text: "Original note" });
@@ -3188,7 +4139,9 @@ for (const holdScopeRead of [false, true]) {
         Object.assign(crm.state, { savedScopeBlocked: false, savedCompanyScopeChecked: true });
         scopeRead = true;
         crm.finishRevalidation();
-        await waitUntil(() => authorizationReads === 1, { message: "The mounted form must start its authorization read" });
+        await waitUntil(() => authorizationReads === 1, {
+            message: "The mounted form must start its authorization read",
+        });
         if (!holdScopeRead) {
             await contains(".o-mail-Message-body", { text: "Original note" });
         }
@@ -3196,10 +4149,16 @@ for (const holdScopeRead of [false, true]) {
         expect(Boolean(beforeSettlement)).toBe(!holdScopeRead);
 
         lost = true;
-        crm.onWriteSettlement({
-            epoch: crm.owner.epoch,
-            value: { kind: "lost", request: { params: { lead_ids: [lead], context: user.context } } },
-        }, { state: "retired" });
+        crm.onWriteSettlement(
+            {
+                epoch: crm.owner.epoch,
+                value: {
+                    kind: "lost",
+                    request: { params: { lead_ids: [lead], context: user.context } },
+                },
+            },
+            { state: "retired" }
+        );
         if (holdScopeRead) {
             expect(".o-mail-Chatter").toHaveCount(0);
             scopeReply.resolve();
@@ -3215,23 +4174,32 @@ for (const holdScopeRead of [false, true]) {
 }
 
 for (const readable of [true, false]) {
-    test(`A refused note checks read access again (${readable ? "readable" : "unreadable"})`, async () => {
+    test(`A refused note checks read access again (${
+        readable ? "readable" : "unreadable"
+    })`, async () => {
         const { lead, crm, mail, store } = await setupChatter();
         const requests = [];
         const publish = mockQueueProjection(crm);
         let afterRefusal = false;
         captureReply(requests, (chatter) => ({
-            [THREAD]: chatter.filter(([name]) => name === THREAD).map(() =>
-                threadRow(lead, { hasReadAccess: !afterRefusal || readable })
-            ),
-            DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
+            [THREAD]: chatter
+                .filter(([name]) => name === THREAD)
+                .map(() => threadRow(lead, { hasReadAccess: !afterRefusal || readable })),
+            DataResponse: chatter
+                .filter(([name]) => name === MESSAGES_ROUTE)
                 .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
         }));
         await openFormView(LEAD, lead, { arch: CHATTER_FORM });
-        const thread = await waitUntil(() => mail[THREAD].get({ model: LEAD, id: lead })?.hasReadAccess &&
-            mail[THREAD].get({ model: LEAD, id: lead }));
+        const thread = await waitUntil(
+            () =>
+                mail[THREAD].get({ model: LEAD, id: lead })?.hasReadAccess &&
+                mail[THREAD].get({ model: LEAD, id: lead })
+        );
         const entry = {
-            key: "note-refusal", epoch: crm.owner.epoch, state: "rejected", reason: "lead_unavailable",
+            key: "note-refusal",
+            epoch: crm.owner.epoch,
+            state: "rejected",
+            reason: "lead_unavailable",
             value: crmOfflineOperations.prepare({
                 kind: "message_post",
                 params: { ...noteParams(lead, "Own text"), context: user.context },
@@ -3242,8 +4210,14 @@ for (const readable of [true, false]) {
         afterRefusal = true;
         crm.onWriteSettlement(entry, { state: "rejected", reason: "lead_unavailable" });
         expect(thread.exists()).toBe(false);
-        await waitUntil(() => requests.some(([name, params]) => name === THREAD &&
-            params.request_list.length === 1 && params.request_list[0] === "defaultSubject"));
+        await waitUntil(() =>
+            requests.some(
+                ([name, params]) =>
+                    name === THREAD &&
+                    params.request_list.length === 1 &&
+                    params.request_list[0] === "defaultSubject"
+            )
+        );
         if (readable) {
             await waitUntil(() => !crm.isLeadRevoked(lead));
         }
@@ -3260,9 +4234,14 @@ for (const readable of [true, false]) {
     });
 }
 
-test("A cut restores saved chatter metadata before rebuilding the open history page", async () => {
+test("A cut paints the saved message page before held activity metadata", async () => {
     const { lead, crm, captures } = await setupChatter();
-    mountReply([], lead, () => [message(80, lead, "Recent note")]);
+    mountReply(
+        [],
+        lead,
+        () => [message(80, lead, "Recent note")],
+        () => [activity(81, lead, "Call back")]
+    );
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
     await contains(".o-mail-Message-body", { text: "Recent note" });
     await Promise.all(captures);
@@ -3282,15 +4261,273 @@ test("A cut restores saved chatter metadata before rebuilding the open history p
     });
     onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }));
     await crm.offline.checkConnection();
-    await contains(".o-mail-Chatter [role=status]", { text: "Loading saved history…" });
-    expect(reads).toEqual(["getHistoryMetadata"]);
-    expect(".o-mail-Message-body").toHaveCount(0);
-
-    metadata.resolve();
     await contains(".o_crm_offline_history_age");
     await contains(".o-mail-Message-body", { text: "Recent note" });
-    expect(reads).toEqual(["getHistoryMetadata", "getHistoryPage"]);
+    expect(".o-mail-Activity").toHaveCount(0);
+    expect(reads).toEqual(["getHistoryPage", "getHistoryMetadata"]);
+
+    metadata.resolve();
+    await contains(".o-mail-Activity", { text: "Call back" });
+    await contains(".o_crm_offline_activity_age");
+    expect(reads).toEqual(["getHistoryPage", "getHistoryMetadata"]);
 });
+
+test("A fresh phone form keeps an independently read note when attached files cannot be read", async () => {
+    const { lead, crm, mail } = await setupChatter();
+    patchWithCleanup(crm, { isPhoneOrApp: () => true, canCapture: () => true });
+    const metadata = Promise.withResolvers();
+    after(metadata.resolve);
+    onRpc("/mail/store", async (request) => {
+        const { id, params } = await request.json();
+        const chatter = params.fetch_params.filter(
+            (item) => Array.isArray(item) && item[1]?.thread_id === lead
+        );
+        if (!chatter.length) {
+            return;
+        }
+        if (chatter.some(([name]) => name === THREAD)) {
+            await metadata.promise;
+            return chatterRpcError(id, "odoo.exceptions.AccessError", "Attachment read details");
+        }
+        const [[, , responseId]] = chatter;
+        return {
+            [MESSAGE]: [
+                message(85, lead, "Independently authorized note"),
+                { ...message(84, lead, "Note with unreadable file"), attachment_ids: [83] },
+            ],
+            "ir.attachment": [{ id: 83, name: "Unreadable file.txt", mimetype: "text/plain" }],
+            DataResponse: [{ id: responseId, _resolve: true, messages: [85, 84] }],
+        };
+    });
+    await openFormView(LEAD, lead, {
+        arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+    });
+    await contains(".o-mail-Message-body", { text: "Independently authorized note" });
+    expect(".o-mail-Message .o-mail-AttachmentList").toHaveCount(0);
+    expect(mail["ir.attachment"].get(83)?.name).toBe(undefined);
+    metadata.resolve();
+    await contains(".o-mail-Chatter [role=status]", {
+        text: "Activities and other history details are unavailable.",
+    });
+    await contains('.o_field_widget[name="name"] input:not([readonly])', { value: "Harbor" });
+    expect(".o-mail-Message-body").toHaveText("Independently authorized note");
+    expect(".o-mail-Chatter").not.toHaveText(
+        /Unreadable file|Attachment read details|Checking access/i
+    );
+    expect(".o-mail-Message .o-mail-AttachmentList, .modal").toHaveCount(0);
+});
+
+test("A phone lead requests its first online notes while the form read is held", async () => {
+    const { lead, crm, mail } = await setupChatter();
+    patchWithCleanup(crm, { isPhoneOrApp: () => true, canCapture: () => true });
+    const detail = Promise.withResolvers();
+    const metadata = Promise.withResolvers();
+    after(detail.resolve);
+    after(metadata.resolve);
+    onRpc(LEAD, "web_read", async ({ parent }) => {
+        await detail.promise;
+        return parent();
+    });
+    const pages = [];
+    const notes = [85, 84, 83, 82, 81, 80].map((id) => message(id, lead, `Note ${id}`));
+    captureReply([], async (requests) => {
+        if (requests[0][0] === THREAD) {
+            await metadata.promise;
+            return { [THREAD]: [threadRow(lead)] };
+        }
+        const [[, { fetch_params: params }, id]] = requests;
+        pages.push(params);
+        const messages = notes
+            .filter((row) => !params.before || row.id < params.before)
+            .slice(0, params.limit);
+        return {
+            [MESSAGE]: messages,
+            DataResponse: [{ id, _resolve: true, messages: messageIds({ messages }) }],
+        };
+    });
+    const open = openFormView(LEAD, lead, {
+        arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+    });
+    await waitUntil(() => pages.length === 1);
+    expect(pages).toMatchObject([{ limit: 3 }]);
+    expect(mail[MESSAGE].get(85)).toBe(undefined);
+    detail.resolve();
+    await open;
+    await contains(".o-mail-Message-body", { text: "Note 85" });
+    await contains(".o-mail-Message-body", { text: "Note 80" });
+    expect(pages).toEqual([{ limit: 3 }, { before: 83, limit: 27 }]);
+    expect(".o-mail-Message-body").toHaveCount(6);
+    expect(".o_crm_offline_history_age").toHaveCount(0);
+    metadata.resolve();
+});
+
+for (const retired of [false, true]) {
+    test(`A failed phone opening continuation ${
+        retired ? "does not affect the next lead" : "allows native Load More"
+    }`, async () => {
+        const { lead, other, crm, mail } = await setupChatter();
+        patchWithCleanup(crm, { isPhoneOrApp: () => true, canCapture: () => true });
+        const continuation = Promise.withResolvers();
+        const continued = Promise.withResolvers();
+        after(continuation.resolve);
+        patchWithCleanup(Chatter.prototype, {
+            async finishCrmOpeningPage() {
+                try {
+                    return await super.finishCrmOpeningPage(...arguments);
+                } finally {
+                    continued.resolve();
+                }
+            },
+        });
+        const pages = [];
+        const notes = [85, 84, 83, 82, 81, 80].map((id) => message(id, lead, `Note ${id}`));
+        onRpc("/mail/store", async (request) => {
+            const { id, params } = await request.json();
+            const chatter = params.fetch_params.filter(
+                ([, fields]) => fields?.thread_model === LEAD
+            );
+            if (!chatter.length) {
+                return;
+            }
+            const response = { [THREAD]: [], [MESSAGE]: [], DataResponse: [] };
+            for (const [name, fields, responseId] of chatter) {
+                if (name === THREAD) {
+                    response[THREAD].push(threadRow(fields.thread_id));
+                } else if (name === MESSAGES_ROUTE) {
+                    const { before, limit } = fields.fetch_params;
+                    const sameLead = fields.thread_id === lead;
+                    if (sameLead) {
+                        pages.push(fields.fetch_params);
+                        if (before && pages.length <= 3) {
+                            await continuation.promise;
+                            return chatterRpcError(
+                                id,
+                                "odoo.exceptions.UserError",
+                                "Technical continuation details"
+                            );
+                        }
+                    }
+                    const messages = sameLead
+                        ? notes.filter((row) => !before || row.id < before).slice(0, limit)
+                        : [message(70, other, "Other lead note")];
+                    response[MESSAGE].push(...messages);
+                    response.DataResponse.push({
+                        id: responseId,
+                        _resolve: true,
+                        messages: messageIds({ messages }),
+                    });
+                }
+            }
+            return response;
+        });
+        await openFormView(LEAD, lead, {
+            arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+        });
+        const status = '.o-mail-Chatter [role="status"][aria-live="polite"]';
+        const incomplete = "Some messages didn't load. Select Load More to try again.";
+        const older = '.o-mail-Thread button:text("Load More")';
+        await contains(".o-mail-Message-body", { count: 3 });
+        await waitUntil(() => pages.length === 2);
+        const thread = mail[THREAD].get({ model: LEAD, id: lead });
+        if (retired) {
+            await openFormView(LEAD, other, { arch: CHATTER_FORM });
+            await contains(".o-mail-Message-body", { text: "Other lead note" });
+            crm.dropMail([lead]);
+        }
+        continuation.resolve();
+        await continued.promise;
+        if (retired) {
+            expect(thread.exists()).toBe(false);
+            expect(thread.crmOpeningPageFailure).toBe(undefined);
+            expect(".o-mail-Message-body").toHaveText("Other lead note");
+            expect(status).toHaveCount(0);
+            expect(older).toHaveCount(0);
+        } else {
+            await contains(status, { text: incomplete });
+            await contains(older);
+            await advanceFrame();
+            expect(".o-mail-Message-body").toHaveCount(3);
+            expect(thread.hasLoadingFailed).toBe(false);
+            expect(thread.hasLoadingFailedError).toBe(undefined);
+            expect(pages).toEqual([{ limit: 3 }, { before: 83, limit: 27 }]);
+
+            await clickMail(older);
+            await waitUntil(
+                () => pages.length === 3 && thread.status === "ready" && !thread.hasLoadingFailed
+            );
+            await contains(status, { text: incomplete });
+            await contains(older);
+            await clickMail(older);
+            await contains(".o-mail-Message-body", { count: 6 });
+            expect(pages.slice(2)).toEqual([
+                { before: 83, limit: 30 },
+                { before: 83, limit: 30 },
+            ]);
+            expect(queryAll(".o-mail-Message-body").map((node) => node.textContent.trim())).toEqual(
+                ["Note 85", "Note 84", "Note 83", "Note 82", "Note 81", "Note 80"]
+            );
+            expect(status).toHaveCount(0);
+            expect(older).toHaveCount(0);
+        }
+        expect(".o-mail-Chatter").not.toHaveText(/Technical continuation details/);
+        expect(".o-mail-Thread-error, .modal").toHaveCount(0);
+    });
+}
+
+for (const retire of [false, true]) {
+    test(`A phone restores the first saved notes before ${
+        retire ? "a scope change" : "the rest of the page"
+    }`, async () => {
+        const { lead, crm, mail, store } = await setupChatter();
+        patchWithCleanup(crm, { isPhoneOrApp: () => true });
+        const notes = [85, 84, 83, 82, 81, 80].map((id) => message(id, lead, `Note ${id}`));
+        await store.saveLead(lead, {
+            specification: { name: {}, display_name: {} },
+            records: [{ id: lead, name: "Saved Harbor", display_name: "Saved Harbor" }],
+        });
+        await store.saveHistory(lead, { window: { limit: 30, messages: notes } });
+        crm.state.bootOffline = true;
+        const detail = Promise.withResolvers();
+        after(detail.resolve);
+        onRpc(LEAD, "web_read", async ({ parent }) => {
+            await detail.promise;
+            return parent();
+        });
+        const frames = new Map();
+        let handle = 0;
+        patchWithCleanup(browser, {
+            requestAnimationFrame(callback) {
+                frames.set(++handle, callback);
+                return handle;
+            },
+            cancelAnimationFrame(id) {
+                frames.delete(id);
+            },
+        });
+        await openFormView(LEAD, lead, {
+            arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+        });
+        await contains(".o-mail-Message-body", { text: "Note 85" });
+        expect(".o-mail-Message-body").toHaveCount(3);
+        expect(mail[MESSAGE].get(80)).toBe(undefined);
+        if (retire) {
+            crm.beginRevalidation();
+            await contains(".o-mail-Chatter", { count: 0 });
+        }
+        for (const [id, callback] of [...frames]) {
+            if (frames.delete(id)) {
+                callback(performance.now());
+            }
+        }
+        if (retire) {
+            expect(mail[MESSAGE].get(80)).toBe(undefined);
+            expect(".o-mail-Message-body").toHaveCount(0);
+        } else {
+            await contains(".o-mail-Message-body", { text: "Note 80" });
+            expect(".o-mail-Message-body").toHaveCount(6);
+        }
+    });
+}
 
 test("A queued offline note keeps the visible saved history without rereading it", async () => {
     const { lead, crm, mail, captures } = await setupChatter();
@@ -3299,12 +4536,16 @@ test("A queued offline note keeps the visible saved history without rereading it
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
     const savedBody = ".o-mail-Message[data-persistent] .o-mail-Message-body";
     await contains(savedBody, { text: "Already saved" });
-    await Promise.all([mail.isReadyPromise, mail.messagingMenu.initializeCountersFetcher.fetch(), ...captures]);
+    await Promise.all([
+        mail.isReadyPromise,
+        mail.messagingMenu.initializeCountersFetcher.fetch(),
+        ...captures,
+    ]);
     const attempts = await startNoteSender(crm);
     seedIntakeReadiness(crm);
     patchWithCleanup(crm, { noteMarker: () => ({ available: "note" }) });
     let cut = true;
-    onRpc("/web/webclient/version_info", () => cut ? new Response("", { status: 502 }) : ({}));
+    onRpc("/web/webclient/version_info", () => (cut ? new Response("", { status: 502 }) : {}));
     await crm.offline.checkConnection();
     await contains(".o_crm_offline_history_age");
 
@@ -3321,9 +4562,11 @@ test("A queued offline note keeps the visible saved history without rereading it
         },
     });
     const thread = mail[THREAD].get({ model: LEAD, id: lead });
-    const noteIds = () => [thread.transientMessages, thread.messages].map(
-        (messages) => messages.find(({ crmOfflineNoteState }) => crmOfflineNoteState === "pending")?.id
-    );
+    const noteIds = () =>
+        [thread.transientMessages, thread.messages].map(
+            (messages) =>
+                messages.find(({ crmOfflineNoteState }) => crmOfflineNoteState === "pending")?.id
+        );
     const noteBatches = [];
     patchWithCleanup(Store.prototype, {
         MAKE_UPDATE(fn) {
@@ -3350,9 +4593,12 @@ test("A queued offline note keeps the visible saved history without rereading it
     expect(savedBody).toHaveText("Already saved");
     expect(".o_crm_offline_history_age").toHaveCount(1);
     const entries = await crm.offline.keyedEntries("crm");
-    expect(entries).toMatchObject([{
-        state: "pending", value: { noteText: "Queued without rereading history" },
-    }]);
+    expect(entries).toMatchObject([
+        {
+            state: "pending",
+            value: { noteText: "Queued without rereading history" },
+        },
+    ]);
     expect(attempts).toEqual([]);
 
     release.resolve();
@@ -3360,7 +4606,9 @@ test("A queued offline note keeps the visible saved history without rereading it
     await crm.offline.checkConnection();
     const attempt = await waitUntil(() => attempts[0]);
     expect(attempt.params.offline.op).toBe(entries[0].key);
-    attempt.reply({ offline_applied: { key: entries[0].key, res_ids: { [MESSAGE]: [] }, withheld: true } });
+    attempt.reply({
+        offline_applied: { key: entries[0].key, res_ids: { [MESSAGE]: [] }, withheld: true },
+    });
     await waitUntil(() => !crm.getEntries().length);
     expect(await crm.offline.keyedEntries("crm")).toEqual([]);
 });
@@ -3389,7 +4637,10 @@ test("A queued note closes the composer without reloading the CRM form", async (
             return { queued: true };
         }
         rows = [online, posted, saved];
-        return { applied: true, result: { store_data: { [MESSAGE]: [online] }, message_id: online.id } };
+        return {
+            applied: true,
+            result: { store_data: { [MESSAGE]: [online] }, message_id: online.id },
+        };
     });
     await openFormView(LEAD, lead, {
         arch: `<form js_class="crm_form"><sheet><field name="name"/></sheet>
@@ -3423,7 +4674,11 @@ test("A queued note closes the composer without reloading the CRM form", async (
     crm.onKeyedRetired({
         owner: crm.owner,
         key: "queued-note",
-        details: { leadId: lead, messageId: posted.id, companies: user.context.allowed_company_ids },
+        details: {
+            leadId: lead,
+            messageId: posted.id,
+            companies: user.context.allowed_company_ids,
+        },
     });
     await contains(persistentBody, { text: "Same note", count: 2 });
     expect(".o_crm_offline_note_status").toHaveCount(0);
@@ -3452,12 +4707,17 @@ test("Return a safe first note refusal without offering a Mail retry", async () 
                 context: {},
             },
         };
-        expect(crmOfflineOperations.classify({ entry, error: makeErrorFromResponse(reply) }))
-            .toEqual({ state: "pending", reason: "server_error" });
+        expect(
+            crmOfflineOperations.classify({ entry, error: makeErrorFromResponse(reply) })
+        ).toEqual({ state: "pending", reason: "server_error" });
         reply.data.context.offline_refusal = { key: entry.key, code: "NotFound", replay: false };
         nativeError = makeErrorFromResponse(reply);
         const verdict = crmOfflineOperations.classify({ entry, error: nativeError });
-        expect(verdict).toMatchObject({ state: "rejected", reason: "lead_unavailable", retryable: true });
+        expect(verdict).toMatchObject({
+            state: "rejected",
+            reason: "lead_unavailable",
+            retryable: true,
+        });
         expect(verdict.businessError).toBe(nativeError);
         return Promise.resolve({
             refused: true,
@@ -3466,7 +4726,9 @@ test("Return a safe first note refusal without offering a Mail retry", async () 
         });
     });
     onRpc(NOTE_ROUTE, () => expect.step("Unexpected mail retry"));
-    const error = await mail.doMessagePost(noteParams(lead, "Refused note")).catch((error) => error);
+    const error = await mail
+        .doMessagePost(noteParams(lead, "Refused note"))
+        .catch((error) => error);
     expect(error).toBeInstanceOf(OfflineUnavailableError);
     expect(error.message).toBe(String(crmOfflineOperations.reason("lead_unavailable")));
     expect(error.data).toBe(undefined);
@@ -3478,10 +4740,14 @@ test("Return a safe first note refusal without offering a Mail retry", async () 
 test("Keep the local error when a note cannot enter the journal", async () => {
     const { lead, crm, mail } = await setupChatter();
     const thread = mail[THREAD].insert(threadRow(lead));
-    const localError = new OfflineUnavailableError("This change could not be saved on this device. It was not sent.");
+    const localError = new OfflineUnavailableError(
+        "This change could not be saved on this device. It was not sent."
+    );
     installSender(crm, async () => ({ refused: true, error: localError }));
     onRpc(NOTE_ROUTE, () => expect.step("Unexpected mail retry"));
-    const error = await mail.doMessagePost(noteParams(lead, "Unsaved note")).catch((error) => error);
+    const error = await mail
+        .doMessagePost(noteParams(lead, "Unsaved note"))
+        .catch((error) => error);
     expect(error).toBe(localError);
     expect(thread.messages).toHaveLength(0);
     expect.verifySteps([]);
@@ -3522,10 +4788,20 @@ test("Send activity feedback with its attachments and reload only on success", a
         if (refused) {
             return Promise.resolve(refused);
         }
-        verdict = crmOfflineOperations.classify({ entry: { key: crypto.randomUUID(), value }, result });
-        return Promise.resolve(verdict.state === "rejected"
-            ? { refused: true, error: new OfflineUnavailableError(crmOfflineOperations.reason(verdict.reason)) }
-            : { applied: true, result });
+        verdict = crmOfflineOperations.classify({
+            entry: { key: crypto.randomUUID(), value },
+            result,
+        });
+        return Promise.resolve(
+            verdict.state === "rejected"
+                ? {
+                      refused: true,
+                      error: new OfflineUnavailableError(
+                          crmOfflineOperations.reason(verdict.reason)
+                      ),
+                  }
+                : { applied: true, result }
+        );
     });
     onRpc("action_feedback", ({ args }) => online.push(args));
     expect(await target.markAsDone([9])).toBe(undefined);
@@ -3556,7 +4832,9 @@ test("Send activity feedback with its attachments and reload only on success", a
     refused = {
         refused: true,
         error: makeErrorFromResponse({
-            code: 0, message: "Activity access detail", data: { name: "odoo.exceptions.AccessError" },
+            code: 0,
+            message: "Activity access detail",
+            data: { name: "odoo.exceptions.AccessError" },
         }),
         safeMessage: crmOfflineOperations.reason("activity_unavailable"),
     };
@@ -3603,15 +4881,21 @@ test("An ordinary false activity response still reloads chatter on a phone", asy
     expect(broadcasts).toEqual([{ type: "RELOAD_CHATTER", payload: { model: LEAD, id: lead } }]);
 });
 
-for (const refused of [false, true]) {
-    test(`Project queued activity completion and reload after ${refused ? "refusal" : "retirement"}`, async () => {
+for (const outcome of ["retirement", "refusal", "a failed follow-up read"]) {
+    test(`Project queued activity completion and reload after ${outcome}`, async () => {
         const { lead, other, crm, mail, captures } = await setupChatter();
+        const refused = outcome === "refusal";
         const targetRow = activity(11, lead, "Call Harbor");
         const sameLeadRow = activity(12, lead, "Write to Harbor");
         const otherRow = activity(13, other, "Call Hill");
         let rows = [targetRow, sameLeadRow];
         const requests = [];
-        mountReply(requests, lead, () => [], () => rows);
+        mountReply(
+            requests,
+            lead,
+            () => [],
+            () => rows
+        );
         await openFormView(LEAD, lead, { arch: CHATTER_FORM });
         await contains(".o-mail-Activity", { text: "Call Harbor" });
         await Promise.all(captures);
@@ -3673,12 +4957,124 @@ for (const refused of [false, true]) {
 
         const beforeSettlement = requests.length;
         rows = refused ? [targetRow, sameLeadRow] : [sameLeadRow];
+        if (outcome === "a failed follow-up read") {
+            onRpc("/mail/store", async (request) => {
+                const { id, params } = await request.json();
+                const metadata = params.fetch_params.find(
+                    (item) =>
+                        Array.isArray(item) &&
+                        item[0] === THREAD &&
+                        item[1].thread_id === lead &&
+                        item[1].request_list.includes("activities")
+                );
+                if (metadata) {
+                    requests.push(metadata);
+                    return chatterRpcError(
+                        id,
+                        "odoo.exceptions.UserError",
+                        "Technical read details"
+                    );
+                }
+            });
+        }
         await publish(refused ? [{ ...entry, state: "rejected", reason: "unsafe" }] : []);
         await waitUntil(() => requests.slice(beforeSettlement).some(([name]) => name === THREAD));
         await contains(activityRow, { count: refused ? 1 : 0 });
-        expect(broadcasts).toEqual([{ type: "RELOAD_CHATTER", payload: { model: LEAD, id: lead } }]);
-        expect(requests.slice(beforeSettlement).filter(([name]) => name === THREAD)).toHaveLength(1);
+        if (outcome === "a failed follow-up read") {
+            await contains(".o-mail-Chatter [role=status]", {
+                text: "History is unavailable right now.",
+            });
+            expect(".o-mail-Thread-error, .modal").toHaveCount(0);
+        }
+        expect(broadcasts).toEqual([
+            { type: "RELOAD_CHATTER", payload: { model: LEAD, id: lead } },
+        ]);
+        expect(requests.slice(beforeSettlement).filter(([name]) => name === THREAD)).toHaveLength(
+            1
+        );
         expect(mail[ACTIVITY].get(otherRow.id).exists()).toBe(true);
+    });
+}
+
+for (const [label, dismiss] of [
+    ["Close icon", '.o-mail-SearchMessageInput button[aria-label="Close button"] i'],
+    ["Search Messages toggle", 'button[aria-label="Search Messages"]'],
+]) {
+    test(`Dismiss cut CRM chatter search with the ${label} and recover saved activities`, async () => {
+        const { lead, crm, mail, captures } = await setupChatter();
+        const activityRow = activity(11, lead, "Call Harbor");
+        const requests = [];
+        const searched = [];
+        const resets = [];
+        patchWithCleanup(mail, {
+            async searchMessagesInThread(term) {
+                searched.push(term);
+                return super.searchMessagesInThread(...arguments);
+            },
+        });
+        patchWithCleanup(Chatter.prototype, {
+            closeSearch() {
+                const closing =
+                    crm.isDegraded() && this.state.activePanel === this.CHATTER_PANEL.SEARCH;
+                super.closeSearch(...arguments);
+                if (closing) {
+                    resets.push(this.messageSearch.searchTerm);
+                }
+            },
+        });
+        mountReply(
+            requests,
+            lead,
+            () => [message(40, lead, "Harbor note")],
+            () => [activityRow]
+        );
+        await openFormView(LEAD, lead, { arch: CHATTER_FORM });
+        await contains(".o-mail-Activity", { text: activityRow.summary });
+        await contains(".o-mail-Message-body", { text: "Harbor note" });
+        await Promise.all([
+            mail.isReadyPromise,
+            mail.messagingMenu.initializeCountersFetcher.fetch(),
+            ...captures,
+        ]);
+        const search = 'button[aria-label="Search Messages"]';
+        const searchPanel = ".o-mail-SearchMessageInput";
+        await click(search);
+        await insertText(`${searchPanel} input`, "Harbor");
+        await waitUntil(() =>
+            requests.some(([, { fetch_params }]) => fetch_params?.search_term === "Harbor")
+        );
+        await contains(".o-mail-SearchMessageResult");
+        expect(".o-mail-Activity").toHaveCount(0);
+
+        seedIntakeReadiness(crm);
+        crm.state.keyAvailable = true;
+        patchWithCleanup(crm.offline, {
+            getKeyedIntakeReadiness(name, degraded) {
+                return degraded && name === "crm"
+                    ? crm.getOfflineIntake()
+                    : super.getKeyedIntakeReadiness(...arguments);
+            },
+        });
+        onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }));
+        await crm.offline.checkConnection();
+        const requestCount = requests.length;
+        expect(crm.offline.isOffline()).toBe(true);
+        await contains(`${search}[data-crm-offline-action=recovery]:enabled`);
+        await contains(
+            `${searchPanel} button[aria-label="Close button"][data-crm-offline-action=recovery]:enabled`
+        );
+        await click(dismiss);
+        await contains(searchPanel, { count: 0 });
+        expect(resets).toEqual([""]);
+        await contains(".o-mail-Activity", { text: activityRow.summary });
+        await contains(".o-mail-Activity-markDone:enabled");
+        expect(search).not.toBeEnabled();
+        expect(search).not.toHaveAttribute("data-available-offline");
+        document.querySelector(search).click();
+        await advanceFrame();
+        expect(searchPanel).toHaveCount(0);
+        expect(searched).toEqual(["Harbor"]);
+        expect(requests).toHaveLength(requestCount);
     });
 }
 
@@ -3688,7 +5084,12 @@ test("Read only the visible lead's pending activities when the service publishes
     const untouched = activity(12, lead, "Write to Harbor");
     const { offline } = crm;
     patchWithCleanup(crm, { getChatterEntries: async () => [] });
-    mountReply([], lead, () => [message(40, lead, "Harbor note")], () => [target, untouched]);
+    mountReply(
+        [],
+        lead,
+        () => [message(40, lead, "Harbor note")],
+        () => [target, untouched]
+    );
     await openFormView(LEAD, lead, { arch: CHATTER_FORM });
     await contains(".o-mail-Activity", { text: target.summary });
     await Promise.all(captures);
@@ -3702,7 +5103,9 @@ test("Read only the visible lead's pending activities when the service publishes
         value: crmOfflineOperations.prepare({
             kind: "call_kw",
             params: {
-                model: ACTIVITY, method: "action_feedback", args: [[activityId]],
+                model: ACTIVITY,
+                method: "action_feedback",
+                args: [[activityId]],
                 kwargs: { context: { allowed_company_ids: companies } },
             },
             activityThread: { model: LEAD, id: leadId },
@@ -3765,7 +5168,11 @@ test("A restored activity cannot be submitted before the queue projection has lo
         },
         activityThread: { model: LEAD, id: lead },
     };
-    const entry = { key: "previous-activity", state: "pending", value: crmOfflineOperations.prepare(op) };
+    const entry = {
+        key: "previous-activity",
+        state: "pending",
+        value: crmOfflineOperations.prepare(op),
+    };
     mockQueueProjection(crm, [entry]);
     crm.queueRefresh = null;
     installSender(crm, () => {
@@ -3794,9 +5201,14 @@ for (const access of ["allowed", "denied", "connection lost", "retired revision"
         });
         let settlement;
         captureReply([], async (chatter, { context }) => {
-            const verifying = settlement && chatter.some(([name, { request_list }]) =>
-                name === THREAD && request_list.length === 1 && request_list[0] === "defaultSubject"
-            );
+            const verifying =
+                settlement &&
+                chatter.some(
+                    ([name, { request_list }]) =>
+                        name === THREAD &&
+                        request_list.length === 1 &&
+                        request_list[0] === "defaultSubject"
+                );
             if (verifying) {
                 expect.step("Read authority");
                 expect(context.allowed_company_ids).toEqual(user.context.allowed_company_ids);
@@ -3806,22 +5218,33 @@ for (const access of ["allowed", "denied", "connection lost", "retired revision"
                 }
             }
             return {
-                [THREAD]: chatter.filter(([name]) => name === THREAD).map(([, { thread_id }]) =>
-                    threadRow(thread_id, { hasReadAccess: !verifying || access === "allowed" })
-                ),
-                DataResponse: chatter.filter(([name]) => name === MESSAGES_ROUTE)
+                [THREAD]: chatter
+                    .filter(([name]) => name === THREAD)
+                    .map(([, { thread_id }]) =>
+                        threadRow(thread_id, { hasReadAccess: !verifying || access === "allowed" })
+                    ),
+                DataResponse: chatter
+                    .filter(([name]) => name === MESSAGES_ROUTE)
                     .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
             };
         });
         onRpc(NOTE_ROUTE, () => expect.step("Unexpected Mail retry"));
-        patchWithCleanup(emojiLoader, { get loaded() { return true; } });
+        patchWithCleanup(emojiLoader, {
+            get loaded() {
+                return true;
+            },
+        });
         const safeMessage = String(crmOfflineOperations.reason("lead_unavailable"));
         installSender(crm, async (value) => {
             const entry = { key: crypto.randomUUID(), epoch: crm.owner.epoch, value };
             const error = makeErrorFromResponse({
-                code: 404, message: "Internal server detail", data: {
+                code: 404,
+                message: "Internal server detail",
+                data: {
                     name: "werkzeug.exceptions.NotFound",
-                    context: { offline_refusal: { key: entry.key, code: "NotFound", replay: false } },
+                    context: {
+                        offline_refusal: { key: entry.key, code: "NotFound", replay: false },
+                    },
                 },
             });
             const outcome = crmOfflineOperations.classify({ entry, error });

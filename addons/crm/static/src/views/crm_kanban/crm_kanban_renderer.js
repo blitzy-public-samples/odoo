@@ -1,4 +1,12 @@
-import { computed, onMounted, onPatched, onWillDestroy, signal, useEffect, useListener } from "@odoo/owl";
+import {
+    computed,
+    onMounted,
+    onPatched,
+    onWillDestroy,
+    signal,
+    useEffect,
+    useListener,
+} from "@odoo/owl";
 import { CrmKanbanRecordQuickCreate } from "@crm/offline/crm_kanban_quick_create";
 import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
 import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
@@ -11,7 +19,8 @@ import { getGroupServerValue } from "@web/model/relational_model/utils";
 
 const PENDING_LEAD_BUTTON = "button[data-crm-offline-action='pending_lead']";
 const CARDS_PER_COLUMN_PER_FRAME = 4;
-const CARD_CONTROLS = "a,button,input,select,textarea,.dropdown,[role=button],[contenteditable=true]";
+const CARD_CONTROLS =
+    "a,button,input,select,textarea,.dropdown,[role=button],[contenteditable=true]";
 const DRAG_TOLERANCE = 10;
 const TOUCH_DRAG_DELAY = 300;
 
@@ -51,8 +60,13 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         let frame;
         const mountNextCards = () => {
             const limit = this.crmCardMountLimit();
-            if (!limit || frame !== undefined ||
-                !this.props.list.groups.some((group) => !group.isFolded && group.list.records.length > limit)) {
+            if (
+                !limit ||
+                frame !== undefined ||
+                !this.props.list.groups.some(
+                    (group) => !group.isFolded && group.list.records.length > limit
+                )
+            ) {
                 return;
             }
             frame = browser.requestAnimationFrame(() => {
@@ -70,39 +84,74 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
         const dragRoot = computed(() => {
             const crm = this.env.crmOffline;
-            if (crm && (crm.isDegraded() || (this.uiService.isSmall && this.isCrmPipeline() &&
-                this.props.list.groupByField?.name === "stage_id"))) {
+            if (
+                crm &&
+                (crm.isDegraded() ||
+                    (this.uiService.isSmall &&
+                        this.isCrmPipeline() &&
+                        this.props.list.groupByField?.name === "stage_id"))
+            ) {
                 return this.rootRef();
             }
         });
         const dragWindow = () => dragRoot() && window;
-        useListener(dragWindow, "pointerdown", (ev) => this.onDragPointerDown(ev), { capture: true });
-        useListener(dragWindow, "pointermove", (ev) => {
-            const touch = this.stageTouch;
-            if (touch?.root && ev.pointerId === touch.pointerId) {
-                this.updateTouchStageTarget(ev.clientX, ev.clientY);
-            }
-            this.checkRefusedDrag(ev);
-        }, { capture: true, passive: true });
+        useListener(dragWindow, "pointerdown", (ev) => this.onDragPointerDown(ev), {
+            capture: true,
+        });
+        useListener(
+            dragWindow,
+            "pointermove",
+            (ev) => {
+                const touch = this.stageTouch;
+                if (touch?.root && ev.pointerId === touch.pointerId) {
+                    this.updateTouchStageTarget(ev.clientX, ev.clientY);
+                }
+                this.checkRefusedDrag(ev);
+            },
+            { capture: true, passive: true }
+        );
         useListener(dragWindow, "pointerup", (ev) => this.onDragPointerUp(ev), { capture: true });
-        useListener(dragWindow, "pointercancel", (ev) => {
-            if (this.refusedDrag?.pointerId === ev.pointerId) {
-                this.refusedDrag = null;
-            }
-        }, { capture: true });
-        useListener(dragWindow, "click", (ev) => {
-            if (this.refusedDrag?.released && ev.detail && this.rootRef()?.contains(ev.target)) {
-                this.refusedDrag = null;
-                ev.preventDefault();
-                ev.stopImmediatePropagation();
-            }
-        }, { capture: true, passive: false });
-        useListener(() => this.nonStageDragRefusal && dragRoot(), "touchmove", (ev) => {
-            if (ev.cancelable && ev.touches.length === 1 && this.refusedDrag?.refused &&
-                this.refusedDrag.card.contains(ev.target)) {
-                ev.preventDefault();
-            }
-        }, { capture: true, passive: false });
+        useListener(
+            dragWindow,
+            "pointercancel",
+            (ev) => {
+                if (this.refusedDrag?.pointerId === ev.pointerId) {
+                    this.refusedDrag = null;
+                }
+            },
+            { capture: true }
+        );
+        useListener(
+            dragWindow,
+            "click",
+            (ev) => {
+                if (
+                    this.refusedDrag?.released &&
+                    ev.detail &&
+                    this.rootRef()?.contains(ev.target)
+                ) {
+                    this.refusedDrag = null;
+                    ev.preventDefault();
+                    ev.stopImmediatePropagation();
+                }
+            },
+            { capture: true, passive: false }
+        );
+        useListener(
+            () => this.nonStageDragRefusal && dragRoot(),
+            "touchmove",
+            (ev) => {
+                if (
+                    ev.cancelable &&
+                    ev.touches.length === 1 &&
+                    this.refusedDrag?.refused &&
+                    this.refusedDrag.card.contains(ev.target)
+                ) {
+                    ev.preventDefault();
+                }
+            },
+            { capture: true, passive: false }
+        );
         useListener(dragRoot, "scroll", () => this.checkTouchStageTarget(), { passive: true });
         useEffect(() => {
             if (!dragRoot()) {
@@ -123,13 +172,20 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
     crmCardMountLimit() {
         const { crmOffline, crmKanbanController } = this.env;
         const { list } = this.props;
-        if (crmKanbanController && list.isGrouped && this.isCrmPipeline() &&
+        if (
+            crmKanbanController &&
+            list.isGrouped &&
+            this.isCrmPipeline() &&
             !crmKanbanController.props.state?.modelState &&
-            (crmOffline.isPhoneOrApp() || crmOffline.isReadDegraded())) {
+            (crmOffline.isPhoneOrApp() || crmOffline.isReadDegraded())
+        ) {
             const loaded = crmKanbanController.crmLoaded();
             const source = loaded?.token?.loadedSource?.source;
-            if (loaded?.root.id === list.id && source &&
-                (source !== "network" || crmOffline.isPhoneOrApp())) {
+            if (
+                loaded?.root.id === list.id &&
+                source &&
+                (source !== "network" || crmOffline.isPhoneOrApp())
+            ) {
                 return this.crmCardLimit();
             }
         }
@@ -140,7 +196,11 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
             return;
         }
         this.refusedDrag = null;
-        if (ev.button !== 0 || !(ev.target instanceof Element) || !this.rootRef()?.contains(ev.target)) {
+        if (
+            ev.button !== 0 ||
+            !(ev.target instanceof Element) ||
+            !this.rootRef()?.contains(ev.target)
+        ) {
             return;
         }
         this.trackStageTouch(ev);
@@ -198,7 +258,9 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         if (!ev.isPrimary || this.stageTouch?.root) {
             return;
         }
-        const card = ev.pointerType === "touch" && ev.button === 0 &&
+        const card =
+            ev.pointerType === "touch" &&
+            ev.button === 0 &&
             ev.target.closest(".o_draggable[data-crm-stage-drag]");
         this.stageTouch = card ? { card, pointerId: ev.pointerId } : null;
     }
@@ -206,14 +268,19 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
     touchStageAtPoint(x, y) {
         const { root, source } = this.stageTouch;
         const group = root.ownerDocument.elementFromPoint(x, y)?.closest(".o_kanban_group");
-        return group?.parentElement === root && group !== source &&
-            !group.classList.contains("o_column_folded") ? group : null;
+        return group?.parentElement === root &&
+            group !== source &&
+            !group.classList.contains("o_column_folded")
+            ? group
+            : null;
     }
 
     updateTouchStageTarget(x, y) {
         const touch = this.stageTouch;
-        if ((x === touch.x && y === touch.y) ||
-            (touch.drifted && Math.hypot(x - touch.x, y - touch.y) < DRAG_TOLERANCE)) {
+        if (
+            (x === touch.x && y === touch.y) ||
+            (touch.drifted && Math.hypot(x - touch.x, y - touch.y) < DRAG_TOLERANCE)
+        ) {
             return;
         }
         touch.x = x;
@@ -254,17 +321,23 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         ) {
             return list.crmPendingCards;
         }
+        return undefined;
     }
 
     get savedCrmColumnNotices() {
         const crm = this.env.crmOffline;
         if (!crm?.isDegraded() || !crm.canUseSavedData()) {
-            return;
+            return undefined;
         }
         const { list } = this.props;
         const { crmLoad } = list.model;
-        if (!list.isGrouped || list !== list.model.root || !crmLoad || !crm.isLoadCurrent(crmLoad)) {
-            return;
+        if (
+            !list.isGrouped ||
+            list !== list.model.root ||
+            !crmLoad ||
+            !crm.isLoadCurrent(crmLoad)
+        ) {
+            return undefined;
         }
         const extent = crmLoad.savedExtent ?? this.env.searchModel?.getSavedPipeline?.()?.extent;
         return new Map(
@@ -285,11 +358,18 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         }
         const { list } = this.props;
         const { crmOffline } = list.model;
-        if (crmOffline?.isDegraded() && !list.hasData && crmOffline.canUseSavedData() &&
-            list === list.model.root) {
+        if (
+            crmOffline?.isDegraded() &&
+            !list.hasData &&
+            crmOffline.canUseSavedData() &&
+            list === list.model.root
+        ) {
             const { crmLoad } = list.model;
-            if (crmLoad?.savedExtent && crmOffline.isLoadCurrent(crmLoad) &&
-                (!list.isGrouped || list.groups.length || !this.canCreateGroup())) {
+            if (
+                crmLoad?.savedExtent &&
+                crmOffline.isLoadCurrent(crmLoad) &&
+                (!list.isGrouped || list.groups.length || !this.canCreateGroup())
+            ) {
                 return true;
             }
         }
@@ -298,8 +378,15 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
     get showEmptyHelpAfterColumns() {
         const { list } = this.props;
-        return this.uiService.isSmall && this.env.crmOffline?.isDegraded() && this.isCrmPipeline() &&
-            list.isGrouped && list.groups.length > 0 && !list.model.useSampleModel && this.showNoContentHelper;
+        return (
+            this.uiService.isSmall &&
+            this.env.crmOffline?.isDegraded() &&
+            this.isCrmPipeline() &&
+            list.isGrouped &&
+            list.groups.length > 0 &&
+            !list.model.useSampleModel &&
+            this.showNoContentHelper
+        );
     }
 
     isCrmPipeline() {
@@ -332,16 +419,25 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
     get nonStageDragRefusal() {
         const { list } = this.props;
-        if (this.env.crmOffline?.isDegraded() && this.isCrmPipeline() &&
-            list.groupByField?.name !== "stage_id" && !list.model.useSampleModel) {
+        if (
+            this.env.crmOffline?.isDegraded() &&
+            this.isCrmPipeline() &&
+            list.groupByField?.name !== "stage_id" &&
+            !list.model.useSampleModel
+        ) {
             return "stage_group_required";
         }
+        return undefined;
     }
 
     get stageDragRefusal() {
         if (this.env.crmOffline?.isDegraded()) {
-            return this.nonStageDragRefusal ?? (this.stageDragDecision().reason === "unsafe" ? "unsafe" : undefined);
+            return (
+                this.nonStageDragRefusal ??
+                (this.stageDragDecision().reason === "unsafe" ? "unsafe" : undefined)
+            );
         }
+        return undefined;
     }
 
     stageDragDecision() {
@@ -366,7 +462,9 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
     }
 
     sortStart(params) {
-        this.stageDragRoot = params.element.hasAttribute("data-crm-stage-drag") ? this.rootRef() : null;
+        this.stageDragRoot = params.element.hasAttribute("data-crm-stage-drag")
+            ? this.rootRef()
+            : null;
         const touch = this.stageTouch;
         if (this.stageDragRoot && touch?.card === params.element && !touch.released) {
             touch.root = this.stageDragRoot;
@@ -406,10 +504,15 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         const touch = this.stageTouch;
         if (touch?.root || this.usesStageOnlyDrag()) {
             const { element, parent, x, y } = params;
-            const hitGroup = touch?.root ? this.touchStageAtPoint(x, y) :
-                element.ownerDocument.elementFromPoint(x, y)?.closest(".o_kanban_group");
-            if (touch?.root && parent && parent !== touch.source &&
-                (!touch.released || parent !== touch.target || parent !== hitGroup)) {
+            const hitGroup = touch?.root
+                ? this.touchStageAtPoint(x, y)
+                : element.ownerDocument.elementFromPoint(x, y)?.closest(".o_kanban_group");
+            if (
+                touch?.root &&
+                parent &&
+                parent !== touch.source &&
+                (!touch.released || parent !== touch.target || parent !== hitGroup)
+            ) {
                 this.env.crmOffline.announce("not_available");
                 return;
             }
@@ -417,7 +520,10 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
                 parent?.classList.remove("o_kanban_hover");
                 return;
             }
-            if (!this.canMoveRecords || !this.props.list.records.some(({ id }) => id === dataRecordId)) {
+            if (
+                !this.canMoveRecords ||
+                !this.props.list.records.some(({ id }) => id === dataRecordId)
+            ) {
                 parent.classList.remove("o_kanban_hover");
                 this.env.crmOffline.announce(this.stageDragDecision().reason ?? "not_available");
                 return;

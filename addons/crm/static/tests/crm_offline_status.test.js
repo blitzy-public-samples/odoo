@@ -2,7 +2,11 @@ import { crmModels, defineCrmModels } from "@crm/../tests/crm_test_helpers";
 import { getCrmOfflineControlReasons } from "@crm/offline/crm_offline_gate";
 import { useCrmReadPresentation } from "@crm/offline/crm_offline_helper";
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
-import { crmOfflineReasons, formatControlReasonRow, formatSavedAge } from "@crm/offline/crm_offline_reasons";
+import {
+    crmOfflineReasons,
+    formatControlReasonRow,
+    formatSavedAge,
+} from "@crm/offline/crm_offline_reasons";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
 import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
@@ -13,6 +17,7 @@ import {
     after,
     animationFrame,
     before,
+    beforeEach,
     click,
     describe,
     expect,
@@ -57,7 +62,7 @@ import {
     serverState,
     waitUntilIdle,
 } from "@web/../tests/web_test_helpers";
-import { browser } from "@web/core/browser/browser";
+import { browser, location } from "@web/core/browser/browser";
 import { Crypto, importReadKey } from "@web/core/crypto";
 import { Dialog } from "@web/core/dialog/dialog";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
@@ -99,12 +104,24 @@ class StatusWithBlockedControl extends Component {
 }
 
 defineCrmModels();
+onRpc("/web/webclient/load_menus", async function (request) {
+    const header = "X-Odoo-Menu-Owner";
+    const { uid } = this.env;
+    if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
+        const proof = JSON.stringify([serverState.db, uid]);
+        return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
+    }
+});
 
 async function startStatus({ scopedApp = false, trackAction = false, projectQueue = false } = {}) {
     durableStorage.setup();
     const crypto = Reflect.get(globals, "crypto", window);
     const readSecret = "31".repeat(32);
-    patchWithCleanup(window, { get crypto() { return crypto; } });
+    patchWithCleanup(window, {
+        get crypto() {
+            return crypto;
+        },
+    });
     patchWithCleanup(session, { browser_cache_secret: readSecret });
     mockLocale("en-GB");
     mockDate(SAVED_AT, "Etc/UTC");
@@ -147,9 +164,10 @@ async function startStatus({ scopedApp = false, trackAction = false, projectQueu
     patchWithCleanup(luxon.Settings, { defaultLocale: "en-GB" });
     patchWithCleanup(crm, { isCrmApp: () => scopedApp });
     patchWithCleanup(crm.offline, {
-        getKeyedReadiness: () => crm.ownerActive
-            ? { ready: true, owner: scope, registryHash: session.registry_hash }
-            : null,
+        getKeyedReadiness: () =>
+            crm.ownerActive
+                ? { ready: true, owner: scope, registryHash: session.registry_hash }
+                : null,
     });
     crm.env.bus.trigger("ACTION_MANAGER:UI-UPDATED");
     return { app, crm, server, scope };
@@ -164,7 +182,12 @@ function save(key, id, values = { name: "Opportunity" }, details = {}) {
         value: {
             kind: "call_kw",
             request: {
-                params: { model: LEAD, method: "web_save", args: [id ? [id] : [], values], kwargs: {} },
+                params: {
+                    model: LEAD,
+                    method: "web_save",
+                    args: [id ? [id] : [], values],
+                    kwargs: {},
+                },
             },
         },
         ...details,
@@ -264,7 +287,8 @@ test("Review keeps covered content inert through a stacked dialog and restores f
 });
 
 const REVIEW_LOADING = ".o_crm_offline_review [role=status]:text('Loading changes...')";
-const REVIEW_READ_ERROR = ".o_crm_offline_review [role=status]:text('Could not load changes. Close Review and open it again.')";
+const REVIEW_READ_ERROR =
+    ".o_crm_offline_review [role=status]:text('Could not load changes. Close Review and open it again.')";
 
 for (const preset of ["desktop", "mobile"]) {
     test.tags(preset);
@@ -277,7 +301,8 @@ for (const preset of ["desktop", "mobile"]) {
         const laterPage = Promise.withResolvers();
         after(() => laterPage.resolve({ entries: [rows[1]] }));
         patchWithCleanup(crm, {
-            getReviewPage: (after) => after ? laterPage.promise : { entries: [rows[0]], next: 20 },
+            getReviewPage: (after) =>
+                after ? laterPage.promise : { entries: [rows[0]], next: 20 },
         });
         await mountWithCleanup(CrmOfflineStatus);
         const panel = preset === "mobile" ? DIALOG : MENU;
@@ -336,7 +361,9 @@ for (const preset of ["desktop", "mobile"]) {
 
 for (const movesFocus of [false, true]) {
     test.tags("mobile");
-    test(`Review ${movesFocus ? "honors moved focus" : "restores Retry focus"} across a deferred revision`, async () => {
+    test(`Review ${
+        movesFocus ? "honors moved focus" : "restores Retry focus"
+    } across a deferred revision`, async () => {
         const { crm } = await startStatus();
         crm.state.entries = [refusedNote("retry", "Own note")];
         const page = { entries: crm.getEntries() };
@@ -347,7 +374,7 @@ for (const movesFocus of [false, true]) {
             refresh.resolve(page);
         });
         patchWithCleanup(crm, {
-            getReviewPage: () => crm.state.queueRevision ? refresh.promise : page,
+            getReviewPage: () => (crm.state.queueRevision ? refresh.promise : page),
             tryAgain() {
                 expect.step("Retry");
                 return result.promise;
@@ -393,7 +420,8 @@ test("Review ignores a late read error from a retired scope", async () => {
     after(() => retiredRead.resolve({ entries: [] }));
     crm.state.entries = [refusedNote("current", "Keep this note")];
     patchWithCleanup(crm, {
-        getReviewPage: () => crm.state.queueRevision ? { entries: crm.getEntries() } : retiredRead.promise,
+        getReviewPage: () =>
+            crm.state.queueRevision ? { entries: crm.getEntries() } : retiredRead.promise,
     });
     await mountWithCleanup(CrmOfflineStatus);
     await contains(REVIEW).click();
@@ -459,24 +487,38 @@ function watchProtectedRequests() {
     return routes;
 }
 
-for (const [preset, panel] of [["desktop", MENU], ["mobile", DIALOG]]) {
+for (const [preset, panel] of [
+    ["desktop", MENU],
+    ["mobile", DIALOG],
+]) {
     test.tags(preset);
     test(`Show authorized batch targets, a pending create, and the actual sending row in ${preset} Review`, async () => {
         const { crm } = await startStatus();
         const batch = save("batch", 1);
         Object.assign(batch.value.request.params, {
             method: "web_save_multi",
-            args: [[1, 2, 3, 4], [{ stage_id: 8 }, { stage_id: 9 }, { stage_id: 8 }, { stage_id: 9 }]],
+            args: [
+                [1, 2, 3, 4],
+                [{ stage_id: 8 }, { stage_id: 9 }, { stage_id: 8 }, { stage_id: 9 }],
+            ],
         });
-        const blocked = save("blocked", "refused-create", { stage_id: 8 }, {
-            state: "blocked",
-            dependency: "refused-create",
-        });
+        const blocked = save(
+            "blocked",
+            "refused-create",
+            { stage_id: 8 },
+            {
+                state: "blocked",
+                dependency: "refused-create",
+            }
+        );
         const leadLookups = [];
         patchWithCleanup(crm, {
             async readReviewLeads(ids) {
                 leadLookups.push(ids);
-                return new Map([[1, "Orchard"], [4, "Harbor"]]);
+                return new Map([
+                    [1, "Orchard"],
+                    [4, "Harbor"],
+                ]);
             },
         });
         await mountWithCleanup(CrmOfflineStatus, {
@@ -489,7 +531,10 @@ for (const [preset, panel] of [["desktop", MENU], ["mobile", DIALOG]]) {
         expect(liveMessages()).toInclude("Waiting to send: Stage");
         expect(crm.getEntries()[0].targets).toEqual(targets);
         await contains(REVIEW).click();
-        const moved = `${reviewRow(panel, "Move to another stage")}:has(span:text('Orchard and Harbor'))`;
+        const moved = `${reviewRow(
+            panel,
+            "Move to another stage"
+        )}:has(span:text('Orchard and Harbor'))`;
         const created = reviewRow(panel, "Create an opportunity");
         await waitFor(moved);
         expect(leadLookups).toInclude([1, 3, 4]);
@@ -610,7 +655,9 @@ for (const [direction, name] of [
         });
         expect(input).toHaveText(`Name: ${name}`);
         expect(input).toHaveStyle({ overflowWrap: "anywhere" });
-        expect(input.getBoundingClientRect().height).toBeGreaterThan(parseFloat(getComputedStyle(input).lineHeight));
+        expect(input.getBoundingClientRect().height).toBeGreaterThan(
+            parseFloat(getComputedStyle(input).lineHeight)
+        );
         expect(input.scrollWidth).toBe(input.clientWidth);
         expect(menu.scrollWidth).toBe(menu.clientWidth);
     });
@@ -620,14 +667,19 @@ test.tags("desktop");
 test("Review keeps rejected selections and authored feedback as plain text", async () => {
     const { crm } = await startStatus();
     const feedback = "<p>First &amp; second<br/>Third</p><p>&lt;em&gt;Literal&lt;/em&gt;</p>";
-    const loss = save("loss", 2, {}, {
-        state: "rejected",
-        reason: "lead_unavailable",
-        value: {
-            kind: "lost",
-            request: { params: { lead_ids: [2], lost_reason_id: 7, lost_feedback: feedback } },
-        },
-    });
+    const loss = save(
+        "loss",
+        2,
+        {},
+        {
+            state: "rejected",
+            reason: "lead_unavailable",
+            value: {
+                kind: "lost",
+                request: { params: { lead_ids: [2], lost_reason_id: 7, lost_feedback: feedback } },
+            },
+        }
+    );
     patchWithCleanup(crm, {
         async readReviewLeads(ids) {
             expect.step(ids);
@@ -636,11 +688,16 @@ test("Review keeps rejected selections and authored feedback as plain text", asy
     });
     await mountPanel();
     crm.state.entries = [
-        save("edit", 1, {
-            stage_id: 8,
-            user_id: 12,
-            tag_ids: [x2ManyCommands.link(13), x2ManyCommands.unlink(14)],
-        }, { state: "rejected", reason: "refused" }),
+        save(
+            "edit",
+            1,
+            {
+                stage_id: 8,
+                user_id: 12,
+                tag_ids: [x2ManyCommands.link(13), x2ManyCommands.unlink(14)],
+            },
+            { state: "rejected", reason: "refused" }
+        ),
         loss,
         refusedNote("note", "Note with emphasis", "<p>Wire note with <strong>markup</strong></p>"),
         refusedNote("wire-only-note", undefined, "<p>Wire-only note</p>"),
@@ -648,10 +705,15 @@ test("Review keeps rejected selections and authored feedback as plain text", asy
     await contains(REVIEW).click();
     const input = ".o_crm_offline_review_input";
     expect(queryAllTexts(`${reviewRow(MENU, "Edit a lead")} ${input}`)).toEqual([
-        "Stage: 8", "Salesperson: 12", "Tags: Add 13 and Remove 14",
+        "Stage: 8",
+        "Salesperson: 12",
+        "Tags: Add 13 and Remove 14",
     ]);
     expect(queryAllTexts(`${reviewRow(MENU, "Mark as lost")} ${input}`)).toEqual([
-        "Lost Reason: 7", "First & second", "Third", "<em>Literal</em>",
+        "Lost Reason: 7",
+        "First & second",
+        "Third",
+        "<em>Literal</em>",
     ]);
     const notes = reviewRow(MENU, "Log a note");
     expect(notes).toHaveCount(2);
@@ -687,28 +749,54 @@ test("Review projects Lost feedback and legacy notes without parsing their wire 
     const feedbacks = [
         "<p>Approval: &lt;limit&gt; &amp; &#x27;terms&#x27;<br><br>Keep &amp;lt; literal</p>",
         '<div title="Price > cost">Approval: <strong>offer</strong><br class="line" />' +
-            '<div>Estimate&nbsp;&quot;Caf&#233;&quot;</div>Next</div><ul><li>Call</li><li>Check &#x1f642;</li></ul>',
+            "<div>Estimate&nbsp;&quot;Caf&#233;&quot;</div>Next</div><ul><li>Call</li><li>Check &#x1f642;</li></ul>",
     ];
-    const legacy = refusedNote("legacy", undefined,
+    const legacy = refusedNote(
+        "legacy",
+        undefined,
         '<div data-preview="legacy">Call <strong>next</strong> week</div>' +
-        '<!-- draft metadata --><div><a href="/crm/notes/123">Review plans</a> &amp;lt; later</div>');
+            '<!-- draft metadata --><div><a href="/crm/notes/123">Review plans</a> &amp;lt; later</div>'
+    );
     legacy.value.request.params.context = { allowed_company_ids: crm.companySelection };
-    crm.state.entries = [...feedbacks.map((lostFeedback, index) => save(`loss-${index}`, index + 1, {}, {
-        state: "rejected",
-        reason: "lead_unavailable",
-        value: {
-            kind: "lost",
-            request: { params: { lead_ids: [index + 1], lost_reason_id: 7, lost_feedback: lostFeedback } },
-        },
-    })), legacy];
+    crm.state.entries = [
+        ...feedbacks.map((lostFeedback, index) =>
+            save(
+                `loss-${index}`,
+                index + 1,
+                {},
+                {
+                    state: "rejected",
+                    reason: "lead_unavailable",
+                    value: {
+                        kind: "lost",
+                        request: {
+                            params: {
+                                lead_ids: [index + 1],
+                                lost_reason_id: 7,
+                                lost_feedback: lostFeedback,
+                            },
+                        },
+                    },
+                }
+            )
+        ),
+        legacy,
+    ];
     await contains(REVIEW).click();
     const rows = reviewRow(MENU, "Mark as lost");
     const input = `${rows} .o_crm_offline_review_input`;
     await waitFor(input);
     expect(rows).toHaveCount(2);
     expect(queryAll(input).map(({ textContent }) => textContent)).toEqual([
-        "Lost Reason: 7", "Approval: <limit> & 'terms'", "Keep &lt; literal",
-        "Lost Reason: 7", "Approval: offer", 'Estimate\u00a0"Café"', "Next", "Call", "Check 🙂",
+        "Lost Reason: 7",
+        "Approval: <limit> & 'terms'",
+        "Keep &lt; literal",
+        "Lost Reason: 7",
+        "Approval: offer",
+        'Estimate\u00a0"Café"',
+        "Next",
+        "Call",
+        "Check 🙂",
     ]);
     expect(`${input} *`).toHaveCount(0);
     const noteInput = `${reviewRow(MENU, "Log a note")} .o_crm_offline_review_input`;
@@ -718,9 +806,29 @@ test("Review projects Lost feedback and legacy notes without parsing their wire 
 });
 
 for (const { preset, panel, action, button, message, failure } of [
-    { preset: "desktop", panel: MENU, action: "open", button: OPEN, message: "This lead could not be opened." },
-    { preset: "desktop", panel: MENU, action: "discard", button: DISCARD, message: "This change could not be discarded.", failure: false },
-    { preset: "mobile", panel: DIALOG, action: "retry", button: RETRY, message: "This change still could not be sent.", failure: { refused: true } },
+    {
+        preset: "desktop",
+        panel: MENU,
+        action: "open",
+        button: OPEN,
+        message: "This lead could not be opened.",
+    },
+    {
+        preset: "desktop",
+        panel: MENU,
+        action: "discard",
+        button: DISCARD,
+        message: "This change could not be discarded.",
+        failure: false,
+    },
+    {
+        preset: "mobile",
+        panel: DIALOG,
+        action: "retry",
+        button: RETRY,
+        message: "This change still could not be sent.",
+        failure: { refused: true },
+    },
 ]) {
     test.tags(preset);
     test(`Keep ${action} failures local and prevent repeat input in Review`, async () => {
@@ -736,10 +844,7 @@ for (const { preset, panel, action, button, message, failure } of [
         patchWithCleanup(crm.action, { doAction: attempt });
         patchWithCleanup(crm.offline, { discardKeyed: attempt, retryKeyed: attempt });
         await mountWithCleanup(CrmOfflineStatus);
-        crm.state.entries = [
-            save("edit", 1),
-            refusedNote("note", "Own note"),
-        ];
+        crm.state.entries = [save("edit", 1), refusedNote("note", "Own note")];
         await contains(REVIEW).click();
         const row = reviewRow(panel, action === "open" ? "Edit a lead" : "Log a note");
         const control = `${row} ${button}`;
@@ -813,12 +918,33 @@ let durableStorage;
 before(() => {
     durableStorage = isolateDurableStorage();
 });
+beforeEach(() => {
+    const { localStorage, Storage } = browser;
+    patchWithCleanup(browser, {
+        Storage: {
+            [Symbol.hasInstance]: (storage) =>
+                storage === localStorage || storage instanceof Storage,
+        },
+    });
+});
+
+const ownerHeader = "X-Odoo-Menu-Owner";
+onRpc("/web/webclient/load_menus", async (request) => {
+    if (request.headers.get(ownerHeader) === "1") {
+        return Response.json(await MockServer.current.loadMenus(), {
+            headers: { [ownerHeader]: JSON.stringify([session.db, user.userId]) },
+        });
+    }
+});
 
 function isolateDurableStorage() {
     const factory = window.indexedDB;
     const NativeBroadcastChannel = Reflect.get(globals, "BroadcastChannel", window);
     const prefix = `hoot-crm-status-${Reflect.get(globals, "crypto", window).randomUUID()}`;
-    const databases = new Map([["offline_queue", null], ["crm_offline", null]]);
+    const databases = new Map([
+        ["offline_queue", null],
+        ["crm_offline", null],
+    ]);
     const connections = new Set();
     const pending = new Set();
     let journal;
@@ -869,12 +995,18 @@ function isolateDurableStorage() {
         for (const connection of connections) {
             connection.close();
         }
-        await Promise.all([...databases.keys()].map((name) => new Promise((resolve, reject) => {
-            const request = factory.deleteDatabase(`${prefix}-${name}`);
-            request.onsuccess = resolve;
-            request.onerror = () => reject(request.error);
-            request.onblocked = () => reject(new Error(`Test database is still open: ${name}`));
-        })));
+        await Promise.all(
+            [...databases.keys()].map(
+                (name) =>
+                    new Promise((resolve, reject) => {
+                        const request = factory.deleteDatabase(`${prefix}-${name}`);
+                        request.onsuccess = resolve;
+                        request.onerror = () => reject(request.error);
+                        request.onblocked = () =>
+                            reject(new Error(`Test database is still open: ${name}`));
+                    })
+            )
+        );
     });
     return {
         setup() {
@@ -883,7 +1015,9 @@ function isolateDurableStorage() {
                 BroadcastChannel: class extends BroadcastChannel {
                     constructor(name) {
                         if (name === "odoo-offline-scope") {
-                            return (scopeChannel ??= new NativeBroadcastChannel(`${prefix}-${name}`));
+                            return (scopeChannel ??= new NativeBroadcastChannel(
+                                `${prefix}-${name}`
+                            ));
                         }
                         super(name);
                     }
@@ -980,7 +1114,9 @@ async function startDurableReview() {
     const journal = await durableStorage.getJournal();
     expect(owner).toMatchObject({ db: session.db, uid: user.userId, state: "active" });
     const { revision } = await journal.getKeys(owner);
-    expect(await journal.updateKeys(owner, { readKey: await importReadKey(readSecret) }, revision)).toBe(true);
+    expect(
+        await journal.updateKeys(owner, { readKey: await importReadKey(readSecret) }, revision)
+    ).toBe(true);
     expect((await offline.revalidateKeyed(CRM_OFFLINE_HANDLER))?.ready).toBe(true);
     await setOffline(true);
     const reader = await openOfflineJournal({ makeCodec: (key) => new Crypto(key) });
@@ -988,17 +1124,21 @@ async function startDurableReview() {
     const read = () => reader.list(owner);
     async function enqueue(args, dependency) {
         let entry;
-        expect(await offline.submit(CRM_OFFLINE_HANDLER, {
-            kind: "call_kw",
-            params: {
-                model: LEAD,
-                method: "web_save",
-                args,
-                kwargs: { context: user.context, specification: {} },
-            },
-            dependency,
-            onQueued: (queued) => { entry = queued; },
-        })).toEqual({ queued: true });
+        expect(
+            await offline.submit(CRM_OFFLINE_HANDLER, {
+                kind: "call_kw",
+                params: {
+                    model: LEAD,
+                    method: "web_save",
+                    args,
+                    kwargs: { context: user.context, specification: {} },
+                },
+                dependency,
+                onQueued: (queued) => {
+                    entry = queued;
+                },
+            })
+        ).toEqual({ queued: true });
         return entry;
     }
     return { crm, journal, owner, read, enqueue };
@@ -1023,7 +1163,9 @@ test("A passive CRM tab follows the owner’s peer replay through stale notices,
     patchWithCleanup(browser.performance, { now: () => now });
     const tick = () => browser.performance.timeOrigin + ++now;
     const start = (key) => ({
-        kind: "watch_flight", token: window.crypto.randomUUID(), startedAt: tick(),
+        kind: "watch_flight",
+        token: window.crypto.randomUUID(),
+        startedAt: tick(),
         details: { name: CRM_OFFLINE_HANDLER, key, first: false },
     });
     const clear = ({ token }, connection, observedAt = tick()) =>
@@ -1129,7 +1271,9 @@ test("Discarding a refusal does not drop a peer guard hold", async () => {
     const refused = await enqueue([[1], { expected_revenue: 200 }]);
     const peer = await openOfflineJournal({ makeCodec: (key) => new Crypto(key) });
     after(() => peer.close());
-    expect(await peer.settle(owner, refused.key, { state: "rejected", reason: "refused" })).toBe(true);
+    expect(await peer.settle(owner, refused.key, { state: "rejected", reason: "refused" })).toBe(
+        true
+    );
     const hold = { reason: "not_ready", token: window.crypto.randomUUID() };
     await peer.senderHold(owner, hold);
 
@@ -1175,10 +1319,15 @@ test("A peer's healthy first attempt is not shown as backlog", async () => {
     const { crm, scope } = await startStatus();
     const post = durableStorage.connectPeer();
     const flight = {
-        epoch: scope.epoch, kind: "watch_flight", token: window.crypto.randomUUID(), startedAt: 1,
+        epoch: scope.epoch,
+        kind: "watch_flight",
+        token: window.crypto.randomUUID(),
+        startedAt: 1,
         details: { name: CRM_OFFLINE_HANDLER, key: "first", first: true },
     };
-    await mountWithCleanup(CrmOfflineStatus, { props: { leadId: 1, fields: { name: { string: "Name" } } } });
+    await mountWithCleanup(CrmOfflineStatus, {
+        props: { leadId: 1, fields: { name: { string: "Name" } } },
+    });
     await post(flight);
     crm.state.entries = [save("first", 1)];
     await animationFrame();
@@ -1186,11 +1335,17 @@ test("A peer's healthy first attempt is not shown as backlog", async () => {
     expect(STATUS).toHaveCount(0);
 
     await post({
-        epoch: scope.epoch, kind: "watch_end", token: flight.token,
+        epoch: scope.epoch,
+        kind: "watch_end",
+        token: flight.token,
         details: { connection: "lost", observedAt: 2 },
     });
     await animationFrame();
-    expect(liveMessages()).toEqual(["1 change waiting to send", "Waiting for the connection.", "Waiting to send: Name"]);
+    expect(liveMessages()).toEqual([
+        "1 change waiting to send",
+        "Waiting for the connection.",
+        "Waiting to send: Name",
+    ]);
 });
 
 test.tags("desktop");
@@ -1204,7 +1359,10 @@ test("A peer reply observed before a newer local loss cannot clear the waiting l
     crm.state.entries = [save("queued", 1)];
     await mountWithCleanup(CrmOfflineStatus);
     await post({
-        epoch: scope.epoch, kind: "watch_flight", token, startedAt: tick(),
+        epoch: scope.epoch,
+        kind: "watch_flight",
+        token,
+        startedAt: tick(),
         details: { name: CRM_OFFLINE_HANDLER, key: "queued", first: false },
     });
     await animationFrame();
@@ -1215,7 +1373,10 @@ test("A peer reply observed before a newer local loss cannot clear the waiting l
     await animationFrame();
     expect(liveMessages()).toEqual(["Sending 1 of 1"]);
     await post({
-        epoch: scope.epoch, kind: "watch_end", token, details: { connection: "connected", observedAt },
+        epoch: scope.epoch,
+        kind: "watch_end",
+        token,
+        details: { connection: "connected", observedAt },
     });
     await animationFrame();
     expect(liveMessages()).toEqual(["1 change waiting to send", "Waiting for the connection."]);
@@ -1225,7 +1386,9 @@ test("Publish a committed offline save before waiting for the journal projection
     const { crm, read } = await startDurableReview();
     const { offline } = crm;
     await crm.refreshEntries(offline.keyedRevision());
-    await mountWithCleanup(CrmOfflineStatus, { props: { leadId: 1, fields: { priority: { string: "Priority" } } } });
+    await mountWithCleanup(CrmOfflineStatus, {
+        props: { leadId: 1, fields: { priority: { string: "Priority" } } },
+    });
     const project = Promise.withResolvers();
     const notified = Promise.withResolvers();
     after(project.resolve);
@@ -1246,7 +1409,9 @@ test("Publish a committed offline save before waiting for the journal projection
         intake: "offline",
         kind: "call_kw",
         params: {
-            model: LEAD, method: "web_save", args: [[1], { priority: "1" }],
+            model: LEAD,
+            method: "web_save",
+            args: [[1], { priority: "1" }],
             kwargs: { context: user.context, specification: {} },
         },
         onQueued(entry) {
@@ -1268,10 +1433,17 @@ test("Pending state controls check only state actions on the requested lead", as
     await enqueue([[1], { priority: "1" }]);
     await enqueue([[1], { expected_revenue: 500 }]);
     await enqueue([[2], { priority: "2" }]);
-    expect(await crm.offline.submit(CRM_OFFLINE_HANDLER, {
-        kind: "call_kw",
-        params: { model: LEAD, method: "action_archive", args: [[1]], kwargs: { context: user.context } },
-    })).toEqual({ queued: true });
+    expect(
+        await crm.offline.submit(CRM_OFFLINE_HANDLER, {
+            kind: "call_kw",
+            params: {
+                model: LEAD,
+                method: "action_archive",
+                args: [[1]],
+                kwargs: { context: user.context },
+            },
+        })
+    ).toEqual({ queued: true });
     await crm.refreshEntries(crm.offline.keyedRevision());
     const archive = (await read()).at(-1);
     const checked = [];
@@ -1288,7 +1460,9 @@ test("Pending state controls check only state actions on the requested lead", as
     crm.state.savedCompanyScopeChecked = false;
     expect(crm.hasPendingStateAction([1])).toBe(false);
     crm.state.savedCompanyScopeChecked = true;
-    expect(await journal.settle(owner, archive.key, { state: "rejected", reason: "refused" })).toBe(true);
+    expect(await journal.settle(owner, archive.key, { state: "rejected", reason: "refused" })).toBe(
+        true
+    );
     const revision = crm.offline.keyedRevision() + 1;
     crm.offline.keyedRevision.set(revision);
     await crm.refreshEntries(revision);
@@ -1296,16 +1470,22 @@ test("Pending state controls check only state actions on the requested lead", as
     expect(checked).toEqual([archive.key]);
 });
 
-for (const [part, method] of [["metadata", "reviewKeys"], ["details", "list"], ["projection", "projection"]]) {
+for (const [part, method] of [
+    ["metadata", "reviewKeys"],
+    ["details", "list"],
+    ["projection", "projection"],
+]) {
     test.tags("mobile");
     test(`Review reports a journal ${part} failure and reloads the existing change after reopening`, async () => {
         const { crm, journal, owner, read, enqueue } = await startDurableReview();
         const edit = await enqueue([[1], { name: "Kept offline" }]);
-        expect(await journal.settle(owner, edit.key, {
-            state: "rejected",
-            reason: "refused",
-            retryable: true,
-        })).toBe(true);
+        expect(
+            await journal.settle(owner, edit.key, {
+                state: "rejected",
+                reason: "refused",
+                retryable: true,
+            })
+        ).toBe(true);
         const revise = () => crm.offline.keyedRevision.set(crm.offline.keyedRevision() + 1);
         revise();
         await crm.refreshEntries(crm.offline.keyedRevision());
@@ -1342,10 +1522,14 @@ for (const [part, method] of [["metadata", "reviewKeys"], ["details", "list"], [
         await waitFor(REVIEW_READ_ERROR);
         expect(REVIEW_LOADING).toHaveCount(0);
         expect(row).toHaveCount(0);
-        expect(`${DIALOG} .o_crm_offline_review`).not.toHaveText(/Private journal failure detail|No changes to review/);
+        expect(`${DIALOG} .o_crm_offline_review`).not.toHaveText(
+            /Private journal failure detail|No changes to review/
+        );
         expect(crm.offline.keyedStorageUnavailable()).toBe(true);
         if (method === "list") {
-            expect(await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys: [edit.key] })).toEqual([]);
+            expect(
+                await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys: [edit.key] })
+            ).toEqual([]);
         }
         expect((await read()).map(({ key }) => key)).toEqual([edit.key]);
         await contains(close).click();
@@ -1412,7 +1596,9 @@ test("Review names a pending move only while its create is visible and pending",
     expect((await crm.getReviewPage(create.seq)).entries[0].pendingCreateName).toBe(undefined);
     crm.state.savedCompanyScopeChecked = true;
     await waitFor(label);
-    expect(await journal.settle(owner, create.key, { state: "rejected", reason: "refused" })).toBe(true);
+    expect(await journal.settle(owner, create.key, { state: "rejected", reason: "refused" })).toBe(
+        true
+    );
     crm.offline.keyedRevision.set(crm.offline.keyedRevision() + 1);
     await waitFor(`${row} p:text('Waits for: Create an opportunity')`);
     expect(label).toHaveCount(0);
@@ -1431,11 +1617,13 @@ test("Review retries after later journal entries and discards only refused work"
     const move = await enqueue([[create.key], { stage_id: 8 }], create.key);
     const independent = await enqueue([[2], { priority: "1" }]);
     for (const entry of [edit, create]) {
-        expect(await journal.settle(owner, entry.key, {
-            state: "rejected",
-            reason: "refused",
-            retryable: true,
-        })).toBe(true);
+        expect(
+            await journal.settle(owner, entry.key, {
+                state: "rejected",
+                reason: "refused",
+                retryable: true,
+            })
+        ).toBe(true);
     }
     const entries = await read();
     expect(entries.map(({ key, state, retryable }) => [key, state, retryable])).toEqual([
@@ -1460,7 +1648,8 @@ test("Review retries after later journal entries and discards only refused work"
     for (const row of [refusedEditRow, createRow]) {
         expect(`${row} ${RETRY}`).toBeEnabled();
         expect(queryAllTexts(`${row} ${RETRY} span`)).toEqual([
-            "Try again", "Sends after your later changes.",
+            "Try again",
+            "Sends after your later changes.",
         ]);
         expect(`${row} ${DISCARD}`).toBeEnabled();
         expect(`${row} ${OPEN}`).toHaveCount(0);
@@ -1476,7 +1665,9 @@ test("Review retries after later journal entries and discards only refused work"
     await waitForNone(refusedEditRow);
     const afterRetry = await read();
     const retry = afterRetry.at(-1);
-    expect(afterRetry.slice(0, -1)).toEqual(entries.slice(1).map((entry) => ({ ...entry, settled: edit.seq })));
+    expect(afterRetry.slice(0, -1)).toEqual(
+        entries.slice(1).map((entry) => ({ ...entry, settled: edit.seq }))
+    );
     expect(entries.map(({ key }) => key)).not.toInclude(retry.key);
     expect(retry).toMatchObject({ seq: independent.seq + 1, state: "pending", value: edit.value });
     expect(retry.retryable).toBe(undefined);
@@ -1488,14 +1679,17 @@ test("Review retries after later journal entries and discards only refused work"
     const queuedRetry = { ...retry, settled };
     expect(await read()).toEqual([remaining, queuedRetry]);
 
-    expect(await journal.settle(owner, independent.key, { state: "paused", reason: "owner_mismatch" })).toBe(true);
+    expect(
+        await journal.settle(owner, independent.key, { state: "paused", reason: "owner_mismatch" })
+    ).toBe(true);
     await refreshProjection();
     await waitForNone(REVIEW);
     expect(liveMessages()).toEqual(["Sign in as yourself to send these changes."]);
     expect(`${MENU} ${RETRY}, ${MENU} ${DISCARD}`).toHaveCount(0);
     expect(await crm.discard(independent.key)).toBe(false);
     expect(await read()).toEqual([
-        { ...remaining, state: "paused", reason: "owner_mismatch" }, queuedRetry,
+        { ...remaining, state: "paused", reason: "owner_mismatch" },
+        queuedRetry,
     ]);
 });
 
@@ -1550,7 +1744,11 @@ test("Show nothing on healthy desktop until there is a backlog", async () => {
     await animationFrame();
     expect(liveMessages()).toEqual(["Sending 2 of 3"]);
     crm.offline.keyedSending.set(null);
-    crm.state.entries = [...crm.state.entries, save("fourth", 4), refusedNote("refused", "Own input")];
+    crm.state.entries = [
+        ...crm.state.entries,
+        save("fourth", 4),
+        refusedNote("refused", "Own input"),
+    ];
     await animationFrame();
     expect(liveMessages()).toEqual(["3 changes waiting to send", "1 change could not be sent"]);
 
@@ -1597,7 +1795,8 @@ test("Hide a healthy mobile first flight until another status condition holds", 
 });
 
 for (const resend of [false, true]) {
-    const title = resend ? "Announce a mobile replay without disconnected copy after reconnection"
+    const title = resend
+        ? "Announce a mobile replay without disconnected copy after reconnection"
         : "Announce the first send of a queued mobile change while its reply is outstanding";
     test.tags("mobile");
     test(title, async () => {
@@ -1608,7 +1807,10 @@ for (const resend of [false, true]) {
         if (resend) {
             crm.state.crmLost = true;
             await animationFrame();
-            expect(liveMessages()).toEqual(["1 change waiting to send", "Waiting for the connection."]);
+            expect(liveMessages()).toEqual([
+                "1 change waiting to send",
+                "Waiting for the connection.",
+            ]);
             crm.state.crmLost = false;
         }
         offline.keyedSending.set({ name: "crm", key: "first", resend });
@@ -1643,7 +1845,11 @@ for (const total of [1, 9]) {
         crm.state.crmLost = true;
         crm.state.reason = crmOfflineReasons.connection_lost;
         for (let current = 1; current <= total; current++) {
-            offline.keyedSending.set({ name: CRM_OFFLINE_HANDLER, key: `queued-${current}`, resend: false });
+            offline.keyedSending.set({
+                name: CRM_OFFLINE_HANDLER,
+                key: `queued-${current}`,
+                resend: false,
+            });
             await animationFrame();
             expect(liveMessages()).toEqual([`Sending ${current} of ${total}`]);
             if (current === 1) {
@@ -1692,18 +1898,24 @@ for (const total of [9, 50]) {
         offline.keyedRevision.set(offline.keyedRevision() + 1);
         await animationFrame();
         expect(liveMessages()).toEqual([
-            "1 change waiting to send", "Waiting for the connection.", "Waiting to send: Stage",
+            "1 change waiting to send",
+            "Waiting for the connection.",
+            "Waiting to send: Stage",
         ]);
         offline.keyedSending.set(null);
         crm.state.entries = entries;
         await animationFrame();
         expect(liveMessages()).toEqual([
-            `${total} changes waiting to send`, "Waiting for the connection.", "Waiting to send: Stage, Priority",
+            `${total} changes waiting to send`,
+            "Waiting for the connection.",
+            "Waiting to send: Stage, Priority",
         ]);
         offline.isOffline.set(false);
         await animationFrame();
         expect(liveMessages()).toEqual([
-            `${total} changes waiting to send`, "Waiting for the connection.", "Waiting to send: Stage, Priority",
+            `${total} changes waiting to send`,
+            "Waiting for the connection.",
+            "Waiting to send: Stage, Priority",
         ]);
         crm.state.crmLost = false;
 
@@ -1711,7 +1923,8 @@ for (const total of [9, 50]) {
             offline.keyedSending.set({ name: CRM_OFFLINE_HANDLER, key, resend: index === 0 });
             await animationFrame();
             expect(liveMessages()).toEqual([
-                `Sending ${index + 1} of ${total}`, ...(index === 0 ? ["Waiting to send: Priority"] : []),
+                `Sending ${index + 1} of ${total}`,
+                ...(index === 0 ? ["Waiting to send: Priority"] : []),
             ]);
             offline.keyedSending.set(null);
             crm.state.entries = entries.slice(index + 1);
@@ -1723,7 +1936,9 @@ for (const total of [9, 50]) {
 
 for (const outcome of ["retired", "queued"]) {
     test.tags("mobile");
-    test(`A first submission that ${outcome === "retired" ? "retires" : "queues"} while status projection lags`, async () => {
+    test(`A first submission that ${
+        outcome === "retired" ? "retires" : "queues"
+    } while status projection lags`, async () => {
         const { crm, scope } = await startStatus({ projectQueue: true });
         const { offline } = crm;
         const entry = save("first", 1);
@@ -1738,8 +1953,10 @@ for (const outcome of ["retired", "queued"]) {
         let hasCaller = true;
         patchWithCleanup(offline, {
             isKeyedFirstAttempt: (key) => hasCaller && key === entry.key,
-            keyedProjection: (after) => after === 1 ? delayed.promise :
-                Promise.resolve({ revision: 1, reset: true, entries: [projected] }),
+            keyedProjection: (after) =>
+                after === 1
+                    ? delayed.promise
+                    : Promise.resolve({ revision: 1, reset: true, entries: [projected] }),
         });
         const revision = offline.keyedRevision() + 1;
         offline.keyedRevision.set(revision);
@@ -1782,19 +1999,35 @@ test("Projected pending fields follow intake order and the current lead scope", 
     ].map(([key, seq, id, values, allowed_company_ids]) => {
         const { value, creates } = save(key, id, values);
         value.request.params.kwargs.context = { allowed_company_ids };
-        return { key, seq, name: CRM_OFFLINE_HANDLER, state: "pending", route: crmOfflineOperations.project(value, creates) };
+        return {
+            key,
+            seq,
+            name: CRM_OFFLINE_HANDLER,
+            state: "pending",
+            route: crmOfflineOperations.project(value, creates),
+        };
     });
     patchWithCleanup(offline, {
-        keyedProjection: (after) => Promise.resolve({ revision: 1, reset: after === undefined, entries: after ? [] : rows }),
+        keyedProjection: (after) =>
+            Promise.resolve({
+                revision: 1,
+                reset: after === undefined,
+                entries: after ? [] : rows,
+            }),
     });
     const revision = offline.keyedRevision() + 1;
     offline.keyedRevision.set(revision);
     await crm.refreshEntries(revision);
     await mountWithCleanup(CrmOfflineStatus, {
-        props: { leadId: 1, fields: {
-            name: { string: "Name" }, priority: { string: "Priority" }, phone: { string: "Phone" },
-            expected_revenue: { string: "Expected Revenue" },
-        } },
+        props: {
+            leadId: 1,
+            fields: {
+                name: { string: "Name" },
+                priority: { string: "Priority" },
+                phone: { string: "Phone" },
+                expected_revenue: { string: "Expected Revenue" },
+            },
+        },
     });
     expect(liveMessages()).toInclude("Waiting to send: Name, Priority, Expected Revenue");
     crm.onKeyedRetired({ owner: scope, key: "first" });
@@ -1843,17 +2076,29 @@ for (const failure of ["evicted", "outdated"]) {
         const store = await crm.getStore();
         const savedAt = Date.now();
         const pipeline = {
-            path: "/odoo/crm", actionId: 101, viewType: "kanban", teamId: false,
-            search: { facets: [], key: "" }, searchState: {},
+            path: "/odoo/crm",
+            actionId: 101,
+            viewType: "kanban",
+            teamId: false,
+            search: { facets: [], key: "" },
+            searchState: {},
         };
         expect(await store.savePipeline(pipeline, { savedAt })).toBe(true);
-        expect(await store.savePipeline({ ...pipeline, viewType: "list" }, { savedAt: savedAt + 1 })).toBe(true);
-        expect((await store.listPipelineChoices()).map(({ viewType }) => viewType)).toEqual(["list", "kanban"]);
+        expect(
+            await store.savePipeline({ ...pipeline, viewType: "list" }, { savedAt: savedAt + 1 })
+        ).toBe(true);
+        expect((await store.listPipelineChoices()).map(({ viewType }) => viewType)).toEqual([
+            "list",
+            "kanban",
+        ]);
         await new Promise((resolve, reject) => {
             const tx = durableStorage.getCrmDatabase().transaction("records", "readwrite");
             tx.oncomplete = resolve;
             tx.onabort = () => reject(tx.error);
-            const request = tx.objectStore("records").index("pipelineByTime").openCursor(null, "prev");
+            const request = tx
+                .objectStore("records")
+                .index("pipelineByTime")
+                .openCursor(null, "prev");
             request.onsuccess = () => {
                 const cursor = request.result;
                 if (failure === "evicted") {
@@ -1863,7 +2108,9 @@ for (const failure of ["evicted", "outdated"]) {
                 }
             };
         });
-        expect((await store.listPipelineChoices()).map(({ viewType }) => viewType)).toEqual(["kanban"]);
+        expect((await store.listPipelineChoices()).map(({ viewType }) => viewType)).toEqual([
+            "kanban",
+        ]);
     });
 }
 
@@ -1903,16 +2150,28 @@ test("Show pending field labels in the lead form status slot", async () => {
 
 for (const receipt of [true, false]) {
     test.tags("desktop");
-    test(`Refresh the mounted form after ${receipt ? "receipt-only" : "boot-dispatched"} retirement`, async () => {
+    test(`Refresh the mounted form after ${
+        receipt ? "receipt-only" : "boot-dispatched"
+    } retirement`, async () => {
         const { crm, server, scope } = await startStatus();
         const [lead] = server.env[LEAD].create([{ name: "Harbor", expected_revenue: 50 }]);
         let displayName;
         const view = await mountView({
-            type: "form", resModel: LEAD, resId: lead,
+            type: "form",
+            resModel: LEAD,
+            resId: lead,
             arch: `<form js_class="crm_form"><field name="name"/><field name="expected_revenue"/></form>`,
-            config: { cache: false, setDisplayName: (name) => { displayName = name; } },
+            config: {
+                cache: false,
+                setDisplayName: (name) => {
+                    displayName = name;
+                },
+            },
         });
-        const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+        const controller = findComponent(
+            view,
+            (component) => typeof component.getOfflineLeadHelper === "function"
+        );
         const model = controller.model;
         const root = model.root;
         expect(displayName).toBe("Harbor");
@@ -1934,11 +2193,17 @@ for (const receipt of [true, false]) {
 test.tags("desktop");
 test("Settlement keeps the Email and Phone drafts in form expressions until discard", async () => {
     const { crm, server, scope } = await startStatus();
-    const [lead] = server.env[LEAD].create([{
-        name: "Harbor", email_from: "old@example.test", phone: "5550100",
-    }]);
+    const [lead] = server.env[LEAD].create([
+        {
+            name: "Harbor",
+            email_from: "old@example.test",
+            phone: "5550100",
+        },
+    ]);
     const view = await mountView({
-        type: "form", resModel: LEAD, resId: lead,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
         arch: `<form js_class="crm_form">
             <header><button name="action_set_won_rainbowman" type="object" string="Won"
                 invisible="email_from != 'draft@example.test' or phone != '5550101'"/></header>
@@ -1946,7 +2211,10 @@ test("Settlement keeps the Email and Phone drafts in form expressions until disc
         </form>`,
         config: { cache: false },
     });
-    const { model } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const { model } = findComponent(
+        view,
+        (component) => typeof component.getOfflineLeadHelper === "function"
+    );
     const root = model.root;
     const email = '.o_field_widget[name="email_from"] input';
     const phone = '.o_field_widget[name="phone"] input';
@@ -1956,7 +2224,11 @@ test("Settlement keeps the Email and Phone drafts in form expressions until disc
     await contains(phone).edit("5550101");
     expect(button).toHaveCount(1);
 
-    server.env[LEAD].write([lead], { name: "Harbor West", email_from: "new@example.test", phone: "5550102" });
+    server.env[LEAD].write([lead], {
+        name: "Harbor West",
+        email_from: "new@example.test",
+        phone: "5550102",
+    });
     const entry = save("settled-with-draft", lead, { name: "Harbor West" }, { epoch: scope.epoch });
     entry.value.request.params.kwargs.context = user.context;
     crm.onWriteSettlement(entry, crmOfflineOperations.classify({ entry, result: [{ id: lead }] }));
@@ -1997,9 +2269,16 @@ test("Boot settlement refreshes a form whose first lead read is still pending", 
     });
     let displayName;
     const mounting = mountView({
-        type: "form", resModel: LEAD, resId: lead,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
         arch: '<form js_class="crm_form"><field name="name"/></form>',
-        config: { cache: false, setDisplayName: (name) => { displayName = name; } },
+        config: {
+            cache: false,
+            setDisplayName: (name) => {
+                displayName = name;
+            },
+        },
     });
     await firstRead.promise;
     server.env[LEAD].write([lead], { name: "Harbor West" });
@@ -2008,7 +2287,10 @@ test("Boot settlement refreshes a form whose first lead read is still pending", 
     crm.onWriteSettlement(entry, crmOfflineOperations.classify({ entry, result: [{ id: lead }] }));
     release.resolve();
     const view = await mounting;
-    const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const controller = findComponent(
+        view,
+        (component) => typeof component.getOfflineLeadHelper === "function"
+    );
     await controller.model.mutex.getUnlockedDef();
     await animationFrame();
     expect('.o_field_widget[name="name"] input').toHaveValue("Harbor West");
@@ -2021,11 +2303,16 @@ test("Settlement during a native record load refreshes the mounted form after co
     const { crm, server, scope } = await startStatus();
     const [lead] = server.env[LEAD].create([{ name: "Harbor" }]);
     const view = await mountView({
-        type: "form", resModel: LEAD, resId: lead,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
         arch: '<form js_class="crm_form"><field name="name"/></form>',
         config: { cache: false },
     });
-    const { model, env: { config } } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const {
+        model,
+        env: { config },
+    } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
     const root = model.root;
     const title = ".o_last_breadcrumb_item";
     const name = '.o_field_widget[name="name"] input';
@@ -2041,7 +2328,10 @@ test("Settlement during a native record load refreshes the mounted form after co
     const firstRead = Promise.withResolvers();
     const staleReply = Promise.withResolvers();
     const freshReply = Promise.withResolvers();
-    after(() => { staleReply.resolve(); freshReply.resolve(); });
+    after(() => {
+        staleReply.resolve();
+        freshReply.resolve();
+    });
     let reads = 0;
     onRpc(LEAD, "web_read", async ({ parent }) => {
         const read = ++reads;
@@ -2060,7 +2350,10 @@ test("Settlement during a native record load refreshes the mounted form after co
     server.env[LEAD].write([lead], { name: "Harbor West" });
     const entry = save("during-record-load", lead, { name: "Harbor West" }, { epoch: scope.epoch });
     entry.value.request.params.kwargs.context = user.context;
-    crm.onWriteSettlement(entry, crmOfflineOperations.classify({ entry, result: saveReceipt(entry, lead) }));
+    crm.onWriteSettlement(
+        entry,
+        crmOfflineOperations.classify({ entry, result: saveReceipt(entry, lead) })
+    );
     expect(reads).toBe(1);
     staleReply.resolve();
     await loading;
@@ -2086,17 +2379,26 @@ test("A form read started during scope check cannot restore the form", async () 
     const { crm, server } = await startStatus();
     const [lead] = server.env[LEAD].create([{ name: "Harbor" }]);
     const view = await mountView({
-        type: "form", resModel: LEAD, resId: lead, config: { cache: false },
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
+        config: { cache: false },
         arch: `<form js_class="crm_form"><field name="name"/></form>`,
     });
-    const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const controller = findComponent(
+        view,
+        (component) => typeof component.getOfflineLeadHelper === "function"
+    );
     const field = ".o_field_widget[name='name'] input";
     await waitFor(field);
     const duringScope = Promise.withResolvers();
     const afterScope = Promise.withResolvers();
     const firstRead = Promise.withResolvers();
     const secondRead = Promise.withResolvers();
-    after(() => { duringScope.resolve(); afterScope.resolve(); });
+    after(() => {
+        duringScope.resolve();
+        afterScope.resolve();
+    });
     let reads = 0;
     onRpc(LEAD, "web_read", async () => {
         if (++reads === 1) {
@@ -2109,12 +2411,16 @@ test("A form read started during scope check cannot restore the form", async () 
     });
     crm.beginRevalidation();
     const pending = controller.model.root.load();
-    await waitUntil(() => reads === 1, { message: "The Form read did not start during the scope check" });
+    await waitUntil(() => reads === 1, {
+        message: "The Form read did not start during the scope check",
+    });
     await firstRead.promise;
     duringScope.resolve();
     await pending;
     crm.finishRevalidation();
-    await waitUntil(() => reads === 2, { message: "The Form did not reload after the scope check" });
+    await waitUntil(() => reads === 2, {
+        message: "The Form did not reload after the scope check",
+    });
     await secondRead.promise;
     await animationFrame();
     expect(field).toHaveCount(0);
@@ -2149,9 +2455,14 @@ function firstCrmReadReply(method, lead) {
 }
 
 for (const retired of [false, true]) {
-    test(`Form held read: ${retired ? "ignore an older RPC loss" : "handle an unexpected RPC failure"}`, async () => {
+    test(`Form held read: ${
+        retired ? "ignore an older RPC loss" : "handle an unexpected RPC failure"
+    }`, async () => {
         const { crm, server } = await startStatus();
-        const [lead, replacement] = server.env[LEAD].create([{ name: "Harbor" }, { name: "Harbor West" }]);
+        const [lead, replacement] = server.env[LEAD].create([
+            { name: "Harbor" },
+            { name: "Harbor West" },
+        ]);
         const started = Promise.withResolvers();
         const reply = Promise.withResolvers();
         after(reply.resolve);
@@ -2169,7 +2480,10 @@ for (const retired of [false, true]) {
             return parent();
         });
         const opening = mountView({
-            type: "form", resModel: LEAD, resId: lead, config: { cache: false },
+            type: "form",
+            resModel: LEAD,
+            resId: lead,
+            config: { cache: false },
             arch: '<form js_class="crm_form"><field name="name"/></form>',
         });
         await started.promise;
@@ -2179,7 +2493,10 @@ for (const retired of [false, true]) {
         const field = ".o_field_widget[name='name'] input";
         await waitFor(`${helper} [role=status]:text('This needs the connection.')`);
         if (retired) {
-            const { model } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+            const { model } = findComponent(
+                view,
+                (component) => typeof component.getOfflineLeadHelper === "function"
+            );
             crm.state.crmLost = false;
             await model.load({ resId: replacement });
             await waitFor(field);
@@ -2212,11 +2529,22 @@ for (const state of ["saved", "blank", "saved without display name"]) {
         if (saved) {
             patchWithCleanup(crm, {
                 async readSaved(method, args, token) {
-                    if (method === "getLead" && args[0] === lead && this.canUseSavedData() && this.isLoadCurrent(token)) {
+                    if (
+                        method === "getLead" &&
+                        args[0] === lead &&
+                        this.canUseSavedData() &&
+                        this.isLoadCurrent(token)
+                    ) {
                         return {
                             data: {
                                 specification: { name: {}, ...(!nameOnly && { display_name: {} }) },
-                                records: [{ id: lead, name: "Saved Harbor", ...(!nameOnly && { display_name: "Saved Harbor" }) }],
+                                records: [
+                                    {
+                                        id: lead,
+                                        name: "Saved Harbor",
+                                        ...(!nameOnly && { display_name: "Saved Harbor" }),
+                                    },
+                                ],
                             },
                             savedAt: Date.now(),
                         };
@@ -2225,7 +2553,9 @@ for (const state of ["saved", "blank", "saved without display name"]) {
                 },
             });
         } else {
-            patchWithCleanup(browser, { requestIdleCallback: (callback) => queueMicrotask(callback) });
+            patchWithCleanup(browser, {
+                requestIdleCallback: (callback) => queueMicrotask(callback),
+            });
             patchWithCleanup(store, {
                 async saveLead(id) {
                     if (keepLeadUnsaved && id === lead) {
@@ -2246,16 +2576,30 @@ for (const state of ["saved", "blank", "saved without display name"]) {
         }
         let displayName;
         const view = await mountView({
-            type: "form", resModel: LEAD, resId: lead,
+            type: "form",
+            resModel: LEAD,
+            resId: lead,
             arch: '<form js_class="crm_form"><field name="name"/></form>',
-            config: { cache: false, setDisplayName: (name) => { displayName = name; } },
+            config: {
+                cache: false,
+                setDisplayName: (name) => {
+                    displayName = name;
+                },
+            },
         });
         if (!saved) {
-            expect(await waitUntil(() => Boolean(initialCapture), { message: "The online form did not start snapshot capture" })).toBe(true);
+            expect(
+                await waitUntil(() => Boolean(initialCapture), {
+                    message: "The online form did not start snapshot capture",
+                })
+            ).toBe(true);
             expect(await initialCapture).toBe(false);
             expect(await store.getLead(lead)).toBe(undefined);
         }
-        const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+        const controller = findComponent(
+            view,
+            (component) => typeof component.getOfflineLeadHelper === "function"
+        );
         const { model } = controller;
         const offlineStarted = Promise.withResolvers();
         const revalidationStarted = Promise.withResolvers();
@@ -2263,9 +2607,18 @@ for (const state of ["saved", "blank", "saved without display name"]) {
         const freshRead = Promise.withResolvers();
         const lateResponse = Promise.withResolvers();
         const staleName = "Old reply";
-        const onResponse = ({ detail: { data: { params }, result } }) => {
-            if (params.model === LEAD && params.method === "web_read" &&
-                result?.[0]?.id === lead && result[0].name === staleName) {
+        const onResponse = ({
+            detail: {
+                data: { params },
+                result,
+            },
+        }) => {
+            if (
+                params.model === LEAD &&
+                params.method === "web_read" &&
+                result?.[0]?.id === lead &&
+                result[0].name === staleName
+            ) {
                 lateResponse.resolve();
             }
         };
@@ -2307,7 +2660,11 @@ for (const state of ["saved", "blank", "saved without display name"]) {
                 crm.state.keyAvailable = true;
                 patchWithCleanup(crm.offline, {
                     getKeyedIntakeReadiness: () => ({
-                        ready: true, v: 1, registry_hash: session.registry_hash, unsafe_paths: [], onchange_fields: [],
+                        ready: true,
+                        v: 1,
+                        registry_hash: session.registry_hash,
+                        unsafe_paths: [],
+                        onchange_fields: [],
                     }),
                 });
                 await initialRoot.update({ name: "Draft Harbor" });
@@ -2345,7 +2702,9 @@ for (const state of ["saved", "blank", "saved without display name"]) {
 
 for (const invalidated of [false, true]) {
     test.tags("desktop");
-    test(`A saved lead read ${invalidated ? "discards the snapshot after invalidation" : "returns the current snapshot"}`, async () => {
+    test(`A saved lead read ${
+        invalidated ? "discards the snapshot after invalidation" : "returns the current snapshot"
+    }`, async () => {
         const { crm, server } = await startStatus();
         const [id] = server.env[LEAD].create([{ name: "Harbor" }]);
         const store = await crm.getStore();
@@ -2377,15 +2736,24 @@ for (const invalidated of [false, true]) {
 
 for (const replay of [false, true]) {
     test.tags("desktop");
-    test(`An open form withholds an unavailable lead after ${replay ? "replay" : "revalidation"}`, async () => {
+    test(`An open form withholds an unavailable lead after ${
+        replay ? "replay" : "revalidation"
+    }`, async () => {
         const { crm, server, scope } = await startStatus();
         const [lead] = server.env[LEAD].create([{ name: "Harbor", phone: "5550100" }]);
         const view = await mountView({
-            type: "form", resModel: LEAD, resId: lead,
+            type: "form",
+            resModel: LEAD,
+            resId: lead,
             arch: '<form js_class="crm_form"><field name="name"/><field name="phone"/></form>',
             config: { cache: false, historyBack: () => expect.step("Back") },
         });
-        const { env: { config } } = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+        const {
+            env: { config },
+        } = findComponent(
+            view,
+            (component) => typeof component.getOfflineLeadHelper === "function"
+        );
         const title = ".o_last_breadcrumb_item";
         const phone = '.o_field_widget[name="phone"] input';
         const helper = ".o_crm_offline_helper";
@@ -2405,12 +2773,18 @@ for (const replay of [false, true]) {
             const error = {
                 code: 0,
                 exceptionName: "odoo.exceptions.MissingError",
-                data: { arguments: [], context: {
-                    crm_offline_rejection: "target",
-                    offline_refusal: { key: entry.key, code: "MissingError", replay: false },
-                } },
+                data: {
+                    arguments: [],
+                    context: {
+                        crm_offline_rejection: "target",
+                        offline_refusal: { key: entry.key, code: "MissingError", replay: false },
+                    },
+                },
             };
-            crm.onWriteSettlement(entry, crmOfflineOperations.classify({ entry, error, resend: true }));
+            crm.onWriteSettlement(
+                entry,
+                crmOfflineOperations.classify({ entry, error, resend: true })
+            );
         } else {
             crm.invalidateReads([lead]);
         }
@@ -2421,7 +2795,9 @@ for (const replay of [false, true]) {
             expect(config.getDisplayName()).toBe("");
             expect(title).toHaveText("Lead");
             expect(phone).toHaveCount(0);
-            expect(`${helper} [role=status]`).toHaveText("This lead is no longer available to you.");
+            expect(`${helper} [role=status]`).toHaveText(
+                "This lead is no longer available to you."
+            );
             expect(`${helper} button`).toHaveText("Back");
         }
         crm.state.crmLost = false;
@@ -2442,10 +2818,16 @@ test("An uncached CRM form reload reads from the network without enabling the RP
         },
     });
     const view = await mountView({
-        type: "form", resModel: LEAD, resId: lead, config: { cache: false },
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
+        config: { cache: false },
         arch: `<form js_class="crm_form"><field name="name"/></form>`,
     });
-    const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const controller = findComponent(
+        view,
+        (component) => typeof component.getOfflineLeadHelper === "function"
+    );
     const model = controller.model;
     expect(await captured.promise).toEqual(["saveLead", lead, "Harbor"]);
     patchWithCleanup(model.orm, {
@@ -2481,7 +2863,9 @@ test("A healthy phone displays a network read during boot and saves a fresh read
     crm.state.awaitingScope = false;
     crm.beginRevalidation({ onlineBoot: true });
     await mountView({
-        type: "form", resModel: LEAD, resId: lead,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
         arch: `<form js_class="crm_form"><field name="name"/></form>`,
     });
     const name = '.o_field_widget[name="name"] input';
@@ -2508,11 +2892,20 @@ test("A confirmed save refreshes the lead snapshot used by a degraded record rel
     const initialCapture = Promise.withResolvers();
     let snapshot;
     const readiness = {
-        ready: true, v: 1, registry_hash: "registry", unsafe_paths: [], onchange_fields: [],
+        ready: true,
+        v: 1,
+        registry_hash: "registry",
+        unsafe_paths: [],
+        onchange_fields: [],
     };
     crm.checkedCompanies = true;
     crm.verifiedHash = readiness.registry_hash;
-    Object.assign(crm.state, { awaitingScope: false, checking: false, availability: true, keyAvailable: true });
+    Object.assign(crm.state, {
+        awaitingScope: false,
+        checking: false,
+        availability: true,
+        keyAvailable: true,
+    });
     patchWithCleanup(crm, { secureContext: true, strictDurability: true });
     patchWithCleanup(crm.offline, {
         getKeyedReadiness: () => readiness,
@@ -2540,10 +2933,15 @@ test("A confirmed save refreshes the lead snapshot used by a degraded record rel
         },
     });
     const view = await mountView({
-        type: "form", resModel: LEAD, resId: lead,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
         arch: `<form js_class="crm_form"><field name="name"/><field name="phone"/></form>`,
     });
-    const controller = findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const controller = findComponent(
+        view,
+        (component) => typeof component.getOfflineLeadHelper === "function"
+    );
     await initialCapture.promise;
     expect(snapshot.data.records[0].phone).toBe("0124");
     const routes = watchProtectedRequests();
@@ -2687,7 +3085,9 @@ test("Ignore age reports for a retired load, company scope or owner", async () =
 
 for (const cleared of [true, false]) {
     test.tags("desktop");
-    test(`A desktop scope recheck waits for a ${cleared ? "successful" : "failed"} cache clear`, async () => {
+    test(`A desktop scope recheck waits for a ${
+        cleared ? "successful" : "failed"
+    } cache clear`, async () => {
         const { crm } = await startStatus();
         const result = Promise.withResolvers();
         after(() => result.resolve(cleared));
@@ -2756,16 +3156,18 @@ test("Refresh open reasons only for changes on the CRM surfaces", async () => {
             return super.getUnavailableReasons();
         },
     });
-    await mountWithCleanup(class extends Component {
-        static components = { CrmOfflineStatus };
-        static template = xml`
+    await mountWithCleanup(
+        class extends Component {
+            static components = { CrmOfflineStatus };
+            static template = xml`
             <div>
                 <div class="o_action reasons_test_view"><CrmOfflineStatus/></div>
                 <header class="o_navbar reasons_test_navbar"/>
                 <div class="o-overlay-container reasons_test_overlay"/>
                 <div class="reasons_test_unrelated"/>
             </div>`;
-    });
+        }
+    );
     const addBlocked = (parent, kind) => {
         const control = document.createElement("button");
         control.dataset.crmOfflineAction = kind;
@@ -2892,10 +3294,19 @@ for (const width of [768, 1280, 1920]) {
         const resIds = server.env[LEAD].create([{ name: "Orchard West" }, { name: "Harbor" }]);
         patchWithCleanup(crm, {
             isCrmLeadAction: () => true,
-            getUnavailableReasons: () => ["search", "team", "load_more", "form_new", "form_field",
-                "related_create", "unavailable_view", "archive", "delete", "connection_action"].map(
-                (kind) => ({ kind, reasons: ["needs_connection"] })
-            ),
+            getUnavailableReasons: () =>
+                [
+                    "search",
+                    "team",
+                    "load_more",
+                    "form_new",
+                    "form_field",
+                    "related_create",
+                    "unavailable_view",
+                    "archive",
+                    "delete",
+                    "connection_action",
+                ].map((kind) => ({ kind, reasons: ["needs_connection"] })),
         });
         await mountView({
             type: "form",
@@ -2903,7 +3314,12 @@ for (const width of [768, 1280, 1920]) {
             resId: resIds[0],
             resIds,
             arch: `<form js_class="crm_form"><sheet><field name="name"/></sheet></form>`,
-            config: { breadcrumbs: [{ jsId: "pipeline", name: "Pipeline" }, { jsId: "lead", name: "Orchard West" }] },
+            config: {
+                breadcrumbs: [
+                    { jsId: "pipeline", name: "Pipeline" },
+                    { jsId: "lead", name: "Orchard West" },
+                ],
+            },
         });
         const panel = ".o_form_view_container > .o_control_panel";
         const breadcrumb = `${panel} .o_breadcrumb`;
@@ -2918,7 +3334,9 @@ for (const width of [768, 1280, 1920]) {
         await waitFor(region);
         const reasons = queryRect(region);
         expect(`${region} li`).toHaveCount(10);
-        expect(reasons.width).toBeGreaterThan(queryRect(`${panel} .o_control_panel_main`).width * 0.9);
+        expect(reasons.width).toBeGreaterThan(
+            queryRect(`${panel} .o_control_panel_main`).width * 0.9
+        );
         expect(reasons.top > queryRect(breadcrumb).bottom).toBe(true);
         expect(queryRect(breadcrumb).width >= collapsedBreadcrumb.width - 1).toBe(true);
         expect(queryRect(panel).height - collapsedHeader.height).toBeLessThan(250);
@@ -2930,8 +3348,17 @@ test("Scroll the expanded reasons on a phone", async () => {
     const { crm } = await startStatus();
     crm.state.crmLost = true;
     const kinds = [
-        "saved_state", "team", "lead", "form_field", "form_save", "statusbar_stage",
-        "kanban_priority", "kanban_salesperson", "search", "load_more", "progress_filter",
+        "saved_state",
+        "team",
+        "lead",
+        "form_field",
+        "form_save",
+        "statusbar_stage",
+        "kanban_priority",
+        "kanban_salesperson",
+        "search",
+        "load_more",
+        "progress_filter",
     ];
     patchWithCleanup(crm, {
         getUnavailableReasons: () => [
@@ -2955,7 +3382,9 @@ test("Scroll the expanded reasons on a phone", async () => {
     expect(region.scrollTop).toBeGreaterThan(0);
     const reasons = `${STATUS} .o_crm_offline_status_reasons > li`;
     for (const label of ["Move to another stage:", "Quick Create:"]) {
-        expect(`${reasons}:has(strong:text('${label}')) bdi`).toHaveText("This change has to be made while connected.");
+        expect(`${reasons}:has(strong:text('${label}')) bdi`).toHaveText(
+            "This change has to be made while connected."
+        );
     }
 });
 
@@ -2965,8 +3394,13 @@ test("Keep a saved planned activity visible when the offline form panel would st
     const degraded = signal(false);
     const [lead] = server.env[LEAD].create([{ name: "Orchard West" }]);
     const activity = {
-        id: 11, res_model: LEAD, res_id: lead, summary: "Call Orchard", can_write: true,
-        state: "planned", date_deadline: "2026-02-06",
+        id: 11,
+        res_model: LEAD,
+        res_id: lead,
+        summary: "Call Orchard",
+        can_write: true,
+        state: "planned",
+        date_deadline: "2026-02-06",
     };
     onRpc(LEAD, "get_views", async ({ parent }) => {
         const views = await parent();
@@ -2978,11 +3412,18 @@ test("Keep a saved planned activity visible when the offline form panel would st
         const reads = params.fetch_params.filter(Array.isArray);
         if (reads.some(([kind, data]) => kind === "mail.thread" && data.thread_id === lead)) {
             return {
-                "mail.thread": [{
-                    id: lead, model: LEAD, hasReadAccess: true, hasWriteAccess: true, activities: [activity.id],
-                }],
+                "mail.thread": [
+                    {
+                        id: lead,
+                        model: LEAD,
+                        hasReadAccess: true,
+                        hasWriteAccess: true,
+                        activities: [activity.id],
+                    },
+                ],
                 "mail.activity": [activity],
-                DataResponse: reads.filter(([kind]) => kind === "/mail/thread/messages")
+                DataResponse: reads
+                    .filter(([kind]) => kind === "/mail/thread/messages")
                     .map(([, , id]) => ({ id, _resolve: true, messages: [] })),
             };
         }
@@ -3000,11 +3441,17 @@ test("Keep a saved planned activity visible when the offline form panel would st
             }
             if (args[0] === lead && method === "getHistoryPage") {
                 return Promise.resolve({
-                    savedAt, missing: false,
-                    messages: [{
-                        id: 51, model: LEAD, res_id: lead, message_type: "comment",
-                        body: ["markup", `<p>${"Saved note<br/>".repeat(30)}</p>`],
-                    }],
+                    savedAt,
+                    missing: false,
+                    messages: [
+                        {
+                            id: 51,
+                            model: LEAD,
+                            res_id: lead,
+                            message_type: "comment",
+                            body: ["markup", `<p>${"Saved note<br/>".repeat(30)}</p>`],
+                        },
+                    ],
                 });
             }
             return super.readSaved(method, args, token);
@@ -3065,7 +3512,12 @@ class StatusLead extends models.Model {
     _name = LEAD;
     stage_id = fields.Many2one({ relation: "crm.stage", string: "Stage" });
     user_id = fields.Many2one({ relation: "res.users", string: "Salesperson" });
-    priority = fields.Selection({ selection: [["0", "Normal"], ["1", "High"]] });
+    priority = fields.Selection({
+        selection: [
+            ["0", "Normal"],
+            ["1", "High"],
+        ],
+    });
     is_rotting = fields.Boolean();
 }
 
@@ -3073,13 +3525,20 @@ test.tags("desktop");
 test("A saved form keeps its pending stage and avatar salesperson through reload and reopen", async () => {
     defineModels([StatusStage, StatusLead]);
     const { crm, server } = await startStatus();
-    const [previous, target] = server.env["crm.stage"].create([{ name: "New" }, { name: "Qualified" }]);
+    const [previous, target] = server.env["crm.stage"].create([
+        { name: "New" },
+        { name: "Qualified" },
+    ]);
     const [oldUser, newUser] = server.env["res.users"].create([{ name: "Lee" }, { name: "Pat" }]);
-    const [lead] = server.env[LEAD].create([{ name: "Harbor", stage_id: previous, user_id: oldUser }]);
+    const [lead] = server.env[LEAD].create([
+        { name: "Harbor", stage_id: previous, user_id: oldUser },
+    ]);
     const { cache } = makeCache();
     rpc.setCache(cache);
     after(() => rpc.setCache(null));
-    const savedReads = new Map(["get_views", "search_read"].map((method) => [method, Promise.withResolvers()]));
+    const savedReads = new Map(
+        ["get_views", "search_read"].map((method) => [method, Promise.withResolvers()])
+    );
     patchWithCleanup(cache.indexedDB, {
         async write(table) {
             const result = await super.write(...arguments);
@@ -3105,24 +3564,37 @@ test("A saved form keeps its pending stage and avatar salesperson through reload
     });
     patchWithCleanup(crm.offline, {
         async readMany2XRecords(model, ids) {
-            return model === "res.users" && ids.includes(newUser) ? [{ id: newUser, display_name: "Pat" }] : [];
+            return model === "res.users" && ids.includes(newUser)
+                ? [{ id: newUser, display_name: "Pat" }]
+                : [];
         },
     });
     const props = {
-        type: "form", resModel: LEAD, resId: lead, noBreadcrumbs: true,
+        type: "form",
+        resModel: LEAD,
+        resId: lead,
+        noBreadcrumbs: true,
         arch: `<form js_class="crm_form">
             <header><field name="stage_id" widget="statusbar" options="{'clickable': true}"/></header>
             <field name="name"/><field name="user_id" widget="many2one_avatar_user"/>
         </form>`,
     };
-    const findForm = (view) => findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
+    const findForm = (view) =>
+        findComponent(view, (component) => typeof component.getOfflineLeadHelper === "function");
     const online = findForm(await mountView(props));
-    await Promise.all([snapshotReady.promise, ...[...savedReads.values()].map(({ promise }) => promise)]);
+    await Promise.all([
+        snapshotReady.promise,
+        ...[...savedReads.values()].map(({ promise }) => promise),
+    ]);
     expect(snapshot.data.records[0].stage_id.id).toBe(previous);
     cache.ramCache.invalidate();
     const held = Promise.withResolvers();
     after(() => held.resolve());
-    for (const [model, method] of [[LEAD, "get_views"], [LEAD, "web_read"], ["crm.stage", "search_read"]]) {
+    for (const [model, method] of [
+        [LEAD, "get_views"],
+        [LEAD, "web_read"],
+        ["crm.stage", "search_read"],
+    ]) {
         onRpc(model, method, async ({ parent }) => {
             await held.promise;
             return parent();
@@ -3131,10 +3603,16 @@ test("A saved form keeps its pending stage and avatar salesperson through reload
     crm.state.crmLost = true;
     crm.state.entries = [
         save("edit", lead, { stage_id: target, user_id: newUser }),
-        { ...refusedNote("note", "Visited"), state: "pending", value: {
-            kind: "message_post",
-            request: { params: { thread_id: lead, thread_model: LEAD, post_data: { body: "Visited" } } },
-        } },
+        {
+            ...refusedNote("note", "Visited"),
+            state: "pending",
+            value: {
+                kind: "message_post",
+                request: {
+                    params: { thread_id: lead, thread_model: LEAD, post_data: { body: "Visited" } },
+                },
+            },
+        },
     ];
     expect(crm.getPrimedList("stages")).toBe(undefined);
     await online.model.root.load();
@@ -3157,7 +3635,11 @@ async function mountStatusKanban({ rotting = false } = {}) {
     const { crm, server } = await startStatus();
     const action = { id: 17, xml_id: "crm.crm_lead_action_pipeline", res_model: LEAD };
     const currentController = { action };
-    patchWithCleanup(crm.action, { get currentController() { return currentController; } });
+    patchWithCleanup(crm.action, {
+        get currentController() {
+            return currentController;
+        },
+    });
     const [stage] = server.env["crm.stage"].create([{ name: "New" }]);
     const [lead] = server.env[LEAD].create([
         { name: "Harbor", stage_id: stage, priority: "1", is_rotting: rotting },
@@ -3172,7 +3654,7 @@ async function mountStatusKanban({ rotting = false } = {}) {
         getAccessVersion: async () => ({ version: 1 }),
         getSnapshotMembership: async () => [],
         getPipeline: async () => pipeline,
-        listPipelineChoices: async () => pipeline ? [pipeline] : [],
+        listPipelineChoices: async () => (pipeline ? [pipeline] : []),
     };
     crm.checkedCompanies = true;
     patchWithCleanup(crm, {
@@ -3197,7 +3679,10 @@ async function mountStatusKanban({ rotting = false } = {}) {
         config: { actionId: action.id, actionXmlId: action.xml_id, cache: true },
         noBreadcrumbs: true,
     });
-    const controller = findComponent(view, (component) => component instanceof crmKanbanView.Controller);
+    const controller = findComponent(
+        view,
+        (component) => component instanceof crmKanbanView.Controller
+    );
     await waitFor(".o_column_progress .o_bar_has_records.bg-success");
     const { crmLoad } = controller.model;
     const disk = crmLoad.diskData.get("root");
@@ -3232,16 +3717,19 @@ function centerHit(selector) {
 
 test.tags("mobile");
 test("Show saved age, reasons and Review in the degraded CRM kanban control panel", async () => {
-    const { crm, lead, goOffline } = await mountStatusKanban();
+    const { crm, lead, goOffline } = await mountStatusKanban({ rotting: true });
     patchWithCleanup(crm, { readReviewLeads: async () => new Map([[lead, "Harbor"]]) });
     await goOffline();
 
     const kanbanLive = `.o_kanban_view .o_control_panel ${LIVE}`;
     await waitFor(`${kanbanLive} > span:text('Saved at 10:42')`);
+    expect(".o_kanban_header .badge[data-crm-offline-action='progress_filter']").toHaveText("1");
     expect(kanbanLive).toHaveCount(1);
     expect(kanbanLive).toHaveAttribute("aria-live", "polite");
     expect(liveMessages()).toEqual([
-        "1 change waiting to send", "Waiting for the connection.", "Saved at 10:42",
+        "1 change waiting to send",
+        "Waiting for the connection.",
+        "Saved at 10:42",
     ]);
     expect(WHY).toHaveAttribute("data-available-offline");
     expect(WHY).toHaveAttribute("data-crm-offline-action", "recovery");
@@ -3256,7 +3744,9 @@ test("Show saved age, reasons and Review in the degraded CRM kanban control pane
     expect(WHY).toHaveAttribute("aria-expanded", "true");
     const reasons = `${STATUS} .o_crm_offline_status_reasons li`;
     expect(`${reasons}:has(strong:text('Search:')) bdi`).toHaveText("Search needs a connection.");
-    expect(`${reasons}:has(strong:text('Progress filter:')) bdi`).toHaveText("Search needs a connection.");
+    expect(`${reasons}:has(strong:text('Progress filter:')) bdi`).toHaveText(
+        "Search needs a connection."
+    );
     await contains(WHY).click();
 
     expect(REVIEW).toHaveAttribute("aria-haspopup", "dialog");
@@ -3288,7 +3778,10 @@ function watchKanbanRequests() {
 }
 
 for (const hasCounts of [true, false]) {
-    test(`Refuse the offline progress filter ${hasCounts ? "with" : "without"} segment counts`, async () => {
+    const title = hasCounts
+        ? "Refuse the offline progress filter with segment counts"
+        : "A populated offline column without segment counts has no progress filter tab stop";
+    test(title, async () => {
         const { crm, controller, goOffline } = await mountStatusKanban();
         const { progressBarState } = controller;
         const loadedCounts = progressBarState._pbCounts;
@@ -3300,26 +3793,36 @@ for (const hasCounts of [true, false]) {
         }
         await animationFrame();
         const cards = ".o_kanban_group .o_kanban_record";
-        const bar = `.o_kanban_group .o_column_progress .o_bar_has_records${hasCounts ? ".bg-success" : "[role='button']"}`;
         const before = queryAllTexts(cards);
         expect(before).toHaveLength(2);
+        const progress = ".o_kanban_group:has(.o_kanban_record) .o_column_progress";
+        if (!hasCounts) {
+            expect(progress).toHaveCount(1);
+            expect(`${progress} .progress-bar.o_bar_has_records`).toHaveCount(0);
+            expect(`${progress} :is(button, [role='button'], [tabindex])`).toHaveCount(0);
+            expect(`${progress} :focusable`).toHaveCount(0);
+            return;
+        }
+        const bar = `${progress} .progress-bar.o_bar_has_records.bg-success`;
         const target = queryOne(bar);
         expect(target.contains(centerHit(bar))).toBe(true);
-        if (hasCounts) {
-            expect(bar).toHaveAttribute("role", "button");
-            expect(bar).not.toHaveAttribute("aria-valuenow");
-            expect(bar).toHaveAttribute("aria-label", `Progress filter unavailable: ${target.dataset.tooltip}`);
-            expect(target.dataset.tooltip).toMatch(/^1 \S/);
-        } else {
-            expect(bar).toHaveAttribute("aria-label", "Progress filter");
-            expect(".o_column_progress .progress-bar.o_bar_has_records").toHaveCount(0);
-        }
+        expect(bar).toHaveAttribute("role", "button");
+        expect(bar).not.toHaveAttribute("aria-valuenow");
+        expect(bar).toHaveAttribute(
+            "aria-label",
+            `Progress filter unavailable: ${target.dataset.tooltip}`
+        );
+        expect(target.dataset.tooltip).toMatch(/^1 \S/);
         expect(bar).toHaveAttribute("aria-disabled", "true");
-        expect(document.getElementById(target.getAttribute("aria-describedby"))).toHaveText("Search needs a connection.");
+        expect(document.getElementById(target.getAttribute("aria-describedby"))).toHaveText(
+            "Search needs a connection."
+        );
         const requests = watchKanbanRequests();
         await contains(bar).click();
         expect(liveMessages()).toEqual([
-            "1 change waiting to send", "Search needs a connection.", "Saved at 10:42",
+            "1 change waiting to send",
+            "Search needs a connection.",
+            "Saved at 10:42",
         ]);
         expect(".o_column_progress .progress-bar-striped").toHaveCount(0);
         expect(queryAllTexts(cards)).toEqual(before);
@@ -3341,7 +3844,13 @@ test("Refuse the rotting badge filter while the CRM pipeline is degraded", async
     const cards = ".o_kanban_group .o_kanban_record";
     const reason = String(crmOfflineReasons.search_unavailable);
     expect(badge).toHaveText("1");
-    for (const attribute of ["role", "tabindex", "data-crm-offline-action", "aria-disabled", "aria-describedby"]) {
+    for (const attribute of [
+        "role",
+        "tabindex",
+        "data-crm-offline-action",
+        "aria-disabled",
+        "aria-describedby",
+    ]) {
         expect(badge).not.toHaveAttribute(attribute);
     }
 
@@ -3358,7 +3867,9 @@ test("Refuse the rotting badge filter while the CRM pipeline is degraded", async
     expect(badge).toHaveAttribute("role", "button");
     expect(badge).toHaveAttribute("tabindex", "0");
     expect(badge).toHaveAttribute("aria-disabled", "true");
-    expect(document.getElementById(target.getAttribute("aria-describedby"))?.textContent).toBe(reason);
+    expect(document.getElementById(target.getAttribute("aria-describedby"))?.textContent).toBe(
+        reason
+    );
     expect(LIVE).toHaveAttribute("aria-live", "polite");
 
     const requests = watchKanbanRequests();
@@ -3381,12 +3892,22 @@ async function checkDesktopReview({ refusedBeforePending, retainRefusedNote }) {
     const { crm } = await startStatus();
     const visible = save("visible", 1);
     const hidden = save("hidden", 2, { priority: "1" });
-    const refused = save("create", null, { name: "Own opportunity" }, { state: "rejected", reason: "state" });
-    const blocked = save("move", null, { stage_id: 8 }, {
-        creates: false,
-        state: "blocked",
-        dependency: refused.key,
-    });
+    const refused = save(
+        "create",
+        null,
+        { name: "Own opportunity" },
+        { state: "rejected", reason: "state" }
+    );
+    const blocked = save(
+        "move",
+        null,
+        { stage_id: 8 },
+        {
+            creates: false,
+            state: "blocked",
+            dependency: refused.key,
+        }
+    );
     const note = refusedNote("note", "<em>My note</em>", "<p>&lt;em&gt;My note&lt;/em&gt;</p>");
     const retriedNote = { ...note, key: "new-note", state: "pending", reason: undefined };
     let discarding = false;
@@ -3412,7 +3933,9 @@ async function checkDesktopReview({ refusedBeforePending, retainRefusedNote }) {
         },
         discardKeyed(handler, key) {
             expect.step([handler, key]);
-            crm.state.entries = crm.state.entries.filter((entry) => entry.key !== key && entry.dependency !== key);
+            crm.state.entries = crm.state.entries.filter(
+                (entry) => entry.key !== key && entry.dependency !== key
+            );
             return Promise.resolve(true);
         },
     });
@@ -3441,8 +3964,13 @@ async function checkDesktopReview({ refusedBeforePending, retainRefusedNote }) {
     expect(`${visibleRow} ${OPEN}`).toHaveAttribute("data-available-offline");
     expect(`${visibleRow} ${OPEN}`).toHaveClass("btn btn-secondary");
     expect(`${visibleRow} ${RETRY}, ${visibleRow} ${DISCARD}, ${hiddenRow} button`).toHaveCount(0);
-    expect(queryAllTexts(`${blockedRow} p`)).toEqual(["Waits for: Create an opportunity", "Your input"]);
-    expect(`${blockedRow} ${RETRY}, ${refusedRow} ${RETRY}, ${refusedRow} ${OPEN}, ${noteRow} ${OPEN}`).toHaveCount(0);
+    expect(queryAllTexts(`${blockedRow} p`)).toEqual([
+        "Waits for: Create an opportunity",
+        "Your input",
+    ]);
+    expect(
+        `${blockedRow} ${RETRY}, ${refusedRow} ${RETRY}, ${refusedRow} ${OPEN}, ${noteRow} ${OPEN}`
+    ).toHaveCount(0);
     expect(`${refusedRow} ${DISCARD}`).toHaveAttribute("data-available-offline");
     const noteInput = `${noteRow} .o_crm_offline_review_input`;
     expect(noteInput).toHaveText("<em>My note</em>");
@@ -3455,7 +3983,10 @@ async function checkDesktopReview({ refusedBeforePending, retainRefusedNote }) {
     await contains(`${noteRow} ${RETRY}`).click();
     const pendingNote = `${noteRow}:has(span:text('Waiting to send'))`;
     await waitFor(pendingNote);
-    expect.verifySteps([[CRM_OFFLINE_HANDLER, note.key], [1, 2, 9]]);
+    expect.verifySteps([
+        [CRM_OFFLINE_HANDLER, note.key],
+        [1, 2, 9],
+    ]);
     expect(`${pendingNote} ${RETRY}, ${pendingNote} ${DISCARD}`).toHaveCount(0);
     expect(`${noteRow}:has(span:text('Not sent')) ${RETRY}`).toHaveCount(retainRefusedNote ? 1 : 0);
     if (!retainRefusedNote) {
@@ -3489,12 +4020,20 @@ async function checkDesktopReview({ refusedBeforePending, retainRefusedNote }) {
 }
 
 for (const [title, options] of [
-    ["Review authorized leads in the desktop menu and send a retry to the tail", {
-        refusedBeforePending: true, retainRefusedNote: false,
-    }],
-    ["Review authorized leads and route actions in the desktop menu", {
-        refusedBeforePending: false, retainRefusedNote: true,
-    }],
+    [
+        "Review authorized leads in the desktop menu and send a retry to the tail",
+        {
+            refusedBeforePending: true,
+            retainRefusedNote: false,
+        },
+    ],
+    [
+        "Review authorized leads and route actions in the desktop menu",
+        {
+            refusedBeforePending: false,
+            retainRefusedNote: true,
+        },
+    ],
 ]) {
     test.tags("desktop");
     test(title, () => checkDesktopReview(options));
@@ -3521,7 +4060,9 @@ test("Review refuses a saved Form open if the controller changes during authoriz
     crm.state.entries = [save("waiting", 7)];
     const read = Promise.withResolvers();
     after(() => read.resolve(new Map()));
-    let controller = { action: { type: "ir.actions.act_window", res_model: LEAD, views: [[false, "form"]] } };
+    let controller = {
+        action: { type: "ir.actions.act_window", res_model: LEAD, views: [[false, "form"]] },
+    };
     patchWithCleanup(crm, { readReviewLeads: () => read.promise });
     patchWithCleanup(crm.action, {
         get currentController() {
@@ -3541,70 +4082,119 @@ test("Review refuses a saved Form open if the controller changes during authoriz
     expect.verifySteps([]);
 });
 
-for (const input of ["pointer", "keyboard"]) {
-    test.tags("mobile");
-    test(`Open the saved pipeline form from Review by ${input}`, async () => {
+for (const { input, preset, destination } of [
+    { input: "pointer", preset: "mobile", destination: "saved pipeline form" },
+    { input: "keyboard", preset: "mobile", destination: "saved pipeline form" },
+    { input: "pointer", preset: "desktop", destination: "already mounted form" },
+    { input: "keyboard", preset: "desktop", destination: "uncached pipeline form" },
+]) {
+    const testName =
+        destination === "saved pipeline form"
+            ? `Open the saved pipeline form from Review by ${input}`
+            : `Review Open on the ${destination} by ${input} does not request views offline`;
+    test.tags(preset);
+    test(testName, async () => {
         defineModels([StatusStage, StatusLead]);
         const actionId = 17;
-        defineActions([{
-            id: actionId,
-            xml_id: "crm.crm_lead_action_pipeline",
-            name: "Pipeline",
-            res_model: LEAD,
-            context: { default_type: "opportunity" },
-            cache: true,
-            views: [[false, "kanban"], [false, "form"]],
-        }]);
+        defineActions([
+            {
+                id: actionId,
+                xml_id: "crm.crm_lead_action_pipeline",
+                name: "Pipeline",
+                path: "crm",
+                res_model: LEAD,
+                context: { default_type: "opportunity" },
+                cache: true,
+                views: [
+                    [false, "kanban"],
+                    [false, "form"],
+                ],
+            },
+        ]);
         const setOffline = mockOffline();
-        onRpc(LEAD, "get_views", ({ kwargs }) => {
-            expect.step(kwargs.options.action_id);
-        });
         const { crm, server } = await startStatus();
         const [id] = server.env[LEAD].create([{ name: "Harbor" }]);
+        const store = await crm.getStore();
+        const snapshot = { records: [{ id, name: "Harbor" }], specification: { name: {} } };
+        expect(await store.saveLead(id, snapshot)).toBe(true);
         Object.assign(server.env[LEAD]._views, {
             kanban: `<kanban js_class="crm_kanban">
                 <templates><t t-name="card"><field name="name"/></t></templates>
             </kanban>`,
             form: `<form js_class="crm_form"><field name="name"/></form>`,
         });
+        const { cache } = makeCache();
+        setRPCCache(cache);
+        after(() => setRPCCache(null));
         const webClient = await mountWebClient();
         await crm.action.doAction(actionId);
         await contains(".o_kanban_record:text('Harbor')").click();
         const name = ".o_form_view .o_field_widget[name='name']";
-        const title = ".o_navbar_breadcrumbs .o_last_breadcrumb_item";
+        const title =
+            preset === "mobile"
+                ? ".o_navbar_breadcrumbs .o_last_breadcrumb_item"
+                : ".o_control_panel_breadcrumbs .o_last_breadcrumb_item";
         await waitFor(`${name} input`);
         expect(`${name} input`).toHaveValue("Harbor");
         expect(title).toHaveText("Harbor");
-        expect.verifySteps([actionId]);
-        await crm.action.restore();
-        const controller = findComponent(webClient, (c) => c instanceof crmKanbanView.Controller);
-        const search = controller.env.searchModel;
-        const { domain, groupBy } = controller.model.root;
-        const pipeline = {
-            actionId, path: "/odoo/crm", viewType: "kanban", teamId: false,
-            search: search.getCurrentSearch(), searchState: search.exportState(), domain, groupBy,
-            savedAt: Date.now(),
-        };
-        search.state.savedPipeline = { generation: crm.generation, pipeline };
-        const snapshot = {
-            data: { records: [{ id, name: "Harbor" }], specification: { name: {} } },
-            savedAt: Date.now(),
-        };
-        patchWithCleanup(crm, {
-            readSaved(method, args, ...rest) {
-                if (method === "getLead" && args[0] === id && this.canUseSavedData()) {
-                    return Promise.resolve(snapshot);
-                }
-                return super.readSaved(method, args, ...rest);
+        if (destination !== "already mounted form") {
+            await crm.action.restore();
+            const controller = findComponent(
+                webClient,
+                (c) => c instanceof crmKanbanView.Controller
+            );
+            const search = controller.env.searchModel;
+            const { domain, groupBy } = controller.model.root;
+            const pipeline = {
+                actionId,
+                path: "/odoo/crm",
+                viewType: "kanban",
+                teamId: false,
+                search: search.getCurrentSearch(),
+                searchState: search.exportState(),
+                domain,
+                groupBy,
+                savedAt: Date.now(),
+            };
+            search.state.savedPipeline = { generation: crm.generation, pipeline };
+        }
+        if (destination !== "saved pipeline form") {
+            setRPCCache(makeCache().cache);
+        }
+        const entry =
+            destination === "already mounted form"
+                ? { ...refusedNote("note", "Call next week"), state: "pending", reason: undefined }
+                : save("edit", id);
+        if (entry.value.kind === "message_post") {
+            entry.value.request.params.thread_id = id;
+        }
+        crm.state.entries = [entry];
+        await setOffline(true);
+        if (destination !== "already mounted form") {
+            await waitUntil(() => crm.isLeadSaved(id));
+        }
+        const mounted = crm.action.currentController;
+        patchWithCleanup(crm.action, {
+            switchView(...args) {
+                expect.step("switch view");
+                return super.switchView(...args);
             },
         });
-        crm.state.entries = [save("edit", id)];
-        await setOffline(true);
+        const onRequest = ({ detail }) => {
+            if (detail.data.params.model === LEAD && detail.data.params.method === "get_views") {
+                expect.step("get_views");
+            }
+        };
+        rpcBus.addEventListener("RPC:REQUEST", onRequest);
+        after(() => rpcBus.removeEventListener("RPC:REQUEST", onRequest));
         await contains(REVIEW).click();
-        const open = `${DIALOG} ${OPEN}`;
+        const panel = preset === "mobile" ? DIALOG : MENU;
+        const open = `${panel} ${OPEN}`;
         await waitFor(open);
         expect(open).toBeEnabled();
-        expect(`${DIALOG} main`).not.toHaveAttribute("aria-disabled");
+        if (preset === "mobile") {
+            expect(`${DIALOG} main`).not.toHaveAttribute("aria-disabled");
+        }
         if (input === "keyboard") {
             queryOne(open).focus();
             expect(open).toBeFocused();
@@ -3612,14 +4202,122 @@ for (const input of ["pointer", "keyboard"]) {
         } else {
             await contains(open).click();
         }
+        if (destination === "uncached pipeline form") {
+            const row = reviewRow(panel, "Edit a lead");
+            await waitFor(`${row} [role=status]:text('This lead could not be opened.')`);
+            expect(open).toBeEnabled();
+            expect(`${row} [role=group]`).toHaveAttribute("aria-busy", "false");
+            expect(crm.action.currentController).toBe(mounted);
+        } else {
+            await waitForNone(panel);
+            await waitFor(name);
+            expect(title).toHaveText("Harbor");
+            expect(crm.action.currentController.action.id).toBe(actionId);
+            expect(crm.action.currentController.getLocalState().resId).toBe(id);
+            if (destination === "already mounted form") {
+                expect(crm.action.currentController).toBe(mounted);
+            } else {
+                expect(name).toHaveText("Harbor");
+            }
+        }
+        expect.verifySteps(destination === "saved pipeline form" ? ["switch view"] : []);
+    });
+}
+
+class StatusLostReason extends models.Model {
+    _name = "crm.lost.reason";
+    name = fields.Char();
+    active = fields.Boolean();
+}
+
+for (const [preset, control, goBack] of [
+    ["desktop", "browser history", () => browser.history.back()],
+    ["desktop", "the breadcrumb", () => contains(".o_control_panel li.o_back_button > a").click()],
+    ["mobile", "Back", () => contains("button.o_back_button[data-available-offline]").click()],
+]) {
+    test.tags(preset);
+    test(`Review opens another saved lead on ${preset} and returns via ${control}`, async () => {
+        defineModels([StatusStage, StatusLead, StatusLostReason]);
+        const actionId = 17;
+        defineActions([
+            {
+                id: actionId,
+                xml_id: "crm.crm_lead_action_pipeline",
+                name: "Pipeline",
+                path: "crm",
+                res_model: LEAD,
+                context: { default_type: "opportunity" },
+                cache: true,
+                views: [
+                    [false, "kanban"],
+                    [false, "form"],
+                ],
+            },
+        ]);
+        const setOffline = mockOffline();
+        const { crm, server } = await startStatus();
+        crm.checkedCompanies = true;
+        const [stage] = server.env["crm.stage"].create([{ name: "New" }]);
+        const [source, target] = server.env[LEAD].create([
+            { name: "Harbor", stage_id: stage },
+            { name: "Pier", stage_id: stage },
+        ]);
+        Object.assign(server.env[LEAD]._views, {
+            kanban: `<kanban js_class="crm_kanban" default_group_by="stage_id">
+                <templates><t t-name="card"><field name="name"/></t></templates>
+            </kanban>`,
+            form: `<form js_class="crm_form"><field name="name"/></form>`,
+        });
+        const { cache } = makeCache();
+        setRPCCache(cache);
+        after(() => setRPCCache(null));
+        const store = await crm.getStore();
+        for (const [id, name] of [
+            [source, "Harbor"],
+            [target, "Pier"],
+        ]) {
+            const snapshot = { records: [{ id, name }], specification: { name: {} } };
+            expect(await store.saveLead(id, snapshot)).toBe(true);
+        }
+        await mountWebClient();
+        await crm.action.doAction(actionId);
+        await waitUntil(() => crm.state.pipelines.some((entry) => entry.actionId === actionId));
+        const pipeline = await store.getPipeline();
+        expect(await store.savePipeline({ ...pipeline, bootData: [] })).toBe(true);
+        await crm.action.switchView("form", { resId: source, resIds: [source, target] });
+        const panel = preset === "mobile" ? DIALOG : MENU;
+        const name = ".o_form_view .o_field_widget[name='name']";
+        await waitFor(`${name} input`);
+        expect(`${name} input`).toHaveValue("Harbor");
+        const mounted = crm.action.currentController;
+        crm.state.entries = [save("edit", target, { name: "Pier" })];
+        await setOffline(true);
+
+        const viewLoads = [];
+        patchWithCleanup(getService("view"), {
+            loadViews(...args) {
+                viewLoads.push(args[0].resModel);
+                return super.loadViews(...args);
+            },
+        });
+        await contains(REVIEW).click();
+        await contains(`${panel} ${OPEN}`).click();
+        await waitForNone(panel);
         await waitFor(name);
-        expect(name).toHaveText("Harbor");
-        await waitForNone(DIALOG);
-        expect(title).toHaveText("Harbor");
-        expect(DIALOG).toHaveCount(0);
-        expect(crm.action.currentController.action.id).toBe(actionId);
-        expect(crm.action.currentController.props.resId).toBe(id);
-        expect.verifySteps([]);
+        expect(queryAll(`${name} input`)[0]?.value ?? queryOne(name).textContent).toBe("Pier");
+        expect(crm.action.currentController).toBe(mounted);
+        expect(mounted.getLocalState().modelState.config.resIds).toEqual([target]);
+        expect(location.pathname).toBe(`/odoo/crm/${target}`);
+        expect(viewLoads).toEqual([]);
+
+        await goBack();
+        await waitUntil(() => crm.action.currentController.view.type === "kanban", {
+            message: () =>
+                `Pipeline did not reopen: ${crm.state.navigationReason || location.href}`,
+        });
+        await waitFor(".o_kanban_record:text('Harbor')");
+        expect(".o_form_view").toHaveCount(0);
+        expect(location.pathname).toBe("/odoo/crm");
     });
 }
 
@@ -3706,7 +4404,9 @@ test("Hide old lead names, work and storage notices in the mobile review", async
     expect(liveMessages()).toEqual([PAUSED]);
     expect(REVIEW).toHaveCount(0);
     expect(`${DIALOG} .o_crm_offline_review`).toHaveText(PAUSED);
-    expect(`${DIALOG} .o_crm_offline_review_entry, ${DIALOG} ${OPEN}, ${DIALOG} ${RETRY}, ${DIALOG} ${DISCARD}`).toHaveCount(0);
+    expect(
+        `${DIALOG} .o_crm_offline_review_entry, ${DIALOG} ${OPEN}, ${DIALOG} ${RETRY}, ${DIALOG} ${DISCARD}`
+    ).toHaveCount(0);
 
     crm.onOwnerEnded(scope, "versionchange");
     await animationFrame();
@@ -3737,7 +4437,12 @@ describe("Pipeline reads", () => {
         _name = "crm.lead";
         name = fields.Char();
         stage_id = fields.Many2one({ relation: "crm.stage" });
-        priority = fields.Selection({ selection: [["0", "Normal"], ["1", "High"]] });
+        priority = fields.Selection({
+            selection: [
+                ["0", "Normal"],
+                ["1", "High"],
+            ],
+        });
         _records = [{ id: 1, name: "Harbor", stage_id: 1, priority: "1" }];
     }
 
@@ -3764,7 +4469,12 @@ describe("Pipeline reads", () => {
         durableStorage.setup();
         const crypto = Reflect.get(globals, "crypto", window);
         const readSecret = "31".repeat(32);
-        patchWithCleanup(window, { get crypto() { return crypto; }, isSecureContext: true });
+        patchWithCleanup(window, {
+            get crypto() {
+                return crypto;
+            },
+            isSecureContext: true,
+        });
         patchWithCleanup(session, { browser_cache_secret: readSecret });
         const scopeResponse = Promise.withResolvers();
         after(scopeResponse.resolve);
@@ -3775,7 +4485,9 @@ describe("Pipeline reads", () => {
                 is_internal_user: true,
                 registry_hash: session.registry_hash,
                 user_companies: {
-                    allowed_companies: Object.fromEntries(serverState.companies.map((company) => [company.id, company])),
+                    allowed_companies: Object.fromEntries(
+                        serverState.companies.map((company) => [company.id, company])
+                    ),
                     current_company: serverState.companies[0].id,
                 },
             };
@@ -3785,8 +4497,13 @@ describe("Pipeline reads", () => {
             return info;
         });
         onRpc("/crm/offline/ready", () => ({
-            ready: false, v: 1, registry_hash: session.registry_hash, access_signature: ACCESS_SIGNATURE,
-            onchange_fields: [], unsafe_paths: [], wrap_key: "12".repeat(32),
+            ready: false,
+            v: 1,
+            registry_hash: session.registry_hash,
+            access_signature: ACCESS_SIGNATURE,
+            onchange_fields: [],
+            unsafe_paths: [],
+            wrap_key: "12".repeat(32),
         }));
         mockService("crm_offline", { isPhoneOrApp: () => false });
         const app = await makeTestApp();
@@ -3797,11 +4514,22 @@ describe("Pipeline reads", () => {
         expect(owner).toMatchObject({ db: session.db, uid: user.userId, state: "active" });
         expect(await readJournal.hasBacklog(owner)).toBe(false);
         const { revision } = await readJournal.getKeys(owner);
-        expect(await readJournal.updateKeys(owner, { readKey: await importReadKey(readSecret) }, revision)).toBe(true);
+        expect(
+            await readJournal.updateKeys(
+                owner,
+                { readKey: await importReadKey(readSecret) },
+                revision
+            )
+        ).toBe(true);
         const options = { isCurrent: () => crm.isCurrent(generation) };
         const pipeline = {
-            path: "/odoo/crm", actionId: ACTION_ID, viewType: type, teamId: false,
-            search: { facets: [], key: "" }, searchState: {}, savedAt: Date.now(),
+            path: "/odoo/crm",
+            actionId: ACTION_ID,
+            viewType: type,
+            teamId: false,
+            search: { facets: [], key: "" },
+            searchState: {},
+            savedAt: Date.now(),
         };
         const store = await crm.getStore();
         expect(await store?.listPipelineChoices(options)).toEqual([]);
@@ -3815,7 +4543,11 @@ describe("Pipeline reads", () => {
         patchWithCleanup(CrmSearchModel.prototype, {
             getSavedPipeline() {
                 const { crmOffline } = this.env;
-                if (saved && crmOffline.canUseSavedData() && crmOffline.isCurrent(saved.generation)) {
+                if (
+                    saved &&
+                    crmOffline.canUseSavedData() &&
+                    crmOffline.isCurrent(saved.generation)
+                ) {
                     return saved.pipeline;
                 }
             },
@@ -3827,12 +4559,21 @@ describe("Pipeline reads", () => {
                 const { domain, groupBy, orderBy, limit, offset } = config;
                 saved = {
                     generation: crm.generation,
-                    pipeline: { ...pipeline, domain, groupBy, orderBy, extent: { limit, offset, columns: [] } },
+                    pipeline: {
+                        ...pipeline,
+                        domain,
+                        groupBy,
+                        orderBy,
+                        extent: { limit, offset, columns: [] },
+                    },
                 };
             },
             mount: async (readDomain = domain, props) => {
                 const view = await mountView({
-                    type, resModel: "crm.lead", arch: views[type].arch, domain: readDomain,
+                    type,
+                    resModel: "crm.lead",
+                    arch: views[type].arch,
+                    domain: readDomain,
                     noContentHelp: "No opportunities match this search.",
                     ...props,
                     config: {
@@ -3842,8 +4583,13 @@ describe("Pipeline reads", () => {
                         isReloadingController: true,
                     },
                 });
-                const controller = findComponent(view, (component) => component instanceof views[type].Controller);
-                const roots = await Promise.all([...app.roots].map(async (root) => [await root.promise, root]));
+                const controller = findComponent(
+                    view,
+                    (component) => component instanceof views[type].Controller
+                );
+                const roots = await Promise.all(
+                    [...app.roots].map(async (root) => [await root.promise, root])
+                );
                 const root = roots.find(([component]) => component === view)[1];
                 return { controller, unmount: () => root.destroy() };
             },
@@ -3871,8 +4617,20 @@ describe("Pipeline reads", () => {
                 }
                 diskStarted.resolve();
                 await disk.promise;
-                onHit({ groups: [{ stage_id: [1, "New"], __count: 1, __records: [{ id: 12, name: "Old copy" }],
-                    __extra_domain: [["stage_id", "=", 1]] }], length: 1 }, Date.now());
+                onHit(
+                    {
+                        groups: [
+                            {
+                                stage_id: [1, "New"],
+                                __count: 1,
+                                __records: [{ id: 12, name: "Old copy" }],
+                                __extra_domain: [["stage_id", "=", 1]],
+                            },
+                        ],
+                        length: 1,
+                    },
+                    Date.now()
+                );
             },
         });
         let reads = 0;
@@ -3948,14 +4706,25 @@ describe("Pipeline reads", () => {
             }
             onRpc(LEAD, "web_read_group", () => {
                 calls.push("web_read_group");
-                return { groups: [{ stage_id: [1, "New"], __count: 0, __records: [],
-                    __extra_domain: [["stage_id", "=", 1]] }], length: 1 };
+                return {
+                    groups: [
+                        {
+                            stage_id: [1, "New"],
+                            __count: 0,
+                            __records: [],
+                            __extra_domain: [["stage_id", "=", 1]],
+                        },
+                    ],
+                    length: 1,
+                };
             });
             onRpc(LEAD, "web_save", async ({ parent }) => {
                 const result = await parent();
                 calls.push("web_save");
                 activated.resolve();
-                await waitUntil(() => storage === "unavailable" ? crm.requiresNetworkRead() : clears > 0);
+                await waitUntil(() =>
+                    storage === "unavailable" ? crm.requiresNetworkRead() : clears > 0
+                );
                 if (storage === "overlapping") {
                     rpcBus.trigger("CLEAR-CACHES");
                 }
@@ -3965,19 +4734,29 @@ describe("Pipeline reads", () => {
                 calls.push("web_read");
                 return parent();
             });
-            const arch = views.kanban.arch.replace("<kanban ",
-                '<kanban sample="1" on_create="quick_create" quick_create_view="form" ');
-            const { controller: { env, model } } = await mount([], { arch });
+            const arch = views.kanban.arch.replace(
+                "<kanban ",
+                '<kanban sample="1" on_create="quick_create" quick_create_view="form" '
+            );
+            const {
+                controller: { env, model },
+            } = await mount([], { arch });
             WebClient.prototype.registerServiceWorker.call({
                 env,
                 serviceWorkerActivationResolvers: Promise.withResolvers(),
             });
-            expect(await registered.promise).toEqual(["/web/service-worker.js", { scope: "/odoo" }]);
+            expect(await registered.promise).toEqual([
+                "/web/service-worker.js",
+                { scope: "/odoo" },
+            ]);
             await waitFor(".o_view_sample_data .o_kanban_record");
-            const finish = storage === "checking at boot" ? crm.beginRevalidation({ onlineBoot: true }) : null;
+            const finish =
+                storage === "checking at boot" ? crm.beginRevalidation({ onlineBoot: true }) : null;
             const { crmLoad, root } = model;
             await contains(".o-kanban-button-new").click();
-            await contains(".o_kanban_quick_create [name=name] input").edit("New from the server", { confirm: "tab" });
+            await contains(".o_kanban_quick_create [name=name] input").edit("New from the server", {
+                confirm: "tab",
+            });
             await contains(".o_kanban_add").click();
             await waitFor(".o_kanban_record:contains('New from the server')");
             expect(crm.requiresNetworkRead()).toBe(true);
@@ -3990,7 +4769,9 @@ describe("Pipeline reads", () => {
             finish?.();
             await animationFrame();
             expect(calls).toEqual(["web_read_group", "web_save", "web_read"]);
-            expect(crm.requiresNetworkRead()).toBe(["unavailable", "checking at boot"].includes(storage));
+            expect(crm.requiresNetworkRead()).toBe(
+                ["unavailable", "checking at boot"].includes(storage)
+            );
             expect(model.root).toBe(root);
             expect(model.crmLoad).toBe(crmLoad);
             expect(".o_kanban_record:contains('New from the server')").toHaveCount(1);
@@ -4005,9 +4786,12 @@ describe("Pipeline reads", () => {
     test.tags("desktop");
     test("Load more saves the expanded kanban after a healthy cache clear", async () => {
         const { crm, mount } = await setupRead("kanban");
-        MockServer.env[LEAD].create(Array.from({ length: 6 }, (_, index) => ({
-            name: `Opportunity ${index + 2}`, stage_id: 1,
-        })));
+        MockServer.env[LEAD].create(
+            Array.from({ length: 6 }, (_, index) => ({
+                name: `Opportunity ${index + 2}`,
+                stage_id: 1,
+            }))
+        );
         const store = await crm.getStore();
         const captures = [];
         patchWithCleanup(crm, {
@@ -4034,12 +4818,16 @@ describe("Pipeline reads", () => {
             return parent();
         });
 
-        const { controller: { model } } = await mount([]);
+        const {
+            controller: { model },
+        } = await mount([]);
         await waitUntil(() => captures.length === 1);
         expect(await captures[0]).toBe(true);
         const { root, crmLoad } = model;
         const more = ".o_kanban_load_more button";
-        const columnExtent = (loadedCount) => ({ extent: { columns: [{ count: 7, loadedCount, offset: 0 }] } });
+        const columnExtent = (loadedCount) => ({
+            extent: { columns: [{ count: 7, loadedCount, offset: 0 }] },
+        });
         expect(await store.getPipeline(null)).toMatchObject(columnExtent(2));
 
         rpcBus.trigger("CLEAR-CACHES");
@@ -4074,17 +4862,26 @@ describe("Pipeline reads", () => {
         expect(await store.getPipeline(null)).toBe(undefined);
         expect(".o_kanban_record").toHaveCount(7);
         expect(requests).toEqual([
-            "web_read_group", ["web_search_read", 4, 0], ["web_search_read", 6, 0], ["web_search_read", 8, 0],
+            "web_read_group",
+            ["web_search_read", 4, 0],
+            ["web_search_read", 6, 0],
+            ["web_search_read", 8, 0],
         ]);
     });
 
-    for (const fence of ["saved source", "targeted clear", "prior access change", "later access change", "company switch"]) {
+    for (const fence of [
+        "saved source",
+        "targeted clear",
+        "prior access change",
+        "later access change",
+        "company switch",
+    ]) {
         test.tags("desktop");
         test(`Cache clear does not restore a pipeline after a ${fence}`, async () => {
             const { crm } = await setupRead("list");
             const store = await crm.getStore();
             const originalScope = await store.forCompanyScope(crm.companySelection);
-            const pipeline = { ...await store.getPipeline(null), domain, leadIds: [1] };
+            const pipeline = { ...(await store.getPipeline(null)), domain, leadIds: [1] };
             const token = crm.beginPipelineLoad();
             const { onSource } = crm.cacheOptions(token);
             if (fence === "saved source") {
@@ -4101,7 +4898,9 @@ describe("Pipeline reads", () => {
             patchWithCleanup(crm, {
                 capture(method, args, token, savedAt, access) {
                     if (access) {
-                        recapture = hold.promise.then(() => super.capture(method, args, token, savedAt, access));
+                        recapture = hold.promise.then(() =>
+                            super.capture(method, args, token, savedAt, access)
+                        );
                         return recapture;
                     }
                     return super.capture(...arguments);
@@ -4116,7 +4915,9 @@ describe("Pipeline reads", () => {
                 } else {
                     const { allowed_company_ids: companies } = user.context;
                     after(() => user.updateContext({ allowed_company_ids: companies }));
-                    user.updateContext({ allowed_company_ids: [Math.max(...companies) + 1, ...companies] });
+                    user.updateContext({
+                        allowed_company_ids: [Math.max(...companies) + 1, ...companies],
+                    });
                     crm.onCompaniesChanged();
                     expect(crm.isLoadCurrent(token)).toBe(false);
                     expect(await (await crm.getStore()).getPipeline(null)).toBe(undefined);
@@ -4144,7 +4945,9 @@ describe("Pipeline reads", () => {
             patchWithCleanup(store, {
                 savePipeline(pipeline, options) {
                     if (!firstSave) {
-                        firstSave = pendingSave.promise.then(() => super.savePipeline(pipeline, options));
+                        firstSave = pendingSave.promise.then(() =>
+                            super.savePipeline(pipeline, options)
+                        );
                         return firstSave;
                     }
                     return super.savePipeline(pipeline, options);
@@ -4158,21 +4961,30 @@ describe("Pipeline reads", () => {
                     return parent();
                 });
             }
-            const props = type === "kanban" ? {
-                arch: views.kanban.arch.replace("<templates>",
-                    `<progressbar field="priority" colors='{"1":"success"}'/><templates>`),
-            } : undefined;
+            const props =
+                type === "kanban"
+                    ? {
+                          arch: views.kanban.arch.replace(
+                              "<templates>",
+                              `<progressbar field="priority" colors='{"1":"success"}'/><templates>`
+                          ),
+                      }
+                    : undefined;
             const { controller } = await mount(domain, props);
             const { model } = controller;
             await waitFor(record);
-            await waitUntil(() => model.crmLoad?.network && !model.crmLoad.pending && Boolean(firstSave));
+            await waitUntil(
+                () => model.crmLoad?.network && !model.crmLoad.pending && Boolean(firstSave)
+            );
             const { crmLoad, root } = model;
             const previousAccess = await crmLoad.access;
             const previousHistory = crm.beginHistoryLoad(1);
             expect(crm.isLoadCurrent(previousHistory)).toBe(true);
             const expectedCounts = Object.fromEntries(reads.map((name) => [name, 1]));
             expect(counts).toEqual(expectedCounts);
-            crm.env.bus.addEventListener("CRM_OFFLINE:REVALIDATED", () => expect.step("revalidated"));
+            crm.env.bus.addEventListener("CRM_OFFLINE:REVALIDATED", () =>
+                expect.step("revalidated")
+            );
 
             rpcBus.trigger("CLEAR-CACHES");
             expect(crm.requiresNetworkRead()).toBe(true);
@@ -4187,7 +4999,11 @@ describe("Pipeline reads", () => {
             const choices = await store.listPipelineChoices({ isCurrent: () => crm.ownerActive });
             expect(choices).toHaveLength(1);
             expect(choices[0]).toMatchObject({ teamId: false, viewType: type });
-            expect(await store.getPipeline(null)).toMatchObject({ domain, leadIds: [1], bootData: [] });
+            expect(await store.getPipeline(null)).toMatchObject({
+                domain,
+                leadIds: [1],
+                bootData: [],
+            });
             expect(crm.state.savedScopeBlocked).toBe(false);
             expect.verifySteps([]);
             expect(model.crmLoad).toBe(crmLoad);
@@ -4199,10 +5015,18 @@ describe("Pipeline reads", () => {
         for (const state of ["unsaved", "missing page", "retired", "revalidated"]) {
             test(`${type}: a held ${state} read shows recovery controls without starting a second read`, async () => {
                 const { crm, remember, mount } = await setupRead(type);
-                const seed = await mount(state === "unsaved" ? domain : [["name", "=", "Metadata seed"]]);
+                const seed = await mount(
+                    state === "unsaved" ? domain : [["name", "=", "Metadata seed"]]
+                );
                 seed.unmount();
                 if (state !== "unsaved") {
-                    remember({ domain, groupBy: type === "kanban" ? ["stage_id"] : [], orderBy: [], limit: 2, offset: 0 });
+                    remember({
+                        domain,
+                        groupBy: type === "kanban" ? ["stage_id"] : [],
+                        orderBy: [],
+                        limit: 2,
+                        offset: 0,
+                    });
                 }
                 const response = Promise.withResolvers();
                 const replacement = Promise.withResolvers();
@@ -4382,7 +5206,11 @@ describe("Pipeline reads", () => {
         });
 
         for (const retired of [false, true]) {
-            test(`${type}: ${retired ? "a retired RPC loss leaves the new read online" : "a late RPC error stays in the held helper"}`, async () => {
+            test(`${type}: ${
+                retired
+                    ? "a retired RPC loss leaves the new read online"
+                    : "a late RPC error stays in the held helper"
+            }`, async () => {
                 const { crm, mount } = await setupRead(type);
                 const started = Promise.withResolvers();
                 const reply = Promise.withResolvers();
@@ -4459,7 +5287,9 @@ describe("Pipeline reads", () => {
 
     test("List reconnects to the native pager's reset third page", async () => {
         const { crm, mount, remember } = await setupRead("list");
-        MockServer.env[LEAD].create(Array.from({ length: 6 }, (_, index) => ({ name: `Deal ${index + 1}` })));
+        MockServer.env[LEAD].create(
+            Array.from({ length: 6 }, (_, index) => ({ name: `Deal ${index + 1}` }))
+        );
         const deals = [["name", "ilike", "Deal"]];
         const { controller } = await mount(deals, { allowSelectors: true });
         const { model } = controller;
@@ -4496,12 +5326,19 @@ describe("Pipeline reads", () => {
             },
         });
         let connectionCut = true;
-        onRpc("/web/webclient/version_info", () => connectionCut ? new Response("", { status: 502 }) : ({}));
+        onRpc("/web/webclient/version_info", () =>
+            connectionCut ? new Response("", { status: 502 }) : {}
+        );
         onRpc("/crm/offline/ready", async () => {
             await authorized.promise;
             return {
-                ready: false, v: 1, registry_hash: session.registry_hash, access_signature: ACCESS_SIGNATURE,
-                onchange_fields: [], unsafe_paths: [], wrap_key: "12".repeat(32),
+                ready: false,
+                v: 1,
+                registry_hash: session.registry_hash,
+                access_signature: ACCESS_SIGNATURE,
+                onchange_fields: [],
+                unsafe_paths: [],
+                wrap_key: "12".repeat(32),
             };
         });
         const reads = [];
@@ -4598,7 +5435,10 @@ describe("Pipeline reads", () => {
         const companies = user.context.allowed_company_ids;
         onRpc("/web/webclient/version_info", () => ({}));
         onRpc("/web/session/get_session_info", () => ({
-            db: session.db, uid: user.userId, is_internal_user: true, registry_hash: session.registry_hash,
+            db: session.db,
+            uid: user.userId,
+            is_internal_user: true,
+            registry_hash: session.registry_hash,
             user_companies: {
                 allowed_companies: Object.fromEntries(companies.map((id) => [id, { id }])),
                 current_company: companies[0],
@@ -4607,8 +5447,13 @@ describe("Pipeline reads", () => {
         onRpc("/crm/offline/ready", async () => {
             await ready.promise;
             return {
-                ready: false, v: 1, registry_hash: session.registry_hash, access_signature: ACCESS_SIGNATURE,
-                onchange_fields: [], unsafe_paths: [], wrap_key: "12".repeat(32),
+                ready: false,
+                v: 1,
+                registry_hash: session.registry_hash,
+                access_signature: ACCESS_SIGNATURE,
+                onchange_fields: [],
+                unsafe_paths: [],
+                wrap_key: "12".repeat(32),
             };
         });
 
@@ -4628,7 +5473,9 @@ describe("Pipeline reads", () => {
         refresh.resolve();
         const { error } = await firstReply;
         expect(error).toBeInstanceOf(ConnectionLostError);
-        expect(error.message).toBe(new ConnectionLostError("/web/dataset/call_kw/crm.lead/web_search_read").message);
+        expect(error.message).toBe(
+            new ConnectionLostError("/web/dataset/call_kw/crm.lead/web_search_read").message
+        );
         await token.completion;
         expect(token.pending).toBe(false);
         expect(crm.isDegraded()).toBe(true);
@@ -4645,7 +5492,8 @@ describe("Pipeline reads", () => {
         ready.resolve();
         await revalidation;
         await waitUntil(() => !crm.state.checking && crm.checkedCompanies, {
-            message: () => `The List scope did not verify after reconnect: ${crm.state.scopeReason}`,
+            message: () =>
+                `The List scope did not verify after reconnect: ${crm.state.scopeReason}`,
         });
         expect(crm.checkedCompanies).toBe(true);
         await waitUntil(() => requests === 2);
@@ -4660,7 +5508,9 @@ describe("Pipeline reads", () => {
     });
 
     for (const retired of [false, true]) {
-        test(`CRM held read settlement: ${retired ? "ignore a retired loss after success" : "localize a current unexpected error"}`, async () => {
+        test(`CRM held read settlement: ${
+            retired ? "ignore a retired loss after success" : "localize a current unexpected error"
+        }`, async () => {
             const { crm } = await setupRead("list");
             let present;
             class ReadHarness extends Component {
@@ -4681,10 +5531,14 @@ describe("Pipeline reads", () => {
             if (retired) {
                 crm.state.crmLost = false;
                 const next = crm.beginPipelineLoad();
-                await present(Promise.resolve(), next, { onRelease: () => expect.step("another helper") });
+                await present(Promise.resolve(), next, {
+                    onRelease: () => expect.step("another helper"),
+                });
                 expect(crm.isLoadCurrent(next)).toBe(true);
                 expect.verifySteps([]);
-                read.reject(new ConnectionLostError("/web/dataset/call_kw/crm.lead/web_search_read"));
+                read.reject(
+                    new ConnectionLostError("/web/dataset/call_kw/crm.lead/web_search_read")
+                );
             } else {
                 read.reject(new Error("RPC diagnostics"));
             }
@@ -4700,11 +5554,14 @@ describe("Pipeline reads", () => {
     test("a grouped kanban restores navigation scroll only after the renderer mounts", async () => {
         const { crm, mount } = await setupRead("kanban");
         const stages = MockServer.env["crm.stage"].create([
-            { name: "Review" }, { name: "Qualified" }, { name: "Won" },
+            { name: "Review" },
+            { name: "Qualified" },
+            { name: "Won" },
         ]);
         for (const stage_id of stages) {
             MockServer.env["crm.lead"].create([
-                { name: "First opportunity", stage_id }, { name: "Second opportunity", stage_id },
+                { name: "First opportunity", stage_id },
+                { name: "Second opportunity", stage_id },
             ]);
         }
         const requested = Promise.withResolvers();
@@ -4745,7 +5602,9 @@ describe("Pipeline reads", () => {
 const inventory = () => getCrmOfflineControlReasons(() => undefined);
 
 function displayedReasons() {
-    return inventory().map(formatControlReasonRow).map(({ label, reasons }) => [String(label), reasons]);
+    return inventory()
+        .map(formatControlReasonRow)
+        .map(({ label, reasons }) => [String(label), reasons]);
 }
 
 test("Why names visible CRM actions once without including their hidden or online-disabled copies", () => {
@@ -4805,7 +5664,9 @@ test("Why names visible CRM actions once without including their hidden or onlin
         ["field_unavailable"],
         ["needs_connection"],
     ]);
-    expect(getFixture().querySelector("button[name=action_convert_to_opportunity]").disabled).toBe(true);
+    expect(getFixture().querySelector("button[name=action_convert_to_opportunity]").disabled).toBe(
+        true
+    );
 });
 
 test("Why lists Generate when mobile More is open at the cut and after it closes", () => {
@@ -4837,7 +5698,8 @@ test("Why lists Generate when mobile More is open at the cut and after it closes
     const original = fixture.querySelector("[data-hotkey=c]");
     const clone = fixture.querySelector("[accesskey=c]");
     const more = fixture.querySelector("[title=More]");
-    const generateReasons = () => displayedReasons().filter(([label]) => label !== "Other actions:");
+    const generateReasons = () =>
+        displayedReasons().filter(([label]) => label !== "Other actions:");
 
     expect(getComputedStyle(original).display).toBe("none");
     expect(original.getClientRects().length).toBe(0);

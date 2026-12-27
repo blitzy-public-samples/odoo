@@ -43,9 +43,14 @@ from cdp_client import _COMPARISON_KEY, ChromeSession, Viewport
 from fixtures import PIN, FixtureSpec, GateFixtures
 from observability_check import (
     _GRAFANA,
+    _GUARD,
     _PROMETHEUS,
+    _CheckFailed,
+    _correlate_copy,
+    _events_by_copy,
     _log_config,
     _log_environment,
+    _server_requests,
     run_observability,
 )
 from parity import (
@@ -360,12 +365,41 @@ class _Target:
     async def guard_spans(self, key):
         log = self.directory / 'events.jsonl'
         records = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-        events = Counter(row.get('event') for row in records if row.get('operation_key') == key)
-        retry = any(row.get('name') == 'odoo.http' and row.get('event') == 'serialization_retry' for row in records)
-        routes = [event.route for event in self.proxy.events if event.op == key and event.kind == 'forwarded']
+        events = Counter(row.get('event') for row in records
+                         if row.get('name') == _GUARD and row.get('operation_key') == key)
         return {'applied_and_duplicate': events['applied'] == events['duplicate'] == 1,
                 'committed_applies': events['applied'], 'committed_duplicates': events['duplicate'],
-                'serialization_retry': retry and len(routes) >= 2 and len(set(routes)) == 1}
+                'serialization_retry': _i4_retried_duplicate(key, self.proxy.events, records)}
+
+
+def _i4_retried_duplicate(key, events, records):
+    request_ids = {row.request_id for row in events if row.op == key and row.kind == 'forwarded' and row.copy == 2}
+    if len(request_ids) != 1:
+        return False
+    [request_id] = request_ids
+    traffic = [row for row in events if row.request_id == request_id]
+    received = [row for row in traffic if row.kind == 'received']
+    if len(received) != 1:
+        return False
+    [request] = received
+    if request.op != key or not request.trace_id or not request.parent_span_id or request.rpc_id is None:
+        return False
+
+    with suppress(_CheckFailed):
+        forwards = _events_by_copy(traffic, 'forwarded', {1, 2})
+        completions = _events_by_copy(traffic, 'upstream_response_complete', {1, 2})
+        identity = (key, request.route, request.trace_id, request.parent_span_id, request.rpc_id)
+        if any((row.op, row.route, row.trace_id, row.parent_span_id, row.rpc_id) != identity
+               for row in (*forwards.values(), *completions.values())):
+            return False
+        if not all(request.index < forwards[copy].index < completions[copy].index for copy in (1, 2)):
+            return False
+        server = _server_requests(records)
+        copies = [_correlate_copy(forwards[copy], completions[copy], None, server.get(f'{request_id}.{copy}', []))
+                  for copy in (1, 2)]
+        return ({row['terminal'] for row in copies} == {'applied', 'duplicate'}
+                and any(row['terminal'] == 'duplicate' and row['retries'] for row in copies))
+    return False
 
 
 class _Runtime:
@@ -461,10 +495,11 @@ class _Runtime:
     def release(fixtures, database, original=None):
         fixtures.release(database, original=sys.exception() if original is None else original)
 
-    def chrome_session(self, target, viewport, origin, *, installed=False):
+    def chrome_session(self, target, viewport, origin, *, installed=False, full_raster=False):
         profile = target.directory / 'profile'
         chrome = self.tools.chrome_installed if installed else self.chrome
-        return ChromeSession(origin, target.directory, profile=profile, chrome=chrome, viewport=viewport)
+        return ChromeSession(origin, target.directory, profile=profile, chrome=chrome, viewport=viewport,
+                             full_raster=full_raster)
 
     @staticmethod
     def browser_evidence(target):
@@ -472,7 +507,7 @@ class _Runtime:
         _write(target.directory / 'network.json', target.chrome.network_records())
 
     @contextmanager
-    def direct_browser(self, target, viewport, *, stage=None):
+    def direct_browser(self, target, viewport, *, stage=None, full_raster=False):
         try:
             if stage is not None:
                 stage('server')
@@ -484,7 +519,7 @@ class _Runtime:
                 raise ParitySetupFailure(str(error)) from error
             if stage is not None:
                 stage('browser')
-            target.chrome = self.chrome_session(target, viewport, target.origin)
+            target.chrome = self.chrome_session(target, viewport, target.origin, full_raster=full_raster)
             try:
                 with target.chrome as chrome:
                     try:
@@ -505,10 +540,11 @@ class _Runtime:
                     self.remove_profile(target)
 
     @asynccontextmanager
-    async def linked_browser(self, target, viewport, *, installed=False):
+    async def linked_browser(self, target, viewport, *, installed=False, observe_attempts=False):
         try:
             await target.start_server()
-            async with FixtureProxy(target.fixtures.http_port, listen_port=self.port + 6) as proxy:
+            async with FixtureProxy(target.fixtures.http_port, listen_port=self.port + 6,
+                                    observe_attempts=observe_attempts) as proxy:
                 target.proxy = proxy
                 target.chrome = self.chrome_session(target, viewport, proxy.url, installed=installed)
                 try:
@@ -561,7 +597,7 @@ class _Runtime:
         if target.chrome is not None and target.chrome.process is None and target.chrome.profile.is_dir():
             shutil.rmtree(target.chrome.profile)
 
-    def scenario_factory(self, fixtures, dump, *, installed=False, upgrade=True):
+    def scenario_factory(self, fixtures, dump, *, installed=False, upgrade=True, observe_attempts=False):
         @asynccontextmanager
         async def open_target(label, *, arm, viewport, prepare_bundle=False):
             database = await _restore_fixture(self.restore, fixtures, dump)
@@ -571,7 +607,8 @@ class _Runtime:
                     await _owned_thread(self.upgrade, fixtures, database, target.directory, source=target.source)
                 if prepare_bundle:
                     await _prepare_backend_bundle(target)
-                async with self.linked_browser(target, viewport, installed=installed) as browser_target:
+                async with self.linked_browser(target, viewport, installed=installed,
+                                               observe_attempts=observe_attempts) as browser_target:
                     yield browser_target
             finally:
                 await _owned_thread(self.release, fixtures, database, sys.exception())
@@ -611,7 +648,7 @@ class _Runtime:
         dumps = await _owned_thread(self._comparison_dumps, fixtures, dump, 'primary', upgrade_pin=True,
                                     prepare=fixtures.clear_fixture_stage_starts,
                                     cancelled=cancelled, cancel=cancelled)
-        open_branch = self.scenario_factory(fixtures, dumps[True][0], upgrade=False)
+        open_branch = self.scenario_factory(fixtures, dumps[True][0], upgrade=False, observe_attempts=True)
         open_reference = self.scenario_factory(fixtures, dumps[False][0], upgrade=False)
 
         def open_target(label, *, arm, viewport, prepare_bundle=False):
@@ -940,7 +977,7 @@ class _Runtime:
                 target.command = [python, no_bytecode, '-c', _FIXTURE_BUSINESS_CLOCK, entry, clock.isoformat(), *options]
                 # Web translation fallbacks depend on module set iteration order.
                 target.env['PYTHONHASHSEED'] = str(SEED)
-                with self.direct_browser(target, replace(DESKTOP, dark=dark)) as chrome:
+                with self.direct_browser(target, replace(DESKTOP, dark=dark), full_raster=True) as chrome:
                     captures[arm] = capture_theme_rendering(ParityTarget(
                         fixtures, database, chrome, target.observer, target.sql_statements,
                         self.revision if branch else PIN, dump.name, tuple(fixtures._odoo_options),
@@ -1967,7 +2004,7 @@ async def _arrange_pending_upgrade(*, target, count):
     return {'inspect_interrupted_registry': inspect, 'verify': verify, 'ui': ui}
 
 
-async def _mixed_batch(*, target, variants, controls):
+async def _mixed_batch(*, target, variants, controls, assertions):
     ui = _Ui(target, MOBILE)
     fixtures, observer, proxy, chrome = target.fixtures, target.observer, target.proxy, target.chrome
     records = ui.records
@@ -2004,7 +2041,8 @@ async def _mixed_batch(*, target, variants, controls):
                                              reason=f'{name} did not journal its changes for the flapping batch.')
                 _require(len(entries) == expected, f'{name} journaled an unexpected number of changes.')
                 if name == 'V9':
-                    await asyncio.to_thread(_check_pending_dependency, ui, entries, check_card=True)
+                    with assertions.observe('G9', 'pending_placeholder') as evidence:
+                        await asyncio.to_thread(_check_pending_dependency, ui, entries, evidence)
                 elif name == 'V10':
                     await asyncio.to_thread(ui.visible, _PIPELINE)
                 elif name in ('V1', 'V2', 'V5'):
@@ -2026,9 +2064,8 @@ async def _mixed_batch(*, target, variants, controls):
              'The held sender dispatched before the flapping started.')
 
     async def verify(rows, create_boundary):
-        effects = await asyncio.to_thread(_verify_batch_effects, target, plans, entries_by_variant, rows,
-                                          before, high, deliveries, controls, create_boundary)
-        return {'one_effect_per_action': True, 'automatic_progress': True, 'retired_all_entries': True}, effects
+        return await asyncio.to_thread(_verify_batch_effects, target, plans, entries_by_variant, rows,
+                                       before, high, deliveries, controls, create_boundary)
 
     return {'variants': order, 'entries': entries, 'create_move': entries_by_variant['V9'],
             'webhook_offset': deliveries, 'verify': verify}

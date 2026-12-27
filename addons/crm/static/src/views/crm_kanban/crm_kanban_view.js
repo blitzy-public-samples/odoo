@@ -1,4 +1,18 @@
-import { Component, computed, onMounted, onPatched, onWillDestroy, onWillPatch, onWillUnmount, signal, untrack, useEffect, useListener, useProps, xml } from "@odoo/owl";
+import {
+    asyncComputed,
+    Component,
+    computed,
+    onMounted,
+    onPatched,
+    onWillPatch,
+    onWillUnmount,
+    signal,
+    untrack,
+    useEffect,
+    useListener,
+    useProps,
+    xml,
+} from "@odoo/owl";
 import { _t } from "@web/core/l10n/translation";
 import { getPopoverForTarget } from "@web/core/popover/popover";
 import { usePopover } from "@web/core/popover/popover_hook";
@@ -10,8 +24,16 @@ import { scrollSymbol } from "@web/search/action_hook";
 import { SearchBar } from "@web/search/search_bar/search_bar";
 import { CrmKanbanRecord, opensCrmKanbanLead } from "@crm/offline/crm_kanban_record";
 import { openCrmBootPipelineLead } from "@crm/offline/crm_offline_boot_check";
-import { CRM_OFFLINE_ACTIONS as A, CRM_OFFLINE_STATUS as S } from "@crm/offline/crm_offline_capabilities";
-import { ASSIGN_PICKER, CRM_KANBAN_ASSIGN_SELECTOR, KANBAN_ASSIGN, PENDING_ARTICLE } from "@crm/offline/crm_offline_gate";
+import {
+    CRM_OFFLINE_ACTIONS as A,
+    CRM_OFFLINE_STATUS as S,
+} from "@crm/offline/crm_offline_capabilities";
+import {
+    ASSIGN_PICKER,
+    CRM_KANBAN_ASSIGN_SELECTOR,
+    KANBAN_ASSIGN,
+    PENDING_ARTICLE,
+} from "@crm/offline/crm_offline_gate";
 import { CrmOfflineHelper, isCrmPipelineAction } from "@crm/offline/crm_offline_helper";
 import { crmOfflineReasons, formatSavedPipelineLabel } from "@crm/offline/crm_offline_reasons";
 import { useCrmChoiceResponses } from "@crm/offline/crm_offline_service";
@@ -55,7 +77,8 @@ class CrmKanbanContentLayout extends rottingKanbanView.Controller.components.Lay
             return;
         }
         const state = kanban.props.state;
-        const rendererElement = () => this.contentRef()?.querySelector(":scope > .o_kanban_grouped");
+        const rendererElement = () =>
+            this.contentRef()?.querySelector(":scope > .o_kanban_grouped");
         let initialPositions = state?.[groupedMobileScroll];
         let rendered;
         let previousScroll;
@@ -78,15 +101,21 @@ class CrmKanbanContentLayout extends rottingKanbanView.Controller.components.Lay
                 renderer.scrollLeft = scrollLeft;
                 for (const [serverValue, scrollTop] of columnScrollTops) {
                     const group = list.groups.find((group) => group.serverValue === serverValue);
-                    const column = group && renderer.querySelector(`.o_kanban_group[data-id="${group.id}"]`);
+                    const column =
+                        group && renderer.querySelector(`.o_kanban_group[data-id="${group.id}"]`);
                     if (column) {
                         column.scrollTop = scrollTop;
                     }
                 }
-            } else if (previousScroll && !renderer.scrollLeft && rendered.epoch === epoch &&
+            } else if (
+                previousScroll &&
+                !renderer.scrollLeft &&
+                rendered.epoch === epoch &&
                 (rendered.renderer !== renderer || rendered.list !== list) &&
                 rendered.list.context.default_team_id === list.context.default_team_id &&
-                deepEqual(rendered.list.domain, list.domain) && deepEqual(rendered.list.groupBy, list.groupBy)) {
+                deepEqual(rendered.list.domain, list.domain) &&
+                deepEqual(rendered.list.groupBy, list.groupBy)
+            ) {
                 renderer.scrollLeft = previousScroll;
             }
             rendered = { list, renderer, epoch };
@@ -124,7 +153,8 @@ export class CrmSearchBar extends SearchBar {
             const { ownerDocument } = input;
             queueMicrotask(() => {
                 if (!input.isConnected && ownerDocument.activeElement === ownerDocument.body) {
-                    panel?.querySelector('[data-crm-offline-action="search"][data-hotkey="q"]')
+                    panel
+                        ?.querySelector('[data-crm-offline-action="search"][data-hotkey="q"]')
                         ?.focus({ preventScroll: true });
                 }
             });
@@ -132,10 +162,19 @@ export class CrmSearchBar extends SearchBar {
     }
 }
 
+class CrmPipelineReadProgress extends Component {
+    static template = xml`
+        <p t-if="this.read.loading()" class="m-3 text-break" role="status" t-out="this.message"/>`;
+    props = useProps();
+    read = asyncComputed(() => this.props.completion);
+    message = crmOfflineReasons.pipeline_loading;
+}
+
 class CrmKanbanLayout extends Component {
     static components = {
         Layout: CrmKanbanContentLayout,
         CrmOfflineHelper,
+        CrmPipelineReadProgress,
         CrmSearchRefusal,
         KanbanRecord: CrmKanbanRecord,
     };
@@ -153,7 +192,10 @@ class CrmKanbanLayout extends Component {
                         cardArchInfo="this.kanban.props.archInfo.cardArchInfo" Compiler="this.kanban.props.Compiler"/>
                 </t>
                 <t t-elif="!this.kanban || this.kanban.crmCanRender" t-call-slot="default" contentRef="scope.contentRef"/>
-                <p t-elif="this.kanban.model.isReady()" class="m-3 text-break" role="status" t-out="this.heldRead"/>
+                <CrmPipelineReadProgress t-elif="this.kanban.crmPendingReplacement"
+                    completion="this.kanban.crmPendingReplacement.completion"/>
+                <p t-elif="this.kanban.model.isReady() and this.kanban.crmDegraded"
+                    class="m-3 text-break" role="status" t-out="this.heldRead"/>
             </t>
             <t t-set-slot="control-panel-actions">
                 <div t-if="this.kanban?.crmUsesSavedSearch" class="d-flex flex-column gap-2 mw-100 min-w-0">
@@ -191,7 +233,9 @@ class CrmKanbanLayout extends Component {
                 previousCardId = untrack(() => this.kanban.crmMissingLeadSelection()?.record.id);
                 helper.querySelector("button[data-crm-offline-action='recovery']")?.focus();
             } else if (previousCardId) {
-                this.kanban.rootRef()?.querySelector(`.o_kanban_record[data-id="${CSS.escape(previousCardId)}"]`)
+                this.kanban
+                    .rootRef()
+                    ?.querySelector(`.o_kanban_record[data-id="${CSS.escape(previousCardId)}"]`)
                     ?.focus({ preventScroll: true });
                 previousCardId = undefined;
             }
@@ -212,7 +256,6 @@ class CrmKanbanLayout extends Component {
         return formatSavedPipelineLabel(viewType, team?.name ?? facet?.values[0]);
     }
 }
-
 
 export const crmKanbanView = {
     ...rottingKanbanView,
@@ -250,17 +293,6 @@ export const crmKanbanView = {
             }
             this.model.crmCanEdit = this.props.archInfo.activeActions.edit && !this.props.readonly;
             this.guardQuickCreate();
-            if (this.env.config.actionXmlId === PIPELINE && this.modelOptions.lazy &&
-                crmOffline.secureContext && !crmOffline.isPhoneOrApp() && !this.crmDegraded) {
-                const { promise, resolve } = Promise.withResolvers();
-                const release = () => {
-                    this.model.crmInitialPanelMount = undefined;
-                    resolve();
-                };
-                this.model.crmInitialPanelMount = promise;
-                onMounted(release);
-                onWillDestroy(release);
-            }
             let clearViewContext;
             onMounted(() => {
                 clearViewContext = crmOffline.setViewContext({
@@ -281,24 +313,38 @@ export const crmKanbanView = {
             useEffect(() => this.loadSavedSearches());
             useEffect(() => {
                 if (crmOffline.canUseSavedData() && this.crmCanRender) {
-                    const ids = this.crmCurrentRoot.records.map(({ resId }) => resId).filter((id) => id > 0);
+                    const ids = this.crmCurrentRoot.records
+                        .map(({ resId }) => resId)
+                        .filter((id) => id > 0);
                     const { token } = this.crmLoaded();
                     untrack(() => void crmOffline.refreshVisibleLeadIds(ids, token));
                 }
             });
             this.crmSalespersonPicker = usePopover(CrmSavedSalespersonPicker);
-            useListener(this.rootRef, "click", (event) => this.crmOpenSalespersonPicker(event), { capture: true });
-            useCrmChoiceResponses(crmOffline, "res.users", "web_name_search", async (people, isCurrent) => {
-                await this.offlinePlugin.cacheMany2XSearch("res.users", people, {
-                    storageKey: SALESPEOPLE_CHOICES,
-                    isCurrent,
-                });
-                if (isCurrent() && crmOffline.canUseSavedData()) {
-                    await this.loadSavedSalespeople();
-                }
+            useListener(this.rootRef, "click", (event) => this.crmOpenSalespersonPicker(event), {
+                capture: true,
             });
+            useCrmChoiceResponses(
+                crmOffline,
+                "res.users",
+                "web_name_search",
+                async (people, isCurrent) => {
+                    await this.offlinePlugin.cacheMany2XSearch("res.users", people, {
+                        storageKey: SALESPEOPLE_CHOICES,
+                        isCurrent,
+                    });
+                    if (isCurrent() && crmOffline.canUseSavedData()) {
+                        await this.loadSavedSalespeople();
+                    }
+                }
+            );
             useEffect(() => void this.loadSavedSalespeople());
             useEffect(() => this.watchQuickCreateVisits());
+        }
+
+        get modelOptions() {
+            const options = super.modelOptions;
+            return this.env.config.crmAwaitBootData?.() ? { ...options, lazy: false } : options;
         }
 
         get crmSalespeopleScope() {
@@ -306,6 +352,7 @@ export const crmKanbanView = {
             if (crmOffline.canUseSavedData() && crmOffline.isCurrent(crmOffline.generation)) {
                 return `${crmOffline.generation}:${crmOffline.state.readRevision}`;
             }
+            return undefined;
         }
 
         async loadSavedSalespeople() {
@@ -330,7 +377,9 @@ export const crmKanbanView = {
                 return [];
             }
             const saved = this.crmSalespeople();
-            const choices = new Map(crmOffline.getPrimedList("salespeople")?.map((person) => [person.id, person]));
+            const choices = new Map(
+                crmOffline.getPrimedList("salespeople")?.map((person) => [person.id, person])
+            );
             if (saved?.revision === revision) {
                 for (const person of saved.people ?? []) {
                     choices.set(person.id, person);
@@ -348,19 +397,28 @@ export const crmKanbanView = {
             event.preventDefault();
             const record = this.crmCardRecord(target);
             const { crmOffline } = this.env;
-            const decision = record && crmOffline.getCapability(A.KANBAN_SALESPERSON, this.crmSalespersonFacts(record));
+            const decision =
+                record &&
+                crmOffline.getCapability(A.KANBAN_SALESPERSON, this.crmSalespersonFacts(record));
             if (decision?.status !== S.PROTECTED_WRITE) {
                 crmOffline.announce(decision?.reason ?? "not_available");
                 return;
             }
             const revision = this.crmSalespeopleScope;
-            const current = () => revision === this.crmSalespeopleScope && this.crmCardRecord(target) === record;
+            const current = () =>
+                revision === this.crmSalespeopleScope && this.crmCardRecord(target) === record;
             this.crmSalespersonPicker.open(target, {
                 cardId: record.id,
-                choices: () => current() ? this.crmSavedSalespeople : [],
+                choices: () => (current() ? this.crmSavedSalespeople : []),
                 assign: async (id) => {
-                    const person = current() && this.crmSavedSalespeople.find((choice) => choice.id === id);
-                    const decision = person && crmOffline.getCapability(A.KANBAN_SALESPERSON, this.crmSalespersonFacts(record, id));
+                    const person =
+                        current() && this.crmSavedSalespeople.find((choice) => choice.id === id);
+                    const decision =
+                        person &&
+                        crmOffline.getCapability(
+                            A.KANBAN_SALESPERSON,
+                            this.crmSalespersonFacts(record, id)
+                        );
                     this.crmSalespersonPicker.close();
                     if (decision?.status === S.PROTECTED_WRITE) {
                         await record.update({ user_id: person }, { save: true });
@@ -397,11 +455,15 @@ export const crmKanbanView = {
             const loaded = this.crmLoaded();
             const root = this.model.root;
             if (
-                !loaded?.token || loaded.root.id !== root?.id || !this.model.isReady() ||
-                (crmOffline.checkingPipelineScope && !this.model._canUseDesktopBootNetwork(loaded.token)) ||
+                !loaded?.token ||
+                loaded.root.id !== root?.id ||
+                !this.model.isReady() ||
+                this.model.crmRootWithheld ||
+                (crmOffline.checkingPipelineScope &&
+                    !this.model._canUseDesktopBootNetwork(loaded.token)) ||
                 crmOffline.revokedSelection
             ) {
-                return;
+                return undefined;
             }
             const current = this.crmDegraded
                 ? crmOffline.isLoadCurrent(loaded.token)
@@ -409,15 +471,19 @@ export const crmKanbanView = {
             return current ? root : undefined;
         }
 
-        crmReadHeld = computed(() => Boolean(this.model.crmLoad?.held()));
+        crmReadPresentation = computed(() => this.model.crmLoad?.presentation() ?? null);
 
         get crmCanRender() {
             const { crmOffline } = this.env;
-            if (this.crmReadHeld()) {
+            if (this.crmReadPresentation() || this.model.crmRootWithheld) {
                 return false;
             }
             if (crmOffline.isReadDegraded()) {
-                return Boolean(crmOffline.canUseSavedData() && this.crmCurrentRoot && !this.model.crmPipelineMissing);
+                return Boolean(
+                    crmOffline.canUseSavedData() &&
+                        this.crmCurrentRoot &&
+                        !this.model.crmPipelineMissing
+                );
             }
             const checkingScope = crmOffline.owner && crmOffline.checkingPipelineScope;
             const trackRoot = this.crmDegraded || crmOffline.isPhoneOrApp() || checkingScope;
@@ -427,19 +493,32 @@ export const crmKanbanView = {
             if (token && !loaded) {
                 return false;
             }
-            return !crmOffline.owner || ((!checkingScope ||
-                (loaded?.token && this.model._canUseDesktopBootNetwork(loaded.token))) &&
-                !crmOffline.revokedSelection && crmOffline.ownerActive &&
-                (!loaded?.token || (loaded.token.readRevision === crmOffline.state.readRevision &&
-                    crmOffline.isCurrent(loaded.token.generation))));
+            return (
+                !crmOffline.owner ||
+                ((!checkingScope ||
+                    (loaded?.token && this.model._canUseDesktopBootNetwork(loaded.token))) &&
+                    !crmOffline.revokedSelection &&
+                    crmOffline.ownerActive &&
+                    (!loaded?.token ||
+                        (loaded.token.readRevision === crmOffline.state.readRevision &&
+                            crmOffline.isCurrent(loaded.token.generation))))
+            );
         }
 
         get crmHelperReason() {
             const { crmOffline } = this.env;
-            if (this.crmReadHeld()) {
+            const presentation = this.crmReadPresentation();
+            if (presentation === "pipeline_access_denied") {
+                return presentation;
+            }
+            if (presentation === "held_read") {
                 const token = this.model.crmLoad;
-                return !token.pending && token.missingPipeline && this.crmDegraded &&
-                    crmOffline.isLoadCurrent(token) ? "missing_pipeline" : "held_read";
+                return !token.pending &&
+                    token.missingPipeline &&
+                    this.crmDegraded &&
+                    crmOffline.isLoadCurrent(token)
+                    ? "missing_pipeline"
+                    : presentation;
             }
             if (this.crmDegraded) {
                 const token = this.model.crmLoad;
@@ -447,6 +526,22 @@ export const crmKanbanView = {
                     return "held_read";
                 }
             }
+            return undefined;
+        }
+
+        get crmPendingReplacement() {
+            const { crmOffline } = this.env;
+            const token = this.model.crmLoad;
+            return this.model.crmRootWithheld &&
+                token?.pending &&
+                token.replacingWithheldRoot &&
+                token.networkOnly &&
+                !this.crmDegraded &&
+                !crmOffline.checkingPipelineScope &&
+                !crmOffline.revokedSelection &&
+                crmOffline.isLoadCurrent(token)
+                ? token
+                : undefined;
         }
 
         loadSavedSearches() {
@@ -462,25 +557,35 @@ export const crmKanbanView = {
             this.crmChoices.set(null);
             void searchModel.getSavedPipelines().then((choices) => {
                 if (active && crmOffline.isCurrent(generation) && crmOffline.canUseSavedData()) {
-                    const matches = choices.filter((choice) => choice.actionId === actionId && choice.viewType === "kanban");
+                    const matches = choices.filter(
+                        (choice) => choice.actionId === actionId && choice.viewType === "kanban"
+                    );
                     this.crmChoices.set({ generation, matches, pipelines });
                 }
             });
-            return () => { active = false; };
+            return () => {
+                active = false;
+            };
         }
 
         get crmSavedSearches() {
             const { crmOffline } = this.env;
             const choices = this.crmChoices();
-            return this.crmUsesSavedSearch && choices && crmOffline.canUseSavedData() &&
-                crmOffline.isCurrent(choices.generation) && choices.pipelines === crmOffline.state.pipelines
-                ? choices.matches : [];
+            return this.crmUsesSavedSearch &&
+                choices &&
+                crmOffline.canUseSavedData() &&
+                crmOffline.isCurrent(choices.generation) &&
+                choices.pipelines === crmOffline.state.pipelines
+                ? choices.matches
+                : [];
         }
 
         crmIsCurrentSearch(pipeline) {
             const { searchModel } = this.env;
-            return pipeline.teamId === searchModel.getSavedPipeline()?.teamId &&
-                pipeline.search.key === searchModel.getCurrentSearch().key;
+            return (
+                pipeline.teamId === searchModel.getSavedPipeline()?.teamId &&
+                pipeline.search.key === searchModel.getCurrentSearch().key
+            );
         }
 
         crmApplySavedSearch(pipeline) {
@@ -495,20 +600,23 @@ export const crmKanbanView = {
             }
             const root = this.rootRef();
             if (action === A.KANBAN_SALESPERSON && target.closest(ASSIGN_PICKER)) {
-                target = Array.from(root?.querySelectorAll(KANBAN_ASSIGN) ?? []).find(
-                    (trigger) => getPopoverForTarget(trigger)?.contains(target)
+                target = Array.from(root?.querySelectorAll(KANBAN_ASSIGN) ?? []).find((trigger) =>
+                    getPopoverForTarget(trigger)?.contains(target)
                 );
             }
             if (!root?.contains(target)) {
                 return;
             }
             if (action === A.SAVED_STATE && target.dataset.crmPipelineTeam !== undefined) {
-                return this.crmSavedSearches.find(({ teamId }) => String(teamId || 0) === target.dataset.crmPipelineTeam);
+                return this.crmSavedSearches.find(
+                    ({ teamId }) => String(teamId || 0) === target.dataset.crmPipelineTeam
+                );
             }
             if (action === A.QUICK_CREATE) {
                 const groupId = target.closest(".o_kanban_group")?.dataset.id;
-                const group = target.matches(NEW_BUTTON) ? this.crmNewGroup :
-                    this.crmCurrentRoot?.groups?.find(({ id }) => id === groupId);
+                const group = target.matches(NEW_BUTTON)
+                    ? this.crmNewGroup
+                    : this.crmCurrentRoot?.groups?.find(({ id }) => id === groupId);
                 return this.crmQuickCreateFacts(group?.value);
             }
             return this.crmCardFacts(action, target);
@@ -523,24 +631,36 @@ export const crmKanbanView = {
         });
 
         crmPendingCardIndex = computed(() => {
-            const cards = this.crmHelperReason ? this.model.crmRecoveryCards : this.crmCurrentRoot?.crmPendingCards;
+            const cards = this.crmHelperReason
+                ? this.model.crmRecoveryCards
+                : this.crmCurrentRoot?.crmPendingCards;
             return new Map(cards?.map((record) => [record.id, record]));
         });
 
         crmCardRecord(target) {
-            const cardId = target.dataset.crmSalespersonCard ?? target.closest(".o_kanban_record[data-id]")?.dataset.id;
+            const cardId =
+                target.dataset.crmSalespersonCard ??
+                target.closest(".o_kanban_record[data-id]")?.dataset.id;
             return cardId && this.crmCardIndex().get(cardId);
         }
 
         crmIsCurrentLead(record) {
             const { crmOffline } = this.env;
-            return record?.resId > 0 && !record.crmPlaceholder && crmOffline.secureContext &&
-                crmOffline.canUseSavedData() && !crmOffline.isLeadRevoked(record.resId) &&
-                this.crmCardIndex().get(record.id) === record;
+            return (
+                record?.resId > 0 &&
+                !record.crmPlaceholder &&
+                crmOffline.secureContext &&
+                crmOffline.canUseSavedData() &&
+                !crmOffline.isLeadRevoked(record.resId) &&
+                this.crmCardIndex().get(record.id) === record
+            );
         }
 
         crmCardOpensLead() {
-            const { forceGlobalClick, archInfo: { openAction, canOpenRecords } } = this.props;
+            const {
+                forceGlobalClick,
+                archInfo: { openAction, canOpenRecords },
+            } = this.props;
             return opensCrmKanbanLead({ forceGlobalClick, openAction, canOpenRecords });
         }
 
@@ -548,15 +668,22 @@ export const crmKanbanView = {
             const { crmOffline, config } = this.env;
             const controller = crmOffline.action.currentController;
             const { canOpenRecords, openAction } = this.props.archInfo;
-            return canOpenRecords && !openAction && !this.env.inDialog && !controller?.virtual &&
+            return (
+                canOpenRecords &&
+                !openAction &&
+                !this.env.inDialog &&
+                !controller?.virtual &&
                 isCrmPipelineAction(controller?.action, config.actionId) &&
-                crmOffline.isLeadMembershipUnresolved(id, this.crmLoaded()?.token);
+                crmOffline.isLeadMembershipUnresolved(id, this.crmLoaded()?.token)
+            );
         }
 
         crmCardFacts(action, target) {
             const record = this.crmCardRecord(target);
-            if (action === A.PENDING_LEAD &&
-                target.matches(`${PENDING_ARTICLE},button[data-crm-offline-action='pending_lead']`)) {
+            if (
+                action === A.PENDING_LEAD &&
+                target.matches(`${PENDING_ARTICLE},button[data-crm-offline-action='pending_lead']`)
+            ) {
                 const cardId = target.closest(".o_kanban_record[data-id]")?.dataset.id;
                 const pendingCard = record || this.crmPendingCardIndex().get(cardId);
                 if (pendingCard?.crmPlaceholder) {
@@ -573,20 +700,31 @@ export const crmKanbanView = {
             }
             if (action === A.LEAD) {
                 if (this.crmCardOpensLead() && this.crmIsCurrentLead(record)) {
-                    const checkLeadMembership = target.matches("article.o_kanban_record") &&
+                    const checkLeadMembership =
+                        target.matches("article.o_kanban_record") &&
                         this.canCheckLeadMembership(record.resId);
-                    return { leadId: record.resId, ...(checkLeadMembership && { checkLeadMembership }) };
+                    return {
+                        leadId: record.resId,
+                        ...(checkLeadMembership && { checkLeadMembership }),
+                    };
                 }
                 return;
             }
             const root = this.crmCurrentRoot;
-            if (action === A.STAGE_DRAG && root.groupByField?.name === "stage_id" && !root.isDomainSelected) {
+            if (
+                action === A.STAGE_DRAG &&
+                root.groupByField?.name === "stage_id" &&
+                !root.isDomainSelected
+            ) {
                 return {
                     ...root.crmStageMoveFacts([record]),
                     pendingStateAction: this.env.crmOffline.hasPendingStateAction([record.resId]),
                 };
             }
-            if (action === A.KANBAN_SALESPERSON && (target.dataset.crmSalespersonCard || target.matches(CRM_KANBAN_ASSIGN_SELECTOR))) {
+            if (
+                action === A.KANBAN_SALESPERSON &&
+                (target.dataset.crmSalespersonCard || target.matches(CRM_KANBAN_ASSIGN_SELECTOR))
+            ) {
                 return this.crmSalespersonFacts(record);
             }
             if (action === A.KANBAN_PRIORITY) {
@@ -597,12 +735,21 @@ export const crmKanbanView = {
         crmFieldFacts(record, field, choiceId) {
             const { crmOffline } = this.env;
             return {
-                canWrite: this.model.crmCanEdit && Boolean(record.activeFields[field]) && !record._isReadonly(field),
-                recordKnown: Boolean(record.resId) && !record.crmPlaceholder && !crmOffline.isLeadRevoked(record.resId),
+                canWrite:
+                    this.model.crmCanEdit &&
+                    Boolean(record.activeFields[field]) &&
+                    !record._isReadonly(field),
+                recordKnown:
+                    Boolean(record.resId) &&
+                    !record.crmPlaceholder &&
+                    !crmOffline.isLeadRevoked(record.resId),
                 pendingStateAction: crmOffline.hasPendingStateAction([record.resId]),
                 ...(field === "user_id" && {
-                    salespeopleSaved: this.crmCardIndex().get(record.id) === record &&
-                        this.crmSavedSalespeople.some(({ id }) => choiceId === undefined || choiceId === id),
+                    salespeopleSaved:
+                        this.crmCardIndex().get(record.id) === record &&
+                        this.crmSavedSalespeople.some(
+                            ({ id }) => choiceId === undefined || choiceId === id
+                        ),
                 }),
             };
         }
@@ -613,7 +760,9 @@ export const crmKanbanView = {
             return {
                 ...facts,
                 ...(choiceId !== undefined && { values: { user_id: choiceId } }),
-                recordKnown: facts.recordKnown && crmOffline.canUseSavedData() &&
+                recordKnown:
+                    facts.recordKnown &&
+                    crmOffline.canUseSavedData() &&
                     (searchModel?.getSavedPipeline?.()?.leadIds?.includes(record.resId) ||
                         crmOffline.state.leadIds.has(record.resId)),
             };
@@ -622,17 +771,29 @@ export const crmKanbanView = {
         crmQuickCreateFacts(stageId) {
             const { actionId } = this.env.config;
             const root = this.crmDegraded ? this.crmCurrentRoot : this.model.root;
-            const group = stageId && root?.groupByField?.name === "stage_id" &&
+            const group =
+                stageId &&
+                root?.groupByField?.name === "stage_id" &&
                 root.groups.find(({ value }) => value === stageId);
             const pipeline = group && this.env.searchModel?.getSavedPipeline?.();
             return {
-                canWrite: Boolean(group && this.canCreate && this.canQuickCreate && !this.props.readonly),
-                quickCreateViewSaved: Boolean(this.quickCreateState.view &&
-                    this.offlinePlugin.isAvailableOffline(actionId, "kanban_quick_create")),
-                columnSaved: Boolean(group && !group.isFolded && !this.model.useSampleModel &&
-                    this.crmCanRender && pipeline?.viewType === "kanban" && pipeline.actionId === actionId &&
-                    (root.context.default_team_id || false) === pipeline.teamId &&
-                    pipeline.extent?.columns.some(({ value }) => value === stageId)),
+                canWrite: Boolean(
+                    group && this.canCreate && this.canQuickCreate && !this.props.readonly
+                ),
+                quickCreateViewSaved: Boolean(
+                    this.quickCreateState.view &&
+                        this.offlinePlugin.isAvailableOffline(actionId, "kanban_quick_create")
+                ),
+                columnSaved: Boolean(
+                    group &&
+                        !group.isFolded &&
+                        !this.model.useSampleModel &&
+                        this.crmCanRender &&
+                        pipeline?.viewType === "kanban" &&
+                        pipeline.actionId === actionId &&
+                        (root.context.default_team_id || false) === pipeline.teamId &&
+                        pipeline.extent?.columns.some(({ value }) => value === stageId)
+                ),
             };
         }
 
@@ -644,19 +805,34 @@ export const crmKanbanView = {
             }
             const [ids, values] = args;
             const { root } = this.model;
-            const group = this.quickCreateState.isOpen && root?.groups?.find(({ id }) => id === this.quickCreateState.id);
+            const group =
+                this.quickCreateState.isOpen &&
+                root?.groups?.find(({ id }) => id === this.quickCreateState.id);
             const stageId = kwargs.context.default_stage_id;
-            if (!ids.length && stageId && group?.value === stageId && group.groupByField.name === "stage_id") {
+            if (
+                !ids.length &&
+                stageId &&
+                group?.value === stageId &&
+                group.groupByField.name === "stage_id"
+            ) {
                 return { action: A.QUICK_CREATE, ...this.crmQuickCreateFacts(stageId) };
             }
             const field = Object.keys(values).length === 1 && Object.keys(values)[0];
-            const action = field === "priority" ? A.KANBAN_PRIORITY : field === "user_id" ? A.KANBAN_SALESPERSON : null;
-            const record = action && ids.length === 1 && root?.records.find(({ resId }) => resId === ids[0]);
+            const action =
+                field === "priority"
+                    ? A.KANBAN_PRIORITY
+                    : field === "user_id"
+                    ? A.KANBAN_SALESPERSON
+                    : null;
+            const record =
+                action && ids.length === 1 && root?.records.find(({ resId }) => resId === ids[0]);
             if (!record) {
                 return facts;
             }
-            const controlFacts = action === A.KANBAN_SALESPERSON && this.crmDegraded
-                ? this.crmSalespersonFacts(record, values[field]) : this.crmFieldFacts(record, field);
+            const controlFacts =
+                action === A.KANBAN_SALESPERSON && this.crmDegraded
+                    ? this.crmSalespersonFacts(record, values[field])
+                    : this.crmFieldFacts(record, field);
             return { ...facts, ...controlFacts, action };
         }
 
@@ -671,7 +847,7 @@ export const crmKanbanView = {
 
         get crmNewGroup() {
             if (this.props.archInfo.onCreate !== "quick_create" || !this.canQuickCreate) {
-                return;
+                return undefined;
             }
             const { groups } = this.crmCurrentRoot ?? {};
             return groups?.find((group) => !group.isFolded) ?? groups?.[0];
@@ -716,12 +892,17 @@ export const crmKanbanView = {
                 }
             };
             void load.then(refresh, refresh);
-            return () => { active = false; };
+            return () => {
+                active = false;
+            };
         }
 
         crmQuickCreateDecision(group) {
             this.crmQuickCreateVisitLoad();
-            return this.env.crmOffline.getCapability(A.QUICK_CREATE, this.crmQuickCreateFacts(group?.value));
+            return this.env.crmOffline.getCapability(
+                A.QUICK_CREATE,
+                this.crmQuickCreateFacts(group?.value)
+            );
         }
 
         crmQuickAddMarker(group) {
@@ -751,13 +932,18 @@ export const crmKanbanView = {
 
         get crmMissingLead() {
             const selection = this.crmMissingLeadSelection();
-            if (selection && selection.token === this.model.crmLoad && this.crmIsCurrentLead(selection.record)) {
+            if (
+                selection &&
+                selection.token === this.model.crmLoad &&
+                this.crmIsCurrentLead(selection.record)
+            ) {
                 return selection;
             }
+            return undefined;
         }
 
         async openRecord(record, options) {
-            const activation = this.crmLeadActivation = Symbol();
+            const activation = (this.crmLeadActivation = Symbol());
             if (!this.crmDegraded) {
                 return super.openRecord(record, options);
             }
@@ -767,7 +953,9 @@ export const crmKanbanView = {
                 return;
             }
             if (!this.crmIsCurrentLead(record)) {
-                const { reason } = crmOffline.getCapability(A.LEAD, { pendingCreate: Boolean(record.crmPlaceholder) });
+                const { reason } = crmOffline.getCapability(A.LEAD, {
+                    pendingCreate: Boolean(record.crmPlaceholder),
+                });
                 crmOffline.announce(reason, { navigation: true });
                 return;
             }
@@ -775,9 +963,13 @@ export const crmKanbanView = {
             const { resId } = record;
             const controller = crmOffline.action.currentController;
             const action = controller?.action;
-            const isSelectionCurrent = () => activation === this.crmLeadActivation &&
-                crmOffline.action.currentController === controller && controller?.action === action &&
-                token === this.model.crmLoad && crmOffline.isLoadCurrent(token) && this.crmIsCurrentLead(record);
+            const isSelectionCurrent = () =>
+                activation === this.crmLeadActivation &&
+                crmOffline.action.currentController === controller &&
+                controller?.action === action &&
+                token === this.model.crmLoad &&
+                crmOffline.isLoadCurrent(token) &&
+                this.crmIsCurrentLead(record);
             let saved = crmOffline.isLeadSaved(resId);
             if (!saved && crmOffline.isLeadMembershipUnresolved(resId, token)) {
                 saved = await crmOffline.hasSavedLeadSnapshot(resId, token);
@@ -797,8 +989,12 @@ export const crmKanbanView = {
                 return;
             }
             const activeIds = Array.from(this.crmCardIndex().values(), ({ resId }) => resId);
-            const opening = openCrmBootPipelineLead(crmOffline, resId, { ...options, activeIds, isSelectionCurrent });
-            if (!opening || (await opening === false && isSelectionCurrent())) {
+            const opening = openCrmBootPipelineLead(crmOffline, resId, {
+                ...options,
+                activeIds,
+                isSelectionCurrent,
+            });
+            if (!opening || ((await opening) === false && isSelectionCurrent())) {
                 return super.openRecord(record, options);
             }
         }
@@ -813,7 +1009,7 @@ export const crmKanbanView = {
                 const confirmRender = () => {
                     const loaded = kanban.crmLoaded();
                     if (loaded?.token && loaded.root.id === this.props.list.id) {
-                        kanban.model.confirmCrmPipelineRender(loaded.token);
+                        kanban.model.confirmCrmPipelineRender(loaded.token, loaded.root);
                     }
                 };
                 onMounted(confirmRender);

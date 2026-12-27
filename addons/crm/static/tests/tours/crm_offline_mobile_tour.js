@@ -1,4 +1,11 @@
-import { animationFrame, click, press, queryFirst, waitUntil } from "@odoo/hoot-dom";
+import {
+    animationFrame,
+    click,
+    getFocusableElements,
+    press,
+    queryFirst,
+    waitUntil,
+} from "@odoo/hoot-dom";
 import { registry } from "@web/core/registry";
 
 const PIPELINE = ".o_opportunity_kanban .o_kanban_renderer.o_kanban_grouped";
@@ -41,7 +48,9 @@ function card(column, name) {
 function fitsViewport(element) {
     const viewport = document.documentElement.clientWidth;
     const { left, right } = element.getBoundingClientRect();
-    return document.scrollingElement.scrollWidth <= viewport + 1 && left >= -1 && right <= viewport + 1;
+    return (
+        document.scrollingElement.scrollWidth <= viewport + 1 && left >= -1 && right <= viewport + 1
+    );
 }
 
 function checkLayout(element) {
@@ -81,9 +90,16 @@ async function tapAnchor() {
 function touchInstall(degraded) {
     return async function () {
         const link = this.anchor;
-        if (link.getAttribute("href") !== INSTALL_URL || link.target !== "_blank" ||
-            !link.relList.contains("noopener") || link.hasAttribute("role") || link.tabIndex !== 0) {
-            throw new Error("Install CRM must be a native, focusable link to the scoped installer.");
+        if (
+            link.getAttribute("href") !== INSTALL_URL ||
+            link.target !== "_blank" ||
+            !link.relList.contains("noopener") ||
+            link.hasAttribute("role") ||
+            link.tabIndex !== 0
+        ) {
+            throw new Error(
+                "Install CRM must be a native, focusable link to the scoped installer."
+            );
         }
         link.scrollIntoView({ block: "nearest" });
         await waitUntil(() => isCenterReachable(link));
@@ -92,18 +108,26 @@ function touchInstall(degraded) {
         const { promise, resolve } = Promise.withResolvers();
         const install = { link, resolve, touches: [] };
         for (const type of ["touchstart", "touchend"]) {
-            link.addEventListener(type, (event) => {
-                if (event.isTrusted) {
-                    install.touches.push(type);
-                }
-            }, { signal: controller.signal });
+            link.addEventListener(
+                type,
+                (event) => {
+                    if (event.isTrusted) {
+                        install.touches.push(type);
+                    }
+                },
+                { signal: controller.signal }
+            );
         }
-        link.addEventListener("click", (event) => {
-            install.activated = event.isTrusted && !event.defaultPrevented;
-            if (degraded) {
-                event.preventDefault();
-            }
-        }, { once: true, signal: controller.signal });
+        link.addEventListener(
+            "click",
+            (event) => {
+                install.activated = event.isTrusted && !event.defaultPrevented;
+                if (degraded) {
+                    event.preventDefault();
+                }
+            },
+            { once: true, signal: controller.signal }
+        );
         window.crmOfflineTest.install = install;
         try {
             await promise;
@@ -146,22 +170,34 @@ async function clearSearchRefusal() {
 function rottingRefusal(keyboard) {
     return {
         trigger: `${ROTTING}[aria-disabled='true']`,
-        content: keyboard ? "Press Enter on the rotting filter while offline." :
-            "Touch the rotting filter while offline.",
+        content: keyboard
+            ? "Press Enter on the rotting filter while offline."
+            : "Touch the rotting filter while offline.",
         async run() {
             const badge = this.anchor;
             const group = badge.closest(".o_kanban_group");
             const evidence = window.crmOfflineTest;
             const reason = `${LIVE_STATUS}:contains(${SEARCH_REASON})`;
-            const cardTexts = () => Array.from(group.querySelectorAll(".o_kanban_record"),
-                (record) => record.textContent.trim());
+            const cardTexts = () =>
+                Array.from(group.querySelectorAll(".o_kanban_record"), (record) =>
+                    record.textContent.trim()
+                );
             const descriptions = badge.getAttribute("aria-describedby")?.split(/\s+/) ?? [];
-            const described = descriptions.some((id) =>
-                document.getElementById(id)?.textContent.trim() === SEARCH_REASON);
-            if (!described || badge.title !== "Rotting" || badge.tabIndex !== 0 ||
-                badge.getAttribute("role") !== "button" || badge.textContent.trim() !== "1" ||
-                !queryFirst(card(SOURCE, "Mobile Rotting Lead")) || !queryFirst(card(SOURCE, SAVED_LEAD))) {
-                throw new Error("Expected one rotting lead, a non-rotting result, and a readable refusal reason.");
+            const described = descriptions.some(
+                (id) => document.getElementById(id)?.textContent.trim() === SEARCH_REASON
+            );
+            if (
+                !described ||
+                badge.title !== "Rotting" ||
+                badge.tabIndex !== 0 ||
+                badge.getAttribute("role") !== "button" ||
+                badge.textContent.trim() !== "1" ||
+                !queryFirst(card(SOURCE, "Mobile Rotting Lead")) ||
+                !queryFirst(card(SOURCE, SAVED_LEAD))
+            ) {
+                throw new Error(
+                    "Expected one rotting lead, a non-rotting result, and a readable refusal reason."
+                );
             }
             const filterActive = () => group.classList.contains("o_kanban_group_show_danger");
             const before = await evidence.snapshot();
@@ -182,7 +218,11 @@ function rottingRefusal(keyboard) {
                 evidence.rottingTarget = null;
             }
             const after = await evidence.snapshot();
-            if (!group.isConnected || filterActive() || JSON.stringify(results) !== JSON.stringify(cardTexts())) {
+            if (
+                !group.isConnected ||
+                filterActive() ||
+                JSON.stringify(results) !== JSON.stringify(cardTexts())
+            ) {
                 throw new Error("The rotting refusal changed the filter or results.");
             }
             if (JSON.stringify(after.keys) !== JSON.stringify(before.keys)) {
@@ -201,8 +241,8 @@ function missingLeadSteps(destination, button, open, restore) {
             async run() {
                 const { active, waitFor } = window.crmOfflineTest;
                 const crm = window.odoo.__WOWL_DEBUG__.root.env.crmOffline;
-                const lead = await waitFor(() =>
-                    !active.size && crm.canCapture() && queryFirst(uncachedCard),
+                const lead = await waitFor(
+                    () => !active.size && crm.canCapture() && queryFirst(uncachedCard),
                     "The pipeline did not finish its online refresh."
                 );
                 await tap(lead);
@@ -213,7 +253,9 @@ function missingLeadSteps(destination, button, open, restore) {
             content: destination,
             async run() {
                 if (navigator.onLine || queryFirst(".o_form_renderer")) {
-                    throw new Error("The missing-lead helper did not replace the form while offline.");
+                    throw new Error(
+                        "The missing-lead helper did not replace the form while offline."
+                    );
                 }
                 checkLayout(this.anchor.closest(HELPER));
                 await tapButton.call(this);
@@ -269,12 +311,20 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     await finishGesture();
                     const evidence = window.crmOfflineTest;
                     const { status, applied, refusal } = await evidence.waitFor(
-                        () => evidence.dragReply, "The touch drag did not receive its guarded reply."
+                        () => evidence.dragReply,
+                        "The touch drag did not receive its guarded reply."
                     );
                     if (status !== 200 || !applied) {
-                        throw new Error(`The guarded drag was not applied (HTTP ${status}, ${refusal ?? "no saved record"}).`);
+                        throw new Error(
+                            `The guarded drag was not applied (HTTP ${status}, ${
+                                refusal ?? "no saved record"
+                            }).`
+                        );
                     }
-                    if (!queryFirst(card(TARGET, DRAG_LEAD)) || queryFirst(card(SOURCE, DRAG_LEAD))) {
+                    if (
+                        !queryFirst(card(TARGET, DRAG_LEAD)) ||
+                        queryFirst(card(SOURCE, DRAG_LEAD))
+                    ) {
                         throw new Error("The saved card is not in its new stage only.");
                     }
                 },
@@ -291,9 +341,10 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 content: "Wait for the swipe to Mobile New.",
                 async run() {
                     const reviewColumn = queryFirst(`${TARGET} .o_column_title`);
-                    await finishGesture(() =>
-                        reviewColumn.getBoundingClientRect().left > reviewColumnLeft &&
-                        isCenterReachable(this.anchor)
+                    await finishGesture(
+                        () =>
+                            reviewColumn.getBoundingClientRect().left > reviewColumnLeft &&
+                            isCenterReachable(this.anchor)
                     );
                     await tap(this.anchor);
                 },
@@ -312,7 +363,9 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 trigger: `${card(SOURCE, CREATED_LEAD)}:not(:has(${PENDING}))`,
                 content: "Check that the new card was saved.",
                 async run() {
-                    const cancel = queryFirst(`${SOURCE} .o_kanban_quick_create button.o_kanban_cancel`);
+                    const cancel = queryFirst(
+                        `${SOURCE} .o_kanban_quick_create button.o_kanban_cancel`
+                    );
                     if (cancel) {
                         await tap(cancel);
                     }
@@ -324,8 +377,12 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 async run() {
                     const { openPipeline, waitFor } = window.crmOfflineTest;
                     await openPipeline(Date.now());
-                    await waitFor(() => queryFirst(card(SOURCE, CREATED_LEAD)) && queryFirst(card(TARGET, DRAG_LEAD)),
-                        "The refreshed pipeline did not show the created and moved opportunities.");
+                    await waitFor(
+                        () =>
+                            queryFirst(card(SOURCE, CREATED_LEAD)) &&
+                            queryFirst(card(TARGET, DRAG_LEAD)),
+                        "The refreshed pipeline did not show the created and moved opportunities."
+                    );
                 },
             },
             {
@@ -363,10 +420,15 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     const { active } = window.crmOfflineTest;
                     const store = await crm.getStore();
                     const deadline = performance.now() + 8000;
-                    while (!(await store?.getLead(resId)) || active.size ||
-                           !crm.offline.getKeyedReadiness("crm")?.ready) {
+                    while (
+                        !(await store?.getLead(resId)) ||
+                        active.size ||
+                        !crm.offline.getKeyedReadiness("crm")?.ready
+                    ) {
                         if (performance.now() >= deadline) {
-                            throw new Error("The lead was not saved locally or its requests were still running.");
+                            throw new Error(
+                                "The lead was not saved locally or its requests were still running."
+                            );
                         }
                         await animationFrame();
                     }
@@ -381,7 +443,11 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 trigger: `${LIVE_STATUS}:contains(Waiting to send:):contains(1 change waiting to send)`,
                 content: "Check the pending form change.",
             },
-            { trigger: `button.o_back_button${OFFLINE}`, content: "Return to the pipeline.", run: tapAnchor },
+            {
+                trigger: `button.o_back_button${OFFLINE}`,
+                content: "Return to the pipeline.",
+                run: tapAnchor,
+            },
             {
                 trigger: `${card(SOURCE, SAVED_LEAD)} ${PENDING}:text(Waiting to send)`,
                 content: "Check the pending card.",
@@ -396,7 +462,11 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 content: "Open the mobile menu while offline.",
                 run: tapAnchor,
             },
-            { trigger: INSTALL, content: "Touch Install CRM while offline.", run: touchInstall(true) },
+            {
+                trigger: INSTALL,
+                content: "Touch Install CRM while offline.",
+                run: touchInstall(true),
+            },
             rottingRefusal(false),
             rottingRefusal(true),
             {
@@ -405,17 +475,37 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                 run: clearSearchRefusal,
             },
             {
-                trigger: `body:not(:has(${MENU})) ${SOURCE} .o_column_progress .o_bar_has_records`,
-                content: "Try a progress filter while offline.",
-                run: tapAnchor,
+                trigger: `body:not(:has(${MENU})) ${SOURCE}:has(.o_kanban_record) .o_column_progress`,
+                content: "Check the empty progress track in the populated offline column.",
+                run() {
+                    const track = this.anchor;
+                    const target = ".o_bar_has_records, button, [role='button']";
+                    if (navigator.onLine || track.matches(target) || track.querySelector(target)) {
+                        throw new Error(
+                            "Expected an offline progress track without a filter target."
+                        );
+                    }
+                    if (
+                        track.tabIndex >= 0 ||
+                        getFocusableElements({ root: track, tabbable: true }).length
+                    ) {
+                        throw new Error("The empty progress track has a tab stop.");
+                    }
+                },
             },
             {
-                trigger: `${LIVE_STATUS}:contains(${SEARCH_REASON}):contains(1 change waiting to send)`,
-                content: "Check the filter refusal and unchanged queue.",
-                run() {
-                    if (queryFirst(`${SOURCE} .progress-bar-striped`) ||
-                        !queryFirst(card(SOURCE, CREATED_LEAD))) {
-                        throw new Error("The offline progress filter changed the column.");
+                trigger: `${LIVE_STATUS}:contains(1 change waiting to send)`,
+                content: "Check the unchanged column and queue.",
+                async run() {
+                    if (
+                        queryFirst(`${SOURCE} .progress-bar-striped`) ||
+                        !queryFirst(card(SOURCE, CREATED_LEAD))
+                    ) {
+                        throw new Error("The offline column was filtered or lost its new card.");
+                    }
+                    const { keys } = await window.crmOfflineTest.snapshot();
+                    if (keys.length !== 1) {
+                        throw new Error("Expected the pending edit to remain in the queue.");
                     }
                 },
             },
@@ -428,7 +518,18 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     await press("Enter");
                 },
             },
-            { trigger: `${STATUS} .o_crm_offline_status_reasons li:has(strong:text(Search:)):has(bdi:text(${SEARCH_REASON}))` },
+            {
+                trigger: `${STATUS} .o_crm_offline_status_reasons li:has(strong:text(Search:)):has(bdi:text(${SEARCH_REASON}))`,
+                content: "Check the progress filter reason in Why.",
+                run() {
+                    const reason = queryFirst("li:has(strong:text(Progress filter:)) bdi", {
+                        root: this.anchor.parentElement,
+                    });
+                    if (reason?.textContent !== SEARCH_REASON) {
+                        throw new Error(`Expected this progress filter reason: ${SEARCH_REASON}`);
+                    }
+                },
+            },
             {
                 trigger: `${REASONS}[aria-expanded='true']`,
                 content: "Close the reasons by touch.",
@@ -450,8 +551,12 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                         throw new Error("The pending edit has no time label.");
                     }
                     const controls = this.anchor.querySelectorAll("button");
-                    if (controls.length !== 1 || !controls[0].matches(`button${RECOVERY}`) ||
-                        controls[0].textContent.trim() !== "Open" || controls[0].disabled) {
+                    if (
+                        controls.length !== 1 ||
+                        !controls[0].matches(`button${RECOVERY}`) ||
+                        controls[0].textContent.trim() !== "Open" ||
+                        controls[0].disabled
+                    ) {
                         throw new Error("Review must offer only Open for the pending edit.");
                     }
                     checkTapTarget(controls[0]);
@@ -471,7 +576,9 @@ registry.category("web_tour.tours").add("crm_offline_mobile_tour", {
                     }
                     const pipeline = this.anchor.closest(PIPELINE);
                     if (pipeline.querySelector(PENDING)) {
-                        throw new Error("A card still shows offline work after the journal drained.");
+                        throw new Error(
+                            "A card still shows offline work after the journal drained."
+                        );
                     }
                     checkLayout(pipeline);
                 },
@@ -498,18 +605,31 @@ registry.category("web_tour.tours").add("crm_offline_mobile_helper_back_tour", {
                     const crm = window.odoo.__WOWL_DEBUG__.root.env.crmOffline;
                     const column = await waitFor(() => {
                         const column = queryFirst(TARGET);
-                        if (!active.size && crm.canCapture() && column && column.scrollHeight > column.clientHeight) {
+                        if (
+                            !active.size &&
+                            crm.canCapture() &&
+                            column &&
+                            column.scrollHeight > column.clientHeight
+                        ) {
                             return column;
                         }
                     }, "The refreshed Mobile Review column did not become scrollable.");
                     const pipeline = column.closest(PIPELINE);
-                    column.scrollIntoView({ block: "nearest", inline: "center", behavior: "instant" });
+                    column.scrollIntoView({
+                        block: "nearest",
+                        inline: "center",
+                        behavior: "instant",
+                    });
                     column.scrollTop = 80;
                     await animationFrame();
                     savedScroll = { left: pipeline.scrollLeft, top: column.scrollTop };
-                    const lead = [...column.querySelectorAll(".o_kanban_record")].find(isCenterReachable);
+                    const lead = [...column.querySelectorAll(".o_kanban_record")].find(
+                        isCenterReachable
+                    );
                     if (!savedScroll.left || !savedScroll.top || !lead) {
-                        throw new Error("The grouped pipeline did not scroll on both axes before opening a lead.");
+                        throw new Error(
+                            "The grouped pipeline did not scroll on both axes before opening a lead."
+                        );
                     }
                     await tap(lead);
                 },
@@ -527,10 +647,16 @@ registry.category("web_tour.tours").add("crm_offline_mobile_helper_back_tour", {
                     await waitFor(() => {
                         const column = queryFirst(TARGET);
                         const renderer = column?.closest(PIPELINE);
-                        return renderer && navigator.onLine && renderer.scrollLeft === savedScroll.left &&
-                            column.scrollTop === savedScroll.top;
+                        return (
+                            renderer &&
+                            navigator.onLine &&
+                            renderer.scrollLeft === savedScroll.left &&
+                            column.scrollTop === savedScroll.top
+                        );
                     }, `The pipeline did not restore scroll to (${savedScroll.left}, ${savedScroll.top}).`);
-                    console.log(`CRM grouped scroll restored to (${savedScroll.left}, ${savedScroll.top}).`);
+                    console.log(
+                        `CRM grouped scroll restored to (${savedScroll.left}, ${savedScroll.top}).`
+                    );
                 },
             },
         ];
@@ -539,8 +665,11 @@ registry.category("web_tour.tours").add("crm_offline_mobile_helper_back_tour", {
 
 function checkReadOnlyPreview(status, activated) {
     const dialog = status.closest("[role='dialog']");
-    if (!activated || !dialog.querySelector(".modal-body").textContent.includes(PENDING_LEAD) ||
-        dialog.querySelector("input, textarea, select, [contenteditable=true], .o_form_view")) {
+    if (
+        !activated ||
+        !dialog.querySelector(".modal-body").textContent.includes(PENDING_LEAD) ||
+        dialog.querySelector("input, textarea, select, [contenteditable=true], .o_form_view")
+    ) {
         throw new Error("The input did not open a read-only preview of the pending opportunity.");
     }
 }
@@ -590,12 +719,20 @@ registry.category("web_tour.tours").add("crm_offline_pending_preview_tour", {
                     if (document.activeElement !== this.anchor) {
                         throw new Error("The pending preview button did not receive focus.");
                     }
-                    this.anchor.addEventListener("keydown", (event) => {
-                        trustedSpace = event.isTrusted && event.code === "Space";
-                    }, { once: true });
-                    this.anchor.addEventListener("click", (event) => {
-                        keyboardClick = event.isTrusted && event.detail === 0;
-                    }, { once: true });
+                    this.anchor.addEventListener(
+                        "keydown",
+                        (event) => {
+                            trustedSpace = event.isTrusted && event.code === "Space";
+                        },
+                        { once: true }
+                    );
+                    this.anchor.addEventListener(
+                        "click",
+                        (event) => {
+                            keyboardClick = event.isTrusted && event.detail === 0;
+                        },
+                        { once: true }
+                    );
                     console.log("Press Space on the pending opportunity preview.");
                 },
             },
@@ -612,11 +749,19 @@ registry.category("web_tour.tours").add("crm_offline_pending_preview_tour", {
                 run() {
                     showControl(this.anchor);
                     checkTapTarget(this.anchor);
-                    this.anchor.addEventListener("click", (event) => {
-                        touchClick = event.isTrusted && event.pointerType === "touch";
-                    }, { once: true });
+                    this.anchor.addEventListener(
+                        "click",
+                        (event) => {
+                            touchClick = event.isTrusted && event.pointerType === "touch";
+                        },
+                        { once: true }
+                    );
                     const { left, top, width, height } = this.anchor.getBoundingClientRect();
-                    console.log("Tap the pending opportunity preview.", left + width / 2, top + height / 2);
+                    console.log(
+                        "Tap the pending opportunity preview.",
+                        left + width / 2,
+                        top + height / 2
+                    );
                 },
             },
             {

@@ -10,11 +10,26 @@ import { Thread as MailThread } from "@mail/core/common/thread";
 import { Thread } from "@mail/core/common/thread_model";
 import "@mail/core/web/activity_model_patch";
 import { generateEmojisOnHtml } from "@mail/utils/common/format";
-import { htmlEscape, markRaw, markup, onMounted, onPatched, onWillDestroy, onWillUnmount, signal, status, useListener, useOnChange } from "@odoo/owl";
+import {
+    htmlEscape,
+    markRaw,
+    markup,
+    onMounted,
+    onPatched,
+    onWillDestroy,
+    onWillUnmount,
+    signal,
+    status,
+    useListener,
+    useOnChange,
+} from "@odoo/owl";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
-import { ConnectionLostError, rpc } from "@web/core/network/rpc";
-import { markKeyedRevalidationRequest, OfflineUnavailableError } from "@web/core/offline/offline_plugin";
+import { ConnectionLostError, RPCError, rpc } from "@web/core/network/rpc";
+import {
+    markKeyedRevalidationRequest,
+    OfflineUnavailableError,
+} from "@web/core/offline/offline_plugin";
 import { user } from "@web/core/user";
 import { htmlJoin, isHtmlEmpty, isMarkup } from "@web/core/utils/html";
 import { patch } from "@web/core/utils/patch";
@@ -28,9 +43,15 @@ const LEAD = "crm.lead";
 const THREAD = "mail.thread";
 const MESSAGE = "mail.message";
 const ACTIVITY = "mail.activity";
+const ATTACHMENT = "ir.attachment";
 const THREAD_MESSAGES = "/mail/thread/messages";
+const CRM_OPENING_MESSAGE_LIMIT = 3;
 const NOTE_ROUTE = "/mail/message/post";
 const ACCESS_ERROR = "odoo.exceptions.AccessError";
+const SESSION_ERRORS = new Set([
+    "odoo.http.session.SessionExpiredException",
+    "odoo.http.session.CheckIdentityException",
+]);
 const RECIPIENTS = "suggestedRecipients";
 const THREAD_ACCESS = ["hasReadAccess", "hasWriteAccess", "canPostOnReadonly"];
 const METADATA_FIELDS = {
@@ -121,19 +142,32 @@ function primaryThread(data, id) {
 }
 
 function requestsCrmRecipients(request) {
-    return Array.isArray(request) && request[0] === THREAD && request[1]?.thread_model === LEAD &&
-        request[1].request_list?.includes(RECIPIENTS);
+    return (
+        Array.isArray(request) &&
+        request[0] === THREAD &&
+        request[1]?.thread_model === LEAD &&
+        request[1].request_list?.includes(RECIPIENTS)
+    );
 }
 
 async function recoverCrmRecipients(fetchParams, send, isLiveScope, error) {
     const candidates = fetchParams.filter(requestsCrmRecipients);
-    const data = await send(fetchParams.map((request) => {
-        if (!requestsCrmRecipients(request)) {
-            return request;
-        }
-        const [name, params, ...rest] = request;
-        return [name, { ...params, request_list: params.request_list.filter((name) => name !== RECIPIENTS) }, ...rest];
-    }));
+    const data = await send(
+        fetchParams.map((request) => {
+            if (!requestsCrmRecipients(request)) {
+                return request;
+            }
+            const [name, params, ...rest] = request;
+            return [
+                name,
+                {
+                    ...params,
+                    request_list: params.request_list.filter((name) => name !== RECIPIENTS),
+                },
+                ...rest,
+            ];
+        })
+    );
     const threads = candidates.map(([, params]) => primaryThread(data, params.thread_id));
     if (!isLiveScope() || threads.some((thread) => thread?.hasReadAccess !== true)) {
         throw error;
@@ -197,6 +231,8 @@ export function captureChatterWindow(data, id, requestId, { before, after, aroun
     if (!Array.isArray(response?.messages)) {
         return;
     }
+    const messageData = { ...data };
+    delete messageData[ATTACHMENT];
     const rows = new Map((data[MESSAGE] ?? []).map((row) => [row.id, row]));
     const messages = relationIds(response.messages).map((messageId) => rows.get(messageId));
     if (messages.some((row) => !row || !isThreadRow(row, id))) {
@@ -210,13 +246,21 @@ export function captureChatterWindow(data, id, requestId, { before, after, aroun
             limit,
             messages: messages
                 .sort((a, b) => b.id - a.id)
-                .map((row) => withRelatedRows(data, MESSAGE, row)),
+                .map((row) => withRelatedRows(messageData, MESSAGE, row)),
         },
     };
 }
 
 function isUnfiltered(fetchParams) {
     return !fetchParams?.search_term && !fetchParams?.search_filter;
+}
+
+function isBackgroundHistoryError(error) {
+    return (
+        error instanceof ConnectionLostError ||
+        error instanceof RetiredCrmThreadError ||
+        (error instanceof RPCError && !SESSION_ERRORS.has(error.exceptionName))
+    );
 }
 
 function isSavedThread(crm, id) {
@@ -229,13 +273,24 @@ export function prepareSavedChatter(crm, id) {
     }
     const token = crm.beginHistoryLoad(id);
     const limit = crm.mail.FETCH_LIMIT;
+    const read = (method, args) =>
+        crm.readSaved(method, args, token).then(
+            (value) => ({ value }),
+            (error) => ({ error })
+        );
     return {
         token,
-        data: Promise.all([
-            crm.readSaved("getHistoryMetadata", [id], token),
-            crm.readSaved("getHistoryPage", [id, { limit }], token),
-        ]).then(([metadata, page]) => ({ metadata, page }), (error) => ({ error })),
+        page: read("getHistoryPage", [id, { limit }]),
+        metadata: read("getHistoryMetadata", [id]),
     };
+}
+
+async function readPreparedChatterPart(part) {
+    const { value, error } = await part;
+    if (error) {
+        throw error;
+    }
+    return value;
 }
 
 function insertSavedRows(store, model, rows) {
@@ -244,7 +299,11 @@ function insertSavedRows(store, model, rows) {
     }
     store.MAKE_UPDATE(() => {
         for (const { related, ...row } of rows) {
-            store.insert({ ...related, [model]: [row] }, { broadcast: false });
+            const data = { ...related, [model]: [row] };
+            if (model === MESSAGE) {
+                delete data[ATTACHMENT];
+            }
+            store.insert(data, { broadcast: false });
         }
     });
 }
@@ -261,10 +320,12 @@ function restoreActivities(store, thread, activities) {
 }
 
 async function restoreThread(store, crm, id, requestList = [], prepared) {
-    const token = crm.beginHistoryLoad(id);
-    const history = isSavedThread(crm, id) && (prepared
-        ? prepared.metadata
-        : await crm.readSaved("getHistoryMetadata", [id], token));
+    const token = prepared?.token ?? crm.beginHistoryLoad(id);
+    const history =
+        isSavedThread(crm, id) &&
+        (prepared
+            ? await readPreparedChatterPart(prepared.metadata)
+            : await crm.readSaved("getHistoryMetadata", [id], token));
     if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return;
     }
@@ -287,6 +348,11 @@ async function restoreThread(store, crm, id, requestList = [], prepared) {
         return;
     }
     const thread = store[THREAD].insert(data);
+    if (requestList.includes("attachments")) {
+        thread.crmSavedHistoryAttachments = Array.isArray(data.attachments)
+            ? markRaw({ token, ids: new Set(relationIds(data.attachments)) })
+            : undefined;
+    }
     if (requestList.includes("activities")) {
         thread.crmOfflineActivities = { token, savedAt: history.activities?.savedAt };
     }
@@ -297,15 +363,17 @@ const preparedHistoryPages = new WeakMap();
 
 async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {} } = {}) {
     const id = thread.id;
-    const token = crm.beginHistoryLoad(id);
+    const prepared = preparedHistoryPages.get(thread);
+    preparedHistoryPages.delete(thread);
+    const token = prepared?.token ?? crm.beginHistoryLoad(id);
     const unfiltered = isUnfiltered({ ...routeParams, ...fetchParams });
     const limit = fetchParams.limit ?? thread.initialFetchLimit;
     const page = { ...fetchParams, limit: unfiltered ? limit : 0 };
-    const prepared = preparedHistoryPages.get(thread);
-    preparedHistoryPages.delete(thread);
-    const history = isSavedThread(crm, id) && (prepared
-        ? prepared.page
-        : await crm.readSaved("getHistoryPage", [id, page], token));
+    const history =
+        isSavedThread(crm, id) &&
+        (prepared
+            ? await readPreparedChatterPart(prepared.page)
+            : await crm.readSaved("getHistoryPage", [id, page], token));
     if (!thread.exists()) {
         throw new RetiredCrmThreadError();
     }
@@ -313,7 +381,12 @@ async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {}
         return { messages: [] };
     }
     const { messages = [], savedAt, missing = true, gaps = [] } = history || {};
-    insertSavedRows(thread.store, MESSAGE, messages);
+    const opening = prepared?.stage && !missing && messages.length > CRM_OPENING_MESSAGE_LIMIT;
+    const visible = opening ? messages.slice(0, CRM_OPENING_MESSAGE_LIMIT) : messages;
+    if (opening) {
+        prepared.remaining = messages.slice(CRM_OPENING_MESSAGE_LIMIT);
+    }
+    insertSavedRows(thread.store, MESSAGE, visible);
     if (unfiltered) {
         const previous = thread.crmOfflineHistoryState;
         const current = previous && crm.isLoadCurrent(previous.token) ? previous : {};
@@ -324,24 +397,33 @@ async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {}
         if (!(paging && missing && current.token)) {
             thread.crmOfflineHistoryState = {
                 token,
-                savedAt: paging && current.savedAt != null
-                    ? Math.min(current.savedAt, savedAt ?? current.savedAt) : savedAt,
-                missing, gaps,
-                newest: before == null && around == null ? messages[0]?.id ?? current.newest : current.newest,
-                oldest: after == null && around == null && (endsAtGap || messages.length < limit)
-                    ? oldest ?? current.oldest ?? thread.oldestPersistentMessage?.id : current.oldest,
+                savedAt:
+                    paging && current.savedAt != null
+                        ? Math.min(current.savedAt, savedAt ?? current.savedAt)
+                        : savedAt,
+                missing,
+                gaps,
+                newest:
+                    before == null && around == null
+                        ? messages[0]?.id ?? current.newest
+                        : current.newest,
+                oldest:
+                    after == null && around == null && (endsAtGap || messages.length < limit)
+                        ? oldest ?? current.oldest ?? thread.oldestPersistentMessage?.id
+                        : current.oldest,
             };
         }
     }
-    return { messages: messages.map(({ id }) => thread.store[MESSAGE].get(id)) };
+    return { messages: visible.map(({ id }) => thread.store[MESSAGE].get(id)) };
 }
 
 const historyRequests = new WeakMap();
 const revalidatingThreads = new WeakSet();
 const historyReplies = new WeakMap();
 
-function beginLiveHistoryLoad(crm, id) {
+function beginLiveHistoryLoad(crm, id, thread) {
     const token = crm.beginHistoryLoad(id);
+    token.thread = thread;
     token.liveOwner = crm.owner;
     token.companies = user.context.allowed_company_ids;
     token.readRevision = crm.state.readRevision;
@@ -349,38 +431,179 @@ function beginLiveHistoryLoad(crm, id) {
     return token;
 }
 
+export function prepareLiveCrmChatter(crm, id) {
+    const store = crm.mail;
+    const limit = Math.min(CRM_OPENING_MESSAGE_LIMIT, store.FETCH_LIMIT);
+    const token = beginLiveHistoryLoad(crm, id);
+    const request = markRaw({ thread_id: id, thread_model: LEAD, fetch_params: { limit } });
+    const response = store.DataResponse.createRequest();
+    const requestId = response.id;
+    response.delete();
+    token.requestOrder = nextHistoryRequestOrder();
+    historyRequests.set(request, token);
+    const page = store._fetchStoreDataRpc([[THREAD_MESSAGES, request, requestId]]).then(
+        (value) => ({ value }),
+        (error) => ({ error })
+    );
+    return { page, token, requestId, limit };
+}
+
 function isHistoryOwnerScopeCurrent(crm, token) {
-    return !crm.disposed && (!crm.owner || crm.ownerActive) &&
+    return (
+        !crm.disposed &&
+        (!crm.owner || crm.ownerActive) &&
         (!token.liveOwner || crm.owner === token.liveOwner) &&
-        token.companies === user.context.allowed_company_ids && !crm.isLeadRevoked(token.historyId);
+        token.companies === user.context.allowed_company_ids &&
+        !crm.isLeadRevoked(token.historyId) &&
+        (!token.thread || token.thread.exists())
+    );
 }
 
 function isHistoryScopeCurrent(crm, token) {
-    return isHistoryOwnerScopeCurrent(crm, token) &&
-        token.revision === crm.historyRevision && token.readRevision === crm.state.readRevision;
+    return (
+        isHistoryOwnerScopeCurrent(crm, token) &&
+        token.revision === crm.historyRevision &&
+        token.readRevision === crm.state.readRevision
+    );
 }
 
 function isLiveHistoryLoad(crm, token, retry = false) {
-    return isHistoryScopeCurrent(crm, token) && (crm.isLoadCurrent(token) ||
-        ((token.held || retry) && crm.state.checking &&
-            crm.generation === token.generation + (token.held ? 0 : 1)));
+    return (
+        isHistoryScopeCurrent(crm, token) &&
+        (crm.isLoadCurrent(token) ||
+            ((token.held || retry) &&
+                crm.state.checking &&
+                crm.generation === token.generation + (token.held ? 0 : 1)))
+    );
+}
+
+function getCrmOpeningPageFailure(crm, thread) {
+    const failure = thread.crmOpeningPageFailure;
+    return failure &&
+        thread.exists() &&
+        !crm.isReadDegraded() &&
+        isLiveHistoryLoad(crm, failure.token) &&
+        thread.loadOlder &&
+        thread.oldestPersistentMessage?.id === failure.before
+        ? failure
+        : undefined;
+}
+
+function clearHistoryLoadingFailure(thread) {
+    thread.hasLoadingFailed = false;
+    thread.hasLoadingFailedError = undefined;
+}
+
+function isOnlineDesktopHistory(crm) {
+    return (
+        !crm.isPhoneOrApp() &&
+        !crm.isDegraded() &&
+        !crm.state.checking &&
+        !crm.state.awaitingScope &&
+        !crm.revokedSelection &&
+        !crm.disposed &&
+        (!crm.owner || crm.ownerActive)
+    );
+}
+
+function usesNativeHistoryAttachments(crm, thread) {
+    if (
+        !thread.exists() ||
+        !isOnlineDesktopHistory(crm) ||
+        crm.isLeadRevoked(thread.id) ||
+        thread.hasReadAccess === false ||
+        thread.crmOfflineHistoryState ||
+        thread.crmOfflineActivities
+    ) {
+        return false;
+    }
+    const refreshed = thread.crmNativeHistoryAttachments;
+    return (
+        (!thread.crmHistoryAttachmentScoped && !crm.requiresNetworkRead()) ||
+        Boolean(
+            refreshed &&
+                isLiveHistoryLoad(crm, refreshed) &&
+                historyAttachmentRead(crm, thread)?.ids
+        )
+    );
+}
+
+function historyAttachmentRead(crm, thread) {
+    if (crm.isReadDegraded()) {
+        const saved = thread.crmSavedHistoryAttachments;
+        return saved && isSavedThread(crm, thread.id) && crm.isLoadCurrent(saved.token)
+            ? saved
+            : undefined;
+    }
+    const live = thread.crmLiveHistoryAttachments;
+    return live && isLiveHistoryLoad(crm, live.token) ? live : undefined;
+}
+
+function canShowHistoryResource(url, allowedIds) {
+    const resource = url?.match(/\/web\/(?:image|content)(?:\/([^?#]+))?(?:\?([^#]*))?(?:#|$)/);
+    if (!resource) {
+        return true;
+    }
+    const [, path, query] = resource;
+    const [modelOrId, recordId, field] = path?.split("/") ?? [];
+    const params = new URLSearchParams(query);
+    const model =
+        field && /^[a-z_][\w.]*$/i.test(modelOrId) && /^\d+$/.test(recordId)
+            ? modelOrId
+            : !path && params.get("model");
+    if (model && model !== ATTACHMENT) {
+        return true;
+    }
+    const id = modelOrId === ATTACHMENT ? recordId : modelOrId?.split("-")[0] ?? params.get("id");
+    return /^\d+$/.test(id) && Boolean(allowedIds?.has(Number(id)));
+}
+
+function canShowHistoryMessage(message, allowedIds) {
+    return [message, message.parent_id].every((row) => {
+        if (!row) {
+            return true;
+        }
+        if (row.attachment_ids.some(({ id }) => !allowedIds?.has(id))) {
+            return false;
+        }
+        const references =
+            row.bodyEl?.querySelectorAll("[data-attachment-id], [src], [href]") ?? [];
+        return [...references].every((node) => {
+            const id = node.getAttribute("data-attachment-id");
+            return (
+                (id === null || allowedIds?.has(Number(id))) &&
+                [node.getAttribute("src"), node.getAttribute("href")].every((url) =>
+                    canShowHistoryResource(url, allowedIds)
+                )
+            );
+        });
+    });
 }
 
 function isRecipientRetryInScope(crm, token) {
-    return !crm.isReadDegraded() && isHistoryOwnerScopeCurrent(crm, token) &&
-        crm.generation === token.generation;
+    return (
+        !crm.isReadDegraded() &&
+        isHistoryOwnerScopeCurrent(crm, token) &&
+        crm.generation === token.generation
+    );
 }
 
 function canStartRecipientRetry(crm, token) {
-    return isRecipientRetryInScope(crm, token) ||
-        (!crm.isReadDegraded() && isLiveHistoryLoad(crm, token, true));
+    return (
+        isRecipientRetryInScope(crm, token) ||
+        (!crm.isReadDegraded() && isLiveHistoryLoad(crm, token, true))
+    );
 }
 
 function isRecipientRetryCurrent(crm, token) {
-    return !crm.isReadDegraded() && (isLiveHistoryLoad(crm, token) ||
-        (isHistoryScopeCurrent(crm, token) && crm.generation === token.generation &&
-            (crm.state.checkingOnlineBoot ||
-                (token.onlineBoot && !crm.state.checking && !crm.state.awaitingScope))));
+    return (
+        !crm.isReadDegraded() &&
+        (isLiveHistoryLoad(crm, token) ||
+            (isHistoryScopeCurrent(crm, token) &&
+                crm.generation === token.generation &&
+                (crm.state.checkingOnlineBoot ||
+                    (token.onlineBoot && !crm.state.checking && !crm.state.awaitingScope))))
+    );
 }
 
 function recordLiveHistory(store, crm, data, requests, getToken) {
@@ -398,9 +621,16 @@ function recordLiveHistory(store, crm, data, requests, getToken) {
             thread.crmLiveHistoryAccess = token;
         } else if (name === THREAD_MESSAGES) {
             const { before, after, around } = params.fetch_params;
-            if (before == null && after == null && around == null && isUnfiltered(params.fetch_params) &&
+            if (
+                before == null &&
+                after == null &&
+                around == null &&
+                isUnfiltered(params.fetch_params) &&
                 !thread.persistentMessages.length &&
-                data.DataResponse?.some(({ id, messages }) => id === requestId && Array.isArray(messages))) {
+                data.DataResponse?.some(
+                    ({ id, messages }) => id === requestId && Array.isArray(messages)
+                )
+            ) {
                 thread.crmLiveHistoryPage = token;
             }
         }
@@ -422,6 +652,41 @@ function leadOfRow(model, row) {
     if ((row.res_model ?? row.model ?? row.thread?.model) === LEAD) {
         return row.res_id ?? row.thread?.id;
     }
+}
+
+function fenceCrmAttachmentRows(store, crm, data) {
+    if (!data[ATTACHMENT]?.length || !data[MESSAGE]?.length) {
+        return data;
+    }
+    const withheld = new Set();
+    const kept = new Set();
+    for (const row of data[MESSAGE]) {
+        const ids = relationIds(row.attachment_ids);
+        if (!ids.length) {
+            continue;
+        }
+        const lead = leadOfRow(MESSAGE, row);
+        const thread = lead && store[THREAD].get({ model: LEAD, id: lead });
+        const native = !lead || (thread && usesNativeHistoryAttachments(crm, thread));
+        const allowed = !native && thread && historyAttachmentRead(crm, thread)?.ids;
+        for (const id of ids) {
+            (native || allowed?.has(id) ? kept : withheld).add(id);
+        }
+    }
+    if (!withheld.size) {
+        return data;
+    }
+    for (const row of data[THREAD] ?? []) {
+        if (row.model !== LEAD) {
+            for (const id of relationIds(row.attachments)) {
+                kept.add(id);
+            }
+        }
+    }
+    return {
+        ...data,
+        [ATTACHMENT]: data[ATTACHMENT].filter(({ id }) => !withheld.has(id) || kept.has(id)),
+    };
 }
 
 function fenceHistoryReply(store, data, requests, retired) {
@@ -467,7 +732,10 @@ function fenceHistoryReply(store, data, requests, retired) {
     const live = new Set();
     for (const [model, rows] of rowsByModel) {
         for (const row of rows) {
-            if (directlyRetired(model, row) || (model === "DataResponse" && retiredRequests.has(row.id))) {
+            if (
+                directlyRetired(model, row) ||
+                (model === "DataResponse" && retiredRequests.has(row.id))
+            ) {
                 relatedTo(model, row, stale, () => false);
             }
         }
@@ -587,7 +855,10 @@ async function fetchRetiredNote(thread, messageId, isCurrent) {
             thread.addOrReplaceMessage(message);
         }
     } catch (error) {
-        if (!(error instanceof ConnectionLostError || error instanceof RetiredCrmThreadError) && isCurrent()) {
+        if (
+            !(error instanceof ConnectionLostError || error instanceof RetiredCrmThreadError) &&
+            isCurrent()
+        ) {
             throw error;
         }
     }
@@ -639,6 +910,34 @@ patch(Thread.prototype, {
         return super._enrichMessagesWithTransient(...arguments);
     },
 
+    async fetchThreadData(requestList, { messageFetchRouteParams = {} } = {}) {
+        const { crmOffline: crm } = this.store.env;
+        if (this.model !== LEAD || !this.id || !crm) {
+            return super.fetchThreadData(...arguments);
+        }
+        if (!this.exists()) {
+            return;
+        }
+        const token = beginLiveHistoryLoad(crm, this.id, this);
+        this.isLoadingAttachments ||= requestList.includes("attachments");
+        if (requestList.includes("messages")) {
+            this.fetchNewMessages({ routeParams: messageFetchRouteParams });
+        }
+        await this.store.fetchStoreData(THREAD, {
+            access_params: this.rpcParams,
+            request_list: requestList.filter((name) => name !== "messages"),
+            thread_id: this.id,
+            thread_model: this.model,
+        });
+        if (
+            isLiveHistoryLoad(crm, token) &&
+            !this.message_main_attachment_id &&
+            this.attachmentsInWebClientView.length
+        ) {
+            this.setMainAttachmentFromIndex(0);
+        }
+    },
+
     async fetchMessagesData(options) {
         const { crmOffline: crm } = this.store.env;
         if (this.model !== LEAD || !(this.id > 0) || !crm) {
@@ -661,6 +960,33 @@ patch(Thread.prototype, {
         }
         return result;
     },
+
+    async fetchMoreMessages(options) {
+        const { crmOffline: crm } = this.store.env;
+        const failure = crm && options?.epoch !== "newer" && getCrmOpeningPageFailure(crm, this);
+        await super.fetchMoreMessages(...arguments);
+        if (
+            !failure ||
+            !this.exists() ||
+            this.crmOpeningPageFailure !== failure ||
+            !isLiveHistoryLoad(crm, failure.token)
+        ) {
+            return;
+        }
+        if (
+            getCrmOpeningPageFailure(crm, this) === failure &&
+            this.hasLoadingFailed &&
+            isBackgroundHistoryError(this.hasLoadingFailedError)
+        ) {
+            clearHistoryLoadingFailure(this);
+        } else if (
+            !this.hasLoadingFailed &&
+            this.status === "ready" &&
+            (!this.loadOlder || this.oldestPersistentMessage?.id !== failure.before)
+        ) {
+            this.crmOpeningPageFailure = undefined;
+        }
+    },
 });
 
 patch(Store.prototype, {
@@ -676,13 +1002,43 @@ patch(Store.prototype, {
                 : Promise.resolve({ count: 0, messages: [] });
         }
         const request = markRaw({ ...params });
-        const token = beginLiveHistoryLoad(crm, id);
-        token.revalidating = revalidatingThreads.has(this[THREAD].get({ model: LEAD, id }));
+        const thread = this[THREAD].get({ model: LEAD, id });
+        const token = beginLiveHistoryLoad(crm, id, thread);
+        token.revalidating = revalidatingThreads.has(thread);
+        if (thread && token.held) {
+            thread.crmHistoryAttachmentScoped = true;
+        }
         if (name === THREAD_MESSAGES && isUnfiltered(params.fetch_params)) {
             token.requestOrder = nextHistoryRequestOrder();
         }
         historyRequests.set(request, token);
-        return super.fetchStoreData(name, request, options);
+        const pending =
+            thread &&
+            name === THREAD &&
+            request.request_list.includes("attachments") &&
+            markRaw({
+                token,
+                pending: true,
+                pendingActivities: request.request_list.includes("activities"),
+            });
+        if (pending) {
+            thread.crmLiveHistoryAttachments = pending;
+        }
+        const result =
+            name === THREAD && token.revalidating && !options?.requestData
+                ? this._fetchStoreDataRpc([[name, request]], options?.silent ?? true).then(
+                      (data) => {
+                          this.insert(data);
+                      }
+                  )
+                : super.fetchStoreData(name, request, options);
+        return pending
+            ? result.finally(() => {
+                  if (thread.exists() && thread.crmLiveHistoryAttachments === pending) {
+                      thread.crmLiveHistoryAttachments = markRaw({ token });
+                  }
+              })
+            : result;
     },
 
     projectCrmChatter(name, data, id, params, requestId, requestOrder) {
@@ -725,7 +1081,7 @@ patch(Store.prototype, {
         }
     },
 
-    _fetchStoreDataRpc(fetchParams) {
+    _fetchStoreDataRpc(fetchParams, silent = this.fetchSilent) {
         const { crmOffline: crm } = this.env;
         const requests = crm && fetchParams.filter((request) => historyRequests.has(request[1]));
         if (!requests?.length) {
@@ -737,9 +1093,13 @@ patch(Store.prototype, {
         });
         let xhr;
         let response;
-        const revalidating = sent.length && sent.every(([, params]) => historyRequests.get(params)?.revalidating);
-        const capture = crm.canCapture() &&
-            sent.some(([, params]) => historyRequests.has(params) && isUnfiltered(params.fetch_params));
+        const revalidating =
+            sent.length && sent.every(([, params]) => historyRequests.get(params)?.revalidating);
+        const capture =
+            crm.canCapture() &&
+            sent.some(
+                ([, params]) => historyRequests.has(params) && isUnfiltered(params.fetch_params)
+            );
         const storeParams = (fetch_params, context) => {
             const params = { fetch_params, context };
             return revalidating ? markKeyedRevalidationRequest(params) : params;
@@ -747,7 +1107,8 @@ patch(Store.prototype, {
         if (capture || revalidating) {
             xhr = capture ? new browser.XMLHttpRequest() : undefined;
             response = rpc("/mail/store", storeParams(sent, user.context), {
-                silent: this.fetchSilent, ...(xhr && { xhr }),
+                silent,
+                ...(xhr && { xhr }),
             });
         } else {
             response = sent.length ? super._fetchStoreDataRpc(sent) : Promise.resolve({});
@@ -756,14 +1117,19 @@ patch(Store.prototype, {
         let retryTokens;
         if (sent.some(requestsCrmRecipients)) {
             const context = user.context;
-            const silent = this.fetchSilent;
-            const sameCompanies = () => context.allowed_company_ids === user.context.allowed_company_ids;
-            const send = (fetchParams) => rpc("/mail/store", storeParams(fetchParams, context), { silent });
+            const sameCompanies = () =>
+                context.allowed_company_ids === user.context.allowed_company_ids;
+            const send = (fetchParams) =>
+                rpc("/mail/store", storeParams(fetchParams, context), { silent });
             response = response.catch(async (error) => {
-                if (error.exceptionName !== ACCESS_ERROR || !sameCompanies() || !sent.every(([, params]) => {
-                    const token = historyRequests.get(params);
-                    return !token || canStartRecipientRetry(crm, token);
-                })) {
+                if (
+                    error.exceptionName !== ACCESS_ERROR ||
+                    !sameCompanies() ||
+                    !sent.every(([, params]) => {
+                        const token = historyRequests.get(params);
+                        return !token || canStartRecipientRetry(crm, token);
+                    })
+                ) {
                     throw error;
                 }
                 xhr = undefined;
@@ -771,10 +1137,14 @@ patch(Store.prototype, {
                 for (const [, params] of sent) {
                     const token = historyRequests.get(params);
                     if (token) {
-                        retryTokens.set(params, beginLiveHistoryLoad(crm, token.historyId));
+                        retryTokens.set(
+                            params,
+                            beginLiveHistoryLoad(crm, token.historyId, token.thread)
+                        );
                     }
                 }
-                const isRetryInScope = () => sameCompanies() &&
+                const isRetryInScope = () =>
+                    sameCompanies() &&
                     [...retryTokens.values()].every((token) => isRecipientRetryInScope(crm, token));
                 const data = await recoverCrmRecipients(sent, send, isRetryInScope, error);
                 if (crm.canCapture()) {
@@ -784,7 +1154,14 @@ patch(Store.prototype, {
             });
         }
         return response.then((data) => {
-            historyReplies.set(data, { requests, sent, xhr, recovered, retryTokens, savedAt: Date.now() });
+            historyReplies.set(data, {
+                requests,
+                sent,
+                xhr,
+                recovered,
+                retryTokens,
+                savedAt: Date.now(),
+            });
             return data;
         });
     },
@@ -802,57 +1179,95 @@ patch(Store.prototype, {
         const sentRetired = requests.filter(
             (request) => sent.includes(request) && !isLive(crm, getLiveToken(request[1]))
         );
-        const delivered = sentRetired.length ? fenceHistoryReply(this, data, sent, sentRetired) : data;
+        const delivered = sentRetired.length
+            ? fenceHistoryReply(this, data, sent, sentRetired)
+            : data;
         const empty = requests.flatMap(([, , id]) =>
             id !== undefined && !delivered.DataResponse?.some((row) => row.id === id)
                 ? [{ id, _resolve: true, count: 0, messages: [] }]
                 : []
         );
+        for (const request of requests) {
+            const [name, params] = request;
+            if (
+                name !== THREAD ||
+                !params.request_list.includes("attachments") ||
+                !sent.includes(request) ||
+                sentRetired.includes(request)
+            ) {
+                continue;
+            }
+            const thread = this[THREAD].get({ model: LEAD, id: params.thread_id });
+            if (thread?.crmLiveHistoryAttachments?.token === historyRequests.get(params)) {
+                const row = primaryThread(delivered, params.thread_id);
+                const ids =
+                    row?.hasReadAccess === true && Array.isArray(row.attachments)
+                        ? new Set(relationIds(row.attachments))
+                        : undefined;
+                thread.crmLiveHistoryAttachments = markRaw({ token: getLiveToken(params), ids });
+            }
+        }
+        const visible = fenceCrmAttachmentRows(this, crm, delivered);
         const result = super.insert(
             empty.length
-                ? { ...delivered, DataResponse: [...(delivered.DataResponse ?? []), ...empty] }
-                : delivered,
+                ? { ...visible, DataResponse: [...(visible.DataResponse ?? []), ...empty] }
+                : visible,
             options
         );
         if (crm.state.checking) {
-            recordLiveHistory(this, crm, delivered, requests.filter((request) => sent.includes(request)), getLiveToken);
+            recordLiveHistory(
+                this,
+                crm,
+                delivered,
+                requests.filter((request) => sent.includes(request)),
+                getLiveToken
+            );
         }
         if ((xhr || recovered) && crm.canCapture()) {
             let transport = xhr;
             let source = recovered;
             for (const [name, params, requestId] of requests) {
                 const token = historyRequests.get(params);
-                if (!isHistoryScopeCurrent(crm, token) || !crm.isLoadCurrent(token) ||
-                    !isUnfiltered(params.fetch_params)) {
+                if (
+                    !isHistoryScopeCurrent(crm, token) ||
+                    !crm.isLoadCurrent(token) ||
+                    !isUnfiltered(params.fetch_params)
+                ) {
                     continue;
                 }
-                void crm.capture(
-                    "saveHistory",
-                    () => {
-                        if (!isHistoryScopeCurrent(crm, token)) {
-                            return;
+                void crm
+                    .capture(
+                        "saveHistory",
+                        () => {
+                            if (!isHistoryScopeCurrent(crm, token)) {
+                                return;
+                            }
+                            if (!source) {
+                                source = JSON.parse(transport.responseText).result;
+                                transport = undefined;
+                            }
+                            const payload = this.projectCrmChatter(
+                                name,
+                                source,
+                                token.historyId,
+                                params,
+                                requestId,
+                                token.requestOrder
+                            );
+                            return payload && [token.historyId, payload];
+                        },
+                        token,
+                        savedAt
+                    )
+                    .then((saved) => {
+                        if (
+                            saved &&
+                            isLiveHistoryLoad(crm, token) &&
+                            isSavedThread(crm, token.historyId)
+                        ) {
+                            this.env.bus.trigger("CRM_OFFLINE:HISTORY_CAPTURED", token.historyId);
                         }
-                        if (!source) {
-                            source = JSON.parse(transport.responseText).result;
-                            transport = undefined;
-                        }
-                        const payload = this.projectCrmChatter(
-                            name,
-                            source,
-                            token.historyId,
-                            params,
-                            requestId,
-                            token.requestOrder
-                        );
-                        return payload && [token.historyId, payload];
-                    },
-                    token,
-                    savedAt
-                ).then((saved) => {
-                    if (saved && isLiveHistoryLoad(crm, token) && isSavedThread(crm, token.historyId)) {
-                        this.env.bus.trigger("CRM_OFFLINE:HISTORY_CAPTURED", token.historyId);
-                    }
-                });
+                    });
             }
         }
         return result;
@@ -876,7 +1291,8 @@ patch(Store.prototype, {
         const params = degraded
             ? await this.getOfflineCrmNotePostParams(body, postData, thread)
             : await super.getMessagePostParams(...arguments);
-        const text = composerNoteTexts.get(postData) ?? (typeof body === "string" ? body.trim() : undefined);
+        const text =
+            composerNoteTexts.get(postData) ?? (typeof body === "string" ? body.trim() : undefined);
         if (text !== undefined) {
             noteTextsByRequest.set(params, text);
         }
@@ -884,13 +1300,27 @@ patch(Store.prototype, {
     },
 
     async getOfflineCrmNotePostParams(body, postData, thread) {
-        const { attachments, cannedResponseIds, emailAddSignature, mentionedPartners, mentionedRoles, subject } =
-            postData;
+        const {
+            attachments,
+            cannedResponseIds,
+            emailAddSignature,
+            mentionedPartners,
+            mentionedRoles,
+            subject,
+        } = postData;
         if (attachments?.length) {
             throw offlineRefusal("needs_connection");
         }
-        const mentions = this.getMentionsFromText(body, { mentionedPartners, mentionedRoles, thread });
-        if (mentions?.partners.length || mentions?.roles.length || mentions?.specialMentions.length) {
+        const mentions = this.getMentionsFromText(body, {
+            mentionedPartners,
+            mentionedRoles,
+            thread,
+        });
+        if (
+            mentions?.partners.length ||
+            mentions?.roles.length ||
+            mentions?.specialMentions.length
+        ) {
             throw offlineRefusal("needs_connection");
         }
         const params = {
@@ -934,8 +1364,11 @@ patch(Store.prototype, {
             if (answer.refused) {
                 throw guardedChatterRefusal(answer);
             }
-            if (answer.entry?.state === "pending" && crm.owner === owner &&
-                user.context.allowed_company_ids === companies) {
+            if (
+                answer.entry?.state === "pending" &&
+                crm.owner === owner &&
+                user.context.allowed_company_ids === companies
+            ) {
                 const thread = this[THREAD].get({ model: LEAD, id: params.thread_id });
                 if (noteThreadMounts.has(thread) && crm.canReadNoteThread(thread)) {
                     const { input } = crmOfflineOperations.describe(answer.entry);
@@ -964,15 +1397,21 @@ function pendingActivityEntries(entries, leadId, offline) {
 }
 
 async function readPendingActivityEntries(crm, leadId, scope, revision) {
-    const isCurrent = () => crm.reviewLeadScope() === scope && !crm.isLeadRevoked(leadId) &&
-        crm.state.queueRevision === revision && crm.offline.keyedRevision() === revision;
+    const isCurrent = () =>
+        crm.reviewLeadScope() === scope &&
+        !crm.isLeadRevoked(leadId) &&
+        crm.state.queueRevision === revision &&
+        crm.offline.keyedRevision() === revision;
     if (!isCurrent()) {
         return;
     }
-    const keys = crm.getTargetEntries([leadId])
+    const keys = crm
+        .getTargetEntries([leadId])
         .filter(({ route, state }) => route.action === "activity_done" && state === "pending")
         .map(({ key }) => key);
-    const entries = keys.length ? await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys }) : [];
+    const entries = keys.length
+        ? await crm.offline.keyedEntries(CRM_OFFLINE_HANDLER, { keys })
+        : [];
     return isCurrent() ? entries : undefined;
 }
 
@@ -1018,8 +1457,10 @@ patch(Composer.prototype, {
     get navigableListProps() {
         const props = super.navigableListProps;
         if (
-            this.props.type === "note" && crmDraftService(this)?.isDegraded() &&
-            this.suggestion.detection.delimiter === SUGGESTION_DELIMITERS.EMOJI && !emojiLoader.loaded
+            this.props.type === "note" &&
+            crmDraftService(this)?.isDegraded() &&
+            this.suggestion.detection.delimiter === SUGGESTION_DELIMITERS.EMOJI &&
+            !emojiLoader.loaded
         ) {
             props.isLoading = false;
         }
@@ -1055,11 +1496,14 @@ patch(Composer.prototype, {
             });
             return saving;
         }
-        return save({
-            composerHtml: composer.composerHtml,
-            emailAddSignature: true,
-            replyToMessageId: composer.replyToMessage?.id,
-        }, false);
+        return save(
+            {
+                composerHtml: composer.composerHtml,
+                emailAddSignature: true,
+                replyToMessageId: composer.replyToMessage?.id,
+            },
+            false
+        );
     },
 
     async restoreContent() {
@@ -1072,8 +1516,11 @@ patch(Composer.prototype, {
         const scope = crmDraftScope(this, crm);
         const draft = await accessCrmDraft(scope, "getChatterDraft");
         if (
-            !draft || status(this) === "destroyed" || !scope.isCurrent() ||
-            this.props.composer !== composer || composer.composerHtml !== composerHtml
+            !draft ||
+            status(this) === "destroyed" ||
+            !scope.isCurrent() ||
+            this.props.composer !== composer ||
+            composer.composerHtml !== composerHtml
         ) {
             return;
         }
@@ -1131,8 +1578,12 @@ patch(Composer.prototype, {
             composerNoteTexts.set(postData, this.props.composer.composerText.trim());
         }
         const { crmOffline, inChatter } = this.env;
-        const isCrmChatterNote = crmOffline && inChatter && this.webComposerProps?.withMessageFields &&
-            this.thread?.model === LEAD && postData.isNote;
+        const isCrmChatterNote =
+            crmOffline &&
+            inChatter &&
+            this.webComposerProps?.withMessageFields &&
+            this.thread?.model === LEAD &&
+            postData.isNote;
         const sending = super._sendMessage(...arguments);
         if (!isCrmChatterNote) {
             return sending;
@@ -1172,14 +1623,23 @@ patch(Activity.prototype, {
         activitySubmissions.add(this);
         try {
             const scope = crm.reviewLeadScope();
-            const pendingForLead = scope && crm.getTargetEntries([this.res_id]).some(
-                ({ route, state }) => route.action === "activity_done" && state === "pending"
-            );
+            const pendingForLead =
+                scope &&
+                crm
+                    .getTargetEntries([this.res_id])
+                    .some(
+                        ({ route, state }) =>
+                            route.action === "activity_done" && state === "pending"
+                    );
             if (scope && (crm.isDegraded() || pendingForLead)) {
                 const revision = crm.offline.keyedRevision();
                 await crm.refreshEntries(revision);
                 const entries = await readPendingActivityEntries(crm, this.res_id, scope, revision);
-                if (!entries || crm.reviewLeadScope() !== scope || crm.offline.keyedRevision() !== revision) {
+                if (
+                    !entries ||
+                    crm.reviewLeadScope() !== scope ||
+                    crm.offline.keyedRevision() !== revision
+                ) {
                     throw offlineRefusal("not_available");
                 }
                 if ([...pendingActivityEntries(entries, this.res_id).values()].includes(this.id)) {
@@ -1212,7 +1672,9 @@ patch(Activity.prototype, {
             if (answer.queued) {
                 if (answer.entry?.state === "pending") {
                     this.store.env.bus.trigger("CRM_OFFLINE:ACTIVITY_QUEUED", {
-                        thread: activityThread, id: this.id, key: answer.entry.key,
+                        thread: activityThread,
+                        id: this.id,
+                        key: answer.entry.key,
                     });
                 }
                 return;
@@ -1232,6 +1694,52 @@ patch(Activity.prototype, {
 
 Chatter.components.CrmOfflineHelper = CrmOfflineHelper;
 patch(Chatter.prototype, {
+    get subEnv() {
+        const env = super.subEnv;
+        const { crmOffline: crm } = this.env;
+        if (crm && this.threadModel() === LEAD) {
+            env.crmFilterHistoryMessages = (messages) => {
+                const thread = this.thread();
+                if (
+                    thread?.model !== LEAD ||
+                    !thread.id ||
+                    usesNativeHistoryAttachments(crm, thread)
+                ) {
+                    return messages;
+                }
+                const allowedIds = historyAttachmentRead(crm, thread)?.ids;
+                return messages.filter((message) => canShowHistoryMessage(message, allowedIds));
+            };
+        }
+        return env;
+    },
+
+    changeThread(threadModel, threadId) {
+        if (
+            threadModel === LEAD &&
+            this.env.crmOffline &&
+            (!this.env.chatter || this.env.chatter.fetchThreadData)
+        ) {
+            const thread = this.store[THREAD].get({ model: LEAD, id: threadId });
+            if (thread) {
+                thread.crmLiveHistoryAttachments = undefined;
+            }
+        }
+        return super.changeThread(...arguments);
+    },
+
+    get crmCanShowAttachmentBox() {
+        const { crmOffline: crm } = this.env;
+        const thread = this.thread();
+        return (
+            thread?.model !== LEAD ||
+            !thread.id ||
+            !crm ||
+            usesNativeHistoryAttachments(crm, thread) ||
+            Boolean(historyAttachmentRead(crm, thread)?.ids)
+        );
+    },
+
     get hasParentReloadOnMessagePosted() {
         return !queuedNoteCallbacks.has(this.state) && super.hasParentReloadOnMessagePosted;
     },
@@ -1273,20 +1781,26 @@ patch(Chatter.prototype, {
         };
         let refreshRequest = null;
         if (crmFormController) {
-            const id = this.threadId();
-            if (id && withheldFormHistory.get(crmFormController) === id && !chatter.fetchThreadData) {
-                refreshRequest = markRaw({ id });
+            const withheld = withheldFormHistory.get(crmFormController);
+            if (withheld && withheld.id === this.threadId() && !chatter.fetchThreadData) {
+                refreshRequest = withheld;
             }
             withheldFormHistory.delete(crmFormController);
             onWillUnmount(() => {
                 const id = this.threadId();
                 if (id && crmFormController.getOfflineLeadHelper()?.reason === "held_read") {
-                    withheldFormHistory.set(crmFormController, id);
+                    const request = this.crmHistoryRefreshRequest();
+                    const nativeAttachments =
+                        request?.id === id &&
+                        request.nativeAttachments &&
+                        isOnlineDesktopHistory(crm);
+                    withheldFormHistory.set(crmFormController, markRaw({ id, nativeAttachments }));
                 }
             });
         }
         this.crmHistoryRefreshRequest = signal(refreshRequest);
         this.crmHistoryReplacement = signal(null);
+        this.crmHistoryFailure = signal(null);
         this.crmHistoryRestoring = signal(null);
         this.crmOfflineActivityRefresh = signal(null);
         this.crmPendingActivities = signal(null);
@@ -1315,11 +1829,18 @@ patch(Chatter.prototype, {
                     return;
                 }
                 const entries = await readPendingActivityEntries(crm, thread.id, scope, revision);
-                if (entries && pendingRead === read && status(this) !== "destroyed" &&
-                    this.thread() === thread && crm.reviewLeadScope() === scope &&
-                    crm.offline.keyedRevision() === revision) {
+                if (
+                    entries &&
+                    pendingRead === read &&
+                    status(this) !== "destroyed" &&
+                    this.thread() === thread &&
+                    crm.reviewLeadScope() === scope &&
+                    crm.offline.keyedRevision() === revision
+                ) {
                     const prior = previous?.thread === thread ? previous : undefined;
-                    this.crmPendingActivities.set(this.syncOfflineActivities(thread, entries, prior, online));
+                    this.crmPendingActivities.set(
+                        this.syncOfflineActivities(thread, entries, prior, online)
+                    );
                 }
             }
         );
@@ -1327,7 +1848,11 @@ patch(Chatter.prototype, {
             () => {
                 const thread = this.thread();
                 const readable = crm.canReadNoteThread(thread);
-                return [thread, readable && crm.reviewLeadScope(), readable && crm.offline.keyedRevision()];
+                return [
+                    thread,
+                    readable && crm.reviewLeadScope(),
+                    readable && crm.offline.keyedRevision(),
+                ];
             },
             async (thread, scope, revision) => {
                 const read = (noteRead = {});
@@ -1336,15 +1861,28 @@ patch(Chatter.prototype, {
                     return;
                 }
                 const entries = await crm.getChatterEntries(thread.id);
-                if (noteRead === read && status(this) !== "destroyed" && this.thread() === thread && crm.canReadNoteThread(thread) &&
-                    crm.reviewLeadScope() === scope && crm.offline.keyedRevision() === revision) {
-                    const notes = entries.filter(({ action, state, key }) =>
-                        action === "note" && ["pending", "rejected"].includes(state) &&
-                        !crm.offline.isKeyedFirstAttempt(key)
+                if (
+                    noteRead === read &&
+                    status(this) !== "destroyed" &&
+                    this.thread() === thread &&
+                    crm.canReadNoteThread(thread) &&
+                    crm.reviewLeadScope() === scope &&
+                    crm.offline.keyedRevision() === revision
+                ) {
+                    const notes = entries.filter(
+                        ({ action, state, key }) =>
+                            action === "note" &&
+                            ["pending", "rejected"].includes(state) &&
+                            !crm.offline.isKeyedFirstAttempt(key)
                     );
-                    syncPendingNotes(thread, notes.map(({ key, state, input }) => ({
-                        key, state, text: input?.noteText ?? "",
-                    })));
+                    syncPendingNotes(
+                        thread,
+                        notes.map(({ key, state, input }) => ({
+                            key,
+                            state,
+                            text: input?.noteText ?? "",
+                        }))
+                    );
                 }
             }
         );
@@ -1362,9 +1900,12 @@ patch(Chatter.prototype, {
             () => {
                 const id = this.threadModel() === LEAD && this.threadId();
                 const request = this.crmHistoryRefreshRequest();
-                const online = id && !crm.isReadDegraded() && !crm.state.checking && !crm.state.awaitingScope;
+                const online =
+                    id && !crm.isReadDegraded() && !crm.state.checking && !crm.state.awaitingScope;
                 const thread = online && !request && this.thread();
-                const saved = thread?.model === LEAD && thread.id === id &&
+                const saved =
+                    thread?.model === LEAD &&
+                    thread.id === id &&
                     (thread.crmOfflineHistoryState || thread.crmOfflineActivities);
                 return [id, request, online, Boolean(saved)];
             },
@@ -1373,10 +1914,16 @@ patch(Chatter.prototype, {
                     queueMicrotask(() => this.replaceCrmHistory(request));
                 } else if ((request && request.id !== id) || saved) {
                     queueMicrotask(() => {
-                        if (status(this) === "destroyed" || this.crmHistoryRefreshRequest() !== request) {
+                        if (
+                            status(this) === "destroyed" ||
+                            this.crmHistoryRefreshRequest() !== request
+                        ) {
                             return;
                         }
-                        if (request && (this.threadModel() !== LEAD || request.id !== this.threadId())) {
+                        if (
+                            request &&
+                            (this.threadModel() !== LEAD || request.id !== this.threadId())
+                        ) {
                             this.crmHistoryRefreshRequest.set(null);
                         } else if (saved && this.threadId() === id && this.threadModel() === LEAD) {
                             this.crmHistoryRefreshRequest.set({ id });
@@ -1412,8 +1959,11 @@ patch(Chatter.prototype, {
             () => {
                 const id = lostHistoryLead();
                 const thread = id && this.thread();
-                const ready = thread?.id === id && thread.status !== "loading" &&
-                    crm.canReadNoteThread(thread) && !crm.isReadDegraded() &&
+                const ready =
+                    thread?.id === id &&
+                    thread.status !== "loading" &&
+                    crm.canReadNoteThread(thread) &&
+                    !crm.isReadDegraded() &&
                     this.crmHistoryRefreshRequest()?.id !== id;
                 return [id, this.threadId(), thread, ready];
             },
@@ -1422,12 +1972,19 @@ patch(Chatter.prototype, {
                     lostHistoryLead.set(null);
                 } else if (ready) {
                     queueMicrotask(() => {
-                        if (status(this) !== "destroyed" && this.thread()?.eq(thread) &&
-                            lostHistoryLead() === id && thread.status !== "loading" &&
+                        if (
+                            status(this) !== "destroyed" &&
+                            this.thread()?.eq(thread) &&
+                            lostHistoryLead() === id &&
+                            thread.status !== "loading" &&
                             this.crmHistoryRefreshRequest()?.id !== id &&
-                            crm.canReadNoteThread(thread) && !crm.isReadDegraded()) {
+                            crm.canReadNoteThread(thread) &&
+                            !crm.isReadDegraded()
+                        ) {
                             lostHistoryLead.set(null);
-                            void thread.fetchNewMessages({ routeParams: this.messageFetchRouteParams });
+                            void thread.fetchNewMessages({
+                                routeParams: this.messageFetchRouteParams,
+                            });
                         }
                     });
                 }
@@ -1443,7 +2000,14 @@ patch(Chatter.prototype, {
             }
             const id = this.threadId();
             if (this.threadModel() === LEAD && id && (!detail?.ids || detail.ids.includes(id))) {
-                const request = markRaw({ id });
+                const previous = this.crmHistoryRefreshRequest();
+                const nativeAttachments =
+                    isOnlineDesktopHistory(crm) &&
+                    ((type === "CRM_OFFLINE:READ_DATA_INVALIDATED" && !detail?.ids) ||
+                        (type === "CRM_OFFLINE:REVALIDATED" &&
+                            previous?.id === id &&
+                            previous.nativeAttachments));
+                const request = markRaw({ id, nativeAttachments });
                 this.crmHistoryRefreshRequest.set(request);
                 if (type !== "CRM_OFFLINE:REVALIDATED" && crm.canUseSavedData()) {
                     queueMicrotask(() => this.replaceCrmHistory(request, { saved: true }));
@@ -1483,8 +2047,11 @@ patch(Chatter.prototype, {
             this.crmRetiredNotes.delete(messageId);
             const isCurrent = () =>
                 status(this) !== "destroyed" &&
-                this.thread()?.eq(thread) && thread?.id === leadId &&
-                crm.canReadNoteThread(thread) && !crm.isDegraded() && crm.isCurrent(generation);
+                this.thread()?.eq(thread) &&
+                thread?.id === leadId &&
+                crm.canReadNoteThread(thread) &&
+                !crm.isDegraded() &&
+                crm.isCurrent(generation);
             if (isCurrent() && !thread.messages.some(({ id }) => id === messageId)) {
                 void fetchRetiredNote(thread, messageId, isCurrent);
             }
@@ -1495,8 +2062,19 @@ patch(Chatter.prototype, {
         const activities = super.activities;
         const { crmOffline: crm } = this.env;
         const thread = this.thread();
+        if (
+            thread?.model === LEAD &&
+            crm &&
+            historyAttachmentRead(crm, thread)?.pendingActivities
+        ) {
+            return [];
+        }
         if (!activities.length || !canShowPending(thread, crm)) {
             return activities;
+        }
+        const saved = thread.crmOfflineActivities;
+        if (crm.isReadDegraded() && (!saved || !crm.isLoadCurrent(saved.token))) {
+            return [];
         }
         const current = this.crmPendingActivities();
         const pending = current?.thread === thread ? current.pending : null;
@@ -1506,7 +2084,9 @@ patch(Chatter.prototype, {
             return activities;
         }
         const pendingIds = pending?.size ? new Set(pending.values()) : null;
-        return activities.filter((activity) => !pendingIds?.has(activity.id) && !refreshingIds?.has(activity.id));
+        return activities.filter(
+            (activity) => !pendingIds?.has(activity.id) && !refreshingIds?.has(activity.id)
+        );
     },
 
     syncOfflineActivities(thread, entries, previous, online) {
@@ -1525,13 +2105,15 @@ patch(Chatter.prototype, {
                     type: "RELOAD_CHATTER",
                     payload: { model: LEAD, id: thread.id },
                 });
-                void this.load(thread, this.initialRequestList).then(() => {
-                    if (this.crmOfflineActivityRefresh() === refresh) {
-                        this.crmOfflineActivityRefresh.set(
-                            crm.isDegraded() ? { ...refresh, deferred: true } : null
-                        );
+                void this.load(thread, this.initialRequestList, { background: true }).finally(
+                    () => {
+                        if (this.crmOfflineActivityRefresh() === refresh) {
+                            this.crmOfflineActivityRefresh.set(
+                                crm.isDegraded() ? { ...refresh, deferred: true } : null
+                            );
+                        }
                     }
-                });
+                );
             }
         }
         return { thread, pending };
@@ -1541,13 +2123,15 @@ patch(Chatter.prototype, {
         const { crmOffline: crm } = this.env;
         const { id } = request;
         if (
-            status(this) === "destroyed" || this.crmHistoryRefreshRequest() !== request ||
-            this.threadModel() !== LEAD || this.threadId() !== id ||
+            status(this) === "destroyed" ||
+            this.crmHistoryRefreshRequest() !== request ||
+            this.threadModel() !== LEAD ||
+            this.threadId() !== id ||
             (saved ? !crm.canUseSavedData() : crm.isDegraded())
         ) {
             return;
         }
-        const token = crm.beginHistoryLoad(id);
+        const token = beginLiveHistoryLoad(crm, id);
         if (!crm.isLoadCurrent(token)) {
             return;
         }
@@ -1563,106 +2147,291 @@ patch(Chatter.prototype, {
         }
         this.changeThread(LEAD, id);
         const thread = this.thread();
-        const reload = () => {
+        const isCurrent = () =>
+            status(this) !== "destroyed" &&
+            thread.exists() &&
+            this.crmHistoryRefreshRequest() === request &&
+            this.crmHistoryReplacement() === token &&
+            this.thread()?.eq(thread) &&
+            isHistoryScopeCurrent(crm, token) &&
+            crm.isLoadCurrent(token) &&
+            !crm.isDegraded();
+        const onReadError = (part) => (error) => {
+            if (!isBackgroundHistoryError(error)) {
+                throw error;
+            }
+            if (isCurrent()) {
+                this.setCrmHistoryFailure(thread, token, part);
+            }
+        };
+        const revalidate = (read) => {
             revalidatingThreads.add(thread);
             try {
-                return Promise.all([
-                    thread.fetchMessages({ routeParams: this.messageFetchRouteParams }),
-                    this.load(thread, this.requestList),
-                ]);
+                return read();
             } finally {
                 revalidatingThreads.delete(thread);
             }
         };
+        const loadPage = () =>
+            revalidate(() =>
+                thread.fetchMessages({
+                    routeParams: this.messageFetchRouteParams,
+                })
+            )
+                .then((messages) => {
+                    if (isCurrent()) {
+                        this.publishCrmMessages(thread, messages);
+                        thread.crmOfflineHistoryState = undefined;
+                        thread.crmOfflineActivities = undefined;
+                        thread.crmHistoryReplaced = { request, token };
+                    }
+                })
+                .catch(onReadError("history"));
+        thread.crmHistoryAttachmentScoped = true;
         try {
-            const [messages] = await reload();
-            if (
-                this.crmHistoryRefreshRequest() === request && this.crmHistoryReplacement() === token &&
-                this.thread()?.eq(thread) && crm.isLoadCurrent(token) && !crm.isDegraded()
-            ) {
-                thread.messages = messages;
-                thread.loadOlder = messages.length === thread.initialFetchLimit;
-                thread.loadNewer = false;
-                thread._enrichMessagesWithTransient();
-                thread.crmOfflineHistoryState = undefined;
-                thread.crmOfflineActivities = undefined;
+            const metadata = revalidate(() => this.load(thread, this.requestList))
+                .then(() => {
+                    if (isCurrent() && thread.hasReadAccess === false) {
+                        this.setCrmHistoryFailure(thread, token, "history");
+                    }
+                })
+                .catch(onReadError("metadata"));
+            if (request.nativeAttachments && isOnlineDesktopHistory(crm)) {
+                await metadata;
+                if (isCurrent() && thread.hasReadAccess !== false) {
+                    if (isOnlineDesktopHistory(crm) && historyAttachmentRead(crm, thread)?.ids) {
+                        thread.crmNativeHistoryAttachments = token;
+                    }
+                    await loadPage();
+                }
+            } else {
+                await Promise.all([loadPage(), metadata]);
+            }
+        } finally {
+            if (isCurrent()) {
                 this.crmHistoryRefreshRequest.set(null);
                 this.fetchCrmRetiredNotes(thread);
             }
-        } catch (error) {
-            if (!(error instanceof ConnectionLostError || error instanceof RetiredCrmThreadError)) {
-                throw error;
-            }
-        } finally {
             if (this.crmHistoryReplacement() === token) {
                 this.crmHistoryReplacement.set(null);
             }
         }
     },
 
-    async load(thread, requestList) {
-        const { crmOffline: crm } = this.env;
-        if (thread?.model !== LEAD || !thread.id || !crm) {
-            return super.load(...arguments);
+    setCrmHistoryFailure(thread, token, part) {
+        const previous = this.crmHistoryFailure();
+        if (part === "metadata" && previous?.token === token && previous.part === "history") {
+            return;
         }
-        const readDegraded = () => crm.isReadDegraded?.() ?? crm.isDegraded();
-        if (!readDegraded()) {
-            try {
-                return await super.load(...arguments);
-            } catch (error) {
-                if (!(error instanceof ConnectionLostError) || !readDegraded()) {
-                    throw error;
-                }
-            }
+        this.crmHistoryFailure.set({ thread, token, part });
+    },
+
+    async load(thread, requestList, { background = false } = {}) {
+        const { crmOffline: crm } = this.env;
+        if (thread?.model !== LEAD || !thread.id || !crm || revalidatingThreads.has(thread)) {
+            return super.load(thread, requestList);
         }
         const isMounted = () =>
             status(this) !== "destroyed" && thread.exists() && this.thread()?.eq(thread);
+        const readDegraded = () => crm.isReadDegraded?.() ?? crm.isDegraded();
+        const loadsMessages = requestList.includes("messages");
+        const formModel = this.env.crmFormController?.model;
+        const formLoad = formModel?.crmFormLoad;
+        if (!readDegraded()) {
+            const activities = requestList.includes("activities");
+            const attachments = requestList.includes("attachments");
+            const read = (activities || attachments) && beginLiveHistoryLoad(crm, thread.id);
+            if (read) {
+                this.crmMetadataLoad = read;
+            }
+            const isCurrent = () =>
+                read &&
+                this.crmMetadataLoad === read &&
+                isMounted() &&
+                isLiveHistoryLoad(crm, read);
+            try {
+                const opening = loadsMessages && formLoad?.id === thread.id && formLoad.liveChatter;
+                if (
+                    opening &&
+                    isLiveHistoryLoad(crm, opening.token) &&
+                    !Object.keys(this.messageFetchRouteParams).length &&
+                    !Object.keys(thread.rpcParams).length
+                ) {
+                    delete formLoad.liveChatter;
+                    const canPublish = () =>
+                        isMounted() &&
+                        formLoad.authorized &&
+                        formModel.canPaintCrmLead(formLoad) &&
+                        !readDegraded() &&
+                        !crm.requiresNetworkRead() &&
+                        isLiveHistoryLoad(crm, opening.token) &&
+                        thread.hasReadAccess !== false &&
+                        !this.crmHistoryFailure()?.thread.eq(thread);
+                    const [page, metadata] = await Promise.allSettled([
+                        this.showCrmOpeningPage(thread, opening, canPublish),
+                        super.load(
+                            thread,
+                            requestList.filter((name) => name !== "messages")
+                        ),
+                    ]);
+                    if (page.status === "rejected") {
+                        throw page.reason;
+                    }
+                    if (metadata.status === "rejected") {
+                        if (!page.value || metadata.reason.exceptionName !== ACCESS_ERROR) {
+                            throw metadata.reason;
+                        }
+                        if (isCurrent()) {
+                            this.setCrmHistoryFailure(thread, read, "metadata");
+                        }
+                        return;
+                    }
+                } else {
+                    await super.load(thread, requestList);
+                }
+                if (
+                    activities &&
+                    attachments &&
+                    isCurrent() &&
+                    this.crmHistoryFailure()?.thread.eq(thread)
+                ) {
+                    this.crmHistoryFailure.set(null);
+                }
+                return;
+            } catch (error) {
+                if (!(error instanceof ConnectionLostError && readDegraded())) {
+                    if (
+                        !(
+                            (read && error.exceptionName === ACCESS_ERROR) ||
+                            (background && isBackgroundHistoryError(error))
+                        )
+                    ) {
+                        throw error;
+                    }
+                    if (isCurrent()) {
+                        this.setCrmHistoryFailure(thread, read, "history");
+                    }
+                    return;
+                }
+            }
+        }
         if (!isMounted()) {
             return;
         }
         const history = thread.crmOfflineHistoryState;
-        if (queuedNoteCallbacks.has(this.state) && history && !history.missing &&
-            !thread.loadNewer && isSavedThread(crm, thread.id) && crm.isLoadCurrent(history.token)) {
+        if (
+            queuedNoteCallbacks.has(this.state) &&
+            history &&
+            !history.missing &&
+            !thread.loadNewer &&
+            isSavedThread(crm, thread.id) &&
+            crm.isLoadCurrent(history.token)
+        ) {
             return;
         }
-        const loadsMessages = requestList.includes("messages");
-        const token = crm.beginHistoryLoad(thread.id);
-        if (loadsMessages) {
-            this.crmHistoryRestoring.set(token);
+        const prewarm = formLoad?.id === thread.id && loadsMessages && formLoad.savedChatter;
+        if (prewarm) {
+            formLoad.savedChatter = undefined;
         }
+        const prepared = prewarm && crm.isLoadCurrent(prewarm.token) ? prewarm : undefined;
+        const token = prepared?.token ?? crm.beginHistoryLoad(thread.id);
+        const isCurrent = () =>
+            isMounted() && crm.isLoadCurrent(token) && isSavedThread(crm, thread.id);
+        if (!isCurrent()) {
+            return;
+        }
+        const messages =
+            loadsMessages && this.restoreCrmMessages(thread, token, isCurrent, prepared);
+        await Promise.all([
+            messages,
+            restoreThread(this.store, crm, thread.id, requestList, prepared),
+        ]);
+    },
+
+    async showCrmOpeningPage(thread, opening, isCurrent) {
+        const data = await readPreparedChatterPart(opening.page);
+        if (!isCurrent()) {
+            return;
+        }
+        const page = data.DataResponse?.find(({ id }) => id === opening.requestId)?.messages;
+        const ids = relationIds(page);
+        this.store.insert(data);
+        if (Array.isArray(page)) {
+            thread.crmLiveHistoryPage = opening.token;
+        }
+        const messages = ids
+            .map((id) => this.store[MESSAGE].get(id))
+            .filter(Boolean)
+            .reverse();
+        this.publishCrmMessages(thread, messages);
+        thread.isLoaded = true;
+        clearHistoryLoadingFailure(thread);
+        thread.crmOpeningPageFailure = undefined;
+        const before = thread.oldestPersistentMessage?.id;
+        const limit = thread.initialFetchLimit - opening.limit;
+        if (ids.length === opening.limit && before && limit > 0) {
+            browser.requestAnimationFrame(() =>
+                this.finishCrmOpeningPage(
+                    thread,
+                    { before, limit, token: opening.token },
+                    isCurrent
+                )
+            );
+        }
+        return Array.isArray(page);
+    },
+
+    async finishCrmOpeningPage(thread, { before, limit, token }, isCurrent) {
+        const stillCurrent = () => isCurrent() && thread.oldestPersistentMessage?.id === before;
+        if (!stillCurrent()) {
+            return;
+        }
+        if (thread.status === "loading") {
+            thread.loadOlder = true;
+            return;
+        }
+        let messages;
         try {
-            const formLoad = this.env.crmFormController?.model.crmFormLoad;
-            const prewarm = formLoad?.id === thread.id && loadsMessages && formLoad.savedChatter;
-            let prepared;
-            if (prewarm) {
-                formLoad.savedChatter = undefined;
-                if (crm.isLoadCurrent(prewarm.token)) {
-                    prepared = await prewarm.data;
-                    if (prepared.error) {
-                        throw prepared.error;
-                    }
+            messages = await thread.fetchMessages({
+                fetchParams: { before, limit },
+                routeParams: this.messageFetchRouteParams,
+            });
+        } catch (error) {
+            if (stillCurrent()) {
+                if (!isBackgroundHistoryError(error)) {
+                    throw error;
                 }
+                thread.crmOpeningPageFailure = markRaw({ token, before });
+                clearHistoryLoadingFailure(thread);
+                thread.loadOlder = true;
             }
-            if (!isMounted() || !crm.isLoadCurrent(token) || !isSavedThread(crm, thread.id)) {
-                return;
-            }
-            await restoreThread(this.store, crm, thread.id, requestList, prepared);
-            if (!loadsMessages || !isMounted() || !crm.isLoadCurrent(token) || !isSavedThread(crm, thread.id)) {
-                return;
-            }
+            return;
+        }
+        if (stillCurrent()) {
+            const known = new Set(thread.messages.map(({ id }) => id));
+            thread.messages.unshift(...messages.filter(({ id }) => !known.has(id)));
+            thread.loadOlder = messages.length === limit;
+            thread._enrichMessagesWithTransient();
+        }
+    },
+
+    async restoreCrmMessages(thread, token, isCurrent, prepared) {
+        this.crmHistoryRestoring.set(token);
+        try {
             const routeParams = this.messageFetchRouteParams;
             if (prepared && isUnfiltered(routeParams)) {
+                prepared.stage =
+                    this.env.crmOffline.isPhoneOrApp() &&
+                    !thread.highlightMessage &&
+                    typeof thread.scrollTop !== "number";
                 preparedHistoryPages.set(thread, prepared);
             }
             const messages = await thread.fetchMessages({ routeParams });
-            if (
-                isMounted() && this.crmHistoryRestoring() === token &&
-                crm.isLoadCurrent(token) && isSavedThread(crm, thread.id)
-            ) {
-                thread.messages = messages;
-                thread.loadOlder = messages.length === thread.initialFetchLimit;
-                thread.loadNewer = false;
-                thread._enrichMessagesWithTransient();
+            if (isCurrent() && this.crmHistoryRestoring() === token) {
+                this.publishCrmMessages(thread, messages);
+                if (prepared?.remaining) {
+                    this.publishCrmSavedTail(thread, prepared.remaining, isCurrent);
+                }
             }
         } catch (error) {
             if (!(error instanceof RetiredCrmThreadError)) {
@@ -1673,6 +2442,47 @@ patch(Chatter.prototype, {
                 this.crmHistoryRestoring.set(null);
             }
         }
+    },
+
+    publishCrmSavedTail(thread, remaining, isCurrent) {
+        const before = thread.oldestPersistentMessage?.id;
+        browser.requestAnimationFrame(() => {
+            if (
+                !isCurrent() ||
+                this.crmHistoryRestoring() ||
+                thread.oldestPersistentMessage?.id !== before
+            ) {
+                return;
+            }
+            if (thread.status === "loading") {
+                thread.loadOlder = true;
+                return;
+            }
+            const batch = remaining.slice(0, CRM_OPENING_MESSAGE_LIMIT);
+            insertSavedRows(this.store, MESSAGE, batch);
+            thread.messages.unshift(
+                ...batch.map(({ id }) => this.store[MESSAGE].get(id)).reverse()
+            );
+            if (remaining.length > batch.length) {
+                this.publishCrmSavedTail(thread, remaining.slice(batch.length), isCurrent);
+            } else {
+                thread.loadOlder = thread.persistentMessages.length === thread.initialFetchLimit;
+                thread._enrichMessagesWithTransient();
+            }
+        });
+    },
+
+    publishCrmMessages(thread, messages) {
+        thread.messages = messages;
+        thread.loadOlder = messages.length === thread.initialFetchLimit;
+        thread.loadNewer = false;
+        thread._enrichMessagesWithTransient();
+    },
+
+    get crmHistoryIncomplete() {
+        const { crmOffline: crm } = this.env;
+        const thread = this.thread();
+        return crm && thread?.model === LEAD && Boolean(getCrmOpeningPageFailure(crm, thread));
     },
 
     crmOfflineHistory() {
@@ -1687,19 +2497,47 @@ patch(Chatter.prototype, {
         if (crm.isLeadRevoked(thread.id)) {
             return { withheld: "unavailable" };
         }
-        const freshDuringCheck = crm.state.checking && !degraded && thread.exists() &&
+        const freshDuringCheck =
+            crm.state.checking &&
+            !degraded &&
+            thread.exists() &&
             [thread.crmLiveHistoryAccess, thread.crmLiveHistoryPage].every(
                 (token) => token && isLiveHistoryLoad(crm, token)
             );
+        const request = this.crmHistoryRefreshRequest();
+        const replaced = thread.crmHistoryReplaced;
+        const waitingForPage =
+            request?.id === thread.id &&
+            (replaced?.request !== request || !crm.isLoadCurrent(replaced.token));
         if (
             ((crm.state.checking || crm.state.awaitingScope) && !freshDuringCheck) ||
-            this.crmHistoryReplacement()?.historyId === thread.id ||
-            (!degraded && (this.crmHistoryRefreshRequest()?.id === thread.id || history || activities)) ||
             (degraded && !isSavedThread(crm, thread.id))
         ) {
             return { withheld: "refreshing" };
         }
         if (!degraded) {
+            const failure = this.crmHistoryFailure();
+            const failedPart =
+                failure?.thread.eq(thread) && isLiveHistoryLoad(crm, failure.token) && failure.part;
+            if (failedPart === "history") {
+                return { withheld: "failed" };
+            }
+            if (waitingForPage || history || activities) {
+                return { withheld: "refreshing" };
+            }
+            if (failedPart === "metadata") {
+                return { metadataUnavailable: true };
+            }
+            if (!usesNativeHistoryAttachments(crm, thread)) {
+                const access = historyAttachmentRead(crm, thread);
+                if (
+                    access &&
+                    !access.pending &&
+                    thread.messages.some((message) => !canShowHistoryMessage(message, access.ids))
+                ) {
+                    return { attachmentsUnavailable: true };
+                }
+            }
             return;
         }
         if (this.crmHistoryRestoring()?.historyId === thread.id) {
@@ -1722,8 +2560,13 @@ patch(MailThread.prototype, {
     setup() {
         super.setup(...arguments);
         const { crmOffline: crm, crmFormController, inChatter } = this.env;
-        if (!crmFormController || !inChatter || this.props.thread.model !== LEAD ||
-            this.props.order !== "desc" || !(crm?.isReadDegraded() || crm?.isPhoneOrApp())) {
+        if (
+            !crmFormController ||
+            !inChatter ||
+            this.props.thread.model !== LEAD ||
+            this.props.order !== "desc" ||
+            !(crm?.isReadDegraded() || crm?.isPhoneOrApp())
+        ) {
             return;
         }
         const limit = signal(CRM_MESSAGES_PER_FRAME);
@@ -1770,33 +2613,58 @@ patch(MailThread.prototype, {
         const { crmOffline: crm } = this.env;
         const { thread } = this.props;
         const history = thread.crmOfflineHistoryState;
+        const replacement = thread.crmHistoryReplaced;
         const readablePage = history
             ? !history.missing && isSavedThread(crm, thread.id) && crm.isLoadCurrent(history.token)
-            : crm.isPhoneOrApp() && !crm.isReadDegraded() && thread.hasReadAccess === true;
-        return Boolean(readablePage && !thread.loadNewer && !thread.highlightMessage &&
-            !this.messageHighlight?.highlightedMessageId &&
-            (this.crmPaintedMessageLimit || typeof thread.scrollTop !== "number"));
+            : !crm.isReadDegraded() &&
+              ((replacement && crm.isLoadCurrent(replacement.token)) ||
+                  (thread.crmLiveHistoryPage &&
+                      isLiveHistoryLoad(crm, thread.crmLiveHistoryPage)) ||
+                  (crm.isPhoneOrApp() && thread.hasReadAccess === true));
+        return Boolean(
+            readablePage &&
+                !thread.loadNewer &&
+                !thread.highlightMessage &&
+                !this.messageHighlight?.highlightedMessageId &&
+                (this.crmPaintedMessageLimit || typeof thread.scrollTop !== "number")
+        );
     },
 
     get crmMountingInitialMessages() {
-        return Boolean(this.crmCanStageInitialMessages &&
-            this.props.thread.messages.length > this.crmInitialMessageLimit());
+        return Boolean(
+            this.crmCanStageInitialMessages &&
+                this.props.thread.messages.length > this.crmInitialMessageLimit()
+        );
     },
 
     get orderedMessages() {
         const messages = super.orderedMessages;
-        return this.crmMountingInitialMessages ? messages.slice(0, this.crmInitialMessageLimit()) : messages;
+        const visible = this.env.crmFilterHistoryMessages?.(messages) ?? messages;
+        return this.crmMountingInitialMessages
+            ? visible.slice(0, this.crmInitialMessageLimit())
+            : visible;
     },
 
     get showLoadOlder() {
         return !this.crmMountingInitialMessages && super.showLoadOlder;
     },
 
+    get shouldTriggerLoadOnVisible() {
+        const { crmOffline: crm, inChatter } = this.env;
+        return (
+            !(crm && inChatter && getCrmOpeningPageFailure(crm, this.props.thread)) &&
+            super.shouldTriggerLoadOnVisible
+        );
+    },
+
     applyScrollContextually(thread) {
-        if (this.crmPaintedMessageLimit && this.crmCanStageInitialMessages &&
+        if (
+            this.crmPaintedMessageLimit &&
+            this.crmCanStageInitialMessages &&
             this.crmInitialMessageLimit() > this.crmPaintedMessageLimit &&
             this.oldestPersistentMessage?.id === thread.oldestPersistentMessage?.id &&
-            this.newestPersistentMessage?.id === thread.newestPersistentMessage?.id) {
+            this.newestPersistentMessage?.id === thread.newestPersistentMessage?.id
+        ) {
             this.saveScroll();
             return true;
         }
@@ -1806,7 +2674,12 @@ patch(MailThread.prototype, {
     crmOfflineTimeline(messages) {
         const { crmOffline: crm } = this.env;
         const { thread, order } = this.props;
-        if (!this.env.inChatter || order !== "desc" || !crm?.isReadDegraded() || thread.model !== LEAD) {
+        if (
+            !this.env.inChatter ||
+            order !== "desc" ||
+            !crm?.isReadDegraded() ||
+            thread.model !== LEAD
+        ) {
             return;
         }
         const history = thread.crmOfflineHistoryState;

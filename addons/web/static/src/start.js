@@ -42,7 +42,10 @@ function renderOwnerEndRecovery(reason) {
         recovery.textContent = fallbackTranslation(null, _t("Open Odoo"));
         recovery.addEventListener("click", () => window.location.assign("/odoo"));
     } else {
-        recovery.textContent = fallbackTranslation(null, reason === "session_expired" ? _t("Sign in") : _t("Retry logout"));
+        recovery.textContent = fallbackTranslation(
+            null,
+            reason === "session_expired" ? _t("Sign in") : _t("Retry logout")
+        );
         recovery.addEventListener("click", async () => {
             recovery.disabled = true;
             try {
@@ -106,40 +109,51 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
             delete odoo.__WOWL_DEBUG__;
         }
     }
-    const unregister = registerLocalOwnerEnd((reason) => {
-        ended = true;
-        ownerEnd.resolve(false);
-        cache?.retire(() => (app ?? mounted?.app)?.destroyed);
-        if (currentMount === mount) {
-            setRPCCache(null);
-            odoo.isReady = false;
-        }
-        const isCurrent = () => currentMount === mount;
-        const needsRecovery = isCurrent() && ["owner_changed", "logout_pending", "session_expired"].includes(reason);
-        const signInMessage = needsRecovery &&
-            fallbackTranslation(null, _t("Sign in again to send your changes"));
-        destroyClient();
-        resumeDisplay();
-        const recover = () => {
-            if (!needsRecovery || !isCurrent()) {
-                return;
+    const unregister = registerLocalOwnerEnd(
+        (reason) => {
+            ended = true;
+            ownerEnd.resolve(false);
+            cache?.retire(() => (app ?? mounted?.app)?.destroyed);
+            if (currentMount === mount) {
+                setRPCCache(null);
+                odoo.isReady = false;
             }
-            void navigateAfterOfflineSignOut(signInMessage, isCurrent);
-            if (document.body) {
-                renderOwnerEndRecovery(reason);
+            const isCurrent = () => currentMount === mount;
+            const needsRecovery =
+                isCurrent() &&
+                ["owner_changed", "logout_pending", "session_expired"].includes(reason);
+            const signInMessage =
+                needsRecovery &&
+                fallbackTranslation(null, _t("Sign in again to send your changes"));
+            destroyClient();
+            resumeDisplay();
+            const recover = () => {
+                if (!needsRecovery || !isCurrent()) {
+                    return;
+                }
+                void navigateAfterOfflineSignOut(signInMessage, isCurrent);
+                if (document.body) {
+                    renderOwnerEndRecovery(reason);
+                } else {
+                    void whenReady().then(() => isCurrent() && renderOwnerEndRecovery(reason));
+                }
+            };
+            const localLogout = reason === "logout_pending" && getLocalLogoutRecovery();
+            if (localLogout) {
+                void localLogout.then((failed) => failed && recover());
             } else {
-                void whenReady().then(() => isCurrent() && renderOwnerEndRecovery(reason));
+                recover();
             }
-        };
-        const localLogout = reason === "logout_pending" && getLocalLogoutRecovery();
-        if (localLogout) {
-            void localLogout.then((failed) => failed && recover());
-        } else {
-            recover();
-        }
-    }, { onCheck: hideUntilEndCheck });
+        },
+        { onCheck: hideUntilEndCheck }
+    );
     if (epoch === null) {
-        if (!ended && window.isSecureContext && session.browser_cache_secret && !isRPCCacheDisabled()) {
+        if (
+            !ended &&
+            window.isSecureContext &&
+            session.browser_cache_secret &&
+            !isRPCCacheDisabled()
+        ) {
             cache = new RPCCache("rpc", session.registry_hash, session.browser_cache_secret);
             setRPCCache(cache);
         }
@@ -187,9 +201,14 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
             }
             if (
                 (await runOfflineBootChecks({
-                    useTranslations, deferRouteCheck, readRouteRpc: cache ? readRouteRpc : undefined,
+                    useTranslations,
+                    deferRouteCheck,
+                    readRouteRpc: cache ? readRouteRpc : undefined,
                 })) &&
-                bootInputs && cache && !ended && currentMount === mount
+                bootInputs &&
+                cache &&
+                !ended &&
+                currentMount === mount
             ) {
                 const { translations } = bootInputs;
                 class OfflineLocalization extends LocalizationPlugin {
@@ -232,7 +251,11 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                         const isCurrent = () => !ended && currentMount === mount;
                         onWillStart(async () => {
                             for (const check of routeChecks) {
-                                if (!isCurrent() || !(await check(env, isCurrent)) || !isCurrent()) {
+                                if (
+                                    !isCurrent() ||
+                                    !(await check(env, isCurrent)) ||
+                                    !isCurrent()
+                                ) {
                                     throw new ConnectionLostError(window.location.pathname);
                                 }
                             }
@@ -240,16 +263,23 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
                     }
                 }
 
-                const plugins = services.items().map((plugin) =>
-                    plugin.id === LocalizationPlugin.id ? OfflineLocalization : plugin
-                );
+                const plugins = services
+                    .items()
+                    .map((plugin) =>
+                        plugin.id === LocalizationPlugin.id ? OfflineLocalization : plugin
+                    );
                 if (routeChecks.length) {
                     plugins.push(OfflineRouteChecks);
                 }
-                mounted = await mountComponent(OfflineWebClient, document.body, { ...config, plugins });
+                mounted = await mountComponent(OfflineWebClient, document.body, {
+                    ...config,
+                    plugins,
+                });
                 if (
                     (await Promise.race([route.promise, ownerEnd.promise])) &&
-                    (await isOwnerActive(epoch)) && !ended && currentMount === mount
+                    (await isOwnerActive(epoch)) &&
+                    !ended &&
+                    currentMount === mount
                 ) {
                     setRPCCache(cache);
                     booting = false;

@@ -1,4 +1,14 @@
-import { after, animationFrame, expect, freezeTime, globals, mockDate, mockLocation, test, waitUntil } from "@odoo/hoot";
+import {
+    after,
+    animationFrame,
+    expect,
+    freezeTime,
+    globals,
+    mockDate,
+    mockLocation,
+    test,
+    waitUntil,
+} from "@odoo/hoot";
 import { CRYPTO_ALGO, Crypto, unwrapQueueKey, wrapQueueKey } from "@web/core/crypto";
 import { rpc, rpcBus } from "@web/core/network/rpc";
 import { RPCCache } from "@web/core/network/rpc_cache";
@@ -10,8 +20,14 @@ import {
     registerOnlineOwner,
     registerPurge,
 } from "@web/core/offline/offline_scope";
+import { Registry } from "@web/core/registry";
 import { _OriginalIndexedDB as RealIndexedDB } from "@web/core/utils/indexed_db";
-import { contains, getService, mountWithCleanup, patchWithCleanup } from "@web/../tests/web_test_helpers";
+import {
+    contains,
+    getService,
+    mountWithCleanup,
+    patchWithCleanup,
+} from "@web/../tests/web_test_helpers";
 
 const DATABASE = "offline_queue";
 const DATABASE_VERSION = 3;
@@ -252,7 +268,9 @@ test("A rejected journal open leaves nothing to send and a reopen accepts the fi
     };
 
     fixture.controls.openVersion = 1;
-    expect(await submit({ name: "Not dispatched" }).catch((error) => error.name)).toBe("VersionError");
+    expect(await submit({ name: "Not dispatched" }).catch((error) => error.name)).toBe(
+        "VersionError"
+    );
     expect.verifySteps([]);
     expect(await observer.list(owner)).toEqual([]);
     expect(await observer.journalState(owner)).toBe(null);
@@ -329,9 +347,7 @@ test("Ending an owner fences queued writes and preserves work for that user's ne
     });
     const queueKey = await unwrapQueueKey(recovery.wrappedKey, WRAP_SECRET);
     expect(await reopened.updateKeys(returned, { queueKey }, recovery.revision)).toBe(true);
-    expect(await reopened.updateKeys(returned, { queueKey: null }, recovery.revision)).toBe(
-        false
-    );
+    expect(await reopened.updateKeys(returned, { queueKey: null }, recovery.revision)).toBe(false);
     const [pending] = await reopened.list(returned);
     expect([pending.key, pending.state, pending.value]).toEqual([
         entry.key,
@@ -354,10 +370,15 @@ test("Expiry pauses the owner journal and only the returning owner can resume in
     expect(await journal.getIntakeReadiness(owner, [3, 8], "current")).toEqual(readiness);
     expect(await journal.getIntakeReadiness(owner, [8, 3], "current")).toBe(undefined);
     expect(await journal.getIntakeReadiness(owner, [3, 8], "different")).toBe(undefined);
-    const intake = (name, registryHash, companyIds) => journal.intake(owner, { value: { name } }, {
-        ...intakeOptions,
-        intakeScope: { registryHash, companyIds },
-    });
+    const intake = (name, registryHash, companyIds) =>
+        journal.intake(
+            owner,
+            { value: { name } },
+            {
+                ...intakeOptions,
+                intakeScope: { registryHash, companyIds },
+            }
+        );
     await expect(intake("Wrong registry", "different", [3, 8])).rejects.toThrow("not_ready");
     await expect(intake("Wrong company order", "current", [8, 3])).rejects.toThrow("not_ready");
     await intake("First", "current", [3, 8]);
@@ -371,7 +392,9 @@ test("Expiry pauses the owner journal and only the returning owner can resume in
         ["paused", "session_expired"],
     ]);
     await expect(journal.getKeys(owner)).rejects.toThrow("owner_changed");
-    await expect(journal.getIntakeReadiness(owner, [3, 8], "current")).rejects.toThrow("owner_changed");
+    await expect(journal.getIntakeReadiness(owner, [3, 8], "current")).rejects.toThrow(
+        "owner_changed"
+    );
 
     const other = await activate(journal, OTHER_OWNER);
     expect(await journal.list(other)).toEqual([]);
@@ -381,9 +404,17 @@ test("Expiry pauses the owner journal and only the returning owner can resume in
     expect(await journal.getIntakeReadiness(returned, [3, 8], "current")).toBe(undefined);
     const { queueKey, wrappedKey, revision } = await journal.getKeys(returned);
     expect(queueKey).toBe(undefined);
-    expect(await journal.updateKeys(returned, { queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET) }, revision)).toBe(true);
+    expect(
+        await journal.updateKeys(
+            returned,
+            { queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET) },
+            revision
+        )
+    ).toBe(true);
     expect(await journal.resume(returned)).toBe(2);
-    expect((await journal.list(returned)).map(({ seq, state, value }) => [seq, state, value.name])).toEqual([
+    expect(
+        (await journal.list(returned)).map(({ seq, state, value }) => [seq, state, value.name])
+    ).toEqual([
         [1, "pending", "First"],
         [2, "pending", "Second"],
     ]);
@@ -396,12 +427,7 @@ for (const intakeFirst of [true, false]) {
         const journal = await fixture.open();
         const otherTab = await fixture.open();
         const owner = await activate(journal);
-        const create = await add(
-            journal,
-            owner,
-            { name: "New opportunity" },
-            { creates: true }
-        );
+        const create = await add(journal, owner, { name: "New opportunity" }, { creates: true });
         const move = () =>
             add(
                 otherTab,
@@ -420,10 +446,7 @@ for (const intakeFirst of [true, false]) {
             );
         const [dependent, retired] = await (intakeFirst
             ? Promise.all([move(), retire()])
-            : Promise.all([retire(), move()]).then(([retired, dependent]) => [
-                  dependent,
-                  retired,
-              ]));
+            : Promise.all([retire(), move()]).then(([retired, dependent]) => [dependent, retired]));
 
         expect(retired).toBe(true);
         expect(dependent.dependency).toBe(intakeFirst ? create.key : undefined);
@@ -437,31 +460,209 @@ for (const intakeFirst of [true, false]) {
     });
 }
 
-test("An empty journal drops queue keys but keeps placeholder mappings until the epoch ends", async () => {
+test("A drained journal keeps the active key and mappings for the next protected intake", async () => {
     const fixture = makeFixture();
-    const journal = await fixture.open();
+    const { loader } = odoo;
+    const journalModule = "@web/core/offline/offline_journal";
+    const overrides = {
+        [journalModule]: { ...loader.require(journalModule), openOfflineJournal: fixture.open },
+        "@web/core/network/rpc": { rpcBus: new EventTarget() },
+        "@web/core/registry": { registry: new Registry() },
+        "@web/core/user": { user: { userId: OWNER.uid, isInternalUser: true } },
+        "@web/session": { session: { db: OWNER.db, registry_hash: "current" } },
+    };
+    const scope = loader.factories
+        .get("@web/core/offline/offline_scope")
+        .fn((dependency) => overrides[dependency] ?? loader.require(dependency));
+    after(scope.retainOfflineMenuScope());
+    const journal = await scope.getOfflineJournal();
     const otherTab = await fixture.open();
-    let owner = await activate(journal);
-    const create = await add(journal, owner, { name: "New opportunity" }, { creates: true });
-    const move = () => add(otherTab, owner, { target: create.key }, { dependency: create.key });
+    const owner = await scope.registerOnlineOwner();
+    expect(await scope.getQueueKey()).toBe(null);
+    expect((await scope.prepareQueueKey(WRAP_SECRET)).extractable).toBe(false);
+    const { wrappedKey } = await journal.getKeys(owner);
+    expect((await otherTab.getKeys(owner)).usableQueueKey).toBeInstanceOf(CryptoKey);
+    const intakeScope = { companyIds: [1], registryHash: "current" };
+    await journal.setIntakeReadiness(owner, intakeScope.companyIds, intakeScope.registryHash, {
+        ready: true,
+    });
+    const create = await journal.intake(
+        owner,
+        { value: { name: "New opportunity" }, creates: true },
+        {
+            ...intakeOptions,
+            intakeScope,
+        }
+    );
+    const move = (active, scope) =>
+        otherTab.intake(
+            active,
+            {
+                value: { target: create.key },
+                dependency: create.key,
+            },
+            { ...intakeOptions, intakeScope: scope }
+        );
     await journal.settle(owner, create.key, { state: "retired", resId: 71 }, { rewriteDependency });
     expect(await journal.clearIfEmpty(owner)).toBe(true);
+    expect(await otherTab.clearIfEmpty(owner)).toBe(true);
     expect(await journal.hasBacklog(owner)).toBe(false);
-    expect(await journal.getKeys(owner)).toMatchObject({ queueKey: undefined, wrappedKey: undefined });
+    const idle = await journal.getKeys(owner);
+    expect(idle.queueKey).toBeInstanceOf(CryptoKey);
+    expect(idle).toMatchObject({ wrappedKey: undefined, recoveryKey: undefined });
+    expect((await scope.getQueueKey()).extractable).toBe(false);
+    expect((await scope.prepareQueueKey(WRAP_SECRET, { create: false })).extractable).toBe(false);
+    const freshTab = await fixture.open();
+    expect((await freshTab.getKeys(owner)).usableQueueKey).toBe(null);
+    await expect(add(freshTab, owner, { name: "No authenticated preparation" })).rejects.toThrow(
+        "intake_key_unavailable"
+    );
+    await expect(add(otherTab, owner, null)).rejects.toThrow("invalid_entry");
+    expect(await journal.getKeys(owner)).toMatchObject({
+        revision: idle.revision,
+        wrappedKey: undefined,
+    });
     const db = await fixture.openNative();
+    expect(
+        (await readRows(db, "scope")).filter((row) => row.wrappedKey instanceof ArrayBuffer)
+    ).toEqual([]);
     const [mapping] = await readRows(db, "placeholders");
     expect(mapping.ciphertext).toBeInstanceOf(ArrayBuffer);
-    expect(await activate(otherTab)).toEqual(owner);
-    const moved = await move();
-    expect([moved.dependency, moved.value.target]).toEqual([undefined, 71]);
-    await journal.endOwner(owner.epoch);
-    ({ owner } = await journal.activateOwner(OWNER));
-    expect(await journal.hasBacklog(owner)).toBe(true);
-    const { wrappedKey, queueKey, revision } = await journal.getKeys(owner);
-    expect(queueKey).toBe(undefined);
-    await journal.updateKeys(owner, { queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET) }, revision);
+
+    const moved = await move(owner, intakeScope);
+    expect([moved.seq, moved.dependency, moved.value.target]).toEqual([2, undefined, 71]);
+    expect(
+        (await readRows(db, "scope")).filter((row) => row.wrappedKey instanceof ArrayBuffer)
+    ).toEqual([wrappedKey]);
+    expect(await journal.updateKeys(owner, { queueKey: null }, idle.revision)).toBe(false);
+    expect(await journal.clearIfEmpty(owner)).toBe(false);
+    expect(await journal.endOwner(owner.epoch)).toBe(true);
+    const { owner: other } = await journal.activateOwner(OTHER_OWNER);
+    await expect(journal.getKeys(owner)).rejects.toThrow("owner_changed");
+    expect(await journal.getKeys(other)).toMatchObject({
+        wrappedKey: undefined,
+        usableQueueKey: null,
+    });
+    await expect(add(otherTab, other, { name: "Wrong owner" })).rejects.toThrow(
+        "intake_key_unavailable"
+    );
+    expect(await journal.list(other)).toEqual([]);
+
+    const { owner: returned } = await journal.activateOwner(OWNER);
+    const recovery = await journal.getKeys(returned);
+    expect(recovery).toMatchObject({ wrappedKey, queueKey: undefined });
+    expect(
+        await journal.updateKeys(
+            returned,
+            {
+                queueKey: await unwrapQueueKey(recovery.wrappedKey, WRAP_SECRET),
+            },
+            recovery.revision
+        )
+    ).toBe(true);
+    expect(await journal.next(returned)).toMatchObject({
+        key: moved.key,
+        seq: 2,
+        value: moved.value,
+    });
     expect(await readRows(db, "placeholders")).toEqual([]);
-    await expect(move()).rejects.toThrow("unknown_dependency");
+    await expect(move(returned)).rejects.toThrow("unknown_dependency");
+});
+
+for (const ending of ["logout", "owner replacement"]) {
+    test(`An empty journal drops the volatile handoff on ${ending}`, async () => {
+        const fixture = makeFixture();
+        const journal = await fixture.open();
+        const owner = await activate(journal);
+        const entry = await add(journal, owner, { name: "Finished" });
+        await journal.settle(owner, entry.key, { state: "retired" });
+        expect(await journal.clearIfEmpty(owner)).toBe(true);
+        if (ending === "logout") {
+            expect(await journal.endOwner(owner.epoch)).toBe(true);
+        } else {
+            await journal.activateOwner(OTHER_OWNER);
+        }
+        const db = await fixture.openNative();
+        expect(
+            (await readRows(db, "scope")).some((row) => row.wrappedKey instanceof ArrayBuffer)
+        ).toBe(false);
+        const { owner: returned } = await journal.activateOwner(OWNER);
+        expect(returned.epoch).not.toBe(owner.epoch);
+        expect(await journal.getKeys(returned)).toMatchObject({
+            queueKey: undefined,
+            wrappedKey: undefined,
+            usableQueueKey: null,
+        });
+        await expect(add(journal, returned, { name: "Old handoff" })).rejects.toThrow(
+            "intake_key_unavailable"
+        );
+    });
+}
+
+test("Replacing the key fences a warmed peer from restoring its old wrap", async () => {
+    const fixture = makeFixture();
+    const journal = await fixture.open();
+    const peer = await fixture.open();
+    const owner = await activate(journal);
+    const oldWrap = (await peer.getKeys(owner)).wrappedKey;
+    await journal.clearIfEmpty(owner);
+    await activate(journal);
+    const newWrap = (await journal.getKeys(owner)).wrappedKey;
+    expect(newWrap).not.toEqual(oldWrap);
+    await journal.clearIfEmpty(owner);
+    expect((await peer.getKeys(owner)).usableQueueKey).toBe(null);
+    await expect(add(peer, owner, { name: "Obsolete key" })).rejects.toThrow(
+        "intake_key_unavailable"
+    );
+    const entry = await add(journal, owner, { name: "Current key" });
+    expect((await peer.getKeys(owner)).wrappedKey).toEqual(newWrap);
+    expect(await peer.next(owner)).toMatchObject({ key: entry.key, value: entry.value });
+});
+
+test("A missing wrap cannot be restored or replaced while unknown work is present", async () => {
+    const fixture = makeFixture();
+    const journal = await fixture.open();
+    const owner = await activate(journal);
+    const { revision, queueKey, wrappedKey } = await journal.getKeys(owner);
+    await journal.clearIfEmpty(owner);
+    const db = await fixture.openNative();
+    const tx = db.transaction("queue", "readwrite");
+    const unknown = { db: owner.db, uid: owner.uid, key: randomUUID(), format: 999 };
+    tx.objectStore("queue").put(unknown);
+    await transactionDone(tx);
+    await expect(add(journal, owner, { name: "Must not replace the key" })).rejects.toThrow(
+        "intake_key_unavailable"
+    );
+    const drained = await journal.getKeys(owner);
+    expect(drained.revision).toBeGreaterThan(revision);
+    await expect(
+        journal.updateKeys(owner, { queueKey, wrappedKey }, drained.revision, {
+            requireEmpty: true,
+        })
+    ).rejects.toThrow("intake_key_unavailable");
+    expect(await readRows(db, "queue")).toEqual([unknown]);
+    expect(
+        (await readRows(db, "scope")).filter((row) => row.wrappedKey instanceof ArrayBuffer)
+    ).toEqual([]);
+});
+
+test("Legacy unwrapped key material does not authorize a new intake", async () => {
+    const journal = await makeFixture().open();
+    const { owner } = await journal.activateOwner(OWNER);
+    const recoveryKey = await crypto.subtle.generateKey({ name: CRYPTO_ALGO, length: 256 }, true, [
+        "encrypt",
+        "decrypt",
+    ]);
+    const queueKey = await unwrapQueueKey(
+        await wrapQueueKey(recoveryKey, WRAP_SECRET),
+        WRAP_SECRET
+    );
+    const { revision } = await journal.getKeys(owner);
+    expect(await journal.updateKeys(owner, { queueKey, recoveryKey }, revision)).toBe(true);
+    await expect(add(journal, owner, { name: "Needs wrapping" })).rejects.toThrow(
+        "intake_key_unavailable"
+    );
+    expect(await journal.hasBacklog(owner)).toBe(false);
 });
 
 test("Pending state conflicts are checked in the shared intake transaction", async () => {
@@ -469,12 +670,18 @@ test("Pending state conflicts are checked in the shared intake transaction", asy
     const journal = await fixture.open();
     const otherTab = await fixture.open();
     const owner = await activate(journal);
-    const submit = (tab, ...ids) => tab.intake(owner, { value: { ids } }, {
-        assured: true,
-        pendingStateTargets: ({ ids }) => ids,
-    });
+    const submit = (tab, ...ids) =>
+        tab.intake(
+            owner,
+            { value: { ids } },
+            {
+                assured: true,
+                pendingStateTargets: ({ ids }) => ids,
+            }
+        );
     const [first, second] = await Promise.allSettled([
-        submit(journal, 1, 2), submit(otherTab, 2, 3),
+        submit(journal, 1, 2),
+        submit(otherTab, 2, 3),
     ]);
     expect([first.status, second.status].sort()).toEqual(["fulfilled", "rejected"]);
     const refusal = first.status === "rejected" ? first.reason : second.reason;
@@ -489,12 +696,7 @@ test("An interrupted create retirement rolls back its mapping, rewrite and remov
     const observer = await fixture.open();
     const owner = await activate(journal);
     const create = await add(journal, owner, { name: "New opportunity" }, { creates: true });
-    const dependent = await add(
-        journal,
-        owner,
-        { target: create.key },
-        { dependency: create.key }
-    );
+    const dependent = await add(journal, owner, { target: create.key }, { dependency: create.key });
     let interrupt = true;
     patchWithCleanup(IDBObjectStore.prototype, {
         put(...args) {
@@ -510,12 +712,7 @@ test("An interrupted create retirement rolls back its mapping, rewrite and remov
         },
     });
     const retire = () =>
-        journal.settle(
-            owner,
-            create.key,
-            { state: "retired", resId: 71 },
-            { rewriteDependency }
-        );
+        journal.settle(owner, create.key, { state: "retired", resId: 71 }, { rewriteDependency });
     await expect(retire()).rejects.toThrow("aborted");
     const [parentAfter, childAfter] = await observer.list(owner);
     expect([parentAfter.key, childAfter.key]).toEqual([create.key, dependent.key]);
@@ -574,16 +771,31 @@ test("A recovered owner can retry a create once at the tail without losing its b
     await journal.endOwner(prior.epoch);
     const { owner } = await journal.activateOwner(OWNER);
     const { wrappedKey, revision } = await journal.getKeys(owner);
-    await journal.updateKeys(owner, { queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET) }, revision);
-    const retry = (tab, scope = owner) => tab.intake(scope, { value: { name: create.value.name } }, {
-        ...intakeOptions, retryKey: create.key,
-    });
+    await journal.updateKeys(
+        owner,
+        { queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET) },
+        revision
+    );
+    const retry = (tab, scope = owner) =>
+        tab.intake(
+            scope,
+            { value: { name: create.value.name } },
+            {
+                ...intakeOptions,
+                retryKey: create.key,
+            }
+        );
     await expect(retry(journal, prior)).rejects.toThrow("owner_changed");
     let interrupt = true;
     patchWithCleanup(IDBObjectStore.prototype, {
         delete(key) {
             const request = super.delete(key);
-            if (interrupt && this.transaction.db.name === fixture.name && this.name === "queue" && key[2] === create.key) {
+            if (
+                interrupt &&
+                this.transaction.db.name === fixture.name &&
+                this.name === "queue" &&
+                key[2] === create.key
+            ) {
                 request.addEventListener("success", () => this.transaction.abort());
             }
             return request;
@@ -592,20 +804,28 @@ test("A recovered owner can retry a create once at the tail without losing its b
     await expect(retry(journal)).rejects.toThrow("aborted");
     const previous = await journal.list(owner);
     expect(previous.map(({ key, state }) => [key, state])).toEqual([
-        [create.key, "rejected"], [move.key, "blocked"], [independent.key, "pending"],
+        [create.key, "rejected"],
+        [move.key, "blocked"],
+        [independent.key, "pending"],
     ]);
     expect(previous[1].dependency).toBe(create.key);
     expect((await journal.journalState(owner)).seq).toBe(3);
     interrupt = false;
 
     const results = await Promise.allSettled([retry(journal), retry(otherTab)]);
-    const [replacement] = results.filter(({ status }) => status === "fulfilled").map(({ value }) => value);
-    expect(results.filter(({ status }) => status === "rejected").map(({ reason }) => reason.code))
-        .toEqual(["retry_failed"]);
+    const [replacement] = results
+        .filter(({ status }) => status === "fulfilled")
+        .map(({ value }) => value);
+    expect(
+        results.filter(({ status }) => status === "rejected").map(({ reason }) => reason.code)
+    ).toEqual(["retry_failed"]);
     expect(replacement.key).not.toBe(create.key);
     expect([replacement.seq, replacement.epoch]).toEqual([4, owner.epoch]);
-    expect((await journal.list(owner)).map(({ key, state, dependency }) => [key, state, dependency])).toEqual([
-        [move.key, "blocked", replacement.key], [independent.key, "pending", undefined],
+    expect(
+        (await journal.list(owner)).map(({ key, state, dependency }) => [key, state, dependency])
+    ).toEqual([
+        [move.key, "blocked", replacement.key],
+        [independent.key, "pending", undefined],
         [replacement.key, "pending", undefined],
     ]);
     expect((await journal.next(owner)).key).toBe(independent.key);
@@ -613,9 +833,18 @@ test("A recovered owner can retry a create once at the tail without losing its b
     await journal.settle(owner, replacement.key, { state: "paused" });
     await journal.resume(owner);
     expect((await journal.next(owner)).key).toBe(replacement.key);
-    await journal.settle(owner, replacement.key, { state: "retired", resId: 71 }, { rewriteDependency });
+    await journal.settle(
+        owner,
+        replacement.key,
+        { state: "retired", resId: 71 },
+        { rewriteDependency }
+    );
     const readyMove = await journal.next(owner);
-    expect([readyMove.key, readyMove.dependency, readyMove.value.target]).toEqual([move.key, undefined, 71]);
+    expect([readyMove.key, readyMove.dependency, readyMove.value.target]).toEqual([
+        move.key,
+        undefined,
+        71,
+    ]);
     await journal.settle(owner, move.key, { state: "retired" });
     expect((await journal.journalState(owner)).settled).toBe(4);
 });
@@ -718,19 +947,31 @@ test("Journal migration preserves unverifiable v1 intents without sending or dis
     const uuid = () => crypto.randomUUID();
     const owner = { ...OWNER, epoch: uuid(), state: "active" };
     const original = await crypto.subtle.generateKey({ name: CRYPTO_ALGO, length: 256 }, true, [
-        "encrypt", "decrypt",
+        "encrypt",
+        "decrypt",
     ]);
     const wrappedKey = await wrapQueueKey(original, WRAP_SECRET);
     const key = await unwrapQueueKey(wrappedKey, WRAP_SECRET);
     const value = { name: "Accepted before the upgrade" };
     const row = {
-        db: owner.db, uid: owner.uid, epoch: owner.epoch, format: 1, key: uuid(), journal: uuid(),
-        seq: 4, state: "pending", time: Date.now(), creates: false, attempted: true,
+        db: owner.db,
+        uid: owner.uid,
+        epoch: owner.epoch,
+        format: 1,
+        key: uuid(),
+        journal: uuid(),
+        seq: 4,
+        state: "pending",
+        time: Date.now(),
+        creates: false,
+        attempted: true,
         ciphertext: await makeCodec(key).encrypt(value),
     };
     const altered = { ...row, key: uuid(), seq: row.seq + 1, dependency: uuid(), state: "paused" };
     const counter = { journal: row.journal, seq: altered.seq, settled: row.seq - 1 };
-    const oldDb = await fixture.openNative(1, ({ target: { result: db } }) => createJournalSchema(db, true));
+    const oldDb = await fixture.openNative(1, ({ target: { result: db } }) =>
+        createJournalSchema(db, true)
+    );
     const stores = [...oldDb.objectStoreNames];
     const tx = oldDb.transaction(["queue", "counters", "scope", "keys"], "readwrite");
     const namespace = [owner.db, owner.uid];
@@ -821,9 +1062,8 @@ test("Journal migration preserves unverifiable v1 intents without sending or dis
 async function seedJournalV2(fixture, { premerge = true, matchingKey = true, pausedWith } = {}) {
     const { subtle } = crypto;
     const uuid = () => crypto.randomUUID();
-    const generateKey = () => subtle.generateKey({ name: CRYPTO_ALGO, length: 256 }, true, [
-        "encrypt", "decrypt",
-    ]);
+    const generateKey = () =>
+        subtle.generateKey({ name: CRYPTO_ALGO, length: 256 }, true, ["encrypt", "decrypt"]);
     const owner = { ...OWNER, epoch: uuid(), state: "active" };
     const registryHash = "crm-registry";
     const readiness = { ready: true, registryHash, v: 1 };
@@ -832,53 +1072,97 @@ async function seedJournalV2(fixture, { premerge = true, matchingKey = true, pau
     const wrappedKey = await wrapQueueKey(original, WRAP_SECRET);
     const queueKey = await unwrapQueueKey(wrappedKey, WRAP_SECRET);
     const readKey = await subtle.generateKey({ name: CRYPTO_ALGO, length: 256 }, false, [
-        "encrypt", "decrypt",
+        "encrypt",
+        "decrypt",
     ]);
     const namespace = [owner.db, owner.uid];
     const create = uuid();
     const values = [4, create].map((target) => ({
-        target, name: "crm", intake: "offline",
+        target,
+        name: "crm",
+        intake: "offline",
         request: { url: "/crm/offline/call_kw/crm.lead/web_save", params: { target } },
     }));
-    const rows = await Promise.all(values.map(async (value, index) => {
-        const seq = index + 4;
-        const creates = index === 0;
-        const row = {
-            ...OWNER, epoch: owner.epoch, format: premerge ? 1 : 2,
-            key: creates ? create : uuid(), journal: counter.journal, seq, time: Date.now(),
-            dependency: creates ? undefined : create, creates, attempted: creates,
-            state: pausedWith ? "paused" : "pending",
-        };
-        const codec = makeCodec(creates && !matchingKey ? await generateKey() : queueKey);
-        if (premerge) {
-            row.ciphertext = await codec.encrypt(value);
-        } else {
-            row.v = 1;
-            row.ciphertext = await codec.encrypt({
-                identity: [...namespace, owner.epoch, 2, 1, row.key, row.journal, seq, row.time,
-                    row.dependency ?? null, creates],
-                value,
-            });
-        }
-        return row;
-    }));
+    const rows = await Promise.all(
+        values.map(async (value, index) => {
+            const seq = index + 4;
+            const creates = index === 0;
+            const row = {
+                ...OWNER,
+                epoch: owner.epoch,
+                format: premerge ? 1 : 2,
+                key: creates ? create : uuid(),
+                journal: counter.journal,
+                seq,
+                time: Date.now(),
+                dependency: creates ? undefined : create,
+                creates,
+                attempted: creates,
+                state: pausedWith ? "paused" : "pending",
+            };
+            const codec = makeCodec(creates && !matchingKey ? await generateKey() : queueKey);
+            if (premerge) {
+                row.ciphertext = await codec.encrypt(value);
+            } else {
+                row.v = 1;
+                row.ciphertext = await codec.encrypt({
+                    identity: [
+                        ...namespace,
+                        owner.epoch,
+                        2,
+                        1,
+                        row.key,
+                        row.journal,
+                        seq,
+                        row.time,
+                        row.dependency ?? null,
+                        creates,
+                    ],
+                    value,
+                });
+            }
+            return row;
+        })
+    );
     const traceRow = {
-        id: 1, ...OWNER, epoch: owner.epoch, key: create, attempt: uuid(), startedAt: Date.now(),
-        trace_id: uuid().replaceAll("-", ""), span_id: uuid().replaceAll("-", "").slice(0, 16),
+        id: 1,
+        ...OWNER,
+        epoch: owner.epoch,
+        key: create,
+        attempt: uuid(),
+        startedAt: Date.now(),
+        trace_id: uuid().replaceAll("-", ""),
+        span_id: uuid().replaceAll("-", "").slice(0, 16),
     };
-    const db = await fixture.openNative(2, ({ target }) => createJournalSchema(target.result, premerge));
+    const db = await fixture.openNative(2, ({ target }) =>
+        createJournalSchema(target.result, premerge)
+    );
     const tx = db.transaction([...db.objectStoreNames], "readwrite");
     const scope = tx.objectStore("scope");
     const keys = premerge ? tx.objectStore("keys") : scope;
     const slots = pausedWith
         ? [[pausedWith, pausedWith === "wrappedKey" ? wrappedKey : original]]
-        : [["readKey", readKey, owner.epoch], ["queueKey", queueKey, owner.epoch], ["wrappedKey", wrappedKey]];
+        : [
+              ["readKey", readKey, owner.epoch],
+              ["queueKey", queueKey, owner.epoch],
+              ["wrappedKey", wrappedKey],
+          ];
     for (const [slot, value, epoch] of [...slots, ["revision", 7]]) {
-        keys.put(value, [...(premerge ? [] : ["key"]), ...namespace, slot, ...(epoch ? [epoch] : [])]);
+        keys.put(value, [
+            ...(premerge ? [] : ["key"]),
+            ...namespace,
+            slot,
+            ...(epoch ? [epoch] : []),
+        ]);
     }
-    scope.put(pausedWith ? { ...owner, state: "ended", resumeNotice: true, boundAt: 3, fencedThrough: 4 }
-        : premerge ? { ...owner, boundAt: 3, fencedThrough: 2 }
-        : { ...owner, registryHash, transitionAt: 2, joinAfter: 2, bootAt: 3 }, ["active"]);
+    scope.put(
+        pausedWith
+            ? { ...owner, state: "ended", resumeNotice: true, boundAt: 3, fencedThrough: 4 }
+            : premerge
+            ? { ...owner, boundAt: 3, fencedThrough: 2 }
+            : { ...owner, registryHash, transitionAt: 2, joinAfter: 2, bootAt: 3 },
+        ["active"]
+    );
     if (!pausedWith) {
         scope.put(true, ["boot", owner.epoch, "/odoo"]);
         scope.put(readiness, ["intake", owner.epoch, registryHash, 1]);
@@ -889,24 +1173,52 @@ async function seedJournalV2(fixture, { premerge = true, matchingKey = true, pau
         tx.objectStore("queue").add(row);
     }
     await transactionDone(tx);
-    return { db, owner, counter, registryHash, readiness, readKey, wrappedKey, rows, traceRow, values };
+    return {
+        db,
+        owner,
+        counter,
+        registryHash,
+        readiness,
+        readKey,
+        wrappedKey,
+        rows,
+        traceRow,
+        values,
+    };
 }
 
 test("Premerge v2 migration restores the active owner and resumes accepted changes in order", async () => {
     const fixture = makeFixture();
-    const { db, owner, counter, registryHash, readiness, readKey, wrappedKey, rows, traceRow, values } =
-        await seedJournalV2(fixture);
-    const rawRows = async (database) => (await readRows(database, "queue")).sort((a, b) => a.seq - b.seq);
+    const {
+        db,
+        owner,
+        counter,
+        registryHash,
+        readiness,
+        readKey,
+        wrappedKey,
+        rows,
+        traceRow,
+        values,
+    } = await seedJournalV2(fixture);
+    const rawRows = async (database) =>
+        (await readRows(database, "queue")).sort((a, b) => a.seq - b.seq);
     const probe = openWorkerProbe(fixture.name);
     expect(await probe(owner.epoch)).toEqual({ owner, ready: true });
     expect(db.version).toBe(2);
-    db.addEventListener("versionchange", ({ oldVersion, newVersion }) => expect.step([oldVersion, newVersion]));
+    db.addEventListener("versionchange", ({ oldVersion, newVersion }) =>
+        expect.step([oldVersion, newVersion])
+    );
     let interrupt = true;
     patchWithCleanup(IDBCursor.prototype, {
         update(value) {
             const request = super.update(value);
             const { transaction } = this.source;
-            if (interrupt && transaction.db.name === fixture.name && transaction.mode === "versionchange") {
+            if (
+                interrupt &&
+                transaction.db.name === fixture.name &&
+                transaction.mode === "versionchange"
+            ) {
                 request.addEventListener("success", () => transaction.abort(), { once: true });
             }
             return request;
@@ -927,7 +1239,9 @@ test("Premerge v2 migration restores the active owner and resumes accepted chang
     const [head, dependent] = rows;
     expect(migrated.objectStoreNames.contains("keys")).toBe(false);
     const migratedRows = await rawRows(migrated);
-    expect(migratedRows.map(({ format, v, ...row }) => row)).toEqual(rows.map(({ format, ...row }) => row));
+    expect(migratedRows.map(({ format, v, ...row }) => row)).toEqual(
+        rows.map(({ format, ...row }) => row)
+    );
     expect(await probe(owner.epoch)).toEqual({ owner, ready: true });
     expect(await journal.getActiveOwner()).toEqual(owner);
     expect(await journal.journalState(owner)).toEqual(counter);
@@ -939,26 +1253,41 @@ test("Premerge v2 migration restores the active owner and resumes accepted chang
     expect(keys.wrappedKey).toEqual(wrappedKey);
     expect(keys.revision).toBe(7);
     expect(await journal.next(owner)).toMatchObject({
-        key: head.key, seq: head.seq, v: 1, attempted: true, value: values[0],
+        key: head.key,
+        seq: head.seq,
+        v: 1,
+        attempted: true,
+        value: values[0],
     });
     await journal.prepareProjection(owner, () => ({ target }) => ({ target }));
     const projected = await journal.projection(owner);
     expect(projected.entries.sort((left, right) => left.seq - right.seq)).toMatchObject([
-        { key: head.key, route: { target: 4 } }, { key: dependent.key, route: { target: head.key } },
+        { key: head.key, route: { target: 4 } },
+        { key: dependent.key, route: { target: head.key } },
     ]);
-    const afterUpgrade = await journal.intake(owner, { value: { name: "New change" } }, {
-        ...intakeOptions, intakeScope: { companyIds: [1], registryHash },
-    });
+    const afterUpgrade = await journal.intake(
+        owner,
+        { value: { name: "New change" } },
+        {
+            ...intakeOptions,
+            intakeScope: { companyIds: [1], registryHash },
+        }
+    );
     expect([afterUpgrade.journal, afterUpgrade.seq]).toEqual([counter.journal, 6]);
     const identity = { ...OWNER, registryHash };
     expect(await journal.activateOwner({ ...OTHER_OWNER, registryHash }, 2)).toEqual({
-        owner: null, previous: null,
+        owner: null,
+        previous: null,
     });
     const navigationAt = performance.timeOrigin + performance.now() - 1;
     expect(await journal.activateOwner(identity, navigationAt)).toEqual({ owner, previous: null });
     expect(await journal.endOwner(owner.epoch, "signed_out")).toBe(true);
     expect(await journal.getOwnerEndNotice(owner.epoch)).toBe(true);
-    expect((await rawRows(migrated)).map(({ state }) => state)).toEqual(["paused", "paused", "paused"]);
+    expect((await rawRows(migrated)).map(({ state }) => state)).toEqual([
+        "paused",
+        "paused",
+        "paused",
+    ]);
     await expect(journal.next(owner)).rejects.toThrow("owner_changed");
     const other = await activate(journal, OTHER_OWNER);
     expect(await journal.next(other)).toBe(null);
@@ -969,9 +1298,15 @@ test("Premerge v2 migration restores the active owner and resumes accepted chang
     expect(recovery.queueKey).toBe(undefined);
     expect(recovery.readKey).toBe(undefined);
     expect(recovery.wrappedKey).toEqual(wrappedKey);
-    expect(await journal.updateKeys(returned, {
-        queueKey: await unwrapQueueKey(recovery.wrappedKey, WRAP_SECRET),
-    }, recovery.revision)).toBe(true);
+    expect(
+        await journal.updateKeys(
+            returned,
+            {
+                queueKey: await unwrapQueueKey(recovery.wrappedKey, WRAP_SECRET),
+            },
+            recovery.revision
+        )
+    ).toBe(true);
     expect(await journal.resume(returned)).toBe(3);
     expect((await rawRows(migrated)).slice(0, 2).map(({ ciphertext }) => ciphertext)).toEqual(
         rows.map(({ ciphertext }) => ciphertext)
@@ -979,23 +1314,41 @@ test("Premerge v2 migration restores the active owner and resumes accepted chang
     expect(await journal.startTrace(returned, dependent.key)).toBe(null);
     expect(await journal.startTrace(returned, head.key)).toMatchObject({ resend: true });
     const rewrite = (value, _key, id) => ({
-        ...value, target: id, request: { ...value.request, params: { target: id } },
+        ...value,
+        target: id,
+        request: { ...value.request, params: { target: id } },
     });
-    expect(await journal.settle(returned, head.key, { state: "retired", resId: 27 }, {
-        rewriteDependency: rewrite,
-    })).toBe(true);
+    expect(
+        await journal.settle(
+            returned,
+            head.key,
+            { state: "retired", resId: 27 },
+            {
+                rewriteDependency: rewrite,
+            }
+        )
+    ).toBe(true);
     expect(await journal.next(returned)).toMatchObject({
-        key: dependent.key, seq: 5, settled: 4, value: rewrite(values[1], head.key, 27),
+        key: dependent.key,
+        seq: 5,
+        settled: 4,
+        value: rewrite(values[1], head.key, 27),
     });
     expect(await journal.settle(returned, dependent.key, { state: "retired" })).toBe(true);
-    expect(await journal.next(returned)).toMatchObject({ key: afterUpgrade.key, seq: 6, settled: 5 });
+    expect(await journal.next(returned)).toMatchObject({
+        key: afterUpgrade.key,
+        seq: 6,
+        settled: 5,
+    });
     expect((await journal.listTraces(returned))[0]).toEqual(traceRow);
     await expect(fixture.openNative(2)).rejects.toThrow(/version/i);
 });
 
 test("Premerge v2 migration keeps an unmatched head and does not send later entries past it", async () => {
     const fixture = makeFixture();
-    const { db, owner, counter, rows, values } = await seedJournalV2(fixture, { matchingKey: false });
+    const { db, owner, counter, rows, values } = await seedJournalV2(fixture, {
+        matchingKey: false,
+    });
     db.close();
     const journal = await fixture.open();
     const [head, dependent] = rows;
@@ -1009,7 +1362,10 @@ test("Premerge v2 migration keeps an unmatched head and does not send later entr
     expect(await journal.clearIfEmpty(owner)).toBe(false);
     const migrated = await fixture.openNative();
     expect((await readRows(migrated, "queue")).find(({ key }) => key === head.key)).toMatchObject({
-        key: head.key, seq: head.seq, state: "pending", ciphertext: head.ciphertext,
+        key: head.key,
+        seq: head.seq,
+        state: "pending",
+        ciphertext: head.ciphertext,
     });
 });
 
@@ -1026,10 +1382,18 @@ for (const pausedWith of ["wrappedKey", "recoveryKey"]) {
         const { owner: returned } = await journal.activateOwner(OWNER);
         const keys = await journal.getKeys(returned);
         expect(keys.queueKey).toBe(undefined);
-        const wrappedKey = keys.wrappedKey ?? await wrapQueueKey(keys.recoveryKey, WRAP_SECRET);
-        expect(await journal.updateKeys(returned, {
-            wrappedKey, queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET), recoveryKey: null,
-        }, keys.revision)).toBe(true);
+        const wrappedKey = keys.wrappedKey ?? (await wrapQueueKey(keys.recoveryKey, WRAP_SECRET));
+        expect(
+            await journal.updateKeys(
+                returned,
+                {
+                    wrappedKey,
+                    queueKey: await unwrapQueueKey(wrappedKey, WRAP_SECRET),
+                    recoveryKey: null,
+                },
+                keys.revision
+            )
+        ).toBe(true);
         expect(await journal.next(returned)).toBe(null);
         expect(await journal.resume(returned)).toBe(rows.length);
         expect(await journal.journalState(returned)).toEqual(counter);
@@ -1039,7 +1403,9 @@ for (const pausedWith of ["wrappedKey", "recoveryKey"]) {
 
 test("Landed v2 scoped keys and authenticated rows survive a version-only upgrade", async () => {
     const fixture = makeFixture();
-    const { db, owner, counter, rows, traceRow, values } = await seedJournalV2(fixture, { premerge: false });
+    const { db, owner, counter, rows, traceRow, values } = await seedJournalV2(fixture, {
+        premerge: false,
+    });
     const scope = await readRows(db, "scope");
     const probe = openWorkerProbe(fixture.name);
     expect(await probe(owner.epoch)).toEqual({ owner, ready: true });
@@ -1164,14 +1530,23 @@ test("Project legacy and new journal entries without reading unchanged operation
     });
     const project = ({ target }) => ({ lead: target });
     const options = { ...intakeOptions, project };
-    const create = await add(writer, owner, { name: "crm", input: "legacy", target: 4 }, { creates: true });
+    const create = await add(
+        writer,
+        owner,
+        { name: "crm", input: "legacy", target: 4 },
+        { creates: true }
+    );
     await reader.prepareProjection(owner, () => project);
     const first = await reader.projection(owner);
     expect(reads.splice(0)).toEqual(["legacy", 4]);
-    const move = await writer.intake(owner, {
-        dependency: create.key,
-        value: { name: "crm", target: create.key, input: "move" },
-    }, options);
+    const move = await writer.intake(
+        owner,
+        {
+            dependency: create.key,
+            value: { name: "crm", target: create.key, input: "move" },
+        },
+        options
+    );
     const second = await reader.projection(owner, first.revision);
     expect(second.entries).toMatchObject([{ key: move.key, route: { lead: create.key } }]);
     expect(reads.splice(0)).toEqual([create.key]);
@@ -1262,7 +1637,8 @@ function openWorkerProbe(name) {
     after(() => worker.terminate());
     return (epoch) =>
         new Promise((resolve, reject) => {
-            worker.onmessage = ({ data }) => data.error ? reject(new Error(data.error)) : resolve(data);
+            worker.onmessage = ({ data }) =>
+                data.error ? reject(new Error(data.error)) : resolve(data);
             worker.onerror = (event) => reject(new Error(event.message));
             worker.postMessage(epoch);
         });
@@ -1287,21 +1663,32 @@ test("The worker reads a complete journal and leaves absent, incomplete and newe
     expect(await incompleteProbe(owner.epoch)).toEqual({ owner: null, ready: false });
     expect([...partial.objectStoreNames]).toEqual(["scope"]);
 
+    const db = await fixture.openNative(DATABASE_VERSION);
+    expect([...db.objectStoreNames]).toEqual([
+        "counters",
+        "placeholders",
+        "queue",
+        "scope",
+        "trace",
+    ]);
+    const keysBefore = await requestResult(
+        db.transaction("scope").objectStore("scope").getAllKeys()
+    );
     const newer = await fixture.openNative(DATABASE_VERSION + 1, ({ target: request }) => {
         request.result.createObjectStore("new_format");
     });
     expect(await probe(owner.epoch)).toEqual({ owner: null, ready: false });
     expect(newer.version).toBe(DATABASE_VERSION + 1);
-    expect((await readRows(newer, "scope")).length).toBe(5);
+    expect(
+        await requestResult(newer.transaction("scope").objectStore("scope").getAllKeys())
+    ).toEqual(keysBefore);
 });
 
 test("Journal traces correlate attempts, keep live writers and mark interrupted ones", async () => {
     freezeTime();
     mockDate("2026-01-05 09:00:00", 0);
     const startedAt = Date.now();
-    const nativeNavigator = Object.getOwnPropertyDescriptor(globals, "navigator").get.call(
-        window
-    );
+    const nativeNavigator = Object.getOwnPropertyDescriptor(globals, "navigator").get.call(window);
     patchWithCleanup(navigator, {
         get locks() {
             return nativeNavigator.locks;
@@ -1355,26 +1742,122 @@ test("Journal traces correlate attempts, keep live writers and mark interrupted 
     await navigator.locks.request(`offline-keyed-trace:${live.writer}`, () => {});
     const rebooted = await fixture.open();
     expect(await rebooted.markInterrupted(owner)).toBe(1);
-    expect(await rebooted.finishTrace(owner, attempt.attempt, { outcome: "applied" })).toBe(
-        false
-    );
+    expect(await rebooted.finishTrace(owner, attempt.attempt, { outcome: "applied" })).toBe(false);
     expect(await rebooted.listTraces(owner)).toEqual([
         { ...live, endedAt, outcome: "interrupted", acknowledged: false },
         completed,
     ]);
     const pending = await rebooted.next(owner);
-    expect([pending.key, pending.state, pending.attempted]).toEqual([
-        entry.key,
-        "pending",
-        true,
-    ]);
+    expect([pending.key, pending.state, pending.attempted]).toEqual([entry.key, "pending", true]);
+});
+
+for (const [scenario, dispatchFails, cleanupFails] of [
+    ["preserves the dispatch error when both cleanups fail", true, true],
+    ["preserves a declined dispatch when both cleanups fail", false, true],
+    ["clears the attempt when cancellation succeeds", false, false],
+]) {
+    test(`Journal ${scenario}`, async () => {
+        const fixture = makeFixture();
+        const journal = await fixture.open();
+        const owner = await activate(journal);
+        const entry = await add(journal, owner, { name: "Pending change" });
+        const db = await fixture.openNative();
+        const dispatchError = new DOMException("Dispatch could not read the queue", "UnknownError");
+        const failures = [];
+        const warnings = [];
+        patchWithCleanup(console, {
+            warn(...args) {
+                warnings.push(args);
+            },
+        });
+        patchWithCleanup(IDBObjectStore.prototype, {
+            get(key) {
+                if (
+                    dispatchFails &&
+                    this.transaction.db.name === fixture.name &&
+                    this.name === "queue" &&
+                    this.transaction.mode === "readonly"
+                ) {
+                    throw dispatchError;
+                }
+                return super.get(key);
+            },
+            put(value, key) {
+                const request = super.put(...arguments);
+                if (
+                    cleanupFails &&
+                    this.transaction.db.name === fixture.name &&
+                    ((this.name === "queue" && value.attempted === false) ||
+                        this.name === "trace" ||
+                        (this.name === "scope" && key?.[2] === "trace-outcome"))
+                ) {
+                    const { transaction, name } = this;
+                    request.addEventListener("success", () => transaction.abort());
+                    transaction.addEventListener("abort", () => failures.push(name));
+                }
+                return request;
+            },
+        });
+
+        const started = journal.startTrace(owner, entry.key, () => {
+            expect.step("launch declined");
+            return false;
+        });
+        if (dispatchFails) {
+            expect(await started.catch((error) => error)).toBe(dispatchError);
+        } else {
+            expect(await started).toBe(false);
+        }
+        expect.verifySteps(dispatchFails ? [] : ["launch declined"]);
+        const [row] = await readRows(db, "queue");
+        const [trace] = await readRows(db, "trace");
+        expect(row.attempted).toBe(cleanupFails);
+        expect(row.attemptMarker).toBe(cleanupFails ? trace.attempt : undefined);
+        if (cleanupFails) {
+            expect(failures).toEqual(["queue", "trace", "trace", "scope"]);
+            expect(trace.outcome).toBe(undefined);
+            const { trace_id, span_id } = trace;
+            const diagnostic = { error: "OfflineJournalError", trace_id, span_id };
+            const unresolved = { ...diagnostic, outcome: "unresolved", acknowledged: false };
+            expect(warnings).toHaveLength(3);
+            expect(warnings).toInclude(["offline_queue: attempt_cancel_failed", diagnostic]);
+            expect(warnings).toInclude(["offline_queue: trace_finish_failed", unresolved]);
+            expect(warnings).toInclude(["offline_queue: trace_outcome_unavailable", unresolved]);
+        } else {
+            expect(trace).toMatchObject({ outcome: "cancelled", acknowledged: false });
+            expect(trace.endedAt >= trace.startedAt).toBe(true);
+            expect(warnings).toEqual([]);
+            expect((await journal.startTrace(owner, entry.key)).resend).toBe(false);
+        }
+    });
+}
+
+test("Journal keeps an attempt when the launch callback throws", async () => {
+    const fixture = makeFixture();
+    const journal = await fixture.open();
+    const owner = await activate(journal);
+    const entry = await add(journal, owner, { name: "Possibly dispatched change" });
+    const dispatchError = new Error("Launch failed after it may have dispatched");
+    const started = journal.startTrace(owner, entry.key, () => {
+        throw dispatchError;
+    });
+    expect(await started.catch((error) => error)).toBe(dispatchError);
+    expect((await journal.next(owner)).attempted).toBe(true);
+    const [trace] = await journal.listTraces(owner);
+    expect(trace.endedAt).toBe(undefined);
+    expect((await journal.startTrace(owner, entry.key)).resend).toBe(true);
 });
 
 function failTraceWrites(fixture) {
     const failures = { remaining: 2 };
     patchWithCleanup(IDBDatabase.prototype, {
         transaction(stores, mode, options) {
-            if (failures.remaining && this.name === fixture.name && stores.includes("trace") && mode === "readwrite") {
+            if (
+                failures.remaining &&
+                this.name === fixture.name &&
+                stores.includes("trace") &&
+                mode === "readwrite"
+            ) {
                 failures.remaining--;
                 throw new DOMException("Trace store is not writable", "AbortError");
             }
@@ -1394,22 +1877,67 @@ test("Journal restores acknowledged trace evidence after both trace writes fail"
     const db = await fixture.openNative();
     freezeTime();
     const failures = failTraceWrites(fixture);
-    expect(await writer.noteTraceOutcome(owner, replied, { outcome: "retired", acknowledged: true })).toBe(true);
+    expect(
+        await writer.noteTraceOutcome(owner, replied, { outcome: "retired", acknowledged: true })
+    ).toBe(true);
     expect(failures.remaining).toBe(0);
     const fallback = (await readRows(db, "scope")).filter((row) => row?.outcome);
     expect(fallback).toEqual([{ outcome: "unresolved", acknowledged: true, endedAt: Date.now() }]);
-    expect((await writer.listTraces(owner)).map(({ endedAt }) => endedAt)).toEqual([undefined, undefined]);
+    expect((await writer.listTraces(owner)).map(({ endedAt }) => endedAt)).toEqual([
+        undefined,
+        undefined,
+    ]);
     writer.close();
 
     const rebooted = await fixture.open();
     expect(await rebooted.markInterrupted(owner)).toBe(1);
     const traces = await rebooted.listTraces(owner);
     expect(traces).toMatchObject([
-        { attempt: replied.attempt, trace_id: replied.trace_id, span_id: replied.span_id, ...fallback[0] },
+        {
+            attempt: replied.attempt,
+            trace_id: replied.trace_id,
+            span_id: replied.span_id,
+            ...fallback[0],
+        },
         { attempt: unfinished.attempt, outcome: "interrupted", acknowledged: false },
     ]);
     expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toEqual([]);
     expect(await rebooted.markInterrupted(owner)).toBe(0);
+});
+
+test("Retirement behind a refusal reconciles only its own unrecorded trace", async () => {
+    const nativeNavigator = Object.getOwnPropertyDescriptor(globals, "navigator").get.call(window);
+    patchWithCleanup(navigator, {
+        get locks() {
+            return nativeNavigator.locks;
+        },
+    });
+    const fixture = makeFixture();
+    const first = await fixture.open();
+    const second = await fixture.open();
+    const owner = await activate(first);
+    const refusal = await add(first, owner, { name: "Retained refusal" });
+    await first.settle(owner, refusal.key, { state: "rejected", reason: "refused" });
+    const entry = await add(first, owner, { name: "Independent change" });
+    const abandoned = await first.startTrace(owner, entry.key);
+    const [{ writer }] = await first.listTraces(owner);
+    first.close();
+    await navigator.locks.request(`offline-keyed-trace:${writer}`, () => {});
+
+    const replied = await second.startTrace(owner, entry.key);
+    expect(
+        await second.settle(owner, entry.key, { state: "retired" }, { unrecordedTrace: replied })
+    ).toBe(true);
+    expect((await second.journalState(owner)).settled).toBe(0);
+    expect((await second.list(owner)).map(({ key }) => key)).toEqual([refusal.key]);
+    second.close();
+
+    const rebooted = await fixture.open();
+    expect(await rebooted.markInterrupted(owner)).toBe(1);
+    expect(await rebooted.listTraces(owner)).toMatchObject([
+        { attempt: abandoned.attempt, outcome: "interrupted", acknowledged: false },
+        { attempt: replied.attempt, outcome: "unresolved", acknowledged: false },
+    ]);
 });
 
 test("An intake trace-index failure cannot reject a committed change", async () => {
@@ -1419,7 +1947,10 @@ test("An intake trace-index failure cannot reject a committed change", async () 
     const pruning = Promise.withResolvers();
     patchWithCleanup(IDBIndex.prototype, {
         count() {
-            if (this.objectStore.name === "trace" && this.objectStore.transaction.db.name === fixture.name) {
+            if (
+                this.objectStore.name === "trace" &&
+                this.objectStore.transaction.db.name === fixture.name
+            ) {
                 pruning.resolve();
                 throw new DOMException("Trace count failed", "UnknownError");
             }
@@ -1444,6 +1975,9 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     const attempt = await journal.startTrace(owner, first.key);
     const [sample] = await journal.listTraces(owner);
     const db = await fixture.openNative();
+    expect(
+        await journal.settle(owner, first.key, { state: "retired" }, { unrecordedTrace: attempt })
+    ).toBe(true);
     const failures = failTraceWrites(fixture);
     const outcome = { outcome: "retired", acknowledged: true };
     expect(await journal.noteTraceOutcome(owner, attempt, outcome)).toBe(true);
@@ -1457,7 +1991,7 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     }
     await committed;
 
-    await add(journal, owner, { name: "Prune on intake" });
+    const later = await add(journal, owner, { name: "Prune on intake" });
     await waitUntil(async () => (await journal.listTraces(owner)).length === 1000);
     const remaining = await journal.listTraces(owner);
     expect(remaining.length).toBe(1000);
@@ -1468,6 +2002,14 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     expect(await journal.noteTraceOutcome(owner, attempt, outcome)).toBe(false);
     expect(failures.remaining).toBe(0);
     expect((await readRows(db, "scope")).filter((row) => row?.outcome)).toEqual([]);
+    const recent = await journal.startTrace(owner, later.key);
+    expect(
+        await journal.settle(owner, later.key, { state: "retired" }, { unrecordedTrace: recent })
+    ).toBe(true);
+    const counter = (await readRows(db, "counters")).find(
+        ({ journal: id }) => id === later.journal
+    );
+    expect(Object.keys(counter.retiredTraces)).toEqual([`${recent.id}`]);
     await journal.activateOwner(OTHER_OWNER);
     expect(await journal.listTraces(other).catch((error) => error.code)).toBe("owner_changed");
     const current = await journal.getActiveOwner();

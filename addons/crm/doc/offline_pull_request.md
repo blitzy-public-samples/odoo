@@ -1,6 +1,6 @@
 # CRM offline: pull request review
 
-**Release blocked.** Healthy desktop is slower than the pin and fails [P1](#release-evidence). Upgrade metadata (P2) and large-pipeline responsiveness (S4) also failed. P3 failed the ancestry check before the suite comparison could start. Physical installation (F6) and dark contrast remain unverified. F10 failed the healthy-desktop rendering comparison.
+**Release blocked.** Desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still fail. On `ea5d47cf4a9`, two stored-menu tests time out, so P3 fails independently of ancestry. The reconnection matrix is incomplete, and F9 fails the native no-read check. F10 fails desktop rendering parity on `eee51baeffe`. Physical installation (F6) and native dark contrast remain unverified. See [release evidence](#release-evidence).
 
 See the [release report](offline_report.md) for the capability inventory, run setup, counts and limits; the [decision log](offline_decision_log.md) for alternatives and deviations; and the [traceability matrix](offline_traceability.md) for the persistence mapping. This review records what changed and what the evidence supports.
 
@@ -8,13 +8,21 @@ See the [release report](offline_report.md) for the capability inventory, run se
 
 The specification calls for `20.0-crm-offline` to start at `a240a91eb01223f59190f4853f748d675f68eaf2`. That pin is available, but it is not an ancestor of the assigned branch. The first feature commit descends from `ee8c13eaa57177845e36b2aee2d8717d013310dd`, the assigned checkout's base. The earlier linear submission had no merge commits in its compared range. The follow-up integrations do include merges. The branch stayed in place; the pin was used for comparison only.
 
-Compared with the assigned base, the earlier integration and incoming parent `2ce212b585a` had **87 authored paths: 69 CRM and 18 Web**. The extra path was `addons/web/static/src/views/view_service.js`.
+`git diff --name-status --no-renames ee8c13eaa57177845e36b2aee2d8717d013310dd ea5d47cf4a9` lists **97 paths: 72 added and 25 modified**. All 86 planned paths have the planned mode. The 11 extra paths prevent an exact file-map pass:
 
-The cold boot fix restores `view_service.js` to the pin. Marked startup checks the route through the standard view service before mounting. The first validated CRM pipeline load can use its saved viewport view when the exact current view is missing. The disk-only read does not change online requests or stored keys. This source change does not update the earlier parity or index results.
+- `addons/web/controllers/home.py` proves which authenticated database and user a menu reply belongs to. See [MENU-03 and the shared hook](#final-menu-proof-hook-trace).
+- `addons/web/static/src/core/autocomplete/autocomplete.js` and `addons/web/static/tests/core/autocomplete.test.js` match the exact pin. They differ only from the assigned base.
+- Eight files under `addons/crm/static/tests/` add Hoot coverage without editing frozen tests:
+  - `crm_kanban_first_mount.test.js`: first card mount.
+  - `crm_kanban_render_parity.test.js`: board render counts.
+  - `crm_list_render.test.js`: list render counts.
+  - `crm_offline_form.test.js`: form saves and recovery.
+  - `crm_offline_form_paging.test.js`: saved pages and references.
+  - `crm_offline_inpage_parity.test.js`: work during healthy in-page use.
+  - `crm_offline_readiness.test.js`: replay and key checks.
+  - `crm_offline_worker.test.js`: worker activation and boot assets.
 
-The controls checkpoint restored `addons/crm/static/src/views/crm_kanban/crm_column_progress.xml` to the pinned blob. The current scope does not count it as authored. The CRM marker extension supplies the offline markup, and the progress component keeps the click guard. The earlier audit below counted the stock template instead of `view_service.js`.
-
-The historical private index had **100 paths: 77 CRM and 23 Web** against the assigned base. Of those, 99 differed from the pin: 77 CRM and 22 Web. The restored `autocomplete.test.js` matches the pin, so it had hunks only in the integration comparison. The pin-to-base comparison also included **4,633 inherited paths** (2 added, 4,626 modified and 5 deleted with rename detection off). The [final menu hook trace](#final-menu-proof-hook-trace) is a separate working-tree comparison, not a new index audit.
+The `2ce212b585a` comparison counted **87 paths** against the assigned base, including `view_service.js`. A separate 87-path audit counted the stock progress template instead. Both files were restored. The later private-index audit counted **100 paths** against the base and **99** against the pin. The pin-to-base comparison counted 4,633 inherited paths separately. Since the 100-path audit, `addons/web/static/src/core/browser/browser.js`, `addons/web/static/src/views/fields/relational_utils.js` and `addons/web/views/webclient_templates.xml` no longer differ from the assigned base.
 
 ### Submission record
 
@@ -87,21 +95,22 @@ Focused passes do not clear failed or unrun cells on another revision. S2 needs 
 
 ## Release evidence
 
-The [release report](offline_report.md#verification-evidence) gives the test setup, counts and comparison details. The final results below do not replace the historical audit or its recorded hunk locations. The final menu cost, F1 and S3 runs used the harness scenarios directly. They did not run the full live gate.
+The [release report](offline_report.md#verification-evidence) gives each run's setup, counts and revision. The live reruns on `ea5d47cf4a9` used the harness scenarios directly, not the full gate. P1, P2 and S4 retain their earlier verdicts.
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
 | P1: desktop parity | **failed** | Healthy desktop is slower than the pin. The [traffic and rendering capture](offline_report.md#release-preconditions) also failed in both configurations. |
 | P2: clean upgrade | **failed** | Both configurations passed every check except metadata. Only the order of `res.partner.tz` values differed. |
-| P3: unchanged tests | **failed** | The ancestry check blocked the full comparison. The two [stock menu timeouts](#pinned-menu-cases) are a separate blocker. See the [suite counts and comparison limits](offline_report.md#release-preconditions). |
+| P3: unchanged tests | **failed** | The ancestry check blocked the full comparison. Both [unchanged stored-menu cases](#pinned-menu-cases) passed at the exact pin and timed out on `ea5d47cf4a9`. The other Web failure, `TestCloc.test_cloc_user_space`, also occurred at the pin. |
 | Checkpoints A–D | **passed** | Guard and schema, keyed writes, installed Chrome cold launch, and local dashboard and signals. |
-| Primary reconnect matrix | **201 supported cells passed** | Includes browser termination and restart before the send and after commit for Won, Lost, a note and activity completion. The separate I9 and G5–G7 checks passed. |
-| V7: multi-card stage moves | **eight gesture failures by design** | Stock kanban supplies one target stage per drop. The positional `web_save_multi` transport and shared-stage drag passed in all eight phone cells. |
-| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | S2 covered send, client migration and pending server update. The direct S3 run passed all seven checks: three session endings, three revocations and a late reply (`smoke_s3.log`). |
+| Primary reconnect matrix | **failed** | All 52 [selected executions](offline_report.md#checkpoints-and-primary-gate) passed on `ea5d47cf4a9`. V7 and I9 were not rerun. The earlier I9 batch used a positional model call, not the required gesture. |
+| V7: multi-card stage moves | **failed** | Stock kanban supplies one stage per drop, so all eight V7 cells lack the required gesture. The earlier positional `web_save_multi` and common-stage drag diagnostics passed separately. |
+| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | `ea5d47cf4a9` passed S1, the S2 send restart and client migration, and all seven S3 cases. The pending server update keeps its earlier S2 pass; it was not rerun. |
 | S4: large-pipeline responsiveness | **failed** | First card, lead and waiting label missed their targets on every profile. Only the weak link missed its drain window. See the [measurements](offline_report.md#s2-and-s4-focused-measurements). |
-| F1–F5, F7–F9 and F11 | **passed** | F1 passed on desktop Chrome and in the installed app at phone size after `-u crm`, with all five fallbacks. See the [further checks](offline_report.md#secondary-evidence-and-further-checks). |
-| F6: physical installation | **unverified** | Desktop Chrome does not replace physical Android Chrome and iPhone Safari. |
-| F10: Arabic and dark UI | **failed** | On `faec2fb05bd`, eight light-mode and mirroring checks passed, six dark-palette checks remained unverified, and all six pin comparisons differed. See the [full 3,163 s run](offline_report.md#f10-arabic-and-theme-evidence). |
+| F1–F5, F7–F8 and F11 | **passed** | On `ea5d47cf4a9`, F1 passed on desktop and in the installed app. F2, F3, F4 (6/6), F7 (5/5) and F8 passed. F5's tours ran only in `/crm`; F11 keeps its earlier pass and was not rerun. See the [further checks](offline_report.md#secondary-evidence-and-further-checks). |
+| F6: physical installation | **unverified** | Not rerun. Desktop Chrome does not replace physical Android Chrome and iPhone Safari. |
+| F9: legacy queue exclusion | **failed** | On `ea5d47cf4a9`, only the native no-read condition failed. IndexedDB returned the full raw CRM row, but the queue did not parse its payload, list it or send it. The partner row was retrieved, listed and synced. |
+| F10: Arabic and dark UI | **failed** | On `eee51baeffe`, eight light-mode and mirroring checks passed. Six dark-palette checks remain unverified. Arabic light matched the pin in both presets; the four dark comparisons differed only in Discuss. See the [pixel and contrast results](offline_report.md#f10-arabic-and-theme-evidence). |
 
 ### Desktop timing
 
@@ -128,7 +137,7 @@ These steps still take longer on desktop. Values are median differences with 95%
 | Dependents · Restore a lead | +50 [7, 66] | — |
 | Dependents · Open a lead to archive it | — | +55 [12, 62] |
 
-The repairs removed repeat Kanban and List renders and mounted the first search panel before showing loaded cards. They deferred choice writes and skipped unused RPC result copies and offline-only form and chatter work. Before the repairs, CRM search, returning to the Pipeline and opening List took 624, 607 and 141 ms longer at the median, respectively. Search and opening List now pass on elapsed time; returning to the Pipeline is still unverified. Timing arms copy only the JSON needed to detect RPC errors returned with HTTP 200. The traffic capture still compares response bodies.
+Kanban and List no longer draw the same load twice. On a healthy desktop, Pipeline cards can appear before the search panel mounts. The client defers choice writes and skips unused RPC result copies and offline-only form and chatter work. Before the repairs, CRM search, returning to the Pipeline and opening List took 624, 607 and 141 ms longer at the median, respectively. Search and opening List now pass on elapsed time; returning to the Pipeline is still unverified. Timing arms copy only the JSON needed to detect RPC errors returned with HTTP 200. The traffic capture still compares response bodies.
 
 The CRM backend JavaScript bundle grew from 6.72 MB to 7.53 MB, and the frontend bundle from 1.82 MB to 1.99 MB. Measured bundle bytes in the dependents capture rose from 10.65 MB to 11.47 MB. The larger heap moves a major garbage collection into the progress-filter clear step. Templates and offline markers add work to page renders. The plan lists bundle growth as a risk. Reducing it requires a revised plan; the current slowdown fails the release gate. See the [full P1 comparison](offline_report.md#p1-desktop-timing).
 
@@ -148,30 +157,28 @@ F2 passed on phone-class and degraded desktop Chrome. Each run checked 12 contro
 | Protect the boot view and status handoff with regression cases | REQ-7, INV-7 | `crm_offline_search.test.js:569–602`, `crm_offline_status.test.js:68–96,190–205` |
 | Compare cold views and fallbacks; exercise enforcement and held-read recovery | REQ-7, INV-5/7 | `scenarios.py` (`_f1_cold`, `_f2_enforcement`, `_f2_held_read`, and `_history_view`) |
 
-The three comments in `_f2_enforcement` describe the competing shortcut, the replaced overlay anchor, and the missing aggregate badge. Each is retained as a one-line note.
+Four one-line notes in `_f2_enforcement` explain the competing shortcut, the replaced overlay anchor, the parked pointer over a stage title, and the missing aggregate badge.
 
-See the [release report](offline_report.md#secondary-evidence-and-further-checks) for the F3, F7, F8 and F9 results. The delivered tables below use the final code, except for the three menu rows replaced by the [final menu proof hook trace](#final-menu-proof-hook-trace).
+See the [release report](offline_report.md#secondary-evidence-and-further-checks) for F3, F7, F8 and F9. The earlier F9 probe measured full-row parsing, not native retrieval. The later native probe recorded the read and failed F9. The delivered tables below preserve the original checkpoints and their follow-ups, including the [final menu proof hook trace](#final-menu-proof-hook-trace).
 
 ### P3 · Existing suite
 
-**P3: failed.** `git merge-base --is-ancestor a240a91eb01223f59190f4853f748d675f68eaf2 HEAD` exits 1. The comparison refuses to start at merge base `ee8c13ea`, 36 upstream commits behind the pin. The branch rules allow neither a rewrite nor a merge. The [fresh database runs](offline_report.md#release-preconditions) record suite totals, not a pinned comparison of case IDs, skips or assertions.
+**P3: failed.** `git merge-base --is-ancestor a240a91eb01223f59190f4853f748d675f68eaf2 ea5d47cf4a9` exits 1. The full gate stops at the ancestry check: `ee8c13ea` is 36 upstream commits behind the pin. The separate [fresh-database runs](offline_report.md#release-preconditions) include a Web comparison with the exact pin. They do not establish the full comparison of case IDs, skips or assertions.
 
 `addons/crm/tests/__init__.py` appends four imports only. All five new Python test classes choose `post_install` and remove `at_install`. No new HTTP test class runs at install. The harness scripts do not use `test_*.py` names and are not imported by the initializer. The focused test-registration and route lint checks passed (2/2). The [test guideline](../../../skills/odoo-guidelines/guidelines/tests.md), [import check](../../../odoo/addons/test_lint/tests/test_test_holes.py), [controller guideline](../../../skills/odoo-guidelines/guidelines/controllers.md) and [route lint](../../../odoo/addons/test_lint/tests/test_routes.py) support those checks, not functional or authorization claims. Checkpoint A separately exercised real authenticated routes, missing route (404), pre-update refusal, changed protocol/registry refusal and a guarded commit.
 
 #### Pinned menu cases
 
-The [menu service test file](../../web/static/tests/webclient/menu_service.test.js) is byte-identical to the pin. Both cases passed in an earlier integrated desktop selection (**149/149**, 1,382 assertions) that still used the debug-only key:
+The [menu service test file](../../web/static/tests/webclient/menu_service.test.js) is byte-identical to the pin. Both cases passed in native Web desktop Hoot at `a240a91eb01` and timed out after 15 s each at `ea5d47cf4a9`:
 
 - “use stored menus, and don't update on load_menus return (if identical)”
 - “use stored menus, and update on load_menus return”
 
-In the separate native desktop selection, the exact pin passed both cases (12 assertions; `pin-menu-hoot.log`). The initial proof patch on the `c7b14113a5f` working tree hit two 15-second timeouts (`branch-menu-stock.log`). Both fixtures seed `{debug:false}` and hold the menu reply until after mount. They mount the web client directly, so the final service uses the ordinary network path without opening the scoped cache. It does not read the legacy row and still waits for the held reply. The second case also expects a write under the legacy key. Neither fixture changed. P3 remains blocked.
+Both fixtures seed `{debug:false}` and hold the network reply until the client mounts from stored menus. The client does not read that legacy entry. The second fixture also expects a write to the legacy key. No unscoped fallback, fixture edit or skip was added. These failures block P3 independently of ancestry.
 
-In a separate retained-browser run, the desktop selection passed 83/84; the legacy progress bar mock channel failed. All 46 assigned capability cases passed, as did the prescribed headless selection in its scoped rerun. The mobile supplemental retry passed 71/71.
+The [release report](offline_report.md#release-preconditions) lists the full suite totals and separates the inherited Cloc failure from the desktop Hoot failure.
 
-On the final product code, `/web` reported one failure and no errors out of 122 tests (`gate2_web.log`). Hoot passed 6,851 desktop cases and failed only the two stored-menu cases above. All 4,249 mobile cases passed. HootSuite passed 198. See the [release report](offline_report.md#release-preconditions) for the CRM and regression counts.
-
-All three runs of the unchanged mobile main-flow tour reached step 221 of 315 after the cache fix. The pin and the merge base each stopped at step 221 in all three runs. The final regression run (`gate2_reg.log`) also stopped there. The earlier stops at step 6 or 11 came from the feature restoring the previous action.
+All three runs of the unchanged mobile main-flow tour reached step 221 of 315 after the cache fix. The pin and the merge base each stopped at step 221 in all three runs. The regression run after the menu startup repair (`gate2_reg.log`) also stopped there. The earlier stops at step 6 or 11 came from the feature restoring the previous action.
 
 ### F11 · Observability: local proof
 
@@ -227,14 +234,15 @@ The worker fixtures in [offline_scope.test.js](../../web/static/tests/core/offli
 
 | Finding | Disposition under WIP - Minimal Change 2 |
 | --- | --- |
-| Pinned divergence, absent autocomplete case, inherited protected test changes | P3 failed the ancestry check and could not compare the suites. The branch rules allow neither a rewrite nor a merge. No tests were skipped or weakened to make the comparison pass. |
+| Pinned divergence and inherited protected test changes | P3 failed the ancestry check. The frozen autocomplete module, including the pending-search case, matches the exact pin. This restores upstream coverage missing from the assigned base. |
 | Legacy queue startup can receive no IndexedDB list. The pin calls `.map` on that result. | The feature’s claimed-model filter also expected a list. The touched consumer keeps the last list and does not replay or publish from a retired mount. The storage wrapper is unchanged. |
-| Claimed legacy rows cannot be excluded before native retrieval. | The pinned store keeps the model only inside the JSON string, not in the key or an index. Keeping replay for unclaimed rows requires reading that string to identify its model. The claimed row is never decoded in full, listed, copied to the journal or replayed. A literal zero-retrieval guarantee needs a contract change for opaque legacy rows. |
-| FE1-F14: two stock menu timeouts | Both [unchanged cases](#pinned-menu-cases) passed at the pin and timed out on the branch. The client neither reads nor writes the legacy rows they expect. These failures block P3 independently of ancestry. |
+| CRB1-F05: claimed legacy rows are returned by the native bulk read | Declined a legacy queue rewrite under Minimal Change (Changes to existing code). The pinned format has no model metadata outside the JSON string. Rekeying old rows would still read them, and dropping the queue would lose unclaimed work. The plugin decodes only the top-level model selector for claimed rows; it does not parse their payload, list them, copy them to the journal or send them. Unclaimed replay and the shared wrapper stay unchanged. F9 still fails the native no-read condition. |
+| FE1-F14: two stock menu timeouts | Both [unchanged cases](#pinned-menu-cases) passed in the exact-pin selection and timed out in the branch's focused run. They also failed in the recorded desktop Web suite. The client neither reads nor writes the legacy rows they expect. These failures block P3 independently of ancestry. |
 | MENU-01: first-start desktop menu request count | **Open.** The pin and branch each sent one GET on a warm start. On a first start the pin sent one and the branch sent two. The [ordinary response and eager promise](offline_report.md#scoped-menu-reply-evidence) keep their pinned contracts. INV-4 requires proof for saved menus, but the plan lists a network wait, not an extra request under INV-7. |
 | MENU-03: menu controller outside the frozen file map | **Open.** The proof hook remains in [`home.py`](../../web/controllers/home.py). Moving it to CRM would exclude Web-only installations. Restoring the bootstrap and ordinary GET does not bring the controller inside the map. |
 | Pinned desktop Hoot timing flakes: `@web/webclient/navbar` “can adapt with 'more' menu sections behavior” (extra adapt step); `@web/webclient/clickbot` “clickbot show rpc error when an error dialog is detected” (dialog clock one second later); `@web/webclient/barcode/barcode_scanner` “Barcode scanner crop overlay” (wait for the crop icon). | Paired focused runs reproduced all three on the pre-feature base. Reported, not fixed under Minimal Change: none of these paths contains feature code. |
 | [Hoot lock mock](../../web/static/lib/hoot/mock/navigator.js): `MockLockManager.request` calls the callback but resolves to `undefined` without waiting for a promise the callback returns. A native Web Locks request resolves with the callback's result, waiting for a returned promise to settle. | Reported, not fixed. The mock matches the pin byte for byte. The WIP - Minimal Change 2 pre-existing-defect clause and AAP §§0.8.2 and 0.10.5 leave this test infrastructure unchanged. |
+| CRC1-F05: strict JavaScript formatting | The strict `addons/web/tooling` ESLint configuration reported 7,673 Prettier diagnostics across 60 authored JavaScript files before formatting. At `ea5d47cf4a9`, none remain in new files or authored hunks. The 41 remaining diagnostics touch upstream lines, which Minimal Change leaves intact. Compiled assets have the same syntax trees before and after formatting. |
 | CRM initializers, Ruff 0.16.1: `controllers/__init__.py:3` (`I001`); `models/__init__.py:1` (`UP009`) and `:4` (`I001`); `tests/__init__.py:1` (`UP009`) and `:4` (`I001`). | All five import-order (`I001`) and encoding-header (`UP009`) diagnostics match at the pin and checkout. Declined formatting-only cleanup; the feature does not need it. |
 | Native bearer-route comment describes NULL scope inaccurately; inherited AES-GCM options include an ignored `length` and a misleading counter comment | Not part of the new guard or the read-key integration. No unrelated auth or crypto cleanup. |
 | RPC cache can join an expired pending read via `.then` on null; legacy cache change/failure logic uses truthiness | Reported. The requested timestamp/source seam does not authorize a broader cache behavior change. |
@@ -245,7 +253,7 @@ The worker fixtures in [offline_scope.test.js](../../web/static/tests/core/offli
 | Pending chatter notes wait for the current queue projection. | Declined changing the shared projection API under Minimal Change. Desktop and mobile tests see one coalesced projection read, then a read of only the open lead's note keys. |
 | HTML editor collaboration can report an uncaught ICE-server read failure during a connection cut. | The collaboration startup and request are unchanged from the pin. Saved lead fields, notes and activities do not depend on this request. Reported, not fixed under Minimal Change. |
 | Baseline progress/rotting markup lacks a focusable reason | The historical audit failed exact scope because the stock template changed. The controls checkpoint restored that template and uses the CRM marker extension instead. Wider styling and unrelated markup cleanup were declined. |
-| [Community webclient](../../web/models/ir_http.py) returns `light`; the dark-named bundle still uses the light palette | Minimal Change leaves the shared theme alone. A test palette cannot verify native dark contrast. The [F10 results](offline_report.md#f10-arabic-and-theme-evidence) record light-mode passes, unverified dark contrast and six failed healthy-desktop comparisons. Upstream commit `7a9448a472f` accounts for the large Discuss differences in the dark comparisons. |
+| [Community webclient](../../web/models/ir_http.py) returns `light`; the dark-named bundle still uses the light palette | Neither tested revision ships a native dark palette. Minimal Change leaves the shared theme alone. The six unverified [F10 palette checks](offline_report.md#f10-arabic-and-theme-evidence) need a build with native dark colors, not a test palette. |
 | PLS invalid/empty-date cases differ at the UTC/Brussels date boundary on both trees | Reported. Private fixture alignment was used for the rerun; product date behavior and the test itself stayed unchanged. |
 | Mail creation notices for the two new access grants | Suppressed only for those grants when CRM loads. P2 compares every row of every existing table and found no extra Mail messages. Ordinary access auditing is unchanged. |
 | DB1-F04: index the duplicate-time metric | Declined under Minimal Change. AAP §§0.4.4 and 0.9.1 (P2) require the exact four operation indexes apart from the primary key, including plain `(create_date)`. The optimization would replace a required key or add an unplanned index. The exact duplicate count scans retained history by `last_duplicate_date`. |
@@ -266,23 +274,34 @@ The worker fixtures in [offline_scope.test.js](../../web/static/tests/core/offli
 | PUBLIC-BUNDLE-OFFLINE-MODULES: offline code in public JavaScript | Declined under Minimal Change: Rule 5 bars bundle optimizations that the feature does not need. The inherited `web/static/src/core/**/*` glob in `web.assets_frontend` matches the updated `offline_plugin.js` and the new `offline_journal.js` and `offline_scope.js`. Public login and website layouts use `web.assets_frontend_lazy`, which includes that bundle. AAP §§0.2.6 and 0.8.1 forbid manifest edits and specify the module paths. |
 | Public-page diagnostics in the checkpoint fixture | Before these fixes, two versioned icon font requests hit redirect loops on both login and Website. The static fallback fonts loaded. Dismissing Website Search with Escape also raised a focus warning. The pages and the controls tested worked. The asset redirects and Website dialog are outside this checkpoint. |
 
+### Service and saved leads: checkpoint dispositions
+
+| Finding | Disposition and evidence |
+| --- | --- |
+| QFB3-F01 · Replay before refresh | The CRM service waits for the authorized ID check and the bounded form and history reads before publishing readiness. Hoot holds the history reply and checks that nothing is sent. A second loss keeps the change pending and makes only ID-checked copies available offline. |
+| QFB3-F02 · Saved form after Won | Settlement refreshes the saved form through `web_read` if the form is not mounted. The store compares request start order and uses reply time for the saved age. The Hoot cases resolve the earlier read before and after the new form read. Both check that the saved stage, status, probability and age reflect Won. |
+| QFB3-F03b · Stock write reason | Stock Save, Archive and Merge wizard mutations reuse “This change needs a connection. It was not saved.” A verified stock Merge binding in the list uses the same reason. The focused Capabilities run covers pointer and keyboard refusal and checks that unrelated bindings retain their ordinary reason. |
+| SV-N01 · First use of the stock Merge list item | Before the exact stock wizard has opened in the current tab, the item is still blocked and says “Needs a connection.” The [Stock CRM write refusals decision](offline_decision_log.md) explains why CRM uses the wizard's action ID instead of guessing from the label or changing the toolbar response. |
+| QFB3-F06 · Review Open while offline | On `ea5d47cf4a9`, Review keeps the form for the same lead. It runs the normal form leave step before loading a different saved lead in that form. Board and list still use the saved pipeline route. Three Status cases check desktop history, desktop breadcrumb and mobile Back: each returns to the pipeline without a view request. |
+| CRB1-F02b · Desktop key after drain | The CRM callback ignores key checks that outlive the owner or assurance. On `ea5d47cf4a9`, a real TCP test accepted and sent a note in each of two outages in one desktop tab. The queue drained between them. After drain the wrapped copy was absent and the active key still worked. No readiness request preceded the second intake. PostgreSQL recorded one applied row and one message per note. |
+| CRB2-F05 · Sole first attempt and weak-link label | Set aside a standalone label for one live first attempt with no other visibility trigger. AAP §0.5.4 excludes that attempt from backlog. AAP §§0.9.3 and 0.10.1 treat the S4 target as a benchmark, not a runtime timer. The [first-save decision](offline_decision_log.md) and [measured result](offline_report.md#s2-and-s4-focused-measurements) stand: **failed**, 649 ms after Save against a target of under 200 ms. |
+| QSEC3-F04 · Revoked company selection | CRM purges the affected saved sets, then reloads with a selection the session still allows. The normal company flow rebuilds the selector and request context. The [decision log](offline_decision_log.md) states why CRM does not rewrite the shared company catalogue. |
+| QFB1-F05 · Mounted form after peer replay | A peer cache revocation replaces an interrupted check, and a matched settlement can recheck a blocked scope. With a real TCP cut, Archive, Unarchive and Delete all committed in order. The original Unarchive tab showed the active lead on focus after the queue drained, without a reload. |
+| CRC1-F10 · Overlay lint | `getOverlays` uses an expression callback. The owner check, current-load check and company filter stay in place. |
+
+Before integration, the six scoped CRM Hoot modules passed 668 desktop and 644 mobile cases. After integration, the same selection passed 681 desktop and 656 mobile cases, and the Web journal and keyed sender passed 116 more. Real TCP tests confirmed the distinct Merge and Send email reasons and the integrated list and wizard feedback. These are checkpoint checks, not a release-gate verdict.
+
 The earlier review recorded feature defects, **not** baseline exceptions: header-only cold boot in a separate tab, in-app Back refusing a saved pipeline, missing Review and Why controls, inert progress, and an old title after a queued rename. A [later root run](offline_report.md#supporting-runs-not-replacements-for-acceptance) reached the pipeline and handled saved-action eviction before mount. The final evidence records B, C and F1 passes; it does not change the earlier runs' verdicts.
 
 Integrated Hoot passed 170/182 desktop and 154/176 mobile on one runner revision. The run did not establish that all failures were inherited. Earlier Rainbowman and form tour timeouts passed in later scoped or integrated reruns. Regenerating private fixtures cleared stale generated-asset references without product code changes or test exclusions.
 
 ## Delivered hunk trace
 
-The historical delivered tables come from `git diff --cached --unified=0 --diff-algorithm=minimal ee8c13eaa57177845e36b2aee2d8717d013310dd`. That run used a private index over `ab7cbed19e9` and the four revised documents. It found **360 hunks across 100 paths**: 72 added and 28 modified, with no rename, copy or deletion. The timing repeat and storage-cost changes extended the one added hunk in `parity.py`. The viewport fixture check and P3 selection later extended the added hunks in `test_crm_offline_ui.py` and `suite_report.py` without changing the counts. Each Markdown document was also one added hunk.
+The [modified](#modified-paths) and [added](#added-paths) tables record **349 hunks across 97 paths** (72 added, 25 modified). The comparison was `git diff --unified=0 --diff-algorithm=minimal ee8c13eaa57177845e36b2aee2d8717d013310dd ea5d47cf4a9 -- addons/crm addons/web`. The whitespace scan matched two base lines in `service_worker.js` (87 and 91), both delimiters reused in the navigation rewrite. The historical tables keep their own baselines.
 
-The working-tree diff against `ee8c13eaa571` gives **357 hunks across 99 paths**: 72 additions and 27 modifications. `home.py` and `menu_service.js` each have one fewer hunk than in the historical table, and `webclient_templates.xml` again matches that base. The [final menu proof hook trace](#final-menu-proof-hook-trace) replaces the historical rows for those three files. The added-path ranges and comment locators include the final menu and probe changes. The audit lists the removed menu timing comment at its historical location.
+Each `-old +new` pair gives the start line and, after a comma, the line count. An omitted count means one line. “Outside §0.7.1” marks work beyond the plan's integration points. “Mixed” marks a hunk that contains both planned work and a departure. Naming a requirement explains the change; it does not approve a departure. See the [decision log](offline_decision_log.md) for alternatives and risks.
 
-All 86 planned paths were present. Fourteen paths outside the file map accounted for 31 integration hunks, including five new Hoot modules and the restored pin autocomplete test. The repair also changed two existing CRM Hoot files and the Web RPC cache tests. Against the pin, the same set had 356 hunks across 99 paths. The shipped file filter selected 345 hunks. The anchor matcher marked 67 of the 356 hunks outside the planned integration points, including hunks in unlisted files. A requirement in the table explains the change but does not clear a scope departure.
-
-The project’s staged checker functions found no formatting churn in either scoped comparison and no new comment or input-guard flags. The source parsers reported no errors. This private review does not supply index-bound approval for guard completeness, reuse or the full source and prose inventory. The release audit stops at the failed ancestry check.
-
-Each `-old +new` pair gives the start line and, after a comma, the line count. An omitted count means one line. The plan's §0.7.1 names the integration points. “Outside” marks a departure; “Mixed” marks a hunk with planned work and a departure.
-
-A `trace_candidate` matches only the path and pin-side lines, so it stays **unverified**. See the [decision log](offline_decision_log.md) for the alternatives and risks.
+The release pin `a240a91eb01223f59190f4853f748d675f68eaf2` is not an ancestor of the branch. The destination comparison does not stand in for the pin-based staged audit, P3 or any release gate. A `trace_candidate` matches only the path and pin-side lines and remains unverified.
 
 ### Offline startup and worker checkpoint hunk trace
 
@@ -305,6 +324,66 @@ The audit rows in this file belong to [Reported issues and declined changes](#re
 | [Decision log](offline_decision_log.md) | `-193 +193,2` | REQ-1/4/8 · Record the viewport and artwork decisions in the §0.10.3 table. |
 | [Decision log](offline_decision_log.md) | `-324,0 +326` | REQ-7/8, S4-FIRST-CARD-OFFLINE-START · Record the benchmark miss and the alternatives to the existing startup path. |
 
+### Service and saved leads: checkpoint hunk trace
+
+`git diff --unified=0 --diff-algorithm=minimal c7b14113a5f37e6c62c1ad0c07ebbc85cb4ac056` compares the tracked working tree with the checkpoint base. The table lists 125 hunks outside this PR description. Each row names its AAP §0.7.1 integration point; blank path cells continue the preceding path. This is not a new staged audit against the pin.
+
+| Path | Zero-context hunks | Requirement and §0.7.1 integration point |
+| --- | --- | --- |
+| [Decision log](offline_decision_log.md) | `-14,0 +15` | REQ-4/8, INV-4 · Decision table: revoked companies in the selector. |
+| | `-52 +53` | REQ-2/8, INV-5 · Decision table: stock write refusals and the Merge first-use limit. |
+| | `-280 +281` | REQ-1/4/8, INV-4 · Decision table: when Review can open a saved lead. |
+| | `-417,0 +419` | REQ-1/3/4/8, INV-2/4 · Decision table: replay barrier and peer recovery. |
+| | `-440,0 +443` | REQ-1/3/8, INV-4 · Decision table: authorized saved form refresh after settlement. |
+| [Traceability matrix](offline_traceability.md) | `-134 +134` | REQ-1/4/8, INV-4 · Persistence matrix: C02 lead snapshot age, request order and access version. |
+| | `-150 +150` | REQ-1/3/4/8, INV-2/4 · Persistence matrix: reconnect checks, refresh and offline reuse after a second cut. |
+| [CRM offline service](../static/src/offline/crm_offline_service.js) | `-2,0 +3` | REQ-4, INV-4 · Revalidation: company selection cookie for the existing reload flow. |
+| | `-13,0 +15` | REQ-3/4, INV-2/4 · Revalidation: current-scope RPC wrapper. |
+| | `-47,0 +50`; `-52,0 +56` | REQ-2, INV-5 · Gate installation: stock list menu and wizard hooks. |
+| | `-59,0 +64` | REQ-1/4, INV-4 · Saved routes: reuse the saved pipeline navigator. |
+| | `-88,0 +94,3`; `-379,0 +388,25`; `-510,0 +544` | REQ-2, INV-5/7 · Gate installation: learn the stock Merge action ID from the wizard and mark only that list binding without another request. |
+| | `-550 +584`; `-554 +588,11` | REQ-3/4/5, INV-1/4/7 · Readiness: under the same owner, companies and assurance, report the journal key on desktop without a readiness round trip. |
+| | `-698,0 +743,3` | REQ-3/4, INV-2/4 · Revalidation: invalidate readiness on a second loss after the ID check. |
+| | `-1002,0 +1050`; `-1353 +1401` | REQ-1/4, INV-4 · Saved reads: stop a retired load from publishing a snapshot. |
+| | `-1485,0 +1534`; `-1532,0 +1582` | REQ-1/4, INV-4 · Revalidation: clear pending saved form refreshes on changes to the owner or companies. |
+| | `-1856 +1906`; `-1863 +1913,2`; `-1865 +1916` | REQ-1/3/4, INV-2/4 · Revalidation: replace only the still-current interrupted check. |
+| | `-1884 +1935`; `-1907,2 +1958,6`; `-1933 +1988,3` | REQ-1/3/4, INV-2/4 · Revalidation: track completed ID checks, distinguish a second loss from failed authorization, and reject replies from before the loss. |
+| | `-1974,2 +2031`; `-1977 +2032,0`; `-1979 +2034,3`; `-1983 +2040,2`; `-1985,0 +2044,3`; `-1986,0 +2048`; `-1988,4 +2050` | REQ-1/3/4, INV-2/4 · Revalidation: await refresh and verify the access version before releasing the scope; start any deferred settlement refresh once the scope reopens. |
+| | `-1994,0 +2054,23`; `-1995,0 +2078`; `-2025 +2108,5` | REQ-4, INV-4 · Revalidation: purge first, verify the owner and selection again, then reload in an allowed selection. |
+| | `-2075,0 +2163,6`; `-2080,0 +2174,25` | REQ-1/3/4, INV-4 · Saved reads: refresh a state change's saved form when no mounted form handles settlement. |
+| | `-2139,0 +2258`; `-2261,0 +2381,9` | REQ-1/3/4, INV-2/4 · Revalidation: recover a blocked scope on a matching peer settlement or replace its interrupted check after cache revocation. |
+| | `-2310,0 +2439`; `-2335 +2464` | REQ-1/4, INV-4 · Revalidation: bind the lead ID search to the current scope. |
+| | `-2364,2 +2493,2`; `-2370 +2499`; `-2379 +2508`; `-2383,0 +2513`; `-2385 +2515,4`; `-2387,0 +2521` | REQ-1/3/4, INV-2/4 · Revalidation: make bounded refresh report completion, interruption or failure before replay. |
+| | `-2402 +2536,6`; `-2404,3 +2543`; `-2412 +2549` | REQ-1/3/4, INV-2/4 · Revalidation: bind refresh RPCs to the current scope and mark them as readiness reads. |
+| | `-2424,0 +2562`; `-2426 +2564`; `-2431 +2569`; `-2464 +2602`; `-2485,2 +2623,2`; `-2524,2 +2662`; `-2532,2 +2669`; `-2537 +2673` | REQ-1/3/4, INV-4 · Saved reads: pass request order and reply age through full and partial form reads; use detail-only refresh on settlement. |
+| | `-2556 +2692`; `-2566 +2702`; `-2574,5 +2710` | REQ-1/3/4, INV-2/4 · Revalidation: defer form reload during the scope check, skip history for a settlement-only form refresh, and propagate loss from the denied-ID recheck. |
+| | `-2650,0 +2783,3` | REQ-1/4, INV-4 · Revalidation: revoke offline reuse if refresh cannot establish safe saved data. |
+| | `-2688 +2823` | REQ-1/4, INV-4 · Saved reads: keep request order when reading just the permitted fields. |
+| | `-2715 +2850`; `-2723 +2858` | REQ-1/3/4, INV-2/4 · Revalidation: bind the saved Mail history request to the current scope. |
+| | `-3560,5 +3695`; `-3568,4 +3699,3`; `-3584,4 +3714,12` | REQ-1/4, INV-4 · Status and Review: recheck the pending lead and use the mounted form or saved route. |
+| | `-4069,0 +4208,30`; `-4070,0 +4239,3`; `-4074,3 +4244,0` | REQ-2, INV-5/7 · Gate installation: classify known stock writes before the generic refusal; do not change connected decisions. |
+| [CRM offline store](../static/src/offline/crm_offline_store.js) | `-870 +870,2`; `-875 +876,3`; `-876,0 +880,2`; `-881,2 +886,2`; `-891 +896` | REQ-1/3/4, INV-4 · CRM store: compare snapshot request order inside the owner and access checks; store reply age separately. |
+| | `-1176,13 +1181,11` | REQ-3/4, INV-4 · CRM store: satisfy lint in `getOverlays` without changing its owner or company scope. |
+| [Capabilities Hoot](../static/tests/crm_offline_capabilities.test.js) | `-1102 +1102,7`; `-1113,0 +1120,215` | REQ-2/7, INV-5/7 · Gate tests: exercise stock controls and verify that Merge uses the specific reason only after proof; check unrelated bindings. |
+| | `-3465,0 +3687,2` | REQ-1/4/7, INV-4 · Capability fixture: represent the empty saved detail and history set now read before reconnect completes. |
+| [Chatter Hoot](../static/tests/crm_offline_chatter.test.js) | `-2748,7 +2748,7` | REQ-1/3/4/7, INV-2/4 · Chatter tests: finish required reconnect reads before the replay, then hold only the optional follow-up refresh. |
+| [Operations Hoot](../static/tests/crm_offline_operations.test.js) | `-892 +892`; `-906,6 +906`; `-921 +916`; `-923,0 +919`; `-928 +924`; `-931 +927,2` | REQ-1/3/4/7, INV-2/4 · Replay tests: a second cut preserves ID-checked data but grants no sender assurance. |
+| | `-936 +933,57`; `-944,7 +996,0`; `-953 +999`; `-956,4 +1002,2`; `-962,6 +1006,3` | REQ-1/3/4/7, INV-2/4 · Replay tests: hold history to check readiness ordering, loss before refresh and failed eviction. |
+| | `-1522,0 +1564,82` | REQ-1/3/4/7, INV-4 · Settlement tests: verify saved Won fields and age in either response order without a mounted form. |
+| | `-2867,0 +2991,31`; `-2912 +3066`; `-2938 +3092,3` | REQ-1/3/4/7, INV-2/4 · Settlement tests: reopen a mounted form after peer revocation and reject a late snapshot from a retired load. |
+| [Readiness Hoot](../static/tests/crm_offline_readiness.test.js) | `-2 +2`; `-12,0 +13`; `-23,0 +25`; `-56 +58`; `-78 +80,7`; `-81 +89,8`; `-83,2 +97,0`; `-92,0 +106`; `-129 +143,4`; `-134 +151`; `-149,4 +165,0`; `-174 +187`; `-178,0 +192,4`; `-182 +199` | REQ-3/4/7, INV-1/2/4/7 · Service readiness tests: check the access version and order key preparation, ID checks and refresh before completion. |
+| | `-193 +210,59` | REQ-3/4/5/7, INV-1/2/4/7 · Service readiness tests: check the unready refresh, desktop post-drain key report and late-read checks, and existing phone renewal. |
+| [Status Hoot](../static/tests/crm_offline_status.test.js) | `-3544,3 +3544,11`; `-3552,0 +3561`; `-3559,3 +3567,0`; `-3563,0 +3570,3`; `-3569,0 +3579,3`; `-3574 +3586,3`; `-3578,21 +3592,31`; `-3601,2 +3625,7`; `-3604 +3633,2`; `-3607 +3637,3`; `-3615,8 +3647,19` | REQ-1/4/5/7, INV-4 · Status and Review tests: open the saved or already mounted form; confirm an uncached route reports failure without a view request. |
+
+This PR description uses section ranges instead of line offsets so the inventory does not move its own references:
+
+| Changed range in this document | Requirement and §0.7.1 integration point |
+| --- | --- |
+| [Service and saved leads: checkpoint dispositions](#service-and-saved-leads-checkpoint-dispositions), heading through scoped Hoot results | REQ-7/8 · PR description: finding dispositions and limits of the runs. |
+| [Service and saved leads: checkpoint hunk trace](#service-and-saved-leads-checkpoint-hunk-trace), heading through this table | REQ-8 · PR description: the scoped hunk inventory. |
+| [Technical text: Stock CRM write refusals](#technical-text-stock-crm-write-refusals), heading and its verdict paragraph | REQ-8 · PR description: SV-N01 prose validation. |
+| [Technical text: service and saved leads checkpoint](#technical-text-service-and-saved-leads-checkpoint), heading through the end of the scorecard | REQ-8 · PR description: SV-N02 prose validation. |
+
 ### Modified paths
 
 | Path | Base and delivered hunk lines | Requirement and §0.7.1 integration point or departure |
@@ -312,76 +391,90 @@ The audit rows in this file belong to [Reported issues and declined changes](#re
 | `addons/crm/controllers/__init__.py` | `-4,0 +5` | REQ-3/4, INV-3/4 · CRM server: register the guarded controllers. |
 | `addons/crm/models/__init__.py` | `-21,0 +22,2` | REQ-3/6, INV-3 · CRM server: register the ledger and journal models. |
 | `addons/crm/security/ir.access.csv` | `-35,0 +36,2` | REQ-4, INV-4 · CRM server: grant system administrators read-only access to the ledger and fence. |
-| `addons/crm/static/src/views/crm_control_panel.js` | `-0,0 +1,2`; `-2,0 +5,16`; `-4,0 +23`; `-7,0 +27`; `-8,0 +29,113` | REQ-1/2/5, INV-5/7 · Control panel status mount; keep the saved-view switch and recovery in the same panel. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | `-0,0 +1,21`; `-1,0 +23,9`; `-2,0 +33,6`; `-3,0 +40,32` | REQ-1/2/3/4/5 · Form record, model and controller: dependencies for saved reads, keyed actions and recovery. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | `-6,17 +74,134`; `-24 +209,9`; `-27,5 +220,52` | REQ-2/3/4, INV-1/3/4/5, D13 · Form record: bind accepted saves to the record and capture partner values for augmented fields. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | `-33,4 +273,26`; `-38,2 +300,6`; `-41,2 +307,7`; `-43,0 +315`; `-45,2 +317,4`; `-47,0 +322,2`; `-49,3 +325,17`; `-53 +343` | REQ-2/3/4, INV-4/5/7 · Form record: restrict degraded field edits, choices, onchange and pending values. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | `-63,0 +354,1670` | REQ-1/2/3/4/5, INV-1/4/5/7, D14/D17/D18 · Form model and controller: scoped reads and settlement, pending field display, eligibility, guarded buttons and saved Back. Desktop uses the minimal action facts. Related choices batch at idle; the status owner mounts on first use. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | `-68,0 +2029,8`; `-69,0 +2038,3` | REQ-1/2/5, INV-5/7 · Form view registration: connect CRM view props and controller/rendering hooks. |
-| `addons/crm/static/src/views/crm_kanban/crm_column_progress.js` | `-4,0 +5,4`; `-18,0 +23,63` | REQ-1/2/4/5, INV-4/5, D14 · Progress click guards and reason; also hosts the saved recurring-revenue permission check outside the click hook. Only degraded rendering inspects saved permission. |
+| `addons/crm/static/src/views/crm_control_panel.js` | `-0,0 +1,2`; `-4,0 +28`; `-7,0 +32` | REQ-1/2/5, INV-5/7 · Control panel status template and component. |
+| `addons/crm/static/src/views/crm_control_panel.js` | `-2,0 +5,21` | REQ-1/5, INV-7 · Outside §0.7.1: pass the verified view ID and `crmAwaitBootData` to view configuration for the first saved Pipeline load. |
+| `addons/crm/static/src/views/crm_control_panel.js` | `-8,0 +34,143` | REQ-1/2/5, INV-5/7 · Outside §0.7.1: limit degraded switches to saved Pipeline views and show recovery if a connected switch loses its connection. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | `-0,0 +1,44`; `-1,0 +46,13`; `-2,0 +60,6`; `-3,0 +67,53` | REQ-1/2/3/4/5 · Form record, model and controller: dependencies for saved reads, keyed actions and recovery, plus a helper to clear stale Phone formatting. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | `-6,17 +122,146`; `-24 +269,13`; `-27,5 +284,59` | REQ-2/3/4, INV-1/3/4/5, D13 · Form record: bind accepted saves to the record and capture partner values for augmented fields. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | `-33,4 +344,30`; `-38,2 +375,13`; `-41,2 +389,7`; `-43,0 +397`; `-45,2 +399,9`; `-47,0 +409,2`; `-49,3 +412,20`; `-53 +433` | REQ-2/3/4, INV-4/5/7 · Form record: restrict degraded field edits, choices, onchange and pending values. Clear stale formatting and dial values for a queued Phone edit. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | `-63,0 +444,2161` | REQ-1/2/3/4/5, INV-1/4/5/7, D14/D17/D18 · Form model and controller: scoped reads and settlement, pending field display, eligibility, guarded buttons and saved Back. Desktop uses the minimal action facts. Related choices batch at idle; the status owner mounts on first use. Compare the underlying records to bind saves and partner snapshots across proxies. Start live Chatter early on an eligible phone or app form without a highlighted message. Skip the overlay read only when the current queue revision shows no pending edit, move or create for the lead. Review can open another saved lead in the mounted form after clearing unsaved changes and rechecking the target. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | `-68,0 +2610,8`; `-69,0 +2619,3` | REQ-1/2/5, INV-5/7 · Form view registration: connect CRM view props and controller/rendering hooks. |
+| `addons/crm/static/src/views/crm_kanban/crm_column_progress.js` | `-4,0 +5,4`; `-18,0 +23,65` | REQ-1/2/4/5, INV-4/5, D14 · Progress click guards and reason; also hosts the saved recurring-revenue permission check outside the click hook. Only degraded rendering inspects saved permission. |
 | `addons/crm/static/src/views/crm_kanban/crm_column_progress.js` | `-14 +18` | REQ-1/4, INV-4 · Outside §0.7.1: recurring revenue needs a scoped permission at render, before any click. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | `-0,0 +1,24`; `-1,0 +26,6`; `-2,0 +33,33`; `-7,0 +71,1361`; `-33,0 +1655` | REQ-1/2/3/4, INV-1/4/5, D13/D18 · Kanban model and record: keyed saves, saved pages, provenance and pending overlays. First desktop publication waits for the search panel when necessary. Capture snapshots read raw records and phone priming takes a renderer confirmation. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | `-12,6 +1436,2`; `-25 +1445`; `-27 +1447`; `-29 +1449,11`; `-30,0 +1461,191` | REQ-2/3, INV-1/2/5, D13 · Grouped stage moves: resolve loaded cards, journal dependent moves, and skip the effect while degraded. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-0,0 +1,5`; `-3,0 +9,8`; `-12,0 +30`; `-15,0 +34,2` | REQ-2/3/5, INV-5 · Kanban renderer component hooks: wire pending records and quick create. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-9,0 +23,4` | REQ-1/5, INV-7 · Outside §0.7.1: skip the stage description request in the CRM column header while degraded. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-16,0 +37,426` | REQ-1/2/3/5, INV-4/5 · Kanban renderer: stage-only drag, saved destination checks and pending focus. Connected desktop rendering avoids load subscriptions for offline markers and helpers. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-0,0 +1,4`; `-2 +6,13`; `-9,0 +26,191`; `-17,0 +233,300`; `-18,0 +534,129`; `-26,0 +671,134` | REQ-1/2/4/5, INV-4/5/7 · Kanban controller: scope saved reads, gate New and Quick Add, and render recovery and saved search. Let stock notification draw the desktop root and let the search panel mount before that root publishes. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-11,0 +219,8` | REQ-1/5, INV-7 · Outside §0.7.1: view props pass the verified view ID and scroll state before the first model load. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-30 +808,16` | REQ-1/5, INV-7 · Kanban renderer registration: confirm the displayed Pipeline token before phone priming. |
-| `addons/crm/static/src/views/crm_list/crm_list_view.js` | `-1 +1,17`; `-2,0 +19,6`; `-3,0 +26`; `-6,0 +30,1076`; `-9,6 +1108,4` | REQ-1/2/4/5, INV-4/5/7, D18 · List model and controller: saved rows, data age, read-only controls and recovery. The latest row tap owns the shared saved view read. Capture observes confirmed reads without notifying the stock renderer twice. |
-| `addons/crm/static/src/views/crm_search_model.js` | `-3,0 +4,5`; `-6 +11,62`; `-10,0 +77,4`; `-38,4 +138,0`; `-87 +366`; `-99,6 +377,0`; `-115,10 +392,10`; `-126 +403`; `-129,2 +406,31`; `-133,0 +440`; `-135 +442,5`; `-138 +449`; `-141,2 +452,24`; `-145 +478`; `-148,10 +481,15`; `-159,5 +497,24`; `-164,0 +522,13`; `-167,3 +537,8`; `-192,5 +566,0`; `-197,0 +568,6`; `-200,5 +576,2`; `-210,3 +583,53`; `-214,4 +636,0`; `-218,0 +638,7`; `-231,5 +656,0`; `-236,0 +658,3` | REQ-1/4, INV-4/7, D2 · Search model: fence the online team key and offer only saved teams while degraded. |
-| `addons/crm/static/src/views/crm_search_model.js` | `-16,0 +87`; `-21,0 +93,15`; `-24,3 +109,0`; `-28 +111,19`; `-45,0 +143,12`; `-46,0 +156,3`; `-49,0 +162,150`; `-64,4 +325,0`; `-69 +327,10`; `-76,0 +344,12`; `-105,0 +379,4` | REQ-1/2/4, INV-4/5/7, D2 · Search model: restore exact search, domain and extent instead of fetching or recomputing unsaved choices. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | `-0,0 +1,24`; `-1,0 +26,10`; `-2,0 +37,33`; `-7,0 +75,1669`; `-33,0 +1989` | REQ-1/2/3/4/5, INV-1/4/5/7, D13/D18 · Kanban model and record: keyed saves, provenance and pending overlays. Healthy desktop publishes the root without waiting for the search panel; capture prepares the latest raw snapshot at idle after renderer confirmation. Restore the saved search and column extent only in the current scope. After a lost refresh, reuse the preview only if its request and extent match the saved board. A grouped access refusal during recovery withholds the old root until a fresh authorized result replaces it. This trace does not verify P1 traffic, storage or timing. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | `-12,6 +1748,2`; `-25 +1757`; `-27 +1759`; `-29 +1761,79`; `-30,0 +1841,145` | REQ-2/3, INV-1/2/5, D13 · Grouped stage moves: resolve loaded cards, journal dependent moves, and skip the effect while degraded. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-0,0 +1,13`; `-3,0 +17,9`; `-12,0 +39`; `-15,0 +43,2` | REQ-2/3/5, INV-5 · Kanban renderer component hooks: wire pending records and quick create. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-9,0 +32,4` | REQ-1/5, INV-7 · Outside §0.7.1: skip the stage description request in the CRM column header while degraded. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_renderer.js` | `-16,0 +46,523` | REQ-1/2/3/5, INV-4/5/7 · Kanban renderer: stage-only drag, saved destination checks, pending focus and column notices. The four guarded getters return `undefined` when no value is available. Card batching stays off on healthy desktop. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-0,0 +1,18`; `-2 +20,21`; `-9,0 +48,212`; `-18,0 +596,243`; `-26,0 +847,154` | REQ-1/2/4/5, INV-4/5/7 · Kanban controller and templates: gate New and Quick Add, scope saved navigation, and show search and recovery. Withhold old cards after a grouped refusal and show neutral progress during a live replacement search. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-11,0 +262,8` | REQ-1/5, INV-7 · Outside §0.7.1: view props pass the verified view ID, boot wait and scroll state before the model loads. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-17,0 +276,319` | REQ-1/2/4/5, INV-4/5/7 · Mixed: set up CRM controls, saved choices and recovery. Outside the mapped controller hooks, `crmAwaitBootData` makes the verified first board load non-lazy. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | `-30 +1004,16` | REQ-1/5, INV-7 · Outside §0.7.1: the registered renderer confirms the displayed board for desktop capture and first phone priming. |
+| `addons/crm/static/src/views/crm_list/crm_list_view.js` | `-1 +1,31`; `-2,0 +33,6`; `-3,0 +40`; `-6,0 +44,1234`; `-9,6 +1280,4` | REQ-1/2/4/5, INV-4/5/7, D18 · Mixed: the model and controller supply saved rows, age, read-only controls and recovery. View props carry `crmAwaitBootData` outside the planned hooks. The first verified List load runs non-lazily and waits for publication without taking the held-read path. |
+| `addons/crm/static/src/views/crm_search_model.js` | `-3,0 +4,8`; `-6 +14,94`; `-10,0 +112,6`; `-38,4 +183,0`; `-87 +468`; `-99,6 +479,0`; `-115,10 +494,10`; `-126 +505,5`; `-129,2 +512,37`; `-133,0 +552`; `-135 +554,5`; `-138 +561`; `-141,2 +564,25`; `-145 +591`; `-148,10 +594,4`; `-159,5 +599,53`; `-164,0 +653,12`; `-167,3 +667,8`; `-192,5 +696,0`; `-197,0 +698,10`; `-200,5 +710,4`; `-210,3 +719,71`; `-214,4 +790,0`; `-218,0 +792,8`; `-231,5 +811,0`; `-236,0 +813,3` | REQ-1/4, INV-4/7, D2 · Search model: fence the online team key and offer only saved teams while degraded. |
+| `addons/crm/static/src/views/crm_search_model.js` | `-16,0 +124`; `-21,0 +130,19`; `-24,3 +150,0`; `-28 +152,23`; `-45,0 +188,12`; `-46,0 +201,3`; `-49,0 +207,205`; `-64,4 +425,0`; `-69 +427,12`; `-76,0 +446,12`; `-105,0 +481,4` | REQ-1/2/4, INV-4/5/7, D2 · Search model: restore exact search, domain and extent instead of fetching or recomputing unsaved choices. |
 | `addons/crm/tests/__init__.py` | `-21,0 +22,4` | REQ-7 · Tests: import the four CRM offline Python modules. |
 | `addons/crm/wizard/crm_lead_lost_views.xml` | `-7 +7` | REQ-2/3, INV-5/7 · CRM server: select the CRM Lost wizard controller. |
-| `addons/web/controllers/home.py` | `-102,0 +103`; `-104,0 +106,2` | REQ-1/4, INV-4, D4 · Outside §0.7.1: send proof from the authenticated menu GET in the owner header and in `Server-Timing` for the older bootstrap. |
-| `addons/web/static/src/core/autocomplete/autocomplete.js` | `-6 +6`; `-8,0 +9,2`; `-55,0 +58`; `-185,0 +198,4`; `-199,0 +216,5`; `-212,0 +234,15` | REQ-4, INV-4, D3 · Outside §0.7.1: the dropdown must remove options already on screen when their saved result retires. |
-| `addons/web/static/src/core/autocomplete/autocomplete.js` | `-174,0 +178,9` | REQ-7, INV-7 · Inherited from the pin: cancel pending search when a selection has already settled. |
-| `addons/web/static/src/core/autocomplete/autocomplete.js` | `-251,0 +288` | REQ-7, INV-7 · Inherited from the pin: clear pending input from option selection. |
-| `addons/web/static/src/core/browser/browser.js` | `-52,0 +53,5` | REQ-4, INV-4 · Outside §0.7.1: cross-tab RPC invalidation needs native shared storage, not the in-memory fallback. |
+| `addons/web/controllers/home.py` | `-103,3 +103,4` | REQ-1/4, INV-4, D4 · Outside §0.7.1: the authenticated menu GET returns the database and user in `X-Odoo-Menu-Owner` only when requested. Keep the JSON and `Cache-Control` unchanged. |
+| `addons/web/static/src/core/autocomplete/autocomplete.js` | `-174,0 +175,9` | REQ-7, INV-7 · Inherited from the pin: cancel pending search when the input no longer needs a search. |
+| `addons/web/static/src/core/autocomplete/autocomplete.js` | `-251,0 +261` | REQ-7, INV-7 · Inherited from the pin: clear pending input when an option is selected. |
 | `addons/web/static/src/core/crypto.js` | `-5,0 +6,37`; `-9,8 +46,5` | REQ-1/4, INV-4, D3 · Crypto constructor and helpers: accept the persisted key object and wrap or unwrap the journal key. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-1 +1,2`; `-3,0 +5`; `-83 +347,7`; `-86 +356,2`; `-89 +360,2`; `-99,0 +372,157`; `-238,0 +931,3`; `-239,0 +935,4` | REQ-1/4, INV-4/7, D18 · Outside §0.7.1: per-entry and cross-tab retirement must prevent stale reads or writes; provenance alone only reports their source. A discarded fenced read also revokes shared access before clearing the disk. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-4,0 +7,246` | REQ-1/4, INV-4/7, D18 · Mixed: provenance and disk setup at a mapped anchor also implement exact boot reads and cross-tab revocation outside the planned callback. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-21,11 +269,13` | REQ-1/4, INV-4/7, D3/D18 · Provenance types and callback-copy observation: retain the original request scope for saving related choices. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-47,0 +298,14`; `-247,0 +947,11` | REQ-1/4, INV-4/7, D18 · Outside §0.7.1: observe committed reads and construct a read-only boot cache to prove exact saved keys before mount. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-106 +535,10`; `-116 +559,4`; `-118 +564,23`; `-120 +588,3`; `-123,0 +594,36`; `-127 +633,3`; `-130,2 +638,17`; `-136,0 +660`; `-138 +662,8`; `-140,0 +672,4`; `-143 +678`; `-145,0 +681,18`; `-146,0 +700,9`; `-147,0 +710,4`; `-154,0 +732,3`; `-156 +736`; `-160 +740,6`; `-162,11 +747,35`; `-178,0 +788,28`; `-179,0 +817,3`; `-180,0 +821,5`; `-182,3 +827,3`; `-185,0 +831`; `-187,5 +833`; `-193 +835,5`; `-202,2 +848`; `-206,21 +851,4`; `-231,2 +859,10` | REQ-1/4, INV-4/7, D18 · `read()`: report RAM, disk and network time to opt-in readers; withhold reads or publication after scope retirement. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-111 +549,6` | REQ-1/4/5, INV-4/7, D18 · Shared `read()` options: copy only results with a consumer callback and preserve opt-in source and denial handling. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-149,3 +715,14` | REQ-1/4/5, INV-4/7, D18 · Shared `read()` fulfillment: compare and copy a reply only for current consumers with callbacks. |
-| `addons/web/static/src/core/network/rpc_cache.js` | `-235 +871,57` | REQ-1/4, INV-4/7, D18 · Mixed: the provenance read anchor also adds disk-only delivery and retirement beyond the planned callback. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-2 +1,0`; `-6,0 +6`; `-10 +10`; `-12,0 +13`; `-16,0 +18,31`; `-19,0 +52,2`; `-21 +55,3`; `-24,0 +61,125`; `-50,0 +214,2`; `-60,2 +225,2`; `-63,2 +228,30`; `-77 +269,0`; `-78,0 +271,3`; `-80,0 +276,43`; `-118 +407,8` | REQ-1/3/4, INV-1/4/6, D2/D3/D13 · Plugin setup, dependencies and helpers for the keyed sender, claim exclusion and scoped stores. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-48 +209,3` | REQ-2/3, INV-6, D14 · Outside §0.7.1: let the rep select Reload after a journal version change even without a connection. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-95,2 +333,49` | REQ-3/4, INV-2/3/4, D11 · RPC response listener: distinguish keyed replies and update the current sender from ordinary connectivity signals. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-105,0 +391`; `-107 +393` | REQ-1/4, INV-4, D2/D3 · Plugin setup: retire scoped reads when the existing cache-clear event fires. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-111 +397`; `-113,0 +400,3`; `-437 +1423`; `-443,0 +1430,3`; `-445,0 +1435,4`; `-452,0 +1446,3` | REQ-4, INV-4/7 · Outside §0.7.1: do not start or continue a legacy drain from a destroyed client after owner teardown. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-141 +436,0`; `-172,0 +459,2` | REQ-1/4, INV-4, D2/D3 · Outside §0.7.1: keep visits scoped across transitions and retire saved choices at reconnect, not just on disk reads. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-159,10 +454`; `-174,0 +463,10`; `-175,0 +474,15` | REQ-3, INV-2/4, D11/D12 · Outside §0.7.1: protect a new connection cycle from a stale ping and start revalidation on reconnect. The delay and backoff are unchanged. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-202,2 +515`; `-205,10 +516,0`; `-216,2 +518,58`; `-229,0 +588,14`; `-238 +610`; `-251,11 +623,60`; `-263 +684,9`; `-266,0 +696,12`; `-376,2 +1243,76`; `-386,3 +1327,17`; `-390,8 +1345,6`; `-398,0 +1352`; `-400 +1354,33` | REQ-1/4, INV-4, D2 · Visited state methods: bind the read, key and write to the owner and serialize competing visit updates. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-270,0 +712,34`; `-271,0 +747,3`; `-476 +2499,7` | REQ-2/3, INV-3/5, D13 · `scheduleORM` and `_ormToSync()`: refuse a claimed action and omit claimed legacy rows. The same refusal covers stock form saves, which also warn without queuing when the reply is lost. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-297,2 +775,7`; `-301,3 +784,30`; `-306,2 +816,77`; `-309,0 +895,13`; `-311,10 +909,203`; `-324 +1115,14`; `-327,3 +1131,41`; `-351 +1199,0`; `-354 +1202,22`; `-357,3 +1226` | REQ-1/4, INV-4, D3 · Scoped many2x reads and formatting. Idle related-choice writes preserve reply order and flush before a matching read. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-342,0 +1185`; `-345,5 +1188,11` | REQ-3, INV-4/6, D12 · Outside §0.7.1: forget the cleared ping timer, and remove the keyed busy flag when its owner ends. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | `-474,0 +1471,1027` | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 · `submit` and keyed sender: durable intake, locked dispatch, same-key retry and matched settlement. A local change restarts an overlapping peer hold read. |
-| `addons/web/static/src/core/session/check_identity.js` | `-3,0 +4`; `-143 +144`; `-144,0 +146`; `-146 +148` | REQ-4, INV-4, D16 · Identity-dialog dismissal: end the offline owner around the existing logout request. |
-| `addons/web/static/src/service_worker.js` | `-4,3 +4,2`; `-8 +7,20`; `-10,0 +29,16`; `-12,6 +46,20` | REQ-1/5, INV-7, D15 · Worker registration scope, cache name, install and activation. |
-| `addons/web/static/src/service_worker.js` | `-21,3 +69,32`; `-24,0 +102,3`; `-26,9 +106,35`; `-36,2 +142`; `-39,3 +144,2`; `-43,12 +147,4`; `-56,5 +152,11`; `-62,3 +164,83`; `-66,3 +248,25`; `-70 +274,101` | REQ-1/4, INV-4, D15 · Authenticated shell and session, typed precache manifest, and bound offline documents and assets. |
-| `addons/web/static/src/service_worker.js` | `-78,6 +382,30`; `-85,11 +413,19`; `-96,0 +433,2`; `-98,3 +436,135`; `-103 +573,8`; `-105 +582,177` | REQ-1/4/5, INV-4/7, D15/D16 · Navigation fallback, login-redirect authority and retention of active cache generations. |
-| `addons/web/static/src/service_worker.js` | `-130,0 +784`; `-131,0 +786,17`; `-134 +805`; `-136 +807,25`; `-139,0 +835,27` | REQ-1/4, INV-4/7, D15/D16 · Fetch: serve the neutral page or scoped assets, and detect logout. |
-| `addons/web/static/src/service_worker.js` | `-213,0 +936,543`; `-215,0 +1481`; `-231,2 +1497,6` | REQ-1/4/5, INV-4/7, D15/D16 · Worker messages: prepare typed resources, publish a checked session and retire an ended epoch. |
-| `addons/web/static/src/start.js` | `-1 +1`; `-3,0 +4,19`; `-4,0 +24`; `-7,3 +26,0`; `-36,2 +301,7`; `-39,3 +308,0` | REQ-1/4, INV-4/7, D4/D5 · Startup RPC cache, owner capture and offline boot checks before root mount. |
-| `addons/web/static/src/start.js` | `-11,7 +28,249` | REQ-1/4, INV-4, D4/D5/D16 · Mixed, outside §0.7.1: mount checks and persisted cache plus hiding and tearing down a mounted client at owner end. |
-| `addons/web/static/src/start.js` | `-27,0 +287,6` | REQ-5/7, INV-7 · Outside §0.7.1: put the existing iOS meta tag in the real entry point, away from the testable mount. |
-| `addons/web/static/src/views/fields/relational_utils.js` | `-2,0 +3`; `-5,0 +7`; `-12 +14`; `-239,0 +242`; `-383 +386,2`; `-393,0 +398,5`; `-399,0 +409,11`; `-436,0 +457,7`; `-439 +466,12` | REQ-4, INV-4, D3 · Outside §0.7.1: retire memoized many2x results, signal option invalidation and recheck the owner before selection. |
-| `addons/web/static/src/webclient/actions/action_plugin.js` | `-1627 +1627` | REQ-3, INV-3/7, D17 · `doActionButton`: select the optional transport at `call_button`. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-1 +1`; `-2,0 +3,20`; `-48 +118,0`; `-50,2 +120,4` | REQ-4, INV-4, D4 · Menu storage key and owner/version inputs: use the shared scoped store. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-4,2 +24,15` | REQ-4, INV-4, D4 · Mixed: replace direct cache imports and parse both proof sources with the same helper. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-9,0 +43,27`; `-14,2 +74,9`; `-17,2 +84,2`; `-21 +88,4` | REQ-1/4, INV-4, D4 · Outside §0.7.1: take proof from the reply header or the older bootstrap's lone matching timing entry. Reject a known owner mismatch. Match the current origin and exact menu resource string without parsing unrelated URLs. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-28 +98`; `-36 +106`; `-46 +116,2`; `-66,6 +313,23`; `-82 +346`; `-88 +352,12`; `-93 +368` | REQ-1/4, INV-4/7, D4 · Outside §0.7.1: gate publication, reload and selection, and clear rendered menus at owner end. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-52,0 +125,73`; `-54,8 +199,86`; `-64,0 +288,24` | REQ-1/4, INV-4/7, D4 · Mixed: withhold stale menus, publish without waiting for timing and check late proof at the existing fenced save. |
-| `addons/web/static/src/webclient/user_menu/user_menu_items.js` | `-12,0 +13`; `-123 +124`; `-125,0 +127`; `-127 +129` | REQ-4, INV-4, D16 · User-menu logout: end the offline owner around the existing logout request. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-1 +1,7`; `-3,0 +10`; `-83 +404,7`; `-86 +413,2`; `-89 +417,2`; `-238,0 +1107,3`; `-239,0 +1111,5` | REQ-1/4, INV-4/7, D18 · Outside §0.7.1: set up the cache access version and retirement state. Invalidation drops the boot handoff and pending RAM writes. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-4,0 +12,298` | REQ-1/4, INV-4/7, D18 · Mixed: report saved age and add scope checks beyond `onSource`. `prepareRPCDiskHandoff` lets the first current boot route reuse exact, verified disk rows and clears them after the load. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-21,11 +326,13` | REQ-1/4, INV-4/7, D3/D18 · Mixed: define provenance plus disk and error options. The callback-copy observer lets the choice cache keep the original request scope. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-47,0 +355,14`; `-247,0 +1124,11` | REQ-1/4, INV-4/7, D18 · Outside §0.7.1: register disk-read observers and construct a read-only boot cache without the online size check. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-99,0 +429,203` | REQ-1/4, INV-4/7, D18 · Mixed: keep `savedAt` separate from request-based expiry. Check access, expiry and per-key invalidation before reusing a handoff row or reading disk. Discarding a denied scoped entry drops the handoff and can revoke shared disk access. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-106 +638,10`; `-111 +652,6`; `-116 +662,4`; `-118 +667,29`; `-120 +697,3`; `-123,0 +703,38`; `-127 +744,6`; `-130,2 +752,27`; `-136,0 +784`; `-138 +786,8`; `-140,0 +796,4`; `-143 +802`; `-145,0 +805,18`; `-146,0 +824,9`; `-147,0 +834,4`; `-154,0 +859,3`; `-156 +863`; `-160 +867,6`; `-162,11 +874,46`; `-178,0 +926,36`; `-179,0 +963,3`; `-180,0 +967,5`; `-182,3 +973,3`; `-185,0 +977`; `-187,5 +979`; `-193 +981,6`; `-202,2 +995`; `-206,21 +998,8` | REQ-1/4, INV-4/7, D18 · Mixed: `read()` reports RAM, disk and network provenance to opt-in readers. It timestamps network fulfillment and falls back to `timestamp` for older rows. The same code also handles disk-commit observation, scoped denial and reply retirement. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-149,3 +839,17` | REQ-1/4/5, INV-4/7, D3/D18 · Outside §0.7.1: compare and copy results for refresh callbacks only while current, and carry choice scope across the copy. |
+| `addons/web/static/src/core/network/rpc_cache.js` | `-231,2 +1010,86`; `-233,0 +1097`; `-235 +1099,5` | REQ-1/4, INV-4/7, D18 · Mixed: report the source and age of cached returns. The disk-only path checks access before reusing an eligible RAM entry or verified boot row; owner retirement clears RAM. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-2 +1,0`; `-6,0 +6,2`; `-10 +11,2`; `-12,0 +15`; `-16,0 +20,31`; `-19,0 +54,2`; `-21 +57,4`; `-24,0 +64,128`; `-50,0 +297,2`; `-60,2 +308,2`; `-63,2 +311,30`; `-77 +352,0`; `-78,0 +354,3`; `-80,0 +359,47`; `-118 +496,8` | REQ-1/3/4, INV-1/4/6, D2/D3/D13 · Mixed: set up the keyed sender and scoped stores. Setup also guards stock form saves and stops saved reads and sends at teardown. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-41,0 +209,77` | REQ-1/4, INV-4, D3 · Outside §0.7.1: the adapter checks reused searches and scopes option publication in the stock picker. It leaves the widget source files unchanged. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-48 +292,3` | REQ-2/3, INV-6, D14 · Outside §0.7.1: leave Reload available offline after a journal version change. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-95,2 +420,51` | REQ-1/3/4, INV-2/3/4, D3/D11 · Mixed: exclude keyed replies from ordinary connectivity handling and update the sender from current signals. The listeners also track the scope of choice requests and results. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-105,0 +480`; `-107 +482` | REQ-1/4, INV-4, D2/D3 · Outside §0.7.1: retire scoped reads when the existing cache-clear event fires. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-111 +486`; `-113,0 +489,3`; `-437 +1758`; `-443,0 +1765,3`; `-445,0 +1770,4`; `-452,0 +1781,3` | REQ-4, INV-4/7 · Outside §0.7.1: stop a destroyed client from starting or continuing a legacy drain. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-141 +525,0`; `-172,0 +548,2` | REQ-1/4, INV-4, D2/D3 · Outside §0.7.1: keep scoped visits in memory across transitions and retire saved choices when the connection returns. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-159,10 +543`; `-174,0 +552,10`; `-175,0 +563,15` | REQ-3/4, INV-2/4, D11/D12 · Outside §0.7.1: a stale ping cannot schedule another check for a newer connection cycle. Reconnect supersedes an unanswered send and starts revalidation. The ping delay and backoff stay the same. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-202,2 +604`; `-205,9 +606,24`; `-214,0 +631,44`; `-216,2 +675,0`; `-229,0 +688,14`; `-238 +710`; `-251,11 +723,41`; `-263 +765,37`; `-266,0 +805,12`; `-376,2 +1565,81`; `-386,3 +1654,22`; `-390,8 +1677,6`; `-398,0 +1684`; `-400 +1686,36` | REQ-1/4, INV-4, D2 · Visited state: bind reads, keys and writes to the owner. Serialize competing visit updates. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-270,0 +821,36` | REQ-2/3, INV-3/5, D13 · Outside §0.7.1: stock CRM form saves that lose the connection warn instead of queuing. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-271,0 +858,3`; `-476 +2978,9` | REQ-2/3, INV-3/5, D13 · `scheduleORM` refuses claimed models, and the legacy load leaves out their rows. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-297,2 +886,301`; `-301,3 +1189,11`; `-307 +1203,85`; `-311,10 +1427,4`; `-324 +1434,14`; `-327,3 +1450,41`; `-351 +1533,0`; `-354 +1536,10`; `-357,3 +1548` | REQ-1/4, INV-4, D3 · Mixed: scope many2x reads and formatting. The same hooks associate results with the original request, batch writes at idle, flush before a matching read, and track session and durable choice lifetimes. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-309,0 +1290,136` | REQ-1/4, INV-4, D3 · Outside §0.7.1: validate saved choices before showing or selecting them. Recheck reused online searches offline and remove displayed choices when their scope ends. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-342,0 +1504,18`; `-345,5 +1524,9` | REQ-3/4, INV-4/6, D12 · Outside §0.7.1: forget the cleared ping timer and update the keyed busy flag on owner end. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | `-474,0 +1806,1171` | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 · `submit` and keyed sender: commit intake before dispatch, send under the owner lock, retry with the same key and match each settlement to its attempt. A local change restarts an overlapping peer hold read. |
+| `addons/web/static/src/core/session/check_identity.js` | `-3,0 +4`; `-143 +144,2`; `-144,0 +147`; `-146 +149` | REQ-4, INV-4, D16 · Identity-dialog dismissal: end the offline owner around the existing logout request. |
+| `addons/web/static/src/service_worker.js` | `-4,3 +4,2`; `-8 +7,20`; `-10,0 +29,20`; `-12,6 +50,23` | REQ-1/5, INV-7, D15 · Worker registration scope, cache name, install and activation. |
+| `addons/web/static/src/service_worker.js` | `-21,3 +76,34`; `-24,0 +111,3`; `-26,9 +115,35`; `-36,2 +151`; `-39,3 +153,2`; `-43,9 +156,36`; `-54 +194`; `-56,5 +196,194`; `-62 +391,18`; `-64 +410,4`; `-66,3 +415,19`; `-70 +435,2` | REQ-1/4, INV-4, D15 · Authenticated shell and session, typed precache manifest, and bound offline documents and assets. |
+| `addons/web/static/src/service_worker.js` | `-78,6 +444,12`; `-85,11 +457,360`; `-96,0 +818`; `-98,3 +820,25`; `-101,0 +846,10`; `-103 +856,0`; `-105 +858,8` | REQ-1/4/5, INV-4/7, D15/D16 · Navigation fallback, login-redirect authority and retention of active cache generations. |
+| `addons/web/static/src/service_worker.js` | `-130,0 +891`; `-131,0 +893,17`; `-134 +912`; `-136 +914,38`; `-139,0 +955,32` | REQ-1/4, INV-4/7, D15/D16 · Fetch: serve the neutral page or scoped assets, and detect logout. |
+| `addons/web/static/src/service_worker.js` | `-213,0 +1061,718`; `-215,0 +1781`; `-231,2 +1797,6` | REQ-1/4/5, INV-4/7, D15/D16 · Worker messages: prepare typed resources, publish a checked session and retire an ended epoch. |
+| `addons/web/static/src/start.js` | `-1 +1`; `-3,0 +4,19`; `-4,0 +24`; `-7,3 +26,0`; `-36,2 +331,7`; `-39,3 +338,0` | REQ-1/4, INV-4/7, D4/D5 · Startup RPC cache, owner capture and offline boot checks before root mount. |
+| `addons/web/static/src/start.js` | `-11,7 +28,279` | REQ-1/4, INV-4, D4/D5/D16 · Mixed, outside §0.7.1: mount checks and persisted cache plus hiding and tearing down a mounted client at owner end. |
+| `addons/web/static/src/start.js` | `-27,0 +317,6` | REQ-5/7, INV-7 · Outside §0.7.1: put the existing iOS meta tag in the real entry point, away from the testable mount. |
+| `addons/web/static/src/webclient/actions/action_plugin.js` | `-20 +20,2`; `-2001,0 +2005` | REQ-1/4, INV-4, D3 · Outside §0.7.1: import and install `installMany2XChoiceLifetime` on the stock `Many2XAutocomplete` when the action module loads. |
+| `addons/web/static/src/webclient/actions/action_plugin.js` | `-1627 +1628,3` | REQ-3, INV-3/7, D17 · `doActionButton`: select the optional transport at `call_button`. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | `-1 +1`; `-2,0 +3,20`; `-4,2 +24,14`; `-48 +93,0`; `-50,2 +95,6` | REQ-4, INV-4, D4 · Mixed: use the shared store and choose scope from the starting shell. The same setup defines the parser for the optional reply header. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | `-10,6 +42,18`; `-17,2 +61,2`; `-21 +65,2` | REQ-1/4/5, INV-4/7, D4 · Outside §0.7.1: a scoped GET requests owner proof from the same origin and rejects redirects. Ordinary startup can still use the stock eager menu promise. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | `-28 +73`; `-36 +81`; `-46 +91,2`; `-82 +319`; `-88,2 +325`; `-93 +329` | REQ-1/4, INV-4/7, D4 · Outside §0.7.1: handle menus withheld at owner end and guard selection. Route explicit reload through the same owner check without saving the reply. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | `-52,0 +102,128`; `-54,8 +231,31`; `-65,2 +265,30`; `-68,4 +296,13` | REQ-1/4/5, INV-4/7, D4 · Mixed: read and save under the scoped key and active epoch. Publish verified saved menus first and use eager JSON only to detect a change on scoped warm starts. A cold online start or changed eager reply needs proof before publishing or saving scoped menus. |
+| `addons/web/static/src/webclient/user_menu/user_menu_items.js` | `-12,0 +13`; `-123 +124,2`; `-125,0 +128`; `-127 +130` | REQ-4, INV-4, D16 · User-menu logout: end the offline owner around the existing logout request. |
 | `addons/web/static/tests/core/autocomplete.test.js` | `-17 +17`; `-162,0 +163,34` | REQ-7, INV-7 · Outside path map; restored from the pin: import the stock signal and restore the case for selection during a pending search. |
-| `addons/web/views/webclient_templates.xml` | `-294 +294,4` | REQ-4, INV-4, D4 · Outside §0.7.1: expose the eager menu response with its JSON, so the owner check needs no second request. |
+
+### Exact-pin widget correction
+
+`git diff --cached <revision> -- <paths below>` compares the two widget files and their existing Hoot test with the pin and the assigned base.
+
+| Path | Compared with `a240a91e` | Compared with `ee8c13ea` |
+| --- | --- | --- |
+| `addons/web/static/src/core/autocomplete/autocomplete.js` | No diff | Upstream pending-input cancellation on option selection. |
+| `addons/web/static/src/views/fields/relational_utils.js` | No diff | No diff. |
+| `addons/web/static/tests/core/autocomplete.test.js` | No diff | Upstream pending-search selection case and its import. |
+
+The feature installs its saved-choice adapter from `action_plugin.js` and implements it in `offline_plugin.js`. Both files appear in the plan; the adapter itself is outside their planned hooks.
 
 ### Menu reply ownership follow-up
 
-This historical table records the earlier menu-only delta against `92f7bff245e`. The later timing variant for a CRM-only upgrade was recorded in `093862f56de` and in the historical delivered tables. Neither table gives final coordinates for the menu hooks.
+This historical table records the menu-only delta against `92f7bff245e`. The later timing variant for a CRM-only upgrade is in `093862f56de`. See [Modified paths](#modified-paths) for current coordinates.
 
 | Path | Zero-context hunks | Requirement and integration point |
 | --- | --- | --- |
@@ -395,86 +488,86 @@ Both the controller and bootstrap hooks were outside the map in that revision. T
 
 ### Added paths
 
-Each added path has one hunk. The ranges cover the current source and documents.
+Each added file has one hunk against the assigned base. Its range covers the whole file.
 
 | Path | Delivered lines | Requirement and §§0.2.6/0.7.1 role |
 | --- | --- | --- |
-| `addons/crm/controllers/offline.py` | 1–1748 | REQ-3/4/5/7, INV-3/4 · CRM server: guarded routes, readiness, metrics and scoped worker endpoint. |
+| `addons/crm/controllers/offline.py` | 1–1800 | REQ-3/4/5/7, INV-3/4 · CRM server: guarded routes, readiness, metrics and scoped worker endpoint. |
 | `addons/crm/doc/offline_dashboard.json` | 1–216 | REQ-7/8 · Documents: Grafana template for the required local signals. |
-| `addons/crm/doc/offline_decision_log.md` | 1–468 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
-| `addons/crm/doc/offline_pull_request.md` | 1–1862 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
-| `addons/crm/doc/offline_report.md` | 1–564 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
-| `addons/crm/doc/offline_traceability.md` | 1–221 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
+| `addons/crm/doc/offline_decision_log.md` | 1–496 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
+| `addons/crm/doc/offline_pull_request.md` | 1–2186 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
+| `addons/crm/doc/offline_report.md` | 1–581 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
+| `addons/crm/doc/offline_traceability.md` | 1–225 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
 | `addons/crm/models/crm_offline_journal.py` | 1–17 | REQ-3/6, INV-3/6 · CRM server: journal sequence fence. |
 | `addons/crm/models/crm_offline_operation.py` | 1–150 | REQ-3/6/7, INV-3 · CRM server: unique operation ledger, retention and metric queries. |
-| `addons/crm/static/src/offline/crm_chatter_offline.js` | 1–1842 | REQ-1/2/3/4, INV-3/4/5 · Kernel: scoped chatter capture and reads, notes and activity completion. The age patch avoids offline checks on a healthy desktop. |
-| `addons/crm/static/src/offline/crm_chatter_offline.xml` | 1–102 | REQ-1/3/5, INV-4 · UI: saved history time and gaps, pending and refused notes. Compile the offline chatter age and gap markup on first use. |
-| `addons/crm/static/src/offline/crm_install_item.js` | 1–55 | REQ-5 · UI: small-screen menu item opens the existing scoped installer. |
-| `addons/crm/static/src/offline/crm_kanban_quick_create.js` | 1–218 | REQ-1/2/3/5, INV-1/5/7 · UI: keyed create with saved stage defaults and no offline onchange. |
-| `addons/crm/static/src/offline/crm_kanban_record.js` | 1–407 | REQ-2/3/4/5, INV-4/5 · UI: pending and refused cards, read-only previews and eligible stage moves. The card marker checks the connection before reading saved membership; retired cards still cannot expose controls. |
-| `addons/crm/static/src/offline/crm_kanban_record.xml` | 1–138 | REQ-2/3/5 · UI: pending and refusal state and preview controls. Use the current card marker and preserve the pending-card rendering path. |
-| `addons/crm/static/src/offline/crm_keyed_orm.js` | 1–336 | REQ-1/2/3/4, INV-1/3/4/5/7 · Kernel: scoped reads and keyed transport with record-bound acceptance. |
-| `addons/crm/static/src/offline/crm_lead_lost_form.js` | 1–129 | REQ-2/3/5, INV-1/3/5/7 · UI: submit one guarded wizard intent while keeping the native desktop path. |
-| `addons/crm/static/src/offline/crm_lost_offline_dialog.js` | 1–128 | REQ-2/3/4, INV-1/4/5 · UI: select a scoped reason and submit the closing note as one intent. |
-| `addons/crm/static/src/offline/crm_lost_offline_dialog.xml` | 1–58 | REQ-2/5, INV-5 · UI: Lost modal, focus and controls while intake is pending. |
-| `addons/crm/static/src/offline/crm_offline_boot_check.js` | 1–657 | REQ-1/4/5, INV-4/7 · Check saved route data at boot. Open saved leads from Kanban or List and restore their original page on Back. |
-| `addons/crm/static/src/offline/crm_offline_capabilities.js` | 1–352 | REQ-2/4/5, INV-4/5 · Kernel: classify actions and eligible fields under current scope. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 1–892 | REQ-2/4/5, INV-5 · Kernel: refuse unsupported activation across views, menus and overlays. |
-| `addons/crm/static/src/offline/crm_offline_helper.js` | 1–531 | REQ-1/4/5, INV-4 · Verify the saved page and restore its search and page state. Show verified alternatives when the current route is unavailable. Batch healthy desktop relation choices through the shared plugin. |
+| `addons/crm/static/src/offline/crm_chatter_offline.js` | 1–2715 | REQ-1/2/3/4, INV-3/4/5 · Kernel: scoped chatter capture and reads, notes and activity completion. The age patch avoids offline checks on a healthy desktop. |
+| `addons/crm/static/src/offline/crm_chatter_offline.xml` | 1–158 | REQ-1/3/5, INV-4 · UI: show saved history age, gaps and note status. Compile the history labels on first use and let the rep close an open chatter search offline. |
+| `addons/crm/static/src/offline/crm_install_item.js` | 1–59 | REQ-5 · UI: small-screen menu item opens the existing scoped installer. |
+| `addons/crm/static/src/offline/crm_kanban_quick_create.js` | 1–233 | REQ-1/2/3/5, INV-1/5/7 · UI: keyed create with saved stage defaults and no offline onchange. |
+| `addons/crm/static/src/offline/crm_kanban_record.js` | 1–454 | REQ-2/3/4/5, INV-4/5 · UI: pending and refused cards, read-only previews and eligible stage moves. The card marker checks the connection before reading saved membership; retired cards still cannot expose controls. |
+| `addons/crm/static/src/offline/crm_kanban_record.xml` | 1–147 | REQ-2/3/5 · UI: show pending and refused cards and their preview controls. On degraded boards, show the saved salesperson name instead of the avatar. |
+| `addons/crm/static/src/offline/crm_keyed_orm.js` | 1–392 | REQ-1/2/3/4, INV-1/3/4/5/7 · Kernel: scoped reads and keyed transport with record-bound acceptance. |
+| `addons/crm/static/src/offline/crm_lead_lost_form.js` | 1–144 | REQ-2/3/5, INV-1/3/5/7 · UI: submit one guarded wizard intent while keeping the native desktop path. |
+| `addons/crm/static/src/offline/crm_lost_offline_dialog.js` | 1–160 | REQ-2/3/4, INV-1/4/5 · UI: submit a saved reason and closing note as one intent. Isolate the background while the dialog is active and release it on close. |
+| `addons/crm/static/src/offline/crm_lost_offline_dialog.xml` | 1–61 | REQ-2/5, INV-5 · UI: label the active Lost modal and keep its controls tied to pending intake. |
+| `addons/crm/static/src/offline/crm_offline_boot_check.js` | 1–967 | REQ-1/4/5, INV-4/7 · Check saved route data at boot and pass verified disk rows to the first Pipeline load. Open saved leads from Kanban or List and restore their original page on Back. |
+| `addons/crm/static/src/offline/crm_offline_capabilities.js` | 1–375 | REQ-2/4/5, INV-4/5 · Kernel: classify actions and eligible fields under current scope. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 1–1059 | REQ-2/4/5, INV-5 · Kernel: refuse unsupported activation across views, menus and overlays. |
+| `addons/crm/static/src/offline/crm_offline_helper.js` | 1–725 | REQ-1/4/5, INV-4 · Verify the saved page and restore its search and page state. Offer verified alternatives only while saved navigation is allowed. A grouped permission refusal is terminal for that read: no saved alternatives or Back in the helper. Batch healthy desktop relation choices through the shared plugin. |
 | `addons/crm/static/src/offline/crm_offline_helper.xml` | 1–41 | REQ-1/5 · UI: missing-data and Back controls. |
-| `addons/crm/static/src/offline/crm_offline_markers.xml` | 1–255 | REQ-2/5, INV-5/7, D14 · Kernel: mark eligible controls and name refusals. Guard offline markers at render and keep the degraded progress reason focusable. |
-| `addons/crm/static/src/offline/crm_offline_operations.js` | 1–703 | REQ-2/3/4, INV-2/3/4/5 · Kernel: build guarded intents and map their outcomes and pending projections. |
-| `addons/crm/static/src/offline/crm_offline_reasons.js` | 1–252 | REQ-1/2/3/5 · Kernel: translated freshness, status and refusal text. |
-| `addons/crm/static/src/offline/crm_offline_review.js` | 1–393 | REQ-3/4/5, INV-2/4 · UI: inspect, open, retry and discard scoped work. |
+| `addons/crm/static/src/offline/crm_offline_markers.xml` | 1–269 | REQ-2/5, INV-5/7, D14 · Kernel: mark eligible controls and name refusals. For degraded progress, only counted segments and the rotting filter offer a focusable refusal reason. An empty track is not a control. |
+| `addons/crm/static/src/offline/crm_offline_operations.js` | 1–874 | REQ-2/3/4, INV-2/3/4/5 · Kernel: build guarded intents and map their outcomes and pending projections. |
+| `addons/crm/static/src/offline/crm_offline_reasons.js` | 1–271 | REQ-1/2/3/5 · Kernel: translated freshness, status and refusal text. Give a pending live Pipeline search its own loading message, distinct from the permission and connection messages. |
+| `addons/crm/static/src/offline/crm_offline_review.js` | 1–449 | REQ-3/4/5, INV-2/4 · UI: inspect, open, retry and discard scoped work. |
 | `addons/crm/static/src/offline/crm_offline_review.xml` | 1–110 | REQ-3/4/5, INV-4 · UI: review states and recovery controls. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 1–4224 | REQ-1/2/3/4/5, INV-4/5/7 · Kernel: device class, readiness, revalidation, priming, gate and scoped worker. Prime a phone only after the current Kanban renderer confirms its board. |
-| `addons/crm/static/src/offline/crm_offline_status.js` | 1–162 | REQ-1/2/3/5, INV-7 · UI: show age, pending fields, reasons and Review. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 1–5438 | REQ-1/2/3/4/5, INV-4/5/7 · Kernel: device class, readiness, revalidation, priming, gate and scoped worker. Prime a phone only after the current Kanban renderer confirms its board. |
+| `addons/crm/static/src/offline/crm_offline_status.js` | 1–180 | REQ-1/2/3/5, INV-7 · UI: show age, pending fields, reasons and Review. |
 | `addons/crm/static/src/offline/crm_offline_status.scss` | 1–94 | REQ-5, INV-7 · UI: status, review and offline view styles. |
 | `addons/crm/static/src/offline/crm_offline_status.xml` | 1–90 | REQ-1/2/3/5, INV-5/7 · UI: status and control-panel mount, saved alternatives and reason labels. |
-| `addons/crm/static/src/offline/crm_offline_store.js` | 1–1192 | REQ-1/4, INV-4/6 · Kernel: scoped saved CRM records, readiness and overlays. Update only changed lead references inside the snapshot transaction. |
+| `addons/crm/static/src/offline/crm_offline_store.js` | 1–1502 | REQ-1/4, INV-4/6 · Kernel: scoped saved CRM records, readiness and overlays. Update only changed lead references inside the snapshot transaction. |
 | `addons/crm/static/src/views/crm_form/crm_form.xml` | 1–107 | REQ-1/4/5, INV-4/7 · CRM views: form status slot, withheld and missing-data recovery, and saved navigation. Compile offline-only templates on first use; keep Review alive after the status hides. |
-| `addons/crm/static/tests/crm_kanban_first_mount.test.js` | 1–103 | REQ-5/7, INV-7 · Outside §§0.2.6 and 0.7.1: check that the first desktop search panel takes focus before cards mount, for early and held replies. |
-| `addons/crm/static/tests/crm_kanban_render_parity.test.js` | 1–85 | REQ-5/7, INV-7 · Outside §§0.2.6 and 0.7.1: compare healthy CRM and stock card renders after a search. |
-| `addons/crm/static/tests/crm_list_render.test.js` | 1–140 | REQ-1/5/7, INV-7 · Outside §§0.2.6 and 0.7.1: compare CRM with stock List after Archive; check that the published read is still captured. |
-| `addons/crm/static/tests/crm_offline_capabilities.test.js` | 1–4583 | REQ-2/4/5/7, INV-5 · Tests: supported controls, refusal reasons and gate lifecycle. |
-| `addons/crm/static/tests/crm_offline_chatter.test.js` | 1–3866 | REQ-1/3/4/7 · Tests: saved history and gaps, notes, and activity completion (F3, V18, V19). |
-| `addons/crm/static/tests/crm_offline_form.test.js` | 1–522 | REQ-1/2/3/4/5/7, INV-4/5/7 · Outside §0.2.6 and §0.7.1: isolated Form fixtures cover queued Won, reconnect reads, saved Back, field contracts, name projection and mobile scroll. |
-| `addons/crm/static/tests/crm_offline_form_paging.test.js` | 1–170 | REQ-1/4/5/7, INV-4/7 · Outside §§0.2.6 and 0.7.1: check ordered raw Kanban extent, incremental lead references, and lazy status and history on the mounted Form. |
-| `addons/crm/static/tests/crm_offline_inpage_parity.test.js` | 1–335 | REQ-1/4/5/7, INV-4/7 · Outside §§0.2.6 and 0.7.1: check healthy marker and overlay costs, connectivity changes on mounted cards, scoped choice batching, and raw snapshot capture. |
-| `addons/crm/static/tests/crm_offline_lost.test.js` | 1–1135 | REQ-2/3/4/7, INV-5/7 · Tests: offline dialog, protected wizard and healthy desktop wizard. |
-| `addons/crm/static/tests/crm_offline_operations.test.js` | 1–4194 | REQ-3/4/7, INV-1/3/4 · Tests: guarded intent routing, keyed intake, retries and settlement. |
-| `addons/crm/static/tests/crm_offline_quick_create.test.js` | 1–1817 | REQ-1/2/3/4/7, INV-1/4/5 · Tests: inline create, pending preview, dependent move and withheld receipt (V8/V9, G9). |
-| `addons/crm/static/tests/crm_offline_readiness.test.js` | 1–221 | REQ-3/4/7, INV-1/4 · Outside §0.2.6 and §0.7.1: deferred queue-key and saved-ID checks probe replay races, invalid or unready replies, and owner mismatch without a mounted view. |
-| `addons/crm/static/tests/crm_offline_search.test.js` | 1–5774 | REQ-1/4/5/7, INV-4/7 · Test saved search, teams, loaded pages and cold startup. Three cases per preset check opening and returning to a desktop-warmed list at phone width, missing views and stale taps. Wait for the saved and rendered state; cover priming after the current board mounts. |
-| `addons/crm/static/tests/crm_offline_status.test.js` | 1–4858 | REQ-1/2/3/4/5/7, INV-2/4/7 · Tests: freshness, visibility, review actions, scoped labels and direction/theme classes. Wait for the mounted form and the current saved data after a scope change. |
-| `addons/crm/static/tests/crm_offline_worker.test.js` | 1–179 | REQ-1/5/7, INV-7, D15 · Outside §0.2.6 and §0.7.1: simulated registrations and activation, asset inventory, and a separate mounted insecure pipeline switch check. |
-| `addons/crm/static/tests/tours/crm_offline_mobile_tour.js` | 1–639 | REQ-2/5/7, INV-5 · Tests: mobile status, install link, pending controls and refusal behavior. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1–2614 | REQ-7 · Gate harness: drive Chrome, restart the profile and read client evidence. Let timing arms skip unused response bodies without changing capture. |
+| `addons/crm/static/tests/crm_kanban_first_mount.test.js` | 1–104 | REQ-5/7, INV-7 · Outside §§0.2.6 and 0.7.1: check that the first desktop Pipeline sets up its cards and takes search focus in the same order as stock Kanban, for early and held replies. |
+| `addons/crm/static/tests/crm_kanban_render_parity.test.js` | 1–88 | REQ-5/7, INV-7 · Outside §§0.2.6 and 0.7.1: compare healthy CRM and stock card renders after a search. |
+| `addons/crm/static/tests/crm_list_render.test.js` | 1–156 | REQ-1/5/7, INV-7 · Outside §§0.2.6 and 0.7.1: compare CRM with stock List after Archive; check that the published read is still captured. |
+| `addons/crm/static/tests/crm_offline_capabilities.test.js` | 1–6043 | REQ-2/4/5/7, INV-5 · Tests: supported controls, refusal reasons and gate lifecycle. |
+| `addons/crm/static/tests/crm_offline_chatter.test.js` | 1–5289 | REQ-1/3/4/7 · Tests: saved history and gaps, notes, and activity completion (F3, V18, V19). |
+| `addons/crm/static/tests/crm_offline_form.test.js` | 1–696 | REQ-1/2/3/4/5/7, INV-4/5/7 · Outside §0.2.6 and §0.7.1: isolated Form fixtures cover queued Won, reconnect reads, saved Back, field contracts, name projection and mobile scroll. |
+| `addons/crm/static/tests/crm_offline_form_paging.test.js` | 1–207 | REQ-1/4/5/7, INV-4/7 · Outside §§0.2.6 and 0.7.1: check ordered raw Kanban extent, incremental lead references, and lazy status and history on the mounted Form. |
+| `addons/crm/static/tests/crm_offline_inpage_parity.test.js` | 1–344 | REQ-1/4/5/7, INV-4/7 · Outside §§0.2.6 and 0.7.1: check healthy marker and overlay costs, connectivity changes on mounted cards, scoped choice batching, and raw snapshot capture. |
+| `addons/crm/static/tests/crm_offline_lost.test.js` | 1–1342 | REQ-2/3/4/7, INV-5/7 · Tests: offline dialog, protected wizard and healthy desktop wizard. |
+| `addons/crm/static/tests/crm_offline_operations.test.js` | 1–5895 | REQ-3/4/7, INV-1/3/4 · Tests: guarded intent routing, keyed intake, retries and settlement. |
+| `addons/crm/static/tests/crm_offline_quick_create.test.js` | 1–1988 | REQ-1/2/3/4/7, INV-1/4/5 · Tests: inline create, pending preview, dependent move and withheld receipt (V8/V9, G9). |
+| `addons/crm/static/tests/crm_offline_readiness.test.js` | 1–331 | REQ-3/4/7, INV-1/4 · Outside §§0.2.6 and 0.7.1: check queue-key preparation, ID checks and refresh ordering before replay. Cover unready replies, owner mismatch and desktop readiness after drain. |
+| `addons/crm/static/tests/crm_offline_search.test.js` | 1–7330 | REQ-1/4/5/7, INV-4/7 · Test saved search, teams, loaded pages, cold startup, phone-width Back, and priming after mount. Check desktop publication before panel mount and idle capture of the latest rendered board. Exercise grouped refusal with and without RPC cache, live progress, repeat refusal and normal application errors. Check that a successful replacement shows fresh cards and that transport loss shows the connection message. |
+| `addons/crm/static/tests/crm_offline_status.test.js` | 1–5720 | REQ-1/2/3/4/5/7, INV-2/4/7 · Tests: freshness, visibility, review actions, scoped labels and direction/theme classes. Wait for the mounted form and the current saved data after a scope change. |
+| `addons/crm/static/tests/crm_offline_worker.test.js` | 1–204 | REQ-1/5/7, INV-7, D15 · Outside §0.2.6 and §0.7.1: simulated registrations and activation, asset inventory, and a separate mounted insecure pipeline switch check. |
+| `addons/crm/static/tests/tours/crm_offline_mobile_tour.js` | 1–784 | REQ-2/5/7, INV-5 · Tests: mobile status, install link, pending controls and refusal behavior. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1–2618 | REQ-7 · Gate harness: drive Chrome, restart the profile and read client evidence. Let timing arms skip unused response bodies without changing capture. |
 | `addons/crm/tests/offline_gate/fixtures.py` | 1–1234 | REQ-7 · Gate harness: build isolated baseline and candidate fixtures. |
 | `addons/crm/tests/offline_gate/observability_check.py` | 1–1585 | REQ-7 · Gate harness: exercise local logs, traces, metrics, readiness and the dashboard. |
 | `addons/crm/tests/offline_gate/parity.py` | 1–3300 | REQ-5/7, INV-7 · Compare desktop rendering, traffic, SQL and timing. Wait for login readiness in each arm and collect only expected JSON in timing arms. Repeat incomplete pinned timing rounds within fixed limits. Credit exact lead-reference deletes only with proof of both pipeline saves. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 1–643 | REQ-7, INV-3 · Gate harness: observe committed state, locks and replay effects. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 1–2560 | REQ-7/8 · Gate harness: run the checks and record independent verdicts. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 1–8521 | REQ-7 · Run the reconnection matrix and other offline checks. Read chatter after it renders, and wait for Review controls to stop moving before tapping. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 1–2597 | REQ-7/8 · Gate harness: run the checks and record independent verdicts. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 1–8939 | REQ-7 · Run the reconnection matrix and other offline checks. Read chatter after it renders, and wait for Review controls to stop moving before tapping. |
 | `addons/crm/tests/offline_gate/suite_report.py` | 1–3957 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 1–996 | REQ-7 · Gate harness: control real connectivity and delivery of requests and replies. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 1–789 | REQ-6/7 · Gate harness: compare data, relationships, metadata and schema after upgrade (P2). |
-| `addons/crm/tests/test_crm_offline_guard.py` | 1–1752 | REQ-3/4/7, INV-3/4 · Tests: guard steps, business effects, rejection rollback, receipts and unchanged unkeyed routes. |
-| `addons/crm/tests/test_crm_offline_ledger.py` | 1–1085 | REQ-3/4/6/7, INV-3 · Tests: ledger constraints, access, fence and retention. |
-| `addons/crm/tests/test_crm_offline_routes.py` | 1–1303 | REQ-4/5/7 · Tests: readiness, eligibility, metrics authorization, worker headers and compatibility. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 1–1872 | REQ-3/4/7, INV-3/4 · Tests: guard steps, business effects, rejection rollback, receipts and unchanged unkeyed routes. |
+| `addons/crm/tests/test_crm_offline_ledger.py` | 1–1171 | REQ-3/4/6/7, INV-3 · Tests: ledger constraints, access, fence and retention. |
+| `addons/crm/tests/test_crm_offline_routes.py` | 1–1514 | REQ-4/5/7 · Tests: readiness, eligibility, metrics authorization, worker headers and compatibility. |
 | `addons/crm/tests/test_crm_offline_ui.py` | 1–872 | REQ-2/5/7, INV-5/7 · Tests: native browser tours and healthy desktop behavior. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 1–1709 | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 · Web offline service: durable intake, settlement, epoch and trace stores. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 1–1788 | REQ-1/4, INV-4, D2/D3/D4/D16/D19 · Web offline service: owner state, keys, purge, boot checks and logout. |
-| `addons/web/static/tests/core/network/rpc_cache_provenance.test.js` | 1–1754 | REQ-1/7, INV-7, D18 · Tests: saved source and time, exact disk reads and default cache behavior. Check that a denied refresh revokes peer RAM and disk copies. |
-| `addons/web/static/tests/core/offline/offline_journal.test.js` | 1–1475 | REQ-3/4/7, INV-1/2/4/6 · Tests: strict transactions, watermark, epoch and format changes. |
-| `addons/web/static/tests/core/offline/offline_keyed_queue.test.js` | 1–2799 | REQ-3/4/7, INV-1/2/3/4/7 · Tests: keyed sender, late replies, claim exclusion and legacy queue. |
-| `addons/web/static/tests/core/offline/offline_scope.test.js` | 1–4045 | REQ-1/4/7, INV-4 · Tests: epoch, logout, key recovery and boot fallback. |
-| `addons/web/static/tests/core/offline/offline_store_scoping.test.js` | 1–1498 | REQ-4/7, INV-4, D2/D3/D4 · Tests: owner and company separation, saved-first menus, reply proof and reload. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 1–2213 | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 · Web offline service: durable intake, settlement, epoch and trace stores. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 1–2083 | REQ-1/4, INV-4, D2/D3/D4/D16/D19 · Web offline service: owner state, keys, purge, boot checks and logout. |
+| `addons/web/static/tests/core/network/rpc_cache_provenance.test.js` | 1–2023 | REQ-1/7, INV-7, D18 · Tests: saved source and time, exact disk reads and default cache behavior. Check that a denied refresh revokes peer RAM and disk copies. |
+| `addons/web/static/tests/core/offline/offline_journal.test.js` | 1–2017 | REQ-3/4/7, INV-1/2/4/6 · Tests: strict transactions, watermark, epoch and format changes. |
+| `addons/web/static/tests/core/offline/offline_keyed_queue.test.js` | 1–3378 | REQ-3/4/7, INV-1/2/3/4/7 · Tests: keyed sender, late replies, claim exclusion and legacy queue. |
+| `addons/web/static/tests/core/offline/offline_scope.test.js` | 1–4762 | REQ-1/4/7, INV-4 · Tests: epoch, logout, key recovery and boot fallback. |
+| `addons/web/static/tests/core/offline/offline_store_scoping.test.js` | 1–1806 | REQ-4/7, INV-4, D2/D3/D4 · Tests: owner and company separation, saved-first menus, reply proof and reload. |
 | `addons/web/static/tests/webclient/actions/action_button_rpc.test.js` | 1–238 | REQ-3/7, INV-7, D17 · Tests: injected transport and native fallback. |
 
 ### Final menu proof hook trace
 
-A path-scoped `git diff --unified=0 --diff-algorithm=minimal c7b14113a5f -- <paths below>` gives 75 hunks across five changed Web files. The groups show final line ranges, including the lines next to deletions. This comparison does not certify the frozen file map.
+The table records the December 27, 2026 menu patch, including its startup repair, against `c7b14113a5f`. The path-scoped `git diff --unified=0 --diff-algorithm=minimal c7b14113a5f -- <paths below>` recorded 75 hunks across five changed Web files. The line groups, which include the lines next to deletions, locate the hooks in that patch, not on the merged tree. This comparison does not update the historical index counts or certify the frozen file map.
 
 | Path | Patched lines (hunks) | Requirement and integration point |
 | --- | --- | --- |
@@ -487,13 +580,24 @@ A path-scoped `git diff --unified=0 --diff-algorithm=minimal c7b14113a5f -- <pat
 
 The [scoped evidence](offline_report.md#scoped-menu-reply-evidence) separates one-GET warm starts from the two-GET first start. The extra first-start request and shared controller hook remain open. The [decision log](offline_decision_log.md) records why the proof stays on the shared authenticated response.
 
-The harness traces the cache write to its exact menu request (`parity.py:112,243,471,2226–2264`). The upgrade probe closes the restored tab before the upgraded server starts, then checks proof, the cache write and the next start (`run_gate.py:975–982,1078–1083,1101–1108,1159–1199`).
+The harness traces the cache write to its exact menu request (`parity.py:112,243,471,2226–2264`). The upgrade probe closes the restored tab before the upgraded server starts, then checks proof, the cache write and the next start (`run_gate.py:1011–1018,1114–1119,1137–1144,1195–1235`).
 
 ### Pipeline and acceptance source notes
 
 These source notes describe the reviewed behavior and test limits. They do not establish new test results.
 
-The plugin scopes saved choices to the original request, waits for pending writes to the same table and checks the durable owner before returning choices. Search More matches the original reply's ordered IDs and labels, including when the RPC cache copies a callback result. On a journal version change, setup stops sending and offers a localized Reload. `bootKeyed` checks desktop readiness only for a backlog. The journal commits intake before dispatch and reserves the attempt trace without making trace I/O part of acceptance. The sender checks scope and readiness again at launch. See the [journal mapping](offline_traceability.md#durable-write-journal) for the current keys, retry and reply checks.
+The plugin scopes saved choices to the original request, waits for pending writes to the same table and checks the durable owner before returning choices. Search More matches the original reply's ordered IDs and labels, including when the RPC cache copies a callback result. On a journal version change, setup stops sending and offers a localized Reload. `bootKeyed` checks desktop readiness only for a backlog.
+
+The journal commits intake before dispatch. In a later transaction it commits the attempt marker and trace start together. The sender checks scope and readiness again at launch. Before retirement it tries to save reply evidence, falling back to the scope store if the trace writes fail. Verified owner and identity holds do not wait for those writes.
+
+| Decision | Current source |
+| --- | --- |
+| Saved choices beyond the store | `action_plugin.js` registers the adapter from `offline_plugin.js`. The stock picker still builds searches and options. Offline reuse of an online memo reads from the scoped cache. Both the durable and session-only paths retire visible options when their scope ends. |
+| Worker-boot reconnect | A successful ping starts revalidation on a worker-booted tab. The first scope check skips the wait for the saved form to paint. Replay still waits for authenticated scope and guard readiness. |
+| Guard registry change | The sender saves the `changed` hold, then refreshes readiness once for that key while online. The refresh clears only the hold it checked, and only if the guard is ready with the authenticated registry hash and held wire version. If the refresh fails, the sender waits for an existing wake signal. |
+| Trace write failure | A proven success or matching receipt can retire the entry even if all reply evidence writes fail. At boot the journal marks only the attempt that retired the entry `unresolved`, with no acknowledgement. An abandoned peer attempt remains `interrupted`, even for the same operation key. |
+
+In the [journal mapping](offline_traceability.md#durable-write-journal), J02's owner counter at `[db,uid]` can store `retiredTraces`. If all J06 reply evidence writes fail, retirement can record `{attempt,epoch,endedAt}` by trace row ID in the same transaction, even when the watermark cannot advance. When the journal adds a marker, it drops markers for trace rows it has already pruned. Older counters need no migration. A journal that cannot commit retirement cannot save the marker either.
 
 The worker’s shell reader and tagged asset fetch helper implement the scoped worker hooks mapped above. The [Wave 1 cold-boot run](offline_report.md#f1-supporting-run-wave-1-cold-boot) and [saved-lead viewport run](offline_report.md#f1-supporting-run-saved-leads-after-a-viewport-change) remain scoped evidence.
 
@@ -505,75 +609,81 @@ The worker’s shell reader and tagged asset fetch helper implement the scoped w
 | Pending create and dependent settlement | `crm_kanban_model.js` reads pending creates from the owner journal at first load. `crm_kanban_view.js` and `crm_kanban_record.xml` use a read-only pending lane when a stage or board is missing. The pending card’s title button stays available and receives focus before the preview opens. An authorized board reload waits for dependent settlement rather than treating the create reply as final placement (D3-F14, QA1-F07). |
 | Card admission, stage moves and saved totals | `crm_kanban_model.js` checks card fields before autosave mutates them and checks selected cards and destinations against the saved board (C4-F06, C4-F08). `crm_kanban_renderer.js` uses `canMoveRecords` for stage-only admission and checks the hit column. `crm_offline_status.scss` lets the pointer reach the column beneath a lifted card (D2-F04, QA4-F10). The renderer reports saved column gaps without counting pending cards (D5-F13). |
 | Form and quick-create transport | `crm_form.js`, `crm_keyed_orm.js` and `crm_kanban_quick_create.js` bind local acceptance to the native record and save. Online drafts keep native onchange values; offline drafts leave untouched defaults to the server. A waiting caller handles its first response without a duplicate overlay. A mounted form refreshes through an authorized read after settlement, keeping dirty values and recomputing its evaluation context. These source checks do not replace a committed replay. |
-| Shared cache provenance | `rpc_cache.js` declares the provenance type on one line and reports `savedAt` at fulfillment. Older rows fall back to `timestamp`; expiry still starts at request time (API1-F07, D1-F09). The Pipeline revision removes the earlier shared refresh-error opt-in (D2-F07). |
+| Shared cache provenance | `rpc_cache.js` records `savedAt` when a reply arrives. Older rows fall back to `timestamp`; expiry still starts at request time (API1-F07, D1-F09). CRM supplies per-read refresh and denial rules. Cold Pipeline startup reuses verified disk rows only while the route and access checks still hold. |
 | Focused regressions | CRM Hoot cases exercise card and destination guards, pending recovery and dependent settlement, saved column gaps, exact cold List and facets, team-key fencing, and held and unusable reads. Web provenance cases check late fulfillment, legacy timestamp fallback and request-based expiry. The native tour and the gate's single-card touch helper check different fixture boundaries. Hoot does not establish trusted touch or committed server effects. |
 
 ## Comment and docstring audit
 
-The private integration index found **209 new or changed blocks**: 101 comments and 108 docstrings. It also found 36 baseline differences on the removed side. The source parsers reported no errors or new comment-rule flags. Of 305 unchanged blocks, 87 carried inherited flags; the mechanical check did not treat them as authored violations.
+Source at `ea5d47cf4a9` has **214 new or changed blocks** compared with `ee8c13eaa57177845e36b2aee2d8717d013310dd`: 107 comments and 107 docstrings. The comparison also found **37 baseline blocks that were removed or changed**.
 
-The table keeps the earlier trim, removal and restoration decisions and updates their delivered locations. Each locator names its requirement. New or changed blocks use the requirement of their hunk unless the block serves a narrower one. A locator marked “pin” refers to the pinned tree; “site” identifies the enclosing code after a comment was removed. Four restored blocks retain their old meaning next to different code and count on both sides of the parser comparison. The [ASCII punctuation guideline](../../../skills/odoo-guidelines/guidelines/comments.md) applies to source prose.
+The parser reported no errors or flags on new or changed blocks. It flagged 78 of the 263 inherited blocks. This audit is separate from the staged audit against the release pin and from the release checks.
+
+Line numbers and ranges locate the current blocks. “Pin” marks an original line in the pinned tree. “Site” marks where a removed block used to apply. Eleven restored blocks match the baseline source. Four keep the baseline text on changed source lines, so the comparison counts them on both sides. The [ASCII punctuation guideline](../../../skills/odoo-guidelines/guidelines/comments.md) applies to source prose.
 
 | File | Lines | Kind | Disposition | Requirement | Reason |
 | --- | --- | --- | --- | --- | --- |
-| `addons/crm/controllers/offline.py` | 333 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Unique index sees fences beyond the request snapshot. |
-| `addons/crm/controllers/offline.py` | 392 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Session lock spans the independent rejection insert. |
-| `addons/crm/controllers/offline.py` | 589 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Native company validation owns the access refusal. |
-| `addons/crm/controllers/offline.py` | 648 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Save and Next returns a different record from the create. |
-| `addons/crm/controllers/offline.py` | 702 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | A false result still commits unless callbacks are discarded. |
-| `addons/crm/controllers/offline.py` | 707 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | An ongoing activity returns no message only for a missing lead. |
-| `addons/crm/controllers/offline.py` | 710 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Orphan cleanup and posting require different permissions. |
-| `addons/crm/controllers/offline.py` | 1119 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Guard validation has already bounded tag commands. |
-| `addons/crm/controllers/offline.py` | 1533 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | The disposition also applies to a settled operation. |
-| `addons/crm/controllers/offline.py` | 1539 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | Replay requires an internal session for the original owner. |
-| `addons/crm/controllers/offline.py` | 1545 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | The refusal requires fresh readiness, not a blind resend. |
-| `addons/crm/controllers/offline.py` | 1667 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | The error hook runs after routing and before authentication. |
+| `addons/crm/controllers/offline.py` | 345 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Unique index sees fences beyond the request snapshot. |
+| `addons/crm/controllers/offline.py` | 406 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Session lock spans the independent rejection insert. |
+| `addons/crm/controllers/offline.py` | 546 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | A committed rejection below the fence can be invisible to the request snapshot. |
+| `addons/crm/controllers/offline.py` | 622 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Native company validation owns the access refusal. |
+| `addons/crm/controllers/offline.py` | 681 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Save and Next returns a different record from the create. |
+| `addons/crm/controllers/offline.py` | 739 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | The request still commits after a false result, so rolled-back activity callbacks must not run. |
+| `addons/crm/controllers/offline.py` | 744 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | An ongoing activity returns no message only for a missing lead. |
+| `addons/crm/controllers/offline.py` | 747 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Orphan cleanup and posting require different permissions. |
+| `addons/crm/controllers/offline.py` | 1154 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | The Lost route supplies validated lead IDs as the wizard default. |
+| `addons/crm/controllers/offline.py` | 1160 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | Guard validation has already bounded tag commands. |
+| `addons/crm/controllers/offline.py` | 1214 | Comment | Kept | REQ-2/3/4, INV-3/5 | A relational equation can return commands outside the configured operation. |
+| `addons/crm/controllers/offline.py` | 1580 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | The disposition also applies to a settled operation. |
+| `addons/crm/controllers/offline.py` | 1586 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | Replay requires an internal session for the original owner. |
+| `addons/crm/controllers/offline.py` | 1592 | Docstring | Kept | REQ-3/4/5/7, INV-3/4 | The refusal requires fresh readiness, not a blind resend. |
+| `addons/crm/controllers/offline.py` | 1714 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | The error hook runs after routing and before authentication. |
+| `addons/crm/controllers/offline.py` | 1745 | Comment | Kept | REQ-3/4/5/7, INV-3/4 | The wizard recordset can hide leads still present in the cached relation. |
 | `addons/crm/models/crm_offline_operation.py` | 115 | Docstring | Kept | REQ-3/6/7, INV-3 | Reported-delay quantiles use nearest rank. |
-| `addons/crm/static/src/offline/crm_keyed_orm.js` | 74 | Comment | Kept | REQ-1/2/3/4, INV-1/3/4/5/7 | The web error service unwraps causes before choosing a handler. |
-| `addons/crm/static/src/offline/crm_keyed_orm.js` | 160 | Docstring | Kept | REQ-1/2/3/4, INV-1/3/4/5/7 | Some intents have no standalone online request. |
-| `addons/crm/static/src/offline/crm_lost_offline_dialog.js` | 15 | Comment | Kept | REQ-2/3/4, INV-1/4/5 | Offline HTML must match the editor's saved containers and spacing. |
-| `addons/crm/static/src/offline/crm_offline_boot_check.js` | 543 | Comment | Kept | REQ-1/4/5, INV-4/7 | A newer pagination bookmark can precede shell proof. |
-| `addons/crm/static/src/offline/crm_offline_capabilities.js` | 341 | Docstring | Kept | REQ-2/4/5, INV-4/5 | Saved facts must come from the authorized view and company scope. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 486 | Comment | Kept | REQ-2/4/5, INV-5 | Delegated actions can fire on elements without controls. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 523 | Comment | Kept | REQ-2/4/5, INV-5 | Shared command priority can override a DOM shortcut. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 575 | Comment | Kept | REQ-2/4/5, INV-5 | An empty dropdown still captures Tab. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 611 | Comment | Kept | REQ-2/4/5, INV-5 | Tab must move focus without selecting a refused suggestion. |
-| `addons/crm/static/src/offline/crm_offline_operations.js` | 125 | Comment | Kept | REQ-2/3/4, INV-2/3/4/5 | The guard drops forced values without a partner comparison. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 1562 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Desktop invalidation waits for ordinary reads instead of starting a refill. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 1770 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Intake stays closed unless both persisted readiness and the key survive restoration. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 1788 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | An uncommitted eligibility record cannot authorize intake. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 1852 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | A failed key preparation cannot bypass the intake transaction's key check. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 3290 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Row counts and revision changes avoid tracking individual reactive fields. |
+| `addons/crm/static/src/offline/crm_keyed_orm.js` | 80 | Comment | Kept | REQ-1/2/3/4, INV-1/3/4/5/7 | The web error service unwraps causes before choosing a handler. |
+| `addons/crm/static/src/offline/crm_keyed_orm.js` | 189 | Docstring | Kept | REQ-1/2/3/4, INV-1/3/4/5/7 | Some intents have no standalone online request. |
+| `addons/crm/static/src/offline/crm_lost_offline_dialog.js` | 27 | Comment | Kept | REQ-2/3/4, INV-1/4/5 | Offline HTML must match the editor's saved containers and spacing. |
+| `addons/crm/static/src/offline/crm_offline_boot_check.js` | 749 | Comment | Kept | REQ-1/4/5, INV-4/7 | A newer pagination bookmark can precede shell proof. |
+| `addons/crm/static/src/offline/crm_offline_capabilities.js` | 364 | Docstring | Kept | REQ-2/4/5, INV-4/5 | Saved facts must come from the authorized view and company scope. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 596 | Comment | Kept | REQ-2/4/5, INV-5 | Delegated actions can fire on elements without controls. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 633 | Comment | Kept | REQ-2/4/5, INV-5 | Shared command priority can override a DOM shortcut. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 691 | Comment | Kept | REQ-2/4/5, INV-5 | An empty dropdown still captures Tab. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 741 | Comment | Kept | REQ-2/4/5, INV-5 | Tab must move focus without selecting a refused suggestion. |
+| `addons/crm/static/src/offline/crm_offline_operations.js` | 146 | Comment | Kept | REQ-2/3/4, INV-2/3/4/5 | The guard drops forced values without a partner comparison. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 1872 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Desktop invalidation waits for ordinary reads instead of starting a refill. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 2132 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Intake stays closed unless both persisted readiness and the key survive restoration. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 2154 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | An uncommitted eligibility record cannot authorize intake. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 2233 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | A failed key preparation cannot bypass the intake transaction's key check. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 4264 | Comment | Kept | REQ-1/2/3/4/5, INV-4/5/7 | Row counts and revision changes avoid tracking individual reactive fields. |
 | `addons/crm/static/src/offline/crm_offline_store.js` | 137 | Comment | Kept | REQ-1/4, INV-4/6 | Crypto can finish after IndexedDB would close an idle transaction. |
-| `addons/crm/static/src/views/crm_control_panel.js` | 138 | Comment | Kept | REQ-1/2/5, INV-5/7 | A failed native transition can strand the mounted panel. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 1381 | Comment | Kept | REQ-1/2/3/4, INV-1/4/5, D13/D18 | The native multi-save handler consumes the shared slot synchronously. |
-| `addons/crm/static/src/views/crm_list/crm_list_view.js` | 767 | Comment | Kept | REQ-1/2/4/5, INV-4/5/7, D18 | The inherited view mounts the fallback with no props. |
-| `addons/crm/static/tests/crm_offline_capabilities.test.js` | 521 | Comment | Kept | REQ-2/4/5/7, INV-5 | Database deletion must release a cached open connection. |
-| `addons/crm/static/tests/crm_offline_chatter.test.js` | 2774 | Comment | Kept | REQ-1/3/4/7 | A successful reconnect read could send the pending note early. |
-| `addons/crm/static/tests/crm_offline_quick_create.test.js` | 1072 | Comment | Kept | REQ-1/2/3/4/7, INV-1/4/5 | A late read can wake a sender after the fixture considers it stalled. |
-| `addons/crm/static/tests/crm_offline_search.test.js` | 4499 | Comment | Kept | REQ-1/4/5/7, INV-4/7 | The Hoot history mock cannot set the URL used by the boot check. |
+| `addons/crm/static/src/views/crm_control_panel.js` | 173 | Comment | Kept | REQ-1/2/5, INV-5/7 | A failed native transition can strand the mounted panel. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 1693 | Comment | Kept | REQ-1/2/3/4, INV-1/4/5, D13/D18 | The native multi-save handler consumes the shared slot synchronously. |
+| `addons/crm/static/src/views/crm_list/crm_list_view.js` | 891 | Comment | Kept | REQ-1/2/4/5, INV-4/5/7, D18 | The inherited view mounts the fallback with no props. |
+| `addons/crm/static/tests/crm_offline_capabilities.test.js` | 766 | Comment | Kept | REQ-2/4/5/7, INV-5 | Database deletion must release a cached open connection. |
+| `addons/crm/static/tests/crm_offline_chatter.test.js` | 3667 | Comment | Kept | REQ-1/3/4/7 | A successful reconnect read could send the pending note early. |
+| `addons/crm/static/tests/crm_offline_quick_create.test.js` | 1162 | Comment | Kept | REQ-1/2/3/4/7, INV-1/4/5 | A late read can wake a sender after the fixture considers it stalled. |
+| `addons/crm/static/tests/crm_offline_search.test.js` | 5847 | Comment | Kept | REQ-1/4/5/7, INV-4/7 | The Hoot history mock cannot set the URL used by the boot check. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 222 | Docstring | Kept | REQ-7 | Equality tokens are local to one run and omit the input. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 290 | Docstring | Kept | REQ-7 | Separates fixture startup failure from failures after Chrome starts. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 294 | Docstring | Kept | REQ-7 | A native gesture failure can leave its initial events delivered. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 426 | Docstring | Kept | REQ-7 | The recorded bodies fill gaps when DevTools cannot return them. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 476 | Docstring | Kept | REQ-7 | Bundle inputs are reported in resolved order for each version. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 488 | Comment | Kept | REQ-7 | Archive extraction can change times without changing bytes. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 853 | Comment | Kept | REQ-7 | Passing a socket does not change the namespace it belongs to. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 925 | Comment | Kept | REQ-7 | A detached-target error can omit the session ID. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1056 | Docstring | Kept | REQ-7 | Storage notifications do not prove transaction commits. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1068 | Docstring | Kept | REQ-7 | The pause is at a native request in an owned tab. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1134 | Docstring | Kept | REQ-7 | Boundary evidence is valid only while the browser is paused. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1218 | Comment | Kept | REQ-7 | Chrome splits one worker script request across two targets. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1323 | Docstring | Kept | REQ-7 | Transport observations are sanitized and do not prove server outcomes. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1692 | Docstring | Kept | REQ-7 | The accessibility tree is private evidence, not a report artifact. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1697 | Docstring | Kept | REQ-7 | Optional PNG output cannot overwrite evidence or escape the run directory. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1741 | Docstring | Kept | REQ-7 | Separates current-document and next-navigation workloads. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1842 | Docstring | Kept | REQ-7 | Peak memory sums a simultaneous sample across the owned process tree. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1961 | Docstring | Kept | REQ-7 | Killing Chrome keeps the profile lock for relaunch. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1985 | Docstring | Kept | REQ-7 | Returns live visibility for fixture markers, not an inventory of stored data. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2077 | Docstring | Kept | REQ-7 | Observations target the deployed journal transaction, not a probe write. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2085 | Docstring | Kept | REQ-7 | A refused strict probe write is the proof that quota enforcement took effect. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2106 | Comment | Kept | REQ-7 | Chromium can temporarily reuse a previous quota grant. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 857 | Comment | Kept | REQ-7 | Passing a socket does not change the namespace it belongs to. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 929 | Comment | Kept | REQ-7 | A detached-target error can omit the session ID. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1060 | Docstring | Kept | REQ-7 | Storage notifications do not prove transaction commits. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1072 | Docstring | Kept | REQ-7 | The pause is at a native request in an owned tab. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1138 | Docstring | Kept | REQ-7 | Boundary evidence is valid only while the browser is paused. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1222 | Comment | Kept | REQ-7 | Chrome splits one worker script request across two targets. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1327 | Docstring | Kept | REQ-7 | Transport observations are sanitized and do not prove server outcomes. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1696 | Docstring | Kept | REQ-7 | The accessibility tree is private evidence, not a report artifact. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1701 | Docstring | Kept | REQ-7 | Optional PNG output cannot overwrite evidence or escape the run directory. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1745 | Docstring | Kept | REQ-7 | Separates current-document and next-navigation workloads. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1846 | Docstring | Kept | REQ-7 | Peak memory sums a simultaneous sample across the owned process tree. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1965 | Docstring | Kept | REQ-7 | Killing Chrome keeps the profile lock for relaunch. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1989 | Docstring | Kept | REQ-7 | Returns live visibility for fixture markers, not an inventory of stored data. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2081 | Docstring | Kept | REQ-7 | Observations target the deployed journal transaction, not a probe write. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2089 | Docstring | Kept | REQ-7 | A refused strict probe write is the proof that quota enforcement took effect. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2110 | Comment | Kept | REQ-7 | Chromium can temporarily reuse a previous quota grant. |
 | `addons/crm/tests/offline_gate/fixtures.py` | 303 | Docstring | Kept | REQ-7 | Classifies missing database evidence rather than a failed product assertion. |
 | `addons/crm/tests/offline_gate/fixtures.py` | 307 | Docstring | Kept | REQ-7 | Fixture databases, profiles and evidence remain outside the checkout. |
 | `addons/crm/tests/offline_gate/fixtures.py` | 542 | Docstring | Kept | REQ-7 | Wrapper commands must run from the chosen source tree. |
@@ -621,25 +731,24 @@ The table keeps the earlier trim, removal and restoration decisions and updates 
 | `addons/crm/tests/offline_gate/pg_observer.py` | 594 | Docstring | Kept | REQ-7, INV-3 | A reused process ID does not keep the original backend alive. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 614 | Docstring | Kept | REQ-7, INV-3 | The visible state is CRM's state from an independent transaction. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 619 | Docstring | Kept | REQ-7, INV-3 | The state witness belongs to the observed backend's transaction. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 409 | Comment | Kept | REQ-7/8 | Chrome's Unix socket path has a fixed length limit. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 941 | Comment | Kept | REQ-7/8 | Module set iteration affects translation fallbacks. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 977 | Comment | Kept | REQ-7, INV-7 | A tab Chrome restores can replace the stale menu cache before the probe reads it. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 2011 | Comment | Kept | REQ-7/8 | Durable intake can precede the form's permission to navigate. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 177 | Docstring | Kept | REQ-7 | The recovery window covers the next ping plus drain time in seconds. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 198 | Docstring | Kept | REQ-7 | Failure evidence excludes fixture field values. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 202 | Docstring | Kept | REQ-7 | Separates an unobservable proof from a failed assertion. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 206 | Docstring | Kept | REQ-7 | Separates a missing provider from one that ran without proof. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 245 | Docstring | Kept | REQ-7 | Only variation between two pinned controls can mask committed differences. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 871 | Comment | Kept | REQ-7 | The native desktop Assign link requires hover. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 1277 | Docstring | Kept | REQ-7 | Rollback must cover the entire retirement transaction after a browser kill. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 2102 | Docstring | Kept | REQ-7 | Some effects allocate IDs before waiting on the fixture lock. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 2328–2336 | Docstring | Kept | REQ-7 | Reconnect cases and controls share a seed but use different fixture profiles. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 2626 | Docstring | Kept | REQ-7 | The scoped worker and launch checks require an owned real browser. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 3377 | Comment | Kept | REQ-7 | A parked pointer can cover the wrong target after a layout change. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 3383 | Comment | Kept | REQ-7 | Unavailable counts suppress the aggregate badge. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 5247 | Comment | Kept | REQ-7 | The history gap can appear before the thread reports that it is busy. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 5466 | Comment | Kept | REQ-7 | The previous fault can invalidate the saved boot generation. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 6113 | Comment | Kept | REQ-7 | The form's reconnect read could replace the snapshot being inspected. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 443 | Comment | Kept | REQ-7/8 | Chrome's Unix socket path has a fixed length limit. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 978 | Comment | Kept | REQ-7/8 | Module set iteration affects translation fallbacks. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 1014 | Comment | Kept | REQ-7, INV-7 | A restored tab can consume the stale menu cache before the probe reads it. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 2049 | Comment | Kept | REQ-7/8 | Durable intake can precede the form's permission to navigate. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 179 | Docstring | Kept | REQ-7 | The recovery window covers the next ping plus drain time in seconds. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 200 | Docstring | Kept | REQ-7 | Failure evidence excludes fixture field values. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 204 | Docstring | Kept | REQ-7 | Separates an unobservable proof from a failed assertion. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 208 | Docstring | Kept | REQ-7 | Separates a missing provider from one that ran without proof. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 286 | Docstring | Kept | REQ-7 | Only observed clock and message-header differences between the two pinned controls can be masked. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 977 | Comment | Kept | REQ-7 | The native desktop Assign link requires hover. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 1468 | Docstring | Kept | REQ-7 | Rollback must cover the entire retirement transaction after a browser kill. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 2616–2624 | Docstring | Kept | REQ-7 | Reconnect cases and controls share a seed but use different fixture profiles. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 2916 | Docstring | Kept | REQ-7 | The scoped worker and launch checks require an owned real browser. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 3708 | Comment | Kept | REQ-7 | A parked pointer can cover the wrong target after a layout change. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 3714 | Comment | Kept | REQ-7 | Unavailable counts suppress the aggregate badge. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 5621 | Comment | Kept | REQ-7 | The history gap can appear before the thread reports that it is busy. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 5840 | Comment | Kept | REQ-7 | The previous fault can invalidate the saved boot generation. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 6510 | Comment | Kept | REQ-7 | The form's reconnect read could replace the snapshot being inspected. |
 | `addons/crm/tests/offline_gate/suite_report.py` | 1439–1447 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
 | `addons/crm/tests/offline_gate/suite_report.py` | 3881–3888 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 62 | Docstring | Kept | REQ-7 | Event correlation does not retain request or response bodies. |
@@ -658,89 +767,91 @@ The table keeps the earlier trim, removal and restoration decisions and updates 
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 594 | Docstring | Kept | REQ-7 | An open-ended flap schedule stops on cancellation. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 625 | Docstring | Kept | REQ-7 | The first match must come after the specified event index. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 756–764 | Docstring | Kept | REQ-6/7 | Two pinned controls are the upgrade comparison; evidence stays private. |
-| `addons/crm/tests/test_crm_offline_guard.py` | 81 | Comment | Kept | REQ-3/4/7, INV-3/4 | The outer savepoint undoes writes from the separate test cursor. |
-| `addons/crm/tests/test_crm_offline_guard.py` | 85 | Comment | Kept | REQ-3/4/7, INV-3/4 | Fixture tracking must finish before the effects baseline is read. |
-| `addons/crm/tests/test_crm_offline_guard.py` | 725–726, 1390–1391 | Comment | Kept | REQ-3/4/7, INV-3/4 | The test savepoint undoes the independent commit production preserves. |
-| `addons/crm/tests/test_crm_offline_guard.py` | 1522 | Comment | Kept | REQ-3/4/7, INV-3/4 | Deleting a lead through the ORM would delete the activity needed as an orphan. |
-| `addons/crm/tests/test_crm_offline_ledger.py` | 757–758, 1017–1018 | Comment | Kept | REQ-3/4/6/7, INV-3 | The test savepoint undoes the independent commit production preserves. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 69 | Comment | Kept | REQ-3/4/7, INV-3/4 | The outer savepoint undoes writes from the separate test cursor. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 73 | Comment | Kept | REQ-3/4/7, INV-3/4 | Fixture tracking must finish before the effects baseline is read. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 229 | Comment | Kept | REQ-3/4/7, INV-3/4 | The fixture loses the independent insert, and the ORM would store an empty object as `NULL`. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 747–748 | Comment | Kept | REQ-3/4/7, INV-3/4 | The test savepoint undoes the independent commit production preserves. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 1473–1474 | Comment | Kept | REQ-3/4/7, INV-3/4 | The test savepoint undoes the independent commit production preserves. |
+| `addons/crm/tests/test_crm_offline_guard.py` | 1607 | Comment | Kept | REQ-3/4/7, INV-3/4 | Deleting a lead through the ORM would delete the activity needed as an orphan. |
+| `addons/crm/tests/test_crm_offline_ledger.py` | 843–844 | Comment | Kept | REQ-3/4/6/7, INV-3 | The test savepoint undoes the independent commit production preserves. |
+| `addons/crm/tests/test_crm_offline_ledger.py` | 1103–1104 | Comment | Kept | REQ-3/4/6/7, INV-3 | The test savepoint undoes the independent commit production preserves. |
 | `addons/crm/tests/test_crm_offline_routes.py` | 142 | Comment | Kept | REQ-4/5/7 | The outer savepoint undoes writes from the nested test cursor. |
-| `addons/crm/tests/test_crm_offline_routes.py` | 535 | Comment | Kept | REQ-4/5/7 | Per-request flushes would emit the outer transaction's registry signal more than once. |
-| `addons/crm/tests/test_crm_offline_routes.py` | 1130 | Comment | Kept | REQ-4/5/7 | ORM audit timestamps cannot be set with create or write. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 12 | Comment | Kept | REQ-1/4, INV-4/7, D18 | RPC event identity uses the caller's object reference. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 201 | Comment | Kept | REQ-1/4, INV-4/7, D18 | Disk references must match the RPC transport's table and key. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 269 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The disk reference types the commit receipt used by readers. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 270 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The error policy types the pre-discard decision and optional notification. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 271–272 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The settings type records cache options and callback shapes. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 274 | Comment | Kept | REQ-1/4, INV-4/7, D3/D18 | Provenance time is Unix epoch milliseconds, not request duration. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 275 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The provenance type fixes the three allowed source labels. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 198 | Comment | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | The idle transaction could commit before crypto finishes. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 516 | Comment | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | An unreadable entry must not expose codec errors or unverified metadata. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 646–649 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | Intake succeeds only after a strict commit. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 1007–1010 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | False means no eligible settlement; true means it committed. |
-| `addons/web/static/src/core/offline/offline_journal.js` | 1588–1591 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | Opening can reject, and the version callback receives a closed connection. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 75 | Comment | Kept | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Replay can change header sizes; a hash character can need six JSON bytes. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 146 | Comment | Kept | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Only the top-level model may be decoded from opaque legacy keys. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 1384 | Comment | Kept | REQ-1/4, INV-4, D2 | The visited signal does not observe nested mutations. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 1479 | Docstring | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Readiness requires fresh authentication and the handler's access checks. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 1677–1682 | Docstring | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Queued means locally committed; only an ineligible refusal allows online fallback. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 2297 | Comment | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Transparent identity replay would bypass journal settlement. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 2301 | Comment | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Setup can reject before an RPC response event exists. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 127–130 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The cleanup hook cannot await the ending promise it was passed. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 225 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Keeping the client mounted leaves the journal reload control visible. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 411 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | An unscoped preference must not cross owner epochs. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 458 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Local preference storage can fail while the other browser stores work. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 557 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The worker binding may disappear before CRM renders. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 632 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | A tab-local binding does not prove active ownership. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 649 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The owner lookup excludes retired shell epochs. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 687 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Work after the snapshot needs a separate owner proof. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 693 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Unreadable authority must fail closed. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 768–771 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Ending preserves queued work; later sign-out confirmation may return no epoch. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 1016 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | A routing page is neither a connection failure nor authentication proof. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 1058–1061 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | An unproved owner yields null; transport failure rejects. |
-| `addons/web/static/src/core/offline/offline_scope.js` | 1227 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Aborting the first upgrade can strand concurrent Chromium opens. |
-| `addons/web/static/src/start.js` | 287 | Comment | Kept | REQ-5/7, INV-7 | The meta tag name does not explain the iOS rendering fault. |
+| `addons/crm/tests/test_crm_offline_routes.py` | 638 | Comment | Kept | REQ-4/5/7 | Per-request flushes would emit the outer transaction's registry signal more than once. |
+| `addons/crm/tests/test_crm_offline_routes.py` | 1341 | Comment | Kept | REQ-4/5/7 | ORM audit timestamps cannot be set with create or write. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 17 | Comment | Kept | REQ-1/4, INV-4/7, D18 | RPC event identity uses the caller's object reference. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 225 | Comment | Kept | REQ-1/4, INV-4/7, D18 | Disk references must match the RPC transport's table and key. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 326 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The disk reference types the commit receipt used by readers. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 327 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The error policy types the pre-discard decision and optional notification. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 328–329 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The settings type records cache options and callback shapes. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 331 | Comment | Kept | REQ-1/4, INV-4/7, D3/D18 | Provenance time is Unix epoch milliseconds, not request duration. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 332 | Docstring | Kept | REQ-1/4, INV-4/7, D3/D18 | The provenance type fixes the three allowed source labels. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 204 | Comment | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | The idle transaction could commit before crypto finishes. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 657 | Comment | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | An unreadable entry must not expose codec errors or unverified metadata. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 832–835 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | Intake succeeds only after a strict commit. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 1296–1299 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | False means no eligible settlement; true means it committed. |
+| `addons/web/static/src/core/offline/offline_journal.js` | 2068–2071 | Docstring | Kept | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 | Opening can reject, and the version callback receives a closed connection. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 78 | Comment | Kept | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Replay can change header sizes; a hash character can need six JSON bytes. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 149 | Comment | Kept | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Opaque keys do not identify the model. The exclusion check decodes only the top-level model selector. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 1719 | Comment | Kept | REQ-1/4, INV-4, D2 | The visited signal does not observe nested mutations. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 1814 | Docstring | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Readiness requires fresh authentication and the handler's access checks. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 2036–2041 | Docstring | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Queued means locally committed; only an ineligible refusal allows online fallback. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 1956 | Comment | Kept | REQ-1/3/4, INV-4 | The first scope check cannot wait for a form that needs that check to finish painting. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 2732 | Comment | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Transparent identity replay would bypass journal settlement. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 2739 | Comment | Kept | REQ-3/4, INV-1/2/3/4/6, D7/D8/D11 | Setup can reject before an RPC response event exists. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 129–132 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The cleanup hook cannot await the ending promise it was passed. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 240 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Keeping the client mounted leaves the journal reload control visible. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 466 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | An unscoped preference must not cross owner epochs. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 513 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Local preference storage can fail while the other browser stores work. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 624 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The worker binding may disappear before CRM renders. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 720 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | A tab-local binding does not prove active ownership. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 737 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | The owner lookup excludes retired shell epochs. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 775 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Work after the snapshot needs a separate owner proof. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 781 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Unreadable authority must fail closed. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 859–862 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Ending preserves queued work; later sign-out confirmation may return no epoch. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 1145 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | A routing page is neither a connection failure nor authentication proof. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 1209–1212 | Docstring | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | An unproved owner yields null; transport failure rejects. |
+| `addons/web/static/src/core/offline/offline_scope.js` | 1383 | Comment | Kept | REQ-1/4, INV-4, D2/D3/D4/D16/D19 | Aborting the first upgrade can strand concurrent Chromium opens. |
+| `addons/web/static/src/start.js` | 317 | Comment | Kept | REQ-5/7, INV-7 | The meta tag name does not explain the iOS rendering fault. |
 | `addons/web/static/src/webclient/menus/menu_service.js` | 46 in the historical trace | Comment | Kept in that revision; removed with the timing path | REQ-1/4, INV-4, D4 | The comment explained why the old proof path handled a bootstrap left in place by a CRM-only update. |
-| `addons/web/static/tests/core/offline/offline_journal.test.js` | 85 | Comment | Kept | REQ-3/4/7, INV-1/2/4/6 | The fault listener must run after the schema writes. |
-| `addons/web/static/tests/core/offline/offline_scope.test.js` | 3697 | Comment | Kept | REQ-1/4/7, INV-4 | The mock must not share user-bus events between tabs. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | 1394 | Comment | Kept | REQ-5, INV-7 | A hidden status must not destroy its open Review dialog. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | 424 | Comment | Kept | REQ-5, INV-7 | The stock notification makes a second desktop subscription unnecessary. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 998 | Comment | Kept | REQ-1/4/5, INV-4/7, D3 | The idle batch cannot overwrite choices from a newer reply. |
-| `addons/crm/tests/test_crm_offline_guard.py` | 1390–1391 | Comment | Kept | REQ-7, INV-3 | Explain why the outer HTTP savepoint undoes the independent rejection commit in this fixture. |
-| `addons/crm/tests/test_crm_offline_ledger.py` | 1017–1018 | Comment | Kept | REQ-7, INV-3 | The fixture cannot exercise the timing of an independent committed rejection. |
-| `addons/crm/static/src/offline/crm_keyed_orm.js` | 252–254 | Docstring | Trimmed | REQ-1/2/3/4, INV-1/3/4/5/7 | Distinguishes queued save, delete and archive results without restating live behavior. |
-| `addons/crm/static/src/offline/crm_offline_gate.js` | 314 | Docstring | Trimmed | REQ-2/4/5, INV-5 | Disposal releases listeners and restores control annotations. |
-| `addons/crm/static/src/offline/crm_offline_service.js` | 2212 | Comment | Trimmed | REQ-1/2/3/4/5, INV-4/5/7 | Names localStorage as the independent failure point. |
-| `addons/crm/static/src/offline/crm_offline_store.js` | 357 | Docstring | Trimmed | REQ-1/4, INV-4/6 | Keeps live company ordering and the null result; drops per-load call instructions. |
-| `addons/crm/static/src/views/crm_form/crm_form.js` | 444 | Comment | Trimmed | REQ-1/2/3/4/5, INV-1/4/5/7, D14/D17/D18 | Rejection or pause can release a deferred read. |
+| `addons/web/static/tests/core/offline/offline_journal.test.js` | 101 | Comment | Kept | REQ-3/4/7, INV-1/2/4/6 | The fault listener must run after the schema writes. |
+| `addons/web/static/tests/core/offline/offline_scope.test.js` | 4385 | Comment | Kept | REQ-1/4/7, INV-4 | The mock must not share user-bus events between tabs. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | 1805 | Comment | Kept | REQ-5, INV-7 | A hidden status must not destroy its open Review dialog. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_view.js` | 490 | Comment | Kept | REQ-5, INV-7 | The stock notification makes a second desktop subscription unnecessary. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 1144 | Comment | Kept | REQ-1/4/5, INV-4/7, D3 | The idle batch cannot overwrite choices from a newer reply. |
+| `addons/crm/static/src/offline/crm_keyed_orm.js` | 295–297 | Docstring | Trimmed | REQ-1/2/3/4, INV-1/3/4/5/7 | Distinguishes queued save, delete and archive results without restating live behavior. |
+| `addons/crm/static/src/offline/crm_offline_gate.js` | 337 | Docstring | Trimmed | REQ-2/4/5, INV-5 | Disposal releases listeners and restores control annotations. |
+| `addons/crm/static/src/offline/crm_offline_service.js` | 2780 | Comment | Trimmed | REQ-1/2/3/4/5, INV-4/5/7 | Names localStorage as the independent failure point. |
+| `addons/crm/static/src/offline/crm_offline_store.js` | 383 | Docstring | Trimmed | REQ-1/4, INV-4/6 | Keeps live company ordering and the null result; drops per-load call instructions. |
+| `addons/crm/static/src/views/crm_form/crm_form.js` | 574 | Comment | Trimmed | REQ-1/2/3/4/5, INV-1/4/5/7, D14/D17/D18 | Rejection or pause can release a deferred read. |
 | `addons/crm/tests/offline_gate/cdp_client.py` | 695 | Docstring | Trimmed | REQ-7 | Keeps the persistent fixture scope and the limit on browser evidence. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1451 | Docstring | Trimmed | REQ-7 | Warns that the returned value is not redacted; drops the method description. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1973 | Docstring | Trimmed | REQ-7 | Separates stored inventory from what the selected tab can read. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1455 | Docstring | Trimmed | REQ-7 | Warns that the returned value is not redacted; drops the method description. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1977 | Docstring | Trimmed | REQ-7 | Separates stored inventory from what the selected tab can read. |
 | `addons/crm/tests/offline_gate/parity.py` | 638 | Docstring | Trimmed | REQ-5/7, INV-7 | Distinguishes a contradicted setup assertion from missing evidence. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 560 | Docstring | Trimmed | REQ-7, INV-3 | Keeps the lock lifetime; drops the caller's optional rollback sampling. |
-| `addons/crm/tests/offline_gate/run_gate.py` | 2540 | Docstring | Trimmed | REQ-7/8 | Keeps the nonzero exit contract; drops the CLI command summary. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 452 | Comment | Trimmed | REQ-7 | Explains why the phone sheet is not ready for a tap during its animation. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 3344 | Comment | Trimmed | REQ-7 | Explains why the offline card menu may need to be reopened. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 4779 | Docstring | Trimmed | REQ-7 | Names the primary-run prerequisite instead of listing checks. |
-| `addons/crm/tests/offline_gate/scenarios.py` | 5508 | Docstring | Trimmed | REQ-7 | Keeps the per-check verdicts and distinguishes missing prerequisites. |
+| `addons/crm/tests/offline_gate/run_gate.py` | 2577 | Docstring | Trimmed | REQ-7/8 | Keeps the nonzero exit contract; drops the CLI command summary. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 558 | Comment | Trimmed | REQ-7 | Explains why the phone sheet is not ready for a tap during its animation. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 3675 | Comment | Trimmed | REQ-7 | Explains why the offline card menu may need to be reopened. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 5146 | Docstring | Trimmed | REQ-7 | Names the primary-run prerequisite instead of listing checks. |
+| `addons/crm/tests/offline_gate/scenarios.py` | 5882 | Docstring | Trimmed | REQ-7 | Keeps the per-check verdicts and distinguishes missing prerequisites. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 404 (site) | Docstring | Removed | REQ-7, INV-3 | The method name and one snapshot query already explain the contract. |
 | `addons/crm/tests/offline_gate/pg_observer.py` | 488 (site) | Docstring | Removed | REQ-7, INV-3 | The observer contract and method name already identify the committed lookup. |
 | `addons/web/static/src/core/offline/offline_plugin.js` | 134 (site) | Comment | Removed | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The exact pinned delete-and-reinsert explanation replaces this paraphrase. |
-| `addons/web/static/src/service_worker.js` | 747 (site) | Comment | Removed | REQ-1/4/5, INV-4/7, D15/D16 | The exact pinned browser fallback note replaces this paraphrase. |
-| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 1448 (pin 28) | Comment | Restored from pin | REQ-2/3, INV-1/2/5, D13 | A successful online multi-card move still selects one lead for the reward check. |
-| `addons/crm/static/src/views/crm_search_model.js` | 365 (pin 86) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The context flag still tells the view whether to render the native team switcher. |
-| `addons/crm/static/src/views/crm_search_model.js` | 645 (pin 219) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still restores non-team facets separately. |
-| `addons/crm/static/src/views/crm_search_model.js` | 646 (pin 220) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still suppresses intermediate notifications during facet restoration. |
-| `addons/crm/static/src/views/crm_search_model.js` | 649 (pin 223) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still restores the team after restoring the other facets. |
-| `addons/web/static/src/core/network/rpc_cache.js` | 951 (pin 89) | Comment | Restored from pin | REQ-1/4, INV-4/7, D18 | The ordinary RPC cache constructor still enforces the disk budget. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 134 (pin 260) | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Deleting and reinserting a search still records recency. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 137 (pin 259) | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | A repeated visit still keeps the first saved search instead of a custom-filter version. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 258 (pin 65) | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The same timeout slot still tracks repeated offline pings. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 417–431 (pin 121–135) | Docstring | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The method still sets the status, starts the UI and connection checks, and reads saved visits. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 453 (pin 158) | Comment | Restored from pin | REQ-3, INV-2/4, D11/D12 | Going offline still starts repeat reachability checks. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 483 (pin 163) | Comment | Restored from pin | REQ-3, INV-2/4, D11/D12 | The ping delay still grows by the same randomized backoff formula. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 549 (pin 211) | Comment | Restored from pin | REQ-1/4, INV-4, D2 | Reversal still makes the newer visit win ties between equal counts. |
-| `addons/web/static/src/core/offline/offline_plugin.js` | 1321–1325 (pin 380–384) | Docstring | Restored from pin | REQ-1/4, INV-4, D2 | The plugin still fills the visited structure from IndexedDB for the relevant owner. |
-| `addons/web/static/src/service_worker.js` | 804 (pin 133) | Comment | Restored from pin | REQ-1/4, INV-4/7, D15/D16 | The Accept fallback still covers browsers that omit navigation mode. |
+| `addons/web/static/src/service_worker.js` | 909 (site) | Comment | Removed | REQ-1/4/5, INV-4/7, D15/D16 | The exact pinned browser fallback note replaces this paraphrase. |
+| `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 1760 (pin 28) | Comment | Restored from pin | REQ-2/3, INV-1/2/5, D13 | A successful online multi-card move still selects one lead for the reward check. |
+| `addons/crm/static/src/views/crm_search_model.js` | 467 (pin 86) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The context flag still tells the view whether to render the native team switcher. |
+| `addons/crm/static/src/views/crm_search_model.js` | 800 (pin 219) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still restores non-team facets separately. |
+| `addons/crm/static/src/views/crm_search_model.js` | 801 (pin 220) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still suppresses intermediate notifications during facet restoration. |
+| `addons/crm/static/src/views/crm_search_model.js` | 804 (pin 223) | Comment | Restored from pin | REQ-1/4, INV-4/7, D2 | The online branch still restores the team after restoring the other facets. |
+| `addons/web/static/src/core/network/rpc_cache.js` | 1128 (pin 89) | Comment | Restored from pin | REQ-1/4, INV-4/7, D18 | The ordinary RPC cache constructor still enforces the disk budget. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 137 | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | Deleting and reinserting a search still records recency. Pin line 260. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 140 | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | A repeated visit still keeps the first saved search instead of a custom-filter version. Pin line 259. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 341 (pin 65) | Comment | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The same timeout slot still tracks repeated offline pings. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 506–520 (pin 121–135) | Docstring | Restored from pin | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The method still sets the status, starts the UI and connection checks, and reads saved visits. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 542 (pin 158) | Comment | Restored from pin | REQ-3, INV-2/4, D11/D12 | Going offline still starts repeat reachability checks. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 572 | Comment | Restored from pin | REQ-3, INV-2/4, D11/D12 | The ping delay still grows by the same randomized backoff formula. Pin line 163. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 641 | Comment | Restored from pin | REQ-1/4, INV-4, D2 | Reversal still makes the newer visit win ties between equal counts. Pin line 211. |
+| `addons/web/static/src/core/offline/offline_plugin.js` | 1648–1652 (pin 380–384) | Docstring | Restored from pin | REQ-1/4, INV-4, D2 | The plugin still fills the visited structure from IndexedDB for the relevant owner. |
+| `addons/web/static/src/service_worker.js` | 911 (pin 133) | Comment | Restored from pin | REQ-1/4, INV-4/7, D15/D16 | The Accept fallback still covers browsers that omit navigation mode. |
 | `addons/crm/static/src/views/crm_form/crm_form.js` | 6–22 (pin) | Docstring | Removed from pin | REQ-2/3/4, INV-1/3/4/5, D13 | Partner augmentation has its own helper; offline and urgent saves do not follow the old reward path. |
 | `addons/crm/static/src/views/crm_form/crm_form.js` | 30 (pin), 31 (pin), 35 (pin), 36 (pin) | Comment | Removed from pin | REQ-2/3/4, INV-1/3/4/5, D13 | One shared flag expression replaces the separate email and phone branches. |
 | `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 12–17 (pin) | Docstring | Removed from pin | REQ-2/3, INV-1/2/5, D13 | A move can now fail, queue or return another record ID; the effect is online-only. |
@@ -770,8 +881,17 @@ The table keeps the earlier trim, removal and restoration decisions and updates 
 | `addons/web/static/src/service_worker.js` | 45 (pin) | Comment | Removed from pin | REQ-1/4, INV-4, D15 | Session information belongs to an owner-bound shell generation, not a single worker variable. |
 | `addons/web/static/src/service_worker.js` | 62 (pin) | Comment | Removed from pin | REQ-1/4, INV-4, D15 | Offline navigation checks a verified generation and falls back to the neutral page instead of recursively reading the homepage. |
 | `addons/web/static/src/start.js` | 11–13 (pin) | Comment | Removed from pin | REQ-1/4, INV-4, D4/D5/D16 | The tag now goes in when the client starts. A one-line note moved with it. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | 10–12 (pin) | Docstring | Removed from pin | REQ-1/4, INV-4, D4 | The old signature took only `reload`; the fetch now also takes the captured owner scope. |
 
 ## Prose validation
+
+### Pipeline publication and permission recovery
+
+| Text | Verdict | Scorecard |
+|---|---|---|
+| First desktop render and grouped refusal (decision log and controller trace) | **CLEAN** | V1–V12 and A1–A6, A8–A10 pass. A7 does not apply. The text distinguishes the reply from the panel mount and the denied read from a lost connection. |
+| “You don't have permission to view these pipeline results.” (helper) | **CLEAN** | V2: one sentence. V3: plain words. V6: names the permission problem without suggesting the connection is down. |
+| “Loading pipeline results...” (live search after refusal) | **CLEAN** | V2 passes: three words. V3 passes: familiar terms. V6 passes: says the live search is still running, not that access was refused or the connection was lost. |
 
 Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced weight. Short-form review scores V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean). Code, inline code and credited quotations are excluded. This section is the validator record, not part of the prose scored for this review.
 
@@ -785,6 +905,8 @@ Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced wei
 | V7–V8; A3, A8, A10 | Pass | Results name the logs, keep the focused runs separate from the release gates and state which limits remain open. Trace rows pair the source and target keys. |
 | V1, V5, V9–V12; A4–A6 | Pass | The decisions name the reason and risk without overstating the evidence. |
 | A7 | Not applicable | No dialogue. |
+
+The sentences revised to merge this text with the later offline fixes also score **CLEAN**. They tie each recorded count to its revision and do not present it as a result for the merged tree.
 
 | First-pass passage and score | Applied rewrite | Why |
 | --- | --- | --- |
@@ -1012,6 +1134,7 @@ The recorded reviews check whether the text respects people (V9), helps readers 
 | Touch timing, canceled drag and phone form dispositions | **CLEAN**. V1–V12 and A1–A6/A8–A10 passed; no violations or rewrites. | Pass | Not applicable | Earlier review of the three dispositions, not of the release verdicts. |
 | Focused F1/F2 follow-up and revised decision rows | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass; no violations. | Pass | Not applicable | Earlier working-tree prose review. |
 | Legacy queue and healthy desktop cache decisions | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. No rewrites needed. | V9–V11 pass; V12 does not apply. | Not applicable | Changed rows explain why the legacy model must be inspected, why an unavailable list cannot authorize replay, and why cache pairing still rejects extra operations. |
+| CRB1-F05 decision, S03 mapping and PR disposition | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass. No violations or rewrites. | V9–V11 pass; V12 does not apply. | Not applicable | The changed text separates whole-value retrieval from model-only decoding, preserves unclaimed replay, and explains why the earlier F9 probe could not show zero reads. |
 | Checkpoint release evidence wording | **CLEAN**. V1–V8 and A1–A6/A8–A10 pass; no violations. | Pass | Not applicable | The revised report and PR name the measured figures and separate them from missing proof. The review did not score unchanged sibling text. |
 
 The quotes and rewrites below are from the earlier reviews. No new violation or rewrite was recorded for V9–V12 or A7.
@@ -1246,6 +1369,26 @@ For both rows, V1–V12 and A1–A6/A8–A10 pass except as noted. A7 does not a
 | [Kanban Assign control](../static/src/views/crm_kanban/crm_kanban_view.js) and [worker sign-in notice](../../web/static/src/service_worker.js) | **CLEAN** | Pass: state the action first. | Pass: reuse familiar terms. | Pass: name the command or the action needed to resume sending. |
 | Reused waiting and queue status, pending-create refusal, configuration refusal and storage notice | **CLEAN** | Pass: concise status or instruction. | Pass: no implementation detail. | Pass: say what is waiting, what is unavailable or what the browser may remove. |
 
+#### Guard decision follow-up (VER-F03)
+
+**Technical · NEEDS WORK → CLEAN.** The four revised decision rows had two hard and two soft findings. The new Waiting native text row was **CLEAN** on its first pass. This Asimov and Vonnegut review covers only these five rows in `offline_decision_log.md`.
+
+| Principles | First pass | Recheck |
+| --- | --- | --- |
+| V2, V3, V7; A2–A3, A8–A10 | Pass | Pass: short sentences separate the guarded target from the related record, and the first reply from replay. |
+| V6; A1 | V6: one hard, two soft. A1: one hard. See the exact passages below. | Pass: the rows name what rolls back, what the ledger stores, and when the rep sees native text. |
+| V1, V4, V5, V8–V12; A4–A6 | Pass | Pass: the rows lead with the choice and state its cost without ornament. |
+| A7 | Not applicable | No dialogue. |
+
+| Principle | Exact earlier passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Related record errors · A1 Plate Glass Clarity (hard) | “Store the business reason with its exception code when a readable target was not the cause.” | “For a target-family error classified as `business`, store an empty JSON object (`{}`) in `res_ids`.” | Names the stored marker without implying that the exception code changes. |
+| Concurrent fields and activities · V6 Say what you mean (hard) | “Preserve native `False` for completed activities; roll back orphan cleanup and report the activity as unavailable.” | “Keep native `False` for activities already marked done. Roll back cleanup if the lead is gone.” | Separates an already-completed activity from a related failure on a readable activity. |
+| Refusals, retry and discard · V6 Say what you mean (soft) | “Protected form and kanban callers get a local failure with the fixed reason, so the UI cannot show server diagnostics.” | “The sender keeps the live business error separate from the fixed reason used in Review.” | Distinguishes the waiting caller's explanation from the reason kept for later. |
+| Queued note callbacks and first refusals · V6 Say what you mean (soft) | “A protected refusal shows a fixed reason rather than the server's detailed explanation.” | “Deferred notes and activity completions show only the fixed reason.” | Limits the claim to deferred work instead of implying that CRM hides every first refusal. |
+
+The path eligibility, defaults, readiness, fixture, deduplication, fence, and diagnostic decisions also score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass: the rows distinguish stock overrides from unsafe automation, the retained result from new admission, and guarded log filtering from ordinary logging. A7 does not apply. No rewrites were required for those final rows.
+
 ### Technical text: Review decisions
 
 **CLEAN → CLEAN.** This Asimov review covers only “Review focus and isolation” and “Review page recovery” in `offline_decision_log.md`. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
@@ -1473,6 +1616,10 @@ The decision log, report, S04/B04 and trace changes recorded in `093862f56de` sc
 
 The late refresh decision row, the C02/C03 rows and the Kanban header hunk row score **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The text says which saved copies a refresh keeps and why removing one lead field does not withhold saved chatter. No rewrites are needed.
 
+### Technical text: Stock CRM write refusals
+
+The revised decision row scores **CLEAN**. V1–V12 and A1–A6/A8–A10 pass; A7 does not apply. The row names the missing toolbar metadata, explains where the wizard supplies it, and states what the user sees before that happens. No rewrites are needed.
+
 ### Technical text: CRM Hoot fixture timing
 
 Rule 3 (Asimov): the [offline Hoot fixture timing decision](offline_decision_log.md) and the [scoped CRM Hoot fixture replay](offline_report.md#scoped-crm-hoot-fixture-replay) each score **CLEAN**. The decision names what the fixtures control and what stays native. The replay record separates the observed counts from P3 and states what the run does not prove. The review weights V2, V3, V6 and V7 most, and V1 and V5 less.
@@ -1522,6 +1669,10 @@ The decision row scores **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does 
 ### Form review: decisions and labels
 
 The form and progress [decision rows](offline_decision_log.md) score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. Each row names the alternative and the cost. The neutral breadcrumb `Lead` and the progress label `Progress filter unavailable: 1 Planned` score **CLEAN** for V2, V3 and V6. The filter label names the action and keeps the count. No revisions were needed.
+
+### Offline control feedback: prose review
+
+The three [decision rows](offline_decision_log.md) on refused actions, the Why region and chatter search score **CLEAN**. V1–V12, A1–A6 and A8–A10 pass; A7 does not apply. Each row names the alternative and what it would cost the rep. The changes reuse existing translated UI copy.
 
 ### Technical text: saved chatter repair
 
@@ -1681,6 +1832,13 @@ The Asimov review covers the action-plugin report row and the two decision rows 
 
 **CLEAN.** The stage clock and generated ID decisions and the reconnection report changes pass V1–V12 and A1–A6/A8–A10. A7 does not apply. The text distinguishes fixture preparation from native writes and the focused checks from a full matrix run.
 
+### Reconnection evidence integrity: prose review
+
+| Text | Verdict | Principle scores |
+| --- | --- | --- |
+| Invariant, retry attribution, rollback and legacy-read decisions; matrix and F9 evidence | **CLEAN** | V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. The text separates observed failures, unreached assertions and prior diagnostic runs. |
+| New gate diagnostics | **CLEAN** | V2, V3 and V6 pass. Each diagnostic identifies the missing observation or the comparison that failed. |
+
 ### Phone drag in the reconnection gate: prose review
 
 **CLEAN.** Both decision-log rows pass V1–V12 and A1–A6/A8–A10; A7 does not apply. The two drop diagnostics pass V2, V3 and V6. They distinguish where the card appeared from where the replay committed it. No rewrites were needed.
@@ -1740,6 +1898,28 @@ The Asimov review covers the action-plugin report row and the two decision rows 
 | A7 Functional Dialogue | Not applicable | Not applicable |
 
 **Applied rewrite (V3/V6).** “If membership is unresolved, check the snapshot for this tap without publishing bulk membership.” became “If the board has not checked whether the lead is saved, check just that lead without changing the board's saved-lead list.” The rewrite explains both checks without requiring the reader to know how membership is stored.
+
+### Technical text: keyed sender and saved choices
+
+**Verdict: CLEAN for each passage.** This pre-merge Asimov review covers six decision rows, the J02 mapping and this PR's matching notes. Row names identify the passages below; the original line numbers refer to the review revision. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. V1–V12 and A1–A6/A8–A10 pass for each passage except as noted. A7 does not apply because there is no dialogue. These are prose scores, not runtime results.
+
+| Text | Verdict | Scorecard |
+| --- | --- | --- |
+| Saved autocomplete choices (`offline_decision_log.md:171`) | **CLEAN** | No violations. The row distinguishes in-memory session choices from durable owner choices and states what closes the menu. |
+| Trace and launch boundaries (`offline_decision_log.md:106`) | **CLEAN** | V7 (Pity the reader): soft. The sender tries to save reply evidence before retirement but does not require those writes to succeed. |
+| Saved choices beyond the store (`offline_decision_log.md:318`) | **CLEAN** | V3 (Keep it simple): soft. The row names the action module and what the stock picker still does. |
+| Worker-boot reconnect (`offline_decision_log.md:319`) | **CLEAN** | V7 (Pity the reader): soft. The decision separates the first scope check from the paint wait on later checks. |
+| Guard registry change (`offline_decision_log.md:320`) | **CLEAN** | No violations. The decision names the trigger, the checks that release the hold and what happens if the refresh fails. |
+| Trace write failure (`offline_decision_log.md:321`) | **CLEAN** | A2 (Short Words, Simple Structures): soft. The row distinguishes the attempt that retired the entry from an abandoned peer attempt. |
+| Traceability matrix, J02 | **CLEAN** | No violations. The row names the counter key and marker fields and separates retirement from acknowledgement. |
+| PR source notes, exact-pin correction and first-paint disposition | **CLEAN** | No violations. The notes separate source behavior from runtime evidence and the current comparison from the historical audit. |
+
+| Principle | Exact passage | Suggested rewrite | Why |
+| --- | --- | --- | --- |
+| V7 Pity the reader (soft) | “If the trace writes fail, try the existing scope fallback and reconcile it at boot.” | “If the trace writes fail, try saving the reply evidence in the scope store and read it back at boot.” | Names what the fallback stores and what boot recovers. |
+| V3 Keep it simple (soft) | “Bind it to the stock relational picker and guard the publication of its saved results.” | “Use the adapter in the stock relational picker to check saved results before showing them.” | Says when the check runs in plain terms. |
+| V7 Pity the reader (soft) | “Later checks still wait for the render.” | “Later checks wait for mounted views to hide saved data.” | Names what the paint wait lets the views do. |
+| A2 Short Words, Simple Structures (soft) | “A reply without either a committed retirement marker or durable trace evidence cannot be distinguished from another unfinished attempt once its writer disappears.” | “After its writer exits, only a committed retirement marker or saved trace evidence distinguishes the reply from an unfinished attempt.” | Puts the condition first and names the two records that can resolve the doubt. |
 
 ### Technical text: saved reads, Lost and queue evidence
 
@@ -1842,6 +2022,61 @@ This Asimov review covers only two rows in `offline_decision_log.md`. On recheck
 | Stage descriptions · A1 Plate Glass Clarity (soft) | “Check connectivity in the CRM header when the stock hover delay ends.” | “Skip the tooltip in the CRM header if CRM is degraded when the hover delay ends.” | States the existing CRM condition and what the header does without suggesting a network probe. |
 | Stage descriptions · V6 Say what you mean (hard) | “The description is not shown while degraded, even after an earlier online hover.” | “While degraded, new hovers can't show even previously loaded descriptions.” | Limits the claim to new hovers rather than implying the header dismisses a tooltip already open. |
 
+### Lead form and Chatter prose validation
+
+**Technical · Asimov.** These seven [decision rows](offline_decision_log.md) pass V1–V12 and A1–A6/A8–A10 on recheck. A7 (Functional Dialogue) does not apply. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
+
+| Decision | Final verdict | What the review checked |
+| --- | --- | --- |
+| Stock form create payload | **CLEAN** | Separates draft matching, guarded values and the ordinary online fallback. |
+| Pending phone display | **CLEAN** | Distinguishes the accepted value from the old formatting and covers clearing the number. |
+| Per-fetch chatter | **CLEAN** | Distinguishes saved reads from live replacements and names when other details may arrive. |
+| Chatter read refusal | **CLEAN** | Names what stays usable and what a scoped attachment read can establish. |
+| Healthy desktop Chatter transcript | **CLEAN** | Limits the native transcript to ordinary healthy desktop use; scoped reads still filter files. |
+| First paint of CRM chatter | **CLEAN** | Separates early messages, saved rendering and the queue check without claiming a measured speedup. |
+| Retry a failed opening page | **CLEAN** | Names the button, the condition that clears the notice and the limit on a late failure. |
+
+Two draft passages had soft violations; each row was **CLEAN → CLEAN**. The other principles passed on the first review.
+
+| Decision and principle | Exact draft passage | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Chatter read refusal · V6 Say what you mean; A8 Anticipate Reader Questions | “A current attachment reply provides proof without another request.” | “In scoped history, use the current attachment list to check linked files without another request.” | Names what the reply can establish and limits the claim to the scoped path. |
+| First paint · V3 Keep it simple; A2 Short Words, Simple Structures | “Hydrate the first saved rows separately and mount older widgets in frame-sized batches.” | “Restore the newest saved messages first and add older ones in later frames.” | Names the messages and their order without making readers translate widget jargon. |
+
+**Short-form · Vonnegut.** All four added strings in `crm_chatter_offline.xml` pass V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean). No rewrites.
+
+| Status | Exact UI copy | Verdict |
+| --- | --- | --- |
+| Other Chatter details unavailable | Activities and other history details are unavailable. | **CLEAN** |
+| Some files unavailable | Some attachments are unavailable. | **CLEAN** |
+| Whole history unavailable | History is unavailable right now. | **CLEAN** |
+| Older page failed | Some messages didn't load. Select Load More to try again. | **CLEAN** |
+
+S4 remains **failed**. This prose review does not establish desktop release parity.
+
+**Desktop peer history refresh · CLEAN.** The merged decision row passes V1–V12 and A1–A6/A8–A10. A7 does not apply. It names the late reply, the scope check and the cost of the extra ordering. No rewrites or new UI copy.
+
+### Technical text: service and saved leads checkpoint
+
+The Asimov review covers the five changed rows in the [decision log](offline_decision_log.md), C02 and the reconnect paragraph in the [traceability matrix](offline_traceability.md), and this PR's [dispositions](#service-and-saved-leads-checkpoint-dispositions) and [hunk trace](#service-and-saved-leads-checkpoint-hunk-trace). V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. The wave changes no shipped user-facing strings. The gate reuses existing `_t` reasons.
+
+| Principle | Decision log | Persistence trace | PR dispositions and hunk trace |
+| --- | --- | --- | --- |
+| V1 Find a subject you care about; V5 Sound like yourself | Pass | Pass | Pass |
+| V2 Do not ramble; V4 Have the guts to cut | Pass | Pass | Pass |
+| V3 Keep it simple | Pass | One soft finding | Pass |
+| V6 Say what you mean | Pass | Pass | Pass |
+| V7 Pity the reader; V8 Start close to the end | Pass | Pass | Pass |
+| V9 Dignity; V10 Indifference; V11 Indianapolis; V12 Humor as trust signal | Pass | Pass | Pass |
+| A1 Plate Glass Clarity | Pass | Pass | Pass |
+| A2 Short Words, Simple Structures | Pass | One soft finding | Pass |
+| A3 Logical Sequence; A4 Ideas Carry the Weight; A5 Conversational Informality; A6 No Ornamental Language | Pass | Pass | Pass |
+| A7 Functional Dialogue | Not applicable | Not applicable | Not applicable |
+| A8 Anticipate Reader Questions; A9 Efficiency Over Polish; A10 Respect the Reader's Intelligence | Pass | Pass | Pass |
+| Overall | **CLEAN** | **CLEAN** | **CLEAN** |
+
+**C02 · V3 Keep it simple and A2 Short Words, Simple Structures (soft).** “A last-settled write can replace an older copy only under the checked access version or one that its own field removals replaced.” Suggested rewrite: “After a write settles, a fresh form read can replace the older copy. The access version must still match, unless that refresh advanced it by removing denied fields.” The rewrite separates what updates the copy from the check that allows the update. This review leaves the matrix unchanged.
+
 ### Technical text: viewport tour fixtures and results
 
 This review covers the Phone tour fixture and P3 mobile tour fixture [decisions](offline_decision_log.md), the [report](offline_report.md#run-setup) commands and results, and the [delivered hunk trace](#delivered-hunk-trace). V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. All unlisted first-pass principles and all applicable principles on recheck (V1–V12, A1–A6 and A8–A10) pass. A7 does not apply: no dialogue.
@@ -1859,4 +2094,93 @@ This review covers the Phone tour fixture and P3 mobile tour fixture [decisions]
 
 ### Technical text: merged menu trace and ranges
 
-**CLEAN.** This Asimov review covers the introductions to the [delivered hunk trace](#delivered-hunk-trace) and its added paths, the reworded menu coordinate and test-scope notes, and the `/crm` revision label in the [report](offline_report.md#release-preconditions). V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. V1–V12, A1–A6 and A8–A10 pass. A7 does not apply: no dialogue. The text separates the historical counts from the current ones and names the three rows the menu trace replaces. No rewrites are needed.
+**CLEAN.** The menu integration's Asimov review covered the introductions to the [delivered hunk trace](#delivered-hunk-trace) and its added paths, the menu coordinates and test scope, and the `/crm` revision label in the [report](offline_report.md#release-preconditions). V2, V3, V6 and V7 carried the most weight; V1 and V5 carried less. V1–V12, A1–A6 and A8–A10 passed. A7 did not apply: no dialogue. The review distinguished the two recorded counts and named the three rows the menu trace replaced. It found no rewrites necessary.
+
+### Technical text: current hunk trace
+
+**CLEAN.** The Asimov review covers the revised [delivered hunk trace](#delivered-hunk-trace). Inline code is excluded.
+
+| Principles | Verdict | Evidence |
+| --- | --- | --- |
+| V2, V3, V6, V7; A1–A3, A8–A10 | Pass | The trace leads with the current counts and command, then separates the checkpoint deltas and the release pin. Each revised row names the hook and what it does. |
+| V1, V4, V5, V8–V12; A4–A6 | Pass | Short, direct descriptions state the behavior without treating scope departures as approvals. |
+| A7 | Not applicable | No dialogue. |
+
+### Technical text: current comment audit
+
+**CLEAN.** V1–V12, A1–A6 and A8–A10 pass for the [comment audit](#comment-and-docstring-audit) and the release, timing, F2 and progress notes. A7 does not apply: no dialogue. The audit names the source revision and base. The notes distinguish current behavior from recorded verdicts.
+
+| Piece and principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Baseline count · V6 Say what you mean; A1 Plate Glass Clarity (soft) | “It also found 36 baseline differences on the removed side.” | “It also found 37 baseline blocks that were removed or changed.” | Names what the parser counts and gives the current total. |
+
+### Prose validation: journal keys and trace cleanup
+
+The Asimov review covers only the trace cleanup and queue-key decision rows in `offline_decision_log.md` and the J05 row and drain notes in `offline_traceability.md`. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. These are wording verdicts, not test results.
+
+| Technical text | First pass | Recheck |
+| --- | --- | --- |
+| Trace cleanup when a send does not start | **NEEDS WORK**: V2, V6, V7, A1, A8 and A9 soft. | **CLEAN**: separates the dispatch result, the two cleanup writes and the boot fallback. |
+| Queue key after drain | **NEEDS WORK**: V6 and A1 hard; V7 and A8 soft. | **CLEAN**: distinguishes clearing recovery at drain from retaining it for queued work when the epoch ends. |
+| J05 and drain notes | **NEEDS WORK**: V6 and A1 hard; V7 and A8 soft. The one-retry note passed without a rewrite. | **CLEAN**: names the sources, slots and checks before the wrapped copy can return. |
+
+All applicable first-pass principles pass except those listed above. On reread, each technical piece scores as follows:
+
+| Principles | Final score |
+| --- | --- |
+| V2 Do not ramble; V3 Keep it simple; V6 Say what you mean; V7 Pity the reader | Pass. Each sentence names an action or condition; the first cell of each row gives the decision or mapping. |
+| V1 Find a subject you care about; V4 Have the guts to cut; V5 Sound like yourself; V8 Start close to the end | Pass. The rows lead with the change and state the risk without hedging or padding. |
+| V9 The Dignity Test; V10 The Indifference Detector; V11 The Indianapolis Test; V12 Humor as Trust Signal | Pass. The explanation treats the owner as a person, uses the terms teammates use, and states the limits plainly. |
+| A1 Plate Glass Clarity; A2 Short Words, Simple Structures; A3 Logical Sequence | Pass. The text names what is cleared or kept before it explains the next send or sign-in. |
+| A4 Ideas Carry the Weight; A5 Conversational Informality; A6 No Ornamental Language | Pass. Direct verbs carry the explanation without formality or ornament. |
+| A7 Functional Dialogue | Not applicable: no dialogue. |
+| A8 Anticipate Reader Questions; A9 Efficiency Over Polish; A10 Respect the Reader's Intelligence | Pass. The text explains what happens when cleanup fails or a page lacks the in-memory pair, without re-explaining IndexedDB. |
+
+| Passage and principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| Trace cleanup · V6 Say what you mean; A1 Plate Glass Clarity (soft) | “`startTrace` tries queue cancellation and trace settlement separately.” | “`startTrace` tries two separate writes: clear the attempt marker and record `cancelled` in the trace.” | Names the two writes rather than implying cancellation drops the queued change. |
+| Trace cleanup · V6 Say what you mean (soft) | “Warnings report the error name and trace and span IDs, plus fixed status fields for trace writes.” | “Warnings give the error name, trace ID and span ID. Trace warnings also give the fixed outcome and acknowledgement flag.” | Names the fields and which warnings carry them. |
+| Trace cleanup · V7 Pity the reader; A8 Anticipate Reader Questions (soft) | “If no trace outcome can be saved, the next boot can mark the span interrupted.” | “At boot, the journal checks spans with no saved outcome. It can mark a span `interrupted` if it belongs to an older epoch or its writer is gone.” | Explains why a boot leaves an active writer's current-epoch span open. |
+| Trace cleanup · V2 Do not ramble; A9 Efficiency Over Polish (soft) | “No request deviation. Trace cleanup is best effort when storage fails.” | “None.” | The risk cell already explains what happens if either write fails. |
+| Queue key · V6 Say what you mean; A1 Plate Glass Clarity (hard) | “On drain, keep the active epoch's usable key and remove the durable wrap. A page with the matching pair in memory restores the wrap in the strict transaction that accepts the next change.” | “After a drain, keep the active owner's usable key but delete both stored recovery slots. A page can restore the wrapped copy from memory only in the strict transaction that accepts the next change.” | Distinguishes the key that remains usable from the two recovery slots the journal clears. |
+| Queue key · V7 Pity the reader; A8 Anticipate Reader Questions (soft) | “The queue must be empty, and the epoch and key generation must match.” | “To restore the wrapped copy, the transaction checks that the owner's queue is empty and that the pair matches the active epoch and key generation.” | Names what must match the active epoch and generation, and when the journal checks it. |
+| Queue key · V6 Say what you mean; A1 Plate Glass Clarity (hard) | “A page without the pair needs authenticated readiness if no durable wrap remains. Pending work still needs the same user to sign in after the epoch ends.” | “Without a stored wrapped copy or a matching pair in memory, the page needs an authenticated readiness check before accepting a change. Ending the epoch removes the usable key but keeps stored recovery for queued work. The same owner must sign in online to recover that work.” | Separates the next intake from recovering changes already queued before the epoch ended. |
+| J05 · V7 Pity the reader; A8 Anticipate Reader Questions (soft) | “`readKey` commits with the shell's time (`J04`).” | “The journal saves `readKey`, imported from the online shell's secret, with the shell's time (`J04`).” | Restores the source of the key to the mapping instead of making readers infer it from the source IDs. |
+| J05 · V6 Say what you mean; A1 Plate Glass Clarity (soft) | “`revision` fences concurrent writes. `queueGeneration` stores the revision of the last queue-key update and fences the in-memory pair.” | “The integer `revision` detects concurrent slot updates. When `updateKeys` changes the usable key or a recovery slot, it saves the new revision as `queueGeneration`. Drain and intake leave that generation unchanged. The journal rejects an in-memory pair from a different owner epoch or key generation.” | Separates the write-revision check from the generation check that rejects an old in-memory pair. |
+
+### Technical text: publication merge
+
+**CLEAN on recheck.** The Asimov review covers the reconciled decision log, PR, report and traceability passages, not the historical text they quote. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. A7 does not apply because there is no dialogue.
+
+| Passage | First pass | Recheck |
+| --- | --- | --- |
+| Decision and traceability | **CLEAN**: V7 and A8 soft for the fallback description. | **CLEAN**: the text names the stored evidence and specifies which attempt boot can close. |
+| PR and report | **CLEAN**: V7 and A8 soft for the scope of recorded counts. | **CLEAN**: the text ties the counts to their revision and distinguishes a native read from a payload parse. |
+
+All unlisted first-pass principles and all applicable principles on recheck (V1–V12, A1–A6 and A8–A10) pass.
+
+| Exact passage | Principle | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| “If the trace writes fail, try the existing scope fallback and reconcile it at boot.” | V7 Pity the reader; A8 Anticipate Reader Questions | “If the trace writes fail, try saving the reply evidence in the scope store and read it back at boot.” | Names what the fallback saves and what boot recovers. |
+| “The same diff of the current files gives **357 hunks across 99 paths**: `home.py` and `menu_service.js` each have one hunk fewer, and `webclient_templates.xml` matches the base again.” | V7 Pity the reader; A8 Anticipate Reader Questions | “The December 27, 2026 menu integration recorded **357 hunks across 99 paths**: `home.py` and `menu_service.js` each had one fewer hunk, and `webclient_templates.xml` matched the base again.” | Ties the count to the menu record without implying the merged tree was recounted. |
+| Drain notes · V6 Say what you mean; A1 Plate Glass Clarity (hard) | “Intake does not create a key without a durable wrap.” | “Every accepted change commits with a wrapped queue key.” | States the guarantee at intake commit, not a rule about when a key is created. |
+| Drain notes · V6 Say what you mean; A1 Plate Glass Clarity (hard) | “A page can restore the pair from memory in the strict transaction that accepts a new entry.” | “The page can restore the wrapped copy from memory only in the strict transaction that accepts the next change.” | Names what the transaction restores without implying that it can proceed if the usable key is missing. |
+
+The titles for the 15 new or revised Hoot cases below score **CLEAN** for V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean). Each names the condition and expected result without test setup or internal slot names. No prose rewrites were needed.
+
+| Hoot file and case | Exact title |
+| --- | --- |
+| `offline_journal.test.js` · drain | “A drained journal keeps the active key and mappings for the next protected intake” |
+| `offline_journal.test.js` · ending | “An empty journal drops the volatile handoff on logout”; “An empty journal drops the volatile handoff on owner replacement” |
+| `offline_journal.test.js` · stale or missing recovery | “Replacing the key fences a warmed peer from restoring its old wrap”; “A missing wrap cannot be restored or replaced while unknown work is present”; “Legacy unwrapped key material does not authorize a new intake” |
+| `offline_journal.test.js` · trace cleanup | “Journal preserves the dispatch error when both cleanups fail”; “Journal preserves a declined dispatch when both cleanups fail”; “Journal clears the attempt when cancellation succeeds”; “Journal keeps an attempt when the launch callback throws” |
+| `offline_keyed_queue.test.js` · second outage | “An assured page queues through a second outage without storing an idle wrapped copy” |
+| `offline_keyed_queue.test.js` · dependent move | “A peer accepts a dependent move after drain: key retained”; “A peer accepts a dependent move after drain: key lost” |
+| `crm_offline_operations.test.js` · CRM readiness and replay | “CRM readiness prepares and recovers the queue key without enqueuing work”; “Desktop replay keeps the queue key for the next outage” |
+
+### Prose validation: saved RPC replies
+
+| Text | Class | Verdict | Scorecard |
+| --- | --- | --- | --- |
+| Shared storage and cold boot decisions, RPC traceability rows, Web change summary and S4 follow-up | Technical | CLEAN | V1–V12, A1–A6 and A8–A10 pass. A7 is not applicable: there is no dialogue. The report separates verified page reuse from the failed timing target. |
+| New RPC provenance and cold pipeline test titles | Short-form | CLEAN | V2, V3 and V6 pass. Each title identifies the behavior or input under test. |

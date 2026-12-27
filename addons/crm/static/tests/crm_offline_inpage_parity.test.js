@@ -26,7 +26,12 @@ class Lead extends models.Model {
     _name = "crm.lead";
     name = fields.Char();
     stage_id = fields.Many2one({ relation: "crm.stage" });
-    activity_state = fields.Selection({ selection: [["planned", "Planned"], ["today", "Today"]] });
+    activity_state = fields.Selection({
+        selection: [
+            ["planned", "Planned"],
+            ["today", "Today"],
+        ],
+    });
     _records = [
         { id: 1, name: "First", stage_id: 1, activity_state: "planned" },
         { id: 2, name: "Second", stage_id: 1, activity_state: "today" },
@@ -259,7 +264,9 @@ for (const release of ["idle", "saved read", "invalidated scope", "newer respons
 }
 
 for (const pending of [false, true]) {
-    test(`The desktop drag guard does not subscribe to ${pending ? "pending" : "ordinary"} card data`, async () => {
+    test(`The desktop drag guard does not subscribe to ${
+        pending ? "pending" : "ordinary"
+    } card data`, async () => {
         const record = { id: "datapoint_1" };
         const placeholder = { id: "local_create", crmPlaceholder: "local_create" };
         const root = proxy({
@@ -295,14 +302,16 @@ for (const pending of [false, true]) {
 }
 
 test("A kanban snapshot samples the extent and IDs without subscribing to them", () => {
-    const groups = [{
-        value: 1,
-        groupByField: { type: "many2one" },
-        count: 3,
-        records: [{ resId: 2 }, { resId: 3 }],
-        list: { offset: 1, limit: 2 },
-        isFolded: false,
-    }];
+    const groups = [
+        {
+            value: 1,
+            groupByField: { type: "many2one" },
+            count: 3,
+            records: [{ resId: 2 }, { resId: 3 }],
+            list: { offset: 1, limit: 2 },
+            isFolded: false,
+        },
+    ];
     const root = proxy({
         groups,
         config: { domain: [], groupBy: ["stage_id"], orderBy: [], context: {} },

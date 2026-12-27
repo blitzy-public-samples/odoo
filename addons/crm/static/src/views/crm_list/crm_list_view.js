@@ -1,4 +1,18 @@
-import { computed, effect, markRaw, onMounted, onPatched, onWillDestroy, onWillUnmount, proxy, signal, toRaw, untrack, useEffect, useListener } from "@odoo/owl";
+import {
+    computed,
+    effect,
+    markRaw,
+    onMounted,
+    onPatched,
+    onWillDestroy,
+    onWillUnmount,
+    proxy,
+    signal,
+    toRaw,
+    untrack,
+    useEffect,
+    useListener,
+} from "@odoo/owl";
 import { makeCrmKeyedOrm } from "@crm/offline/crm_keyed_orm";
 import { openCrmBootPipelineLead } from "@crm/offline/crm_offline_boot_check";
 import { CRM_OFFLINE_ACTIONS as A } from "@crm/offline/crm_offline_capabilities";
@@ -65,7 +79,9 @@ function withReadonlyList(List) {
         }
 
         toggleArchiveWithConfirmation(...args) {
-            return this.model.allowListWrite() ? super.toggleArchiveWithConfirmation(...args) : false;
+            return this.model.allowListWrite()
+                ? super.toggleArchiveWithConfirmation(...args)
+                : false;
         }
 
         canResequence() {
@@ -166,8 +182,10 @@ class CrmListModel extends BaseModel {
         urgentSave() {
             const { crmOffline } = this.model;
             const owner = crmOffline?.owner;
-            if (!this.model.allowListWrite() ||
-                (owner && localStorage.getItem(offlineBusyKey(owner)) !== null)) {
+            if (
+                !this.model.allowListWrite() ||
+                (owner && localStorage.getItem(offlineBusyKey(owner)) !== null)
+            ) {
                 crmOffline.announce("change_not_saved");
                 return false;
             }
@@ -189,24 +207,32 @@ class CrmListModel extends BaseModel {
         this.orm = Object.assign(Object.create(orm), {
             rpc(url, params, settings) {
                 const attempt = listReadAttempts.get(settings?.cache);
-                const uncachedRevalidation = !settings?.cache && model.crmLoad?.pending &&
-                    model.crmLoad.revalidating && listReadMethods.has(params.method);
+                const uncachedRevalidation =
+                    !settings?.cache &&
+                    model.crmLoad?.pending &&
+                    model.crmLoad.revalidating &&
+                    listReadMethods.has(params.method);
                 const revalidating = attempt?.revalidating || uncachedRevalidation;
-                const send = (url, params, settings) => orm.rpc(
-                    url, revalidating ? markKeyedRevalidationRequest(params) : params, settings
-                );
+                const send = (url, params, settings) =>
+                    orm.rpc(
+                        url,
+                        revalidating ? markKeyedRevalidationRequest(params) : params,
+                        settings
+                    );
                 const read = attempt
                     ? rpcWithReadScope(send, url, params, settings, attempt.isCurrentRead)
                     : send(url, params, settings);
                 if (attempt) {
-                    attempt.refresh = getCrmPipelineRefresh(url, params)?.then(({ error, result, savedAt }) => {
-                        const confirmed = !error && attempt.isCurrentRead();
-                        if (confirmed) {
-                            attempt.network ??= { source: "network", savedAt };
+                    attempt.refresh = getCrmPipelineRefresh(url, params)?.then(
+                        ({ error, result, savedAt }) => {
+                            const confirmed = !error && attempt.isCurrentRead();
+                            if (confirmed) {
+                                attempt.network ??= { source: "network", savedAt };
+                            }
+                            attempt.confirmed.resolve(confirmed ? result : undefined);
+                            return confirmed;
                         }
-                        attempt.confirmed.resolve(confirmed ? result : undefined);
-                        return confirmed;
-                    });
+                    );
                 }
                 return read;
             },
@@ -214,7 +240,10 @@ class CrmListModel extends BaseModel {
         this.rootLoads = new WeakMap();
         this.readState = proxy({ load: null, rendered: null });
         const ready = this.isReady;
-        this.isReady = Object.assign(computed(() => ready() && !this.hideList()), { set: ready.set });
+        this.isReady = Object.assign(
+            computed(() => ready() && !this.hideList()),
+            { set: ready.set }
+        );
         useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", async () => {
             const token = this.crmLoad;
             if (token?.held()) {
@@ -226,27 +255,33 @@ class CrmListModel extends BaseModel {
         });
         let { readRevision } = crmOffline.state;
         let degraded = crmOffline.isDegraded();
-        onWillDestroy(effect(() => {
-            const nextRevision = crmOffline.state.readRevision;
-            const nextDegraded = crmOffline.isDegraded();
-            if (nextRevision !== readRevision || nextDegraded !== degraded) {
-                const shouldReload = nextRevision !== readRevision || nextDegraded;
-                queueMicrotask(() => {
-                    if (!this.crmIsAlive()) {
-                        return;
-                    }
-                    this.notify();
-                    const token = this.crmLoad;
-                    if (shouldReload && token && (nextRevision !== token.readRevision ||
-                        (token === this.crmRendered?.token &&
-                            this.crmRendered.source?.source === "network"))) {
-                        void this.reloadCurrentList(token);
-                    }
-                });
-            }
-            readRevision = nextRevision;
-            degraded = nextDegraded;
-        }));
+        onWillDestroy(
+            effect(() => {
+                const nextRevision = crmOffline.state.readRevision;
+                const nextDegraded = crmOffline.isDegraded();
+                if (nextRevision !== readRevision || nextDegraded !== degraded) {
+                    const shouldReload = nextRevision !== readRevision || nextDegraded;
+                    queueMicrotask(() => {
+                        if (!this.crmIsAlive()) {
+                            return;
+                        }
+                        this.notify();
+                        const token = this.crmLoad;
+                        if (
+                            shouldReload &&
+                            token &&
+                            (nextRevision !== token.readRevision ||
+                                (token === this.crmRendered?.token &&
+                                    this.crmRendered.source?.source === "network"))
+                        ) {
+                            void this.reloadCurrentList(token);
+                        }
+                    });
+                }
+                readRevision = nextRevision;
+                degraded = nextDegraded;
+            })
+        );
     }
 
     get crmLoad() {
@@ -264,9 +299,14 @@ class CrmListModel extends BaseModel {
         await token.attempt?.refresh;
         return this.mutex.exec(async () => {
             const crm = this.crmOffline;
-            if (!this.crmIsAlive() || token !== this.crmLoad || crm.checkingPipelineScope ||
-                crm.revokedSelection || (crm.owner && !crm.ownerActive) ||
-                (revalidated && this.isCurrentLoad(token) && !token.reason)) {
+            if (
+                !this.crmIsAlive() ||
+                token !== this.crmLoad ||
+                crm.checkingPipelineScope ||
+                crm.revokedSelection ||
+                (crm.owner && !crm.ownerActive) ||
+                (revalidated && this.isCurrentLoad(token) && !token.reason)
+            ) {
                 return;
             }
             const update = token.rootUpdate;
@@ -291,15 +331,23 @@ class CrmListModel extends BaseModel {
 
     canResumeUpdate({ ownerEpoch, companies }) {
         const crm = this.crmOffline;
-        return !crm.isDegraded() && !crm.checkingPipelineScope && !crm.revokedSelection &&
-            crm.checkedCompanies && crm.isCurrent(crm.generation) && ownerEpoch === crm.owner?.epoch &&
+        return (
+            !crm.isDegraded() &&
+            !crm.checkingPipelineScope &&
+            !crm.revokedSelection &&
+            crm.checkedCompanies &&
+            crm.isCurrent(crm.generation) &&
+            ownerEpoch === crm.owner?.epoch &&
             companies.length === crm.companySelection.length &&
-            companies.every((id, index) => id === crm.companySelection[index]);
+            companies.every((id, index) => id === crm.companySelection[index])
+        );
     }
 
     listReadonly() {
-        return Boolean(this.crmOffline?.isDegraded() ||
-            (this.crmOffline?.owner && !this.crmOffline.ownerActive));
+        return Boolean(
+            this.crmOffline?.isDegraded() ||
+                (this.crmOffline?.owner && !this.crmOffline.ownerActive)
+        );
     }
 
     allowListWrite() {
@@ -323,15 +371,26 @@ class CrmListModel extends BaseModel {
 
     isCurrentLoad(token) {
         const crm = this.crmOffline;
-        return Boolean(token && this.crmLoad === token && this.crmIsAlive() &&
-            (crm.isLoadCurrent(token) || (!crm.owner && !crm.isDegraded() &&
-                token.generation === crm.generation && token.readRevision === crm.state.readRevision)));
+        return Boolean(
+            token &&
+                this.crmLoad === token &&
+                this.crmIsAlive() &&
+                (crm.isLoadCurrent(token) ||
+                    (!crm.owner &&
+                        !crm.isDegraded() &&
+                        token.generation === crm.generation &&
+                        token.readRevision === crm.state.readRevision))
+        );
     }
 
     mayPublish(token) {
         const crm = this.crmOffline;
-        return this.isCurrentLoad(token) && !token.attempt?.denied &&
-            !crm.checkingPipelineScope && !crm.revokedSelection;
+        return (
+            this.isCurrentLoad(token) &&
+            !token.attempt?.denied &&
+            !crm.checkingPipelineScope &&
+            !crm.revokedSelection
+        );
     }
 
     hideList() {
@@ -340,10 +399,16 @@ class CrmListModel extends BaseModel {
         if (this.crmLoad?.held()) {
             return true;
         }
-        if (!crm.isReadDegraded() && !crm.state.checking && !crm.state.awaitingScope &&
-            !crm.revokedSelection && (!crm.owner || crm.ownerActive) &&
-            (!rendered || (rendered.token.generation === crm.generation &&
-                rendered.token.readRevision === crm.state.readRevision))) {
+        if (
+            !crm.isReadDegraded() &&
+            !crm.state.checking &&
+            !crm.state.awaitingScope &&
+            !crm.revokedSelection &&
+            (!crm.owner || crm.ownerActive) &&
+            (!rendered ||
+                (rendered.token.generation === crm.generation &&
+                    rendered.token.readRevision === crm.state.readRevision))
+        ) {
             return false;
         }
         return !rendered || !crm.canUseSavedData() || !this.isCurrentLoad(rendered.token);
@@ -368,8 +433,13 @@ class CrmListModel extends BaseModel {
         const update = config[listRootUpdate];
         if (update) {
             delete config[listRootUpdate];
-            if (!this.isUpdateTarget(update.request) || update.previous !== this.crmLoad ||
-                (update.retryOf ? !this.canResumeUpdate(update.request) : !this.mayPublish(update.previous))) {
+            if (
+                !this.isUpdateTarget(update.request) ||
+                update.previous !== this.crmLoad ||
+                (update.retryOf
+                    ? !this.canResumeUpdate(update.request)
+                    : !this.mayPublish(update.previous))
+            ) {
                 throw retiredLoad;
             }
         }
@@ -379,7 +449,8 @@ class CrmListModel extends BaseModel {
         }
         const crm = this.crmOffline;
         const reload = this.crmReloadingList;
-        const reloading = update?.retryOf ?? (reload?.token === this.crmLoad ? reload?.token : null);
+        const reloading =
+            update?.retryOf ?? (reload?.token === this.crmLoad ? reload?.token : null);
         const token = crm.beginPipelineLoad(this.env.config);
         token.revalidating = Boolean(update?.retryOf || (reloading && reload?.revalidated));
         token.held = signal(Boolean(reloading?.held()));
@@ -392,22 +463,31 @@ class CrmListModel extends BaseModel {
         this.readState.load = token;
         if (update) {
             const { context, countLimit, domain, groupBy, limit, offset, orderBy } = config;
-            Object.assign(update.request.patch, deepCopy({ context, countLimit, domain, groupBy, limit, offset, orderBy }));
+            Object.assign(
+                update.request.patch,
+                deepCopy({ context, countLimit, domain, groupBy, limit, offset, orderBy })
+            );
             token.rootUpdate = update.request;
             token.pending = true;
             update.issue(token);
         }
-        return cache && {
-            ...cache,
-            ...((token.held() || token.checkedScope || crm.requiresNetworkRead()) && { noCache: true }),
-            onDiskRead: (reference) => token.diskData.set("root", reference),
-            callback: (result, changed, attempt) =>
-                this.refreshRoot(config, rootLoadProm, token, result, changed, attempt),
-        };
+        return (
+            cache && {
+                ...cache,
+                ...((token.held() || token.checkedScope || crm.requiresNetworkRead()) && {
+                    noCache: true,
+                }),
+                onDiskRead: (reference) => token.diskData.set("root", reference),
+                callback: (result, changed, attempt) =>
+                    this.refreshRoot(config, rootLoadProm, token, result, changed, attempt),
+            }
+        );
     }
 
     _cacheMany2X(config, data) {
-        cacheCrmMany2XChoices(this.crmOffline, this.offlinePlugin, () => super._cacheMany2X(config, data));
+        cacheCrmMany2XChoices(this.crmOffline, this.offlinePlugin, () =>
+            super._cacheMany2X(config, data)
+        );
     }
 
     async refreshRoot(config, rootLoadProm, token, result, changed, attempt) {
@@ -416,8 +496,11 @@ class CrmListModel extends BaseModel {
             return;
         }
         const { root, loadId } = await rootLoadProm;
-        if (!current() || loadId !== root.config.loadId ||
-            (root.id !== this.root.id && !this.useSampleModel)) {
+        if (
+            !current() ||
+            loadId !== root.config.loadId ||
+            (root.id !== this.root.id && !this.useSampleModel)
+        ) {
             return;
         }
         if (changed && !attempt.usedNetworkResult) {
@@ -455,8 +538,11 @@ class CrmListModel extends BaseModel {
         }
         const root = this.root;
         const rendered = this.crmRendered;
-        if (rendered?.token === token && ((rendered.root === root && rendered.source === source) ||
-            (rendered.source?.source === "network" && source?.source !== "network"))) {
+        if (
+            rendered?.token === token &&
+            ((rendered.root === root && rendered.source === source) ||
+                (rendered.source?.source === "network" && source?.source !== "network"))
+        ) {
             return;
         }
         if (source) {
@@ -481,17 +567,22 @@ class CrmListModel extends BaseModel {
 
     presentListRead(read, token) {
         token.pending = true;
-        token.completion = read.then(() => this.publishRoot(token), (error) => {
-            if (error !== retiredLoad) {
-                throw error;
-            }
-        }).finally(() => {
-            token.pending = false;
-            if (token.reason && this.isCurrentLoad(token)) {
-                this.notify();
-            }
-        });
-        if (token !== this.crmLoad || !this.crmIsAlive()) {
+        token.completion = read
+            .then(
+                () => this.publishRoot(token),
+                (error) => {
+                    if (error !== retiredLoad) {
+                        throw error;
+                    }
+                }
+            )
+            .finally(() => {
+                token.pending = false;
+                if (token.reason && this.isCurrentLoad(token)) {
+                    this.notify();
+                }
+            });
+        if (token !== this.crmLoad || !this.crmIsAlive() || this.env.config.crmAwaitBootData?.()) {
             return token.completion;
         }
         return this.crmPresentRead(token.completion, token, {
@@ -505,8 +596,13 @@ class CrmListModel extends BaseModel {
     }
 
     hasData() {
-        return this.crmOffline?.isDegraded() || this.crmLoad?.pending || this.crmLoad?.reason ||
-            (this.crmOffline && this.hideList()) || super.hasData();
+        return (
+            this.crmOffline?.isDegraded() ||
+            this.crmLoad?.pending ||
+            this.crmLoad?.reason ||
+            (this.crmOffline && this.hideList()) ||
+            super.hasData()
+        );
     }
 
     _createRoot(config, data) {
@@ -552,8 +648,11 @@ class CrmListModel extends BaseModel {
             ...options,
             commit: (data) => {
                 const token = this.crmLoad;
-                if (token?.rootUpdate !== request || !this.mayPublishListPage(staged, token) ||
-                    !this.isUpdateTarget(request)) {
+                if (
+                    token?.rootUpdate !== request ||
+                    !this.mayPublishListPage(staged, token) ||
+                    !this.isUpdateTarget(request)
+                ) {
                     throw retiredLoad;
                 }
                 Object.assign(config, staged);
@@ -590,17 +689,26 @@ class CrmListModel extends BaseModel {
         const attempt = { confirmed: Promise.withResolvers(), revalidating: token.revalidating };
         token.attempt = attempt;
         const savedPage = crm.isDegraded() && this.matchesSavedExtent(config);
-        const isCurrentRead = () => this.crmIsAlive() && token === this.crmLoad && token.attempt === attempt &&
-            !attempt.denied && token.readRevision === crm.state.readRevision && !isCrmReadRetired(crm, token);
+        const isCurrentRead = () =>
+            this.crmIsAlive() &&
+            token === this.crmLoad &&
+            token.attempt === attempt &&
+            !attempt.denied &&
+            token.readRevision === crm.state.readRevision &&
+            !isCrmReadRetired(crm, token);
         attempt.isCurrentRead = isCurrentRead;
         const options = cache && {
             ...cache,
             ...(savedPage && this.offlinePlugin.isOffline() && { update: "once" }),
-            noCache: token.checkedScope || (crm.isDegraded()
-                ? !savedPage
-                : cache.noCache || !token.onlinePreview),
+            noCache:
+                token.checkedScope ||
+                (crm.isDegraded() ? !savedPage : cache.noCache || !token.onlinePreview),
             errorPolicy: crmPipelineReadErrorPolicy(crm, () => {
-                if (attempt.initial?.source !== "network" && token.attempt === attempt && this.mayPublish(token)) {
+                if (
+                    attempt.initial?.source !== "network" &&
+                    token.attempt === attempt &&
+                    this.mayPublish(token)
+                ) {
                     attempt.denied = true;
                     token.held.set(true);
                     token.reason = "held_read";
@@ -616,7 +724,8 @@ class CrmListModel extends BaseModel {
                     }
                 }
             },
-            onRefreshError: (error) => !isCurrentRead() || handleCrmPipelineRefreshError(crm, token, error),
+            onRefreshError: (error) =>
+                !isCurrentRead() || handleCrmPipelineRefreshError(crm, token, error),
             callback: (result, changed) => {
                 attempt.confirmed.resolve(result);
                 return cache.callback(result, changed, attempt);
@@ -645,15 +754,23 @@ class CrmListModel extends BaseModel {
             throw retiredLoad;
         }
         token.reason = undefined;
-        return page !== data && config.groupBy.length ? this._postprocessReadGroup(config, page) : page;
+        return page !== data && config.groupBy.length
+            ? this._postprocessReadGroup(config, page)
+            : page;
     }
 
     mayPublishListPage(config, token) {
         const crm = this.crmOffline;
-        return this.mayPublish(token) && (token.attempt?.initial?.source === "network" ||
-            (!token.checkedScope && (crm.isDegraded()
-                ? this.matchesSavedExtent(config)
-                : token.onlinePreview && !token.held() && canPreviewCrmPipeline(crm, token))));
+        return (
+            this.mayPublish(token) &&
+            (token.attempt?.initial?.source === "network" ||
+                (!token.checkedScope &&
+                    (crm.isDegraded()
+                        ? this.matchesSavedExtent(config)
+                        : token.onlinePreview &&
+                          !token.held() &&
+                          canPreviewCrmPipeline(crm, token))))
+        );
     }
 
     async resolveListPage(config, data, token) {
@@ -731,10 +848,15 @@ class CrmListModel extends BaseModel {
 
     matchesSavedExtent(config) {
         const saved = this.savedPipeline();
-        return saved?.extent && saved.extent.limit === config.limit &&
-            saved.extent.offset === config.offset && ["domain", "groupBy", "orderBy"].every((key) =>
-                saved[key] == null || JSON.stringify(saved[key]) === JSON.stringify(config[key])
-            );
+        return (
+            saved?.extent &&
+            saved.extent.limit === config.limit &&
+            saved.extent.offset === config.offset &&
+            ["domain", "groupBy", "orderBy"].every(
+                (key) =>
+                    saved[key] == null || JSON.stringify(saved[key]) === JSON.stringify(config[key])
+            )
+        );
     }
 
     restoreSavedExtent(config) {
@@ -753,10 +875,12 @@ class CrmListModel extends BaseModel {
 }
 
 function copyGroups(groups) {
-    return Object.fromEntries(Object.entries(groups || {}).map(([key, group]) => [
-        key,
-        { ...group, list: { ...group.list, groups: copyGroups(group.list.groups) } },
-    ]));
+    return Object.fromEntries(
+        Object.entries(groups || {}).map(([key, group]) => [
+            key,
+            { ...group, list: { ...group.list, groups: copyGroups(group.list.groups) } },
+        ])
+    );
 }
 
 const BaseController = listView.Controller;
@@ -838,7 +962,8 @@ class CrmListController extends BaseController {
         let release;
         onMounted(() => {
             release = crmOffline.setViewContext({
-                controlFacts: (action, { target, event }) => this.crmControlFacts(action, target, event),
+                controlFacts: (action, { target, event }) =>
+                    this.crmControlFacts(action, target, event),
             });
             this.afterListRender();
         });
@@ -856,6 +981,11 @@ class CrmListController extends BaseController {
                 untrack(() => void crmOffline.refreshVisibleLeadIds(ids, rendered.token));
             }
         });
+    }
+
+    get modelOptions() {
+        const options = super.modelOptions;
+        return this.env.config.crmAwaitBootData?.() ? { ...options, lazy: false } : options;
     }
 
     get crmUsesSavedSearch() {
@@ -954,8 +1084,14 @@ class CrmListController extends BaseController {
 
     crmLeadReadToken(root) {
         const { crmRendered } = this.model;
-        if (crmRendered && crmRendered.root === root && this.model.root === root &&
-            this.model.isReady() && !this.model.useSampleModel && this.model.mayPublish(crmRendered.token)) {
+        if (
+            crmRendered &&
+            crmRendered.root === root &&
+            this.model.root === root &&
+            this.model.isReady() &&
+            !this.model.useSampleModel &&
+            this.model.mayPublish(crmRendered.token)
+        ) {
             return crmRendered.token;
         }
     }
@@ -965,7 +1101,7 @@ class CrmListController extends BaseController {
             this.crmLeadActivation = undefined;
             return super.openRecord(...arguments);
         }
-        const activation = this.crmLeadActivation = Symbol();
+        const activation = (this.crmLeadActivation = Symbol());
         const { crmOffline } = this.env;
         const { root } = this.model;
         const { resId } = record;
@@ -974,11 +1110,18 @@ class CrmListController extends BaseController {
         const action = controller?.action;
         const route = router.current;
         const { href } = location;
-        const isSelectionCurrent = () => this.crmLeadActivation === activation &&
-            crmOffline.action.currentController === controller && controller?.action === action &&
-            router.current === route && location.href === href && token && this.crmLeadReadToken(root) === token &&
-            crmOffline.canUseSavedData() && !crmOffline.isLeadRevoked(resId) &&
-            record.resId === resId && root.records.includes(record);
+        const isSelectionCurrent = () =>
+            this.crmLeadActivation === activation &&
+            crmOffline.action.currentController === controller &&
+            controller?.action === action &&
+            router.current === route &&
+            location.href === href &&
+            token &&
+            this.crmLeadReadToken(root) === token &&
+            crmOffline.canUseSavedData() &&
+            !crmOffline.isLeadRevoked(resId) &&
+            record.resId === resId &&
+            root.records.includes(record);
         if (!isSelectionCurrent()) {
             crmOffline.announce("not_saved", { navigation: true });
             return false;
@@ -1004,15 +1147,22 @@ class CrmListController extends BaseController {
             return false;
         }
         const selection = { ...options, activeIds: root.records.map(({ resId }) => resId) };
-        const opening = openCrmBootPipelineLead(crmOffline, resId, { ...selection, isSelectionCurrent });
-        if (!opening || (await opening === false && isSelectionCurrent())) {
+        const opening = openCrmBootPipelineLead(crmOffline, resId, {
+            ...selection,
+            isSelectionCurrent,
+        });
+        if (!opening || ((await opening) === false && isSelectionCurrent())) {
             this.props.selectRecord(resId, selection);
         }
     }
 
     crmControlFacts(action, target, event) {
-        if (action !== A.LEAD || !this.model.isReady() || this.model.useSampleModel ||
-            !this.rootRef()?.contains(target)) {
+        if (
+            action !== A.LEAD ||
+            !this.model.isReady() ||
+            this.model.useSampleModel ||
+            !this.rootRef()?.contains(target)
+        ) {
             return;
         }
         const { root } = this.model;
@@ -1023,17 +1173,30 @@ class CrmListController extends BaseController {
         }
         const inspection = !event || event.type === "focusin";
         const opener = ".o_data_cell:is([data-column-id], .o_list_button)";
-        const opensLead = !this.archInfo.noOpen && !root.editedRecord &&
-            !(this.model.multiEdit && record.selected) && (target.matches(opener) ||
-                (inspection && target.matches(".o_data_row") && target.querySelector(`:scope > ${opener}`)));
-        const activates = event?.type === "keydown" ? getActiveHotkey(event) === "enter" :
-            ((event?.type === "click" && event.button === 0) || (event?.type === "auxclick" && event.button === 1)) &&
-            !event.target.special_click;
+        const opensLead =
+            !this.archInfo.noOpen &&
+            !root.editedRecord &&
+            !(this.model.multiEdit && record.selected) &&
+            (target.matches(opener) ||
+                (inspection &&
+                    target.matches(".o_data_row") &&
+                    target.querySelector(`:scope > ${opener}`)));
+        const activates =
+            event?.type === "keydown"
+                ? getActiveHotkey(event) === "enter"
+                : ((event?.type === "click" && event.button === 0) ||
+                      (event?.type === "auxclick" && event.button === 1)) &&
+                  !event.target.special_click;
         if (opensLead && activates) {
             this.crmLeadActivation = undefined;
         }
-        const checkLeadMembership = opensLead && (inspection || activates) &&
-            this.env.crmOffline.isLeadMembershipUnresolved(record.resId, this.crmLeadReadToken(root));
+        const checkLeadMembership =
+            opensLead &&
+            (inspection || activates) &&
+            this.env.crmOffline.isLeadMembershipUnresolved(
+                record.resId,
+                this.crmLeadReadToken(root)
+            );
         return { leadId: record.resId, ...(checkLeadMembership && { checkLeadMembership }) };
     }
 
@@ -1053,23 +1216,31 @@ class CrmListController extends BaseController {
     captureListRender() {
         const { crmOffline, crmRendered } = this.model;
         const root = crmRendered?.root;
-        if (!this.model.isReady() || !root || this.lastCapture === crmRendered ||
+        if (
+            !this.model.isReady() ||
+            !root ||
+            this.lastCapture === crmRendered ||
             (this.model.useSampleModel ? root.count !== 0 : root.id !== this.model.root.id) ||
-            crmRendered.source?.source !== "network" || !crmOffline.canCapture() ||
-            !this.model.mayPublish(crmRendered.token)) {
+            crmRendered.source?.source !== "network" ||
+            !crmOffline.canCapture() ||
+            !this.model.mayPublish(crmRendered.token)
+        ) {
             return;
         }
         this.lastCapture = crmRendered;
         const { countLimit, context, domain, groupBy, limit, offset, orderBy } = root.config;
-        void this.env.searchModel.recordPipelineRender({
-            extent: { countLimit, limit, offset },
-            leadIds: root.records.map(({ resId }) => resId),
-            domain,
-            groupBy,
-            orderBy,
-            readContext: context,
-            savedAt: crmRendered.source.savedAt,
-        }, crmRendered.token);
+        void this.env.searchModel.recordPipelineRender(
+            {
+                extent: { countLimit, limit, offset },
+                leadIds: root.records.map(({ resId }) => resId),
+                domain,
+                groupBy,
+                orderBy,
+                readContext: context,
+                savedAt: crmRendered.source.savedAt,
+            },
+            crmRendered.token
+        );
     }
 }
 
@@ -1078,8 +1249,9 @@ class CrmListRenderer extends listView.Renderer {
         const { model } = this.props.list;
         const { crmOffline } = model;
         return crmOffline?.isDegraded()
-            ? crmOffline.isLeadSaved(record.resId) || (!this.props.archInfo.noOpen &&
-                crmOffline.isLeadMembershipUnresolved(record.resId, model.crmRendered?.token))
+            ? crmOffline.isLeadSaved(record.resId) ||
+                  (!this.props.archInfo.noOpen &&
+                      crmOffline.isLeadMembershipUnresolved(record.resId, model.crmRendered?.token))
             : super.isRecordAvailable(record);
     }
 

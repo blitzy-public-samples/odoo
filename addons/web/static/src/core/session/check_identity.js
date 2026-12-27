@@ -141,11 +141,12 @@ export class CheckIdentityDialog extends Component {
         this.formProps = {
             close: this.props.close,
         };
-        this.env.dialogData.dismiss = () => logoutWithOfflineOwner("/web/session/logout", async (confirm) => {
+        this.env.dialogData.dismiss = () =>
+            logoutWithOfflineOwner("/web/session/logout", async (confirm) => {
             const url = await post("/web/session/logout", { csrf_token: odoo.csrf_token }, "url");
-            await confirm(url);
+                await confirm(url);
             redirect(url);
-        });
+            });
     }
 }
 

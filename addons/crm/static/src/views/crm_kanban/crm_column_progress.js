@@ -35,7 +35,9 @@ export class CrmColumnProgress extends RottingColumnProgress {
         if (offline.canUseSavedData()) {
             const { generation } = offline;
             const saved = await readCachedRPC("/web/dataset/call_kw/res.users/has_group", {
-                model: "res.users", method: "has_group", args: [user.userId, group],
+                model: "res.users",
+                method: "has_group",
+                args: [user.userId, group],
                 kwargs: { context: user.context },
             });
             return saved === true && offline.isCurrent(generation) && offline.canUseSavedData();

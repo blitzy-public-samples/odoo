@@ -28,7 +28,9 @@ for (const { name, path, mode, scoped } of [
         mockLocation.assign(path);
         mockMatchMedia({ "display-mode": mode });
         const ready = Promise.withResolvers();
-        const active = Object.assign(new EventTarget(), { state: scoped ? "activating" : "activated" });
+        const active = Object.assign(new EventTarget(), {
+            state: scoped ? "activating" : "activated",
+        });
         const registration = {
             active,
             scope: `${mockLocation.origin}${scoped ? "/scoped_app/crm" : "/odoo"}`,
@@ -71,10 +73,18 @@ for (const { name, path, mode, scoped } of [
     });
 }
 
-for (const [device, claims] of ["desktop", "mobile"].flatMap((device) => [true, false].map((claims) => [device, claims]))) {
-    test(`The ${device} Pipeline checks for a controller after activation when the worker ${claims ? "claims" : "does not claim"}`, async () => {
+for (const [device, claims] of ["desktop", "mobile"].flatMap((device) =>
+    [true, false].map((claims) => [device, claims])
+)) {
+    test(`The ${device} Pipeline checks for a controller after activation when the worker ${
+        claims ? "claims" : "does not claim"
+    }`, async () => {
         mockLocation.assign("/odoo/crm");
-        patchWithCleanup(router, { get current() { return { action: "crm" }; } });
+        patchWithCleanup(router, {
+            get current() {
+                return { action: "crm" };
+            },
+        });
         const ready = Promise.withResolvers();
         const activation = Promise.withResolvers();
         const active = Object.assign(new EventTarget(), { state: "activating" });
@@ -92,7 +102,12 @@ for (const [device, claims] of ["desktop", "mobile"].flatMap((device) => [true, 
         rpcBus.addEventListener("CLEAR-CACHES", onClear);
         after(() => rpcBus.removeEventListener("CLEAR-CACHES", onClear));
         WebClient.prototype.registerServiceWorker.call({
-            env: { crmOffline: { isPhoneOrApp: () => device === "mobile", isPipelineActionRequest: (action) => action === "crm" } },
+            env: {
+                crmOffline: {
+                    isPhoneOrApp: () => device === "mobile",
+                    isPipelineActionRequest: (action) => action === "crm",
+                },
+            },
             serviceWorkerActivationResolvers: activation,
         });
         ready.resolve(registration);
@@ -114,7 +129,11 @@ for (const initiator of ["link", "css"]) {
         const emoji = `${origin}/web/assets/1234567/web.assets_emoji.min.js`;
         const icon = `${origin}/web/static/img/favicon.ico`;
         head.innerHTML = `<script src="${emoji}"></script><link rel="icon" href="${icon}">`;
-        const timing = new Map([[font, initiator], [emoji, "script"], [icon, "link"]]);
+        const timing = new Map([
+            [font, initiator],
+            [emoji, "script"],
+            [icon, "link"],
+        ]);
         expect(getCrmBootResources(head, timing)).toEqual([
             { url: font, kind: "font" },
             { url: icon, kind: "image" },
@@ -146,7 +165,9 @@ test("A healthy insecure Pipeline switch loads views after the stock leave check
         },
     });
     onRpc("crm.lead", "get_views", () => expect.step("get_views"));
-    const { env: { bus } } = await mountWithCleanup(WebClient);
+    const {
+        env: { bus },
+    } = await mountWithCleanup(WebClient);
     rpc.setCache(null);
     const action = getService("action");
     await action.doAction({
@@ -154,7 +175,10 @@ test("A healthy insecure Pipeline switch loads views after the stock leave check
         name: "Pipeline",
         res_model: "crm.lead",
         type: "ir.actions.act_window",
-        views: [[false, "kanban"], [false, "list"]],
+        views: [
+            [false, "kanban"],
+            [false, "list"],
+        ],
     });
     expect.verifySteps(["get_views"]);
 
@@ -166,10 +190,11 @@ test("A healthy insecure Pipeline switch loads views after the stock leave check
             return super.switchView(...arguments);
         },
     });
-    const beforeLeave = ({ detail }) => detail.push(() => {
-        expect.step("beforeLeave");
-        return true;
-    });
+    const beforeLeave = ({ detail }) =>
+        detail.push(() => {
+            expect.step("beforeLeave");
+            return true;
+        });
     bus.addEventListener("CLEAR-UNCOMMITTED-CHANGES", beforeLeave);
     after(() => bus.removeEventListener("CLEAR-UNCOMMITTED-CHANGES", beforeLeave));
 

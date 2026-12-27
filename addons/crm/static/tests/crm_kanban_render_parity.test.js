@@ -33,7 +33,10 @@ class Stage extends models.Model {
 
     name = fields.Char();
 
-    _records = [{ id: 1, name: "New" }, { id: 2, name: "Qualified" }];
+    _records = [
+        { id: 1, name: "New" },
+        { id: 2, name: "Qualified" },
+    ];
 }
 
 defineMailModels();

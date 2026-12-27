@@ -5,18 +5,34 @@ import { CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
 import { Chatter } from "@mail/chatter/web_portal_project/chatter";
 import { after, expect, globals, test, waitFor, waitForNone } from "@odoo/hoot";
 import { effect, proxy, signal } from "@odoo/owl";
-import { makeMockServer, makeTestApp, mockService, mountView, patchWithCleanup } from "@web/../tests/web_test_helpers";
+import {
+    makeMockServer,
+    makeTestApp,
+    mockService,
+    mountView,
+    patchWithCleanup,
+} from "@web/../tests/web_test_helpers";
 import { importReadKey } from "@web/core/crypto";
-import { endOfflineOwner, getOfflineJournal, registerOnlineOwner } from "@web/core/offline/offline_scope";
+import {
+    endOfflineOwner,
+    getOfflineJournal,
+    registerOnlineOwner,
+} from "@web/core/offline/offline_scope";
 
 const LEAD = "crm.lead";
 
 defineCrmModels();
 
 function column(value, records, extra = {}) {
-    return proxy({ groupByField: { type: "many2one" }, value, count: 12, ...extra,
+    return proxy({
+        groupByField: { type: "many2one" },
+        value,
+        count: 12,
+        ...extra,
         list: { records, offset: 4, limit: 8 },
-        get records() { return this.list.records; },
+        get records() {
+            return this.list.records;
+        },
     });
 }
 
@@ -25,8 +41,11 @@ test("Pipeline capture reads nested pages in order without subscribing to the re
         crmUnprojectedRecords: [{ resId: 9 }, { resId: 4 }, { resId: 8 }],
     });
     const folded = column(2, [{ resId: 6 }], { isFolded: true });
-    const root = proxy({ groups: [first, folded], config: { context: {}, orderBy: [], groupBy: ["stage_id"], domain: [] },
-        offset: 0, limit: 2,
+    const root = proxy({
+        groups: [first, folded],
+        config: { context: {}, orderBy: [], groupBy: ["stage_id"], domain: [] },
+        offset: 0,
+        limit: 2,
     });
     const model = Object.create(CrmKanbanModel.prototype);
     const token = { openingInfo: { expanded: true } };
@@ -40,14 +59,22 @@ test("Pipeline capture reads nested pages in order without subscribing to the re
     const { extent, leadIds } = model._snapshotCrmPipeline(root, token);
     expect(leadIds).toEqual([9, 4, 11, 3]);
     expect(extent.openingInfo).toEqual(token.openingInfo);
-    expect(extent.columns.map(({ loadedCount, offset, limit }) => [loadedCount, offset, limit])).toEqual([
-        [3, 4, 8], [1, 4, 8], [2, 4, 8],
+    expect(
+        extent.columns.map(({ loadedCount, offset, limit }) => [loadedCount, offset, limit])
+    ).toEqual([
+        [3, 4, 8],
+        [1, 4, 8],
+        [2, 4, 8],
     ]);
 });
 
 test("Pipeline capture writes only added and removed IndexedDB references", async () => {
     const nativeCrypto = Reflect.get(globals, "crypto", window);
-    patchWithCleanup(window, { get crypto() { return nativeCrypto; } });
+    patchWithCleanup(window, {
+        get crypto() {
+            return nativeCrypto;
+        },
+    });
     const factory = window.indexedDB;
     const names = new Map();
     const suffix = nativeCrypto.randomUUID();
@@ -114,12 +141,18 @@ test("Pipeline capture writes only added and removed IndexedDB references", asyn
     const paged = { ...board, leadIds: [...ids.slice(1), 36, 36] };
     expect(await store.savePipeline(paged, { savedAt: 3 })).toBe(true);
     expect.verifySteps([["lookup", 36], "put", ["lookup", 1], "delete"]);
-    expect((await store.getRetainedLeadIds()).ids.sort((a, b) => a - b)).toEqual([...ids.slice(1), 36]);
+    expect((await store.getRetainedLeadIds()).ids.sort((a, b) => a - b)).toEqual([
+        ...ids.slice(1),
+        36,
+    ]);
     await store.invalidateLeads([1]);
     expect((await store.getPipeline(board)).leadIds).toEqual(paged.leadIds);
     await store.invalidateLeads([36]);
     expect(await store.getPipeline(board)).toBe(undefined);
-    expect.verifySteps([["lookup", 1], ["lookup", 36]]);
+    expect.verifySteps([
+        ["lookup", 1],
+        ["lookup", 36],
+    ]);
 });
 
 test("Connected lead defers status setup and history templates until needed", async () => {
@@ -146,7 +179,11 @@ test("Connected lead defers status setup and history templates until needed", as
             return super.getTemplate(name);
         },
     });
-    await mountView({ type: "form", resModel: LEAD, resId, config: { cache: false },
+    await mountView({
+        type: "form",
+        resModel: LEAD,
+        resId,
+        config: { cache: false },
         arch: `<form js_class="crm_form"><sheet><field name="name"/></sheet><chatter/></form>`,
     });
     await waitFor(".o-mail-Chatter-topbar");

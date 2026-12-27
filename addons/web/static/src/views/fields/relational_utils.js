@@ -1,17 +1,15 @@
 import {
     Component,
-    onWillDestroy,
     onWillUpdateProps,
     proxy,
     signal,
-    status,
     t,
     untrack,
     usePlugin,
     useProps,
     useScope,
 } from "@odoo/owl";
-import { AutoComplete, OPTIONS_LIFETIME } from "@web/core/autocomplete/autocomplete";
+import { AutoComplete } from "@web/core/autocomplete/autocomplete";
 import { makeContext } from "@web/core/context";
 import { Dialog } from "@web/core/dialog/dialog";
 import { _t } from "@web/core/l10n/translation";
@@ -239,7 +237,6 @@ export class Many2XAutocomplete extends Component {
         const { activeActions, resModel, update, isToMany, fieldString } = this.props;
 
         this.keepLast = new KeepLast();
-        onWillDestroy(() => this.stopWatchingSavedSearch?.());
 
         this.openMany2X =
             this.props.createAction ??
@@ -383,8 +380,7 @@ export class Many2XAutocomplete extends Component {
             deepEqual(this.previousSearch.context, context)
         ) {
             if (this.previousSearch.name === name) {
-                const { records, saved } = this.previousSearch;
-                return !saved || (await saved.isCurrent()) ? records : [];
+                return this.previousSearch.records;
             }
             if (
                 !this.previousSearch.records.length &&
@@ -395,28 +391,12 @@ export class Many2XAutocomplete extends Component {
             }
         }
         const records = await this.search(name, domain, context);
-        const saved = this.offlinePlugin.getSavedMany2XSearchResult(records);
-        if (saved && (!saved.canDisplay() || status(this) === "destroyed")) {
-            return records;
-        }
-        this.stopWatchingSavedSearch?.();
         this.previousSearch = {
             context,
             domain,
             name,
             records,
         };
-        if (saved) {
-            this.previousSearch.saved = saved;
-            const retire = () => {
-                this.previousSearch = undefined;
-                this.stopWatchingSavedSearch = undefined;
-            };
-            saved.signal.addEventListener("abort", retire, { once: true });
-            this.stopWatchingSavedSearch = () => saved.signal.removeEventListener("abort", retire);
-        } else {
-            this.stopWatchingSavedSearch = undefined;
-        }
         return records;
     }
 
@@ -454,27 +434,9 @@ export class Many2XAutocomplete extends Component {
             }
         } else {
             records = await lock(this.memoizedSearch(request));
-            const saved = this.offlinePlugin.getSavedMany2XSearchResult(records);
-            if (saved) {
-                if (!saved.canDisplay()) {
-                    return [];
-                }
-                suggestions[OPTIONS_LIFETIME] = saved.signal;
-            }
             if (records.length) {
                 for (const record of records) {
-                    const option = this.buildRecordSuggestion(request, record);
-                    if (saved && option.onSelect) {
-                        const select = option.onSelect;
-                        option.onSelect = async () => {
-                            if (
-                                (await saved.isCurrent()) && saved.canDisplay() && status(this) !== "destroyed"
-                            ) {
-                                return select();
-                            }
-                        };
-                    }
-                    suggestions.push(option);
+                    suggestions.push(this.buildRecordSuggestion(request, record));
                 }
             } else if (this.addNoRecordsSuggestion({ request, records })) {
                 suggestions.push(this.buildNoRecordsSuggestion());

@@ -35,7 +35,8 @@ const REFUSED_NATIVE = "o_crm_offline_refused_native";
 const REFUSED_OVERLAY_ENTRY = "o_crm_offline_refused_overlay_entry";
 const ANNOTATION_BATCH_SIZE = 64;
 const SHORTCUT = "[data-hotkey],[accesskey]";
-export const CRM_KANBAN_ASSIGN_SELECTOR = ".o_kanban_record .o_field_widget[name=user_id] .o_quick_assign";
+export const CRM_KANBAN_ASSIGN_SELECTOR =
+    ".o_kanban_record .o_field_widget[name=user_id] .o_quick_assign";
 const LEAD_RECORDS = ".o_kanban_record:not(button),.o_data_cell,.o_data_row";
 const EDITABLE =
     "input:not([type=hidden]),textarea,select,[contenteditable]:not([contenteditable=false])";
@@ -45,7 +46,8 @@ const ASSIGN_IN_CARD = '.o_field_many2one_avatar[name="user_id"] a.o_quick_assig
 export const KANBAN_ASSIGN = `.o_kanban_record ${ASSIGN_IN_CARD}`;
 export const ASSIGN_PICKER = ".o_m2o_tags_avatar_field_popover";
 const ASSIGN_CHOICE = ".o-autocomplete--input,.o-autocomplete [role=option]:not(.o_loading)";
-const EDITABLE_TAG_BADGE = '.o_form_view .o_field_widget[name="tag_ids"] .o_tags_input .o_tag.o_badge';
+const EDITABLE_TAG_BADGE =
+    '.o_form_view .o_field_widget[name="tag_ids"] .o_tags_input .o_tag.o_badge';
 const TAG_UNLINK = `${EDITABLE_TAG_BADGE} a.o_delete[href="#"]`;
 export const PENDING_ARTICLE = `article.o_kanban_record:has(button[${KIND}="${A.PENDING_LEAD}"])`;
 const MOBILE_COMPANY_MENU = ".o_burger_menu .o_burger_menu_companies";
@@ -99,6 +101,16 @@ const CONTROL_CONTAINER = [
     ".o-dropdown-item-unstyled-button:has(button[data-available-offline])",
 ].join(",");
 const AVAILABLE = "data-available-offline";
+const STOCK_SAVE = `button.o_form_button_save[${REFUSAL}="change_not_saved"]`;
+const MERGE_BUTTON = 'button[name="action_merge"][type="object"]';
+const MERGE_DIALOG = `.o_dialog:has(${MERGE_BUTTON})`;
+const STOCK_SAVE_DIALOG = `.o_dialog:has(${STOCK_SAVE})`;
+const STOCK_LIST_ITEM = ".o-dropdown-item[data-crm-offline-list-action]";
+const STOCK_LIST_MENU = `.o-dropdown--menu:has(${STOCK_LIST_ITEM})`;
+const NATIVE_REFUSAL_CONTROL =
+    `:is(${STOCK_SAVE},${MERGE_DIALOG} ${MERGE_BUTTON},` +
+    `${MERGE_DIALOG} .o_field_widget[name=opportunity_ids] button)`;
+const NATIVE_REFUSAL = `button.o_disabled_offline:disabled${NATIVE_REFUSAL_CONTROL}`;
 const MOBILE_LOGOUT = '.o_user_menu_mobile a[href=""]';
 const CONTROL_KINDS = [
     [
@@ -153,8 +165,10 @@ function controlKind(target) {
     if (kind) {
         return kind[1];
     }
-    if (target.matches(KANBAN_ASSIGN) ||
-        (target.closest(ASSIGN_PICKER) && target.matches(ASSIGN_CHOICE))) {
+    if (
+        target.matches(KANBAN_ASSIGN) ||
+        (target.closest(ASSIGN_PICKER) && target.matches(ASSIGN_CHOICE))
+    ) {
         return A.KANBAN_SALESPERSON;
     }
     if (target.matches(TAG_UNLINK)) {
@@ -212,8 +226,10 @@ function controlRefusal(decide, target, event, action = controlKind(target)) {
     if (markedReason) {
         return markedReason;
     }
-    if (action === A.STAGE_DRAG &&
-        target.closest(`[${REFUSED_KIND}="${A.STAGE_DRAG}"][${REFUSAL}="stage_group_required"]`)) {
+    if (
+        action === A.STAGE_DRAG &&
+        target.closest(`[${REFUSED_KIND}="${A.STAGE_DRAG}"][${REFUSAL}="stage_group_required"]`)
+    ) {
         return "stage_group_required";
     }
     const result = decide(action, { target, event }) ?? getCrmOfflineCapability(action);
@@ -229,16 +245,18 @@ const NAMED_CONNECTION_ACTION = [
     "button.o_phone_form_link[title]",
     ".o_lead_mining_menu_choices .o_lead_mining_element",
 ].join(",");
-const ADAPTIVE_GENERATE =
-    `.o_control_panel_main_buttons > ${GENERATE_BUTTON}:nth-child(n + 2 of :not(.d-none,.o_hidden,.o-control-panel-adaptive-dropdown))`;
+const ADAPTIVE_GENERATE = `.o_control_panel_main_buttons > ${GENERATE_BUTTON}:nth-child(n + 2 of :not(.d-none,.o_hidden,.o-control-panel-adaptive-dropdown))`;
 
 function hasVisibleBox(target) {
     return target.getClientRects().length > 0 && getComputedStyle(target).visibility === "visible";
 }
 
 function isGenerateBehindVisibleMore(target) {
-    if (!target.matches(ADAPTIVE_GENERATE) || target.style.display === "none" ||
-        getComputedStyle(target).visibility !== "visible") {
+    if (
+        !target.matches(ADAPTIVE_GENERATE) ||
+        target.style.display === "none" ||
+        getComputedStyle(target).visibility !== "visible"
+    ) {
         return false;
     }
     const more = target.parentElement.querySelector(
@@ -253,9 +271,13 @@ function controlReasonLabel(target, kind) {
     }
     const text = target.matches(".oe_stat_button")
         ? [...target.querySelectorAll(".o_stat_text")]
-            .filter(hasVisibleBox).map((element) => element.innerText.trim()).filter(Boolean).join(" / ")
+              .filter(hasVisibleBox)
+              .map((element) => element.innerText.trim())
+              .filter(Boolean)
+              .join(" / ")
         : target.innerText.trim();
-    const label = target.getAttribute("aria-label")?.trim() || text || target.getAttribute("title") || "";
+    const label =
+        target.getAttribute("aria-label")?.trim() || text || target.getAttribute("title") || "";
     return label.replace(/\s+/g, " ").trim();
 }
 
@@ -264,7 +286,8 @@ export function getCrmOfflineControlReasons(decide) {
     const dragRefusal = `[${REFUSAL}][${REFUSED_KIND}="${A.STAGE_DRAG}"]`;
     for (const target of document.querySelectorAll(`${SEMANTIC_CONTROL},${dragRefusal}`)) {
         if (
-            !target.closest(SURFACE) || target.closest("[hidden],[inert],[aria-hidden=true]") ||
+            !target.closest(SURFACE) ||
+            target.closest("[hidden],[inert],[aria-hidden=true]") ||
             (!hasVisibleBox(target) && !isGenerateBehindVisibleMore(target)) ||
             target.matches(`:disabled:not(.o_disabled_offline,[${REFUSAL}="unsafe"])`)
         ) {
@@ -312,21 +335,33 @@ function stop(event) {
 }
 
 /** The disposer releases this gate's document listeners and restores annotated controls. */
-export function installCrmOfflineGate({ isActive, decide, announceReason, onAllowedActivation, markNativeControls = false }) {
-    const shareDialog = '.o_dialog:has(.modal-body .o_image[data-mimetype]):has(.modal-footer button[data-hotkey="s" i])';
+export function installCrmOfflineGate({
+    isActive,
+    decide,
+    announceReason,
+    onAllowedActivation,
+    markNativeControls = false,
+}) {
+    const shareDialog =
+        '.o_dialog:has(.modal-body .o_image[data-mimetype]):has(.modal-footer button[data-hotkey="s" i])';
     const shareFooter = `${shareDialog} .modal-footer`;
     const shareCreate = `${shareFooter} button[data-hotkey="s" i]`;
     const shareCancel = `${shareFooter} button[data-hotkey="c" i]`;
     const activityMenu = ".o-dropdown--menu.o-mail-DiscussSystray > .o-mail-ActivityMenu";
     const activityEntry = `${activityMenu} > [name=activityGroups] > span.list-group-item.list-group-item-action:first-of-type`;
-    const activityToggle = ".o_menu_systray button.o-dropdown[aria-expanded=true]:has(> i[data-icon=schedule])";
+    const activityToggle =
+        ".o_menu_systray button.o-dropdown[aria-expanded=true]:has(> i[data-icon=schedule])";
     const sidebarItems = ".o_app_menu_sidebar > .o_burger_menu_app";
     const sidebarEntry = `${sidebarItems} > ul > li.o_app[data-menu-xmlid]`;
     const overlayEntries = `${activityEntry},${sidebarEntry}`;
     const homeMenu = ".o_home_menu,.o-dropdown--menu:has(.o_app[data-menu-xmlid])";
     const overlayFocusEntries = `${overlayEntries},:is(${homeMenu}) .o_app[data-menu-xmlid]`;
-    const overlayStatusAnchors = `${shareFooter},${activityMenu},${sidebarItems},${homeMenu}`;
+    const refusalDialog = `${shareDialog},${STOCK_SAVE_DIALOG},${MERGE_DIALOG}`;
+    const overlayStatusAnchors =
+        `${shareFooter},${activityMenu},${sidebarItems},${homeMenu},` +
+        `:is(${STOCK_SAVE_DIALOG},${MERGE_DIALOG}) .modal-footer,${STOCK_LIST_MENU}`;
     const descriptions = new Map();
+    let nativePointer;
     const disabledControls = new Map();
     const availabilityMarkers = new Set();
     const shareCancelActions = new Map();
@@ -337,7 +372,11 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         setup() {
             super.setup();
             const { target, class: popoverClass } = this.props;
-            if (isActive() && popoverClass === ASSIGN_PICKER.slice(1) && target.matches(KANBAN_ASSIGN)) {
+            if (
+                isActive() &&
+                popoverClass === ASSIGN_PICKER.slice(1) &&
+                target.matches(KANBAN_ASSIGN)
+            ) {
                 onMounted(() => assignOrigins.set(this.ref(), target));
             }
         },
@@ -381,6 +420,9 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
             }
         }
         target.classList.remove(REFUSED_NATIVE, REFUSED_OVERLAY_ENTRY);
+        if (previous.addedPointerClass) {
+            target.classList.remove("pe-auto");
+        }
         disabledControls.delete(target);
     }
 
@@ -395,7 +437,20 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         const describedBy = target.getAttribute("aria-describedby");
         const disabled = target.getAttribute("aria-disabled");
         const written = describedBy ? `${describedBy} ${id}` : id;
-        disabledControls.set(target, { reason, id, describedBy, disabled, written, markDisabled });
+        const addedPointerClass =
+            target.matches(STOCK_LIST_ITEM) && !target.classList.contains("pe-auto");
+        if (addedPointerClass) {
+            target.classList.add("pe-auto");
+        }
+        disabledControls.set(target, {
+            reason,
+            id,
+            describedBy,
+            disabled,
+            written,
+            markDisabled,
+            addedPointerClass,
+        });
         if (markDisabled) {
             target.setAttribute("aria-disabled", "true");
         }
@@ -412,15 +467,30 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         const eventReason = event ? controlRefusal(decideControl, target, event, action) : null;
         if (!event || eventReason) {
             const native = target.matches("button,input,select,textarea");
-            const markNative = markNativeControls && native && (event || target.matches(CONTROL)) &&
-                Boolean(target.closest(".o_action"));
-            if (markNative || (target.matches(SEMANTIC_CONTROL) && !target.matches(CONTROL_CONTAINER) &&
-                (!native || target.hasAttribute(PIPELINE_VIEW) || (action ??= controlKind(target)) === A.UNAVAILABLE_VIEW))) {
-                const reason = event ? eventReason : controlRefusal(decideControl, target, undefined, action);
+            const markNative =
+                target.matches(NATIVE_REFUSAL_CONTROL) ||
+                (markNativeControls &&
+                    native &&
+                    (event || target.matches(CONTROL)) &&
+                    Boolean(target.closest(".o_action")));
+            if (
+                markNative ||
+                (target.matches(SEMANTIC_CONTROL) &&
+                    !target.matches(CONTROL_CONTAINER) &&
+                    (!native ||
+                        target.hasAttribute(PIPELINE_VIEW) ||
+                        (action ??= controlKind(target)) === A.UNAVAILABLE_VIEW))
+            ) {
+                const reason = event
+                    ? eventReason
+                    : controlRefusal(decideControl, target, undefined, action);
                 if (reason) {
                     describe(target, reason);
                     target.classList.toggle(REFUSED_NATIVE, markNative);
-                    target.classList.toggle(REFUSED_OVERLAY_ENTRY, target.matches(overlayFocusEntries));
+                    target.classList.toggle(
+                        REFUSED_OVERLAY_ENTRY,
+                        target.matches(overlayFocusEntries)
+                    );
                     return reason;
                 }
             }
@@ -436,21 +506,24 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     function overlayStatusAnchor(target) {
         const dialog = target?.closest(".o_dialog");
         if (dialog) {
-            return dialog.matches(shareDialog) ? dialog.querySelector(".modal-footer") : null;
+            return dialog.matches(refusalDialog) ? dialog.querySelector(".modal-footer") : null;
         }
-        return target?.closest(activityMenu) ??
+        return (
+            target?.closest(activityMenu) ??
             target?.closest(".o_app_menu_sidebar")?.querySelector(sidebarItems) ??
-            target?.closest(homeMenu);
+            target?.closest(`${homeMenu},${STOCK_LIST_MENU}`)
+        );
     }
 
     function getOverlayStatus(anchor) {
         if (!overlayStatuses.has(anchor)) {
             const status = document.createElement("div");
-            status.className = "o_crm_offline_overlay_status flex-shrink-0 bg-view text-body px-3 text-break";
+            status.className =
+                "o_crm_offline_overlay_status flex-shrink-0 bg-view text-body px-3 text-break";
             status.setAttribute("role", "status");
             status.setAttribute("aria-live", "polite");
             status.dir = "auto";
-            if (anchor.matches(homeMenu)) {
+            if (anchor.matches(`${homeMenu},${STOCK_LIST_MENU}`)) {
                 anchor.prepend(status);
             } else {
                 anchor.before(status);
@@ -477,9 +550,46 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         }
     }
 
+    function nativeRefusalTarget(event) {
+        const origin = isActive() && scopedTarget(event)?.origin;
+        const target = origin && origin.closest(NATIVE_REFUSAL);
+        return target && target.closest(".o_dialog") === activeDialog() ? target : null;
+    }
+
+    function onNativePointer(event) {
+        if (!event.isPrimary) {
+            return;
+        }
+        if (event.type === "pointerdown") {
+            const target = event.button === 0 && nativeRefusalTarget(event);
+            nativePointer = target ? { target, id: event.pointerId } : undefined;
+        } else if (event.pointerId === nativePointer?.id) {
+            const { target } = nativePointer;
+            nativePointer = undefined;
+            if (event.type === "pointerup" && nativeRefusalTarget(event) === target) {
+                const action = controlKind(target);
+                const reason = updateDescription(target, event, action);
+                if (reason) {
+                    nativePointer = { target, announced: true };
+                    refuse(event, reason, action, target);
+                }
+            }
+        }
+    }
+
     function onActivation(event) {
         const scope = isActive() && scopedTarget(event);
         if (!scope) {
+            return;
+        }
+        if (
+            event.type === "click" &&
+            event.detail &&
+            nativePointer?.announced &&
+            scope.origin?.closest(NATIVE_REFUSAL) === nativePointer.target
+        ) {
+            nativePointer = undefined;
+            stop(event);
             return;
         }
         if (!scope.target) {
@@ -558,7 +668,8 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         }
         stop(event);
         const boundary = event.shiftKey ? tabStops.at(-1) : tabStops[0];
-        const next = index === -1 ? boundary : tabStops[index + (event.shiftKey ? -1 : 1)] ?? boundary;
+        const next =
+            index === -1 ? boundary : tabStops[index + (event.shiftKey ? -1 : 1)] ?? boundary;
         (next ?? modal).focus();
         return true;
     }
@@ -569,7 +680,12 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         }
         const entry = document.querySelector(`${activityEntry}[tabindex="0"]`);
         const menu = entry?.closest(activityMenu).parentElement;
-        if (!menu || !hasVisibleBox(entry) || menu.querySelector(".o-navigable,.o-dropdown") || activeDialog()) {
+        if (
+            !menu ||
+            !hasVisibleBox(entry) ||
+            menu.querySelector(".o-navigable,.o-dropdown") ||
+            activeDialog()
+        ) {
             return false;
         }
         // The open dropdown consumes Tab even when its navigator has no items.
@@ -596,15 +712,29 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         }
         const target = scope?.target;
         const editor = scope?.origin?.closest(EDITABLE);
-        const noteSubmit = event.key === "Enter" && editor && target && controlKind(target) === A.NOTE;
-        if (controlModifier && !noteSubmit && ["enter", "k", "s"].includes(event.key.toLowerCase())) {
+        const noteSubmit =
+            event.key === "Enter" && editor && target && controlKind(target) === A.NOTE;
+        if (
+            controlModifier &&
+            !noteSubmit &&
+            ["enter", "k", "s"].includes(event.key.toLowerCase())
+        ) {
             const action = A.UNAVAILABLE_VIEW;
-            refuse(event, getCrmOfflineCapability(action).reason, action, activeDialog() ?? scope?.origin);
+            refuse(
+                event,
+                getCrmOfflineCapability(action).reason,
+                action,
+                activeDialog() ?? scope?.origin
+            );
             return;
         }
         if (NAVIGATION_KEYS.has(event.key)) {
-            const refusedEditor = editor && target && event.key !== "Escape" && updateDescription(target, event);
-            if (event.key === "Tab" && (keepShareTab(event, refusedEditor) || keepActivityTab(event))) {
+            const refusedEditor =
+                editor && target && event.key !== "Escape" && updateDescription(target, event);
+            if (
+                event.key === "Tab" &&
+                (keepShareTab(event, refusedEditor) || keepActivityTab(event))
+            ) {
                 return;
             }
             if (refusedEditor) {
@@ -639,7 +769,9 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     }
 
     function syncRecoveryMarkers() {
-        for (const target of document.querySelectorAll(`${NAVBAR_RECOVERY_BUTTON},${shareCancel}`)) {
+        for (const target of document.querySelectorAll(
+            `${NAVBAR_RECOVERY_BUTTON},${shareCancel}`
+        )) {
             if (target.matches(shareCancel) && !shareCancelActions.has(target)) {
                 shareCancelActions.set(target, target.getAttribute(KIND));
                 target.setAttribute(KIND, A.RECOVERY);
@@ -675,7 +807,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     function makeOverlayEntryTabbable(target) {
         const added = overlayEntryAttributes.get(target) ?? new Map();
         const role = target.matches(activityEntry) ? "button" : "link";
-        for (const [name, value] of [["tabindex", "0"], ["role", role]]) {
+        for (const [name, value] of [
+            ["tabindex", "0"],
+            ["role", role],
+        ]) {
             if (!target.hasAttribute(name)) {
                 target.setAttribute(name, value);
                 added.set(name, value);
@@ -703,7 +838,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     }
 
     const pendingInspections = new Set();
-    const scheduleInspection = batched(inspectBatch, () => new Promise((resolve) => requestAnimationFrame(resolve)));
+    const scheduleInspection = batched(
+        inspectBatch,
+        () => new Promise((resolve) => requestAnimationFrame(resolve))
+    );
 
     function inspectBatch() {
         if (!pendingInspections.size || !isActive()) {
@@ -784,7 +922,10 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
             }
         }
         for (const target of availabilityMarkers) {
-            if (!target.isConnected || !target.matches(`${NAVBAR_RECOVERY_BUTTON},${shareCancel}`)) {
+            if (
+                !target.isConnected ||
+                !target.matches(`${NAVBAR_RECOVERY_BUTTON},${shareCancel}`)
+            ) {
                 target.removeAttribute(AVAILABLE);
                 availabilityMarkers.delete(target);
             }
@@ -800,7 +941,11 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
             }
         }
         for (const [anchor, status] of overlayStatuses) {
-            if (!anchor.isConnected || !status.isConnected || !anchor.matches(overlayStatusAnchors)) {
+            if (
+                !anchor.isConnected ||
+                !status.isConnected ||
+                !anchor.matches(overlayStatusAnchors)
+            ) {
                 status.remove();
                 overlayStatuses.delete(anchor);
             }
@@ -810,7 +955,13 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     if (isActive()) {
         syncRecoveryMarkers();
         document.querySelectorAll(overlayStatusAnchors).forEach(getOverlayStatus);
-        document.querySelectorAll(CONTROL).forEach((target) => pendingInspections.add(target));
+        for (const target of document.querySelectorAll(CONTROL)) {
+            if (target.matches(STOCK_LIST_ITEM)) {
+                inspect(target);
+            } else {
+                pendingInspections.add(target);
+            }
+        }
         const focused = document.activeElement;
         if (pendingInspections.delete(focused)) {
             inspect(focused);
@@ -823,8 +974,17 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         subtree: true,
         attributes: true,
         attributeFilter: [
-            KIND, REFUSAL, NOTE_EDITOR, PIPELINE_VIEW, PENDING_PREVIEW, AVAILABLE,
-            "href", "data-menu-xmlid", "data-hotkey", "accesskey", "disabled",
+            KIND,
+            REFUSAL,
+            NOTE_EDITOR,
+            PIPELINE_VIEW,
+            PENDING_PREVIEW,
+            AVAILABLE,
+            "href",
+            "data-menu-xmlid",
+            "data-hotkey",
+            "accesskey",
+            "disabled",
         ],
     });
 
@@ -836,8 +996,12 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
     }
 
     const activationEvents = ["click", "auxclick", "submit"];
+    const nativePointerEvents = ["pointerdown", "pointerup", "pointercancel"];
     for (const type of activationEvents) {
         document.addEventListener(type, onActivation, true);
+    }
+    for (const type of nativePointerEvents) {
+        document.addEventListener(type, onNativePointer, true);
     }
     document.addEventListener("focusin", onFocus, true);
     window.addEventListener("keydown", onKeydown, true);
@@ -847,6 +1011,9 @@ export function installCrmOfflineGate({ isActive, decide, announceReason, onAllo
         unpatchPopover();
         for (const type of activationEvents) {
             document.removeEventListener(type, onActivation, true);
+        }
+        for (const type of nativePointerEvents) {
+            document.removeEventListener(type, onNativePointer, true);
         }
         document.removeEventListener("focusin", onFocus, true);
         window.removeEventListener("keydown", onKeydown, true);

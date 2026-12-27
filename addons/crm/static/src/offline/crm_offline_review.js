@@ -32,9 +32,13 @@ function getInputLines(input) {
     if (input.noteText) {
         return input.noteText.split("\n").filter(Boolean);
     }
-    const lostReason = input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
+    const lostReason =
+        input.lost_reason_id && formatReviewField("lost_reason_id", input.lost_reason_id);
     if (input.lostFeedbackText) {
-        return [lostReason, ...input.lostFeedbackText.split("\n").filter((line) => line.trim())].filter(Boolean);
+        return [
+            lostReason,
+            ...input.lostFeedbackText.split("\n").filter((line) => line.trim()),
+        ].filter(Boolean);
     }
     if (input.values) {
         return input.values.flatMap((values) =>
@@ -54,33 +58,57 @@ function actionLabel(entry) {
     return crmOfflineReviewActions[entry?.action];
 }
 
-function isolateCoveredContent(modal) {
+const inertOwners = new WeakMap();
+
+export function isolateCrmModalBackground(modal) {
     const branches = [];
     const overlay = modal.closest(".o-overlay-container");
-    const isolated = new Set();
-    for (let branch = modal; branch.parentElement && branch !== modal.ownerDocument.body; branch = branch.parentElement) {
+    const owned = new Set();
+    for (
+        let branch = modal;
+        branch.parentElement && branch !== modal.ownerDocument.body;
+        branch = branch.parentElement
+    ) {
         branches.push([branch, branch.parentElement]);
     }
+    const release = (element) => {
+        owned.delete(element);
+        const remaining = inertOwners.get(element) - 1;
+        if (remaining) {
+            inertOwners.set(element, remaining);
+        } else {
+            inertOwners.delete(element);
+            element.removeAttribute("inert");
+        }
+    };
     const update = () => {
         const covered = new Set();
         for (const [branch, parent] of branches) {
+            if (branch.parentElement !== parent) {
+                continue;
+            }
             const end = parent === overlay ? branch : null;
-            for (let sibling = parent.firstElementChild; sibling && sibling !== end; sibling = sibling.nextElementSibling) {
+            for (
+                let sibling = parent.firstElementChild;
+                sibling && sibling !== end;
+                sibling = sibling.nextElementSibling
+            ) {
                 if (sibling !== branch) {
                     covered.add(sibling);
                 }
             }
         }
-        for (const element of isolated) {
+        for (const element of owned) {
             if (!covered.has(element)) {
-                element.removeAttribute("inert");
-                isolated.delete(element);
+                release(element);
             }
         }
         for (const element of covered) {
-            if (!element.hasAttribute("inert")) {
-                element.setAttribute("inert", "");
-                isolated.add(element);
+            const count = inertOwners.get(element) ?? 0;
+            if (!owned.has(element) && (count || !element.hasAttribute("inert"))) {
+                inertOwners.set(element, count + 1);
+                owned.add(element);
+                element.toggleAttribute("inert", true);
             }
         }
     };
@@ -91,8 +119,8 @@ function isolateCoveredContent(modal) {
     }
     return () => {
         observer.disconnect();
-        for (const element of isolated) {
-            element.removeAttribute("inert");
+        for (const element of owned) {
+            release(element);
         }
     };
 }
@@ -122,12 +150,14 @@ export class CrmOfflineReview extends Component {
             owner: offline.ownerActive && offline.owner.epoch,
             paused: offline.state.pauseReason,
             revision: offline.state.queueRevision,
-            localEntries: offline.queueProjection ? null : offline.state.entries.map(({ key, state }) => `${key}:${state}`),
+            localEntries: offline.queueProjection
+                ? null
+                : offline.state.entries.map(({ key, state }) => `${key}:${state}`),
         }));
         this.page = asyncComputed(async () => {
             const request = this.pageRequest();
             this.requestedPage.set(request);
-            return { request, ...await offline.getReviewPage(request.after) };
+            return { request, ...(await offline.getReviewPage(request.after)) };
         });
         this.snapshot = computed(() => {
             const status = offline.getStatus();
@@ -151,9 +181,10 @@ export class CrmOfflineReview extends Component {
             };
         });
         this.actionScope = computed(
-            () => this.snapshot().guidance || !offline.ownerActive
-                ? []
-                : [offline.owner.epoch, offline.companySelection],
+            () =>
+                this.snapshot().guidance || !offline.ownerActive
+                    ? []
+                    : [offline.owner.epoch, offline.companySelection],
             { equals: shallowEqual }
         );
         const clearActions = () => this.rowActions.set(new Map());
@@ -165,11 +196,13 @@ export class CrmOfflineReview extends Component {
         this.leadTargets = computed(
             () => ({
                 scope: offline.reviewLeadScope(),
-                ids: [...new Set(
-                    this.snapshot().entries.flatMap(({ leadId, targets }) =>
-                        leadId ? [leadId] : targets?.map(({ id }) => id) ?? []
-                    )
-                )],
+                ids: [
+                    ...new Set(
+                        this.snapshot().entries.flatMap(({ leadId, targets }) =>
+                            leadId ? [leadId] : targets?.map(({ id }) => id) ?? []
+                        )
+                    ),
+                ],
             }),
             { equals: (a, b) => a.scope === b.scope && shallowEqual(a.ids, b.ids) }
         );
@@ -185,7 +218,7 @@ export class CrmOfflineReview extends Component {
                 (modal) => {
                     if (modal) {
                         modal.setAttribute("aria-label", String(this.labels.review));
-                        return isolateCoveredContent(modal);
+                        return isolateCrmModalBackground(modal);
                     }
                 },
                 () => [this.modalRef()]
@@ -221,8 +254,12 @@ export class CrmOfflineReview extends Component {
                 return;
             }
             const request = this.pageRequest();
-            if (doc.activeElement !== this.pageHeading() || parked.scope !== this.actionScope() ||
-                parked.leadScope !== request.scope || parked.cursor !== request.after) {
+            if (
+                doc.activeElement !== this.pageHeading() ||
+                parked.scope !== this.actionScope() ||
+                parked.leadScope !== request.scope ||
+                parked.cursor !== request.after
+            ) {
                 this.clearActionFocus();
                 return;
             }
@@ -235,8 +272,12 @@ export class CrmOfflineReview extends Component {
                 this.clearActionFocus();
                 return;
             }
-            const rows = target.parentElement.querySelector(".o_crm_offline_review_entries")?.children;
-            const button = rows?.[rowIndex]?.querySelector(`[data-review-action="${parked.action}"]`);
+            const rows = target.parentElement.querySelector(
+                ".o_crm_offline_review_entries"
+            )?.children;
+            const button = rows?.[rowIndex]?.querySelector(
+                `[data-review-action="${parked.action}"]`
+            );
             if (button && !button.disabled) {
                 this.clearActionFocus();
                 button.focus();
@@ -260,7 +301,9 @@ export class CrmOfflineReview extends Component {
                     if (entry.action === "create") {
                         leadLabel = input?.values?.[0]?.name;
                     } else if (targets && labels) {
-                        leadLabel = formatList(targets.map(({ id }) => labels.get(id)).filter(Boolean));
+                        leadLabel = formatList(
+                            targets.map(({ id }) => labels.get(id)).filter(Boolean)
+                        );
                     } else {
                         leadLabel = labels?.get(leadId) ?? entry.pendingCreateName;
                     }
@@ -275,12 +318,19 @@ export class CrmOfflineReview extends Component {
                     timeLabel: formatReviewTime(time),
                     dateTime: time == null ? undefined : new Date(time).toISOString(),
                     statusLabel: pending
-                        ? (key === sendingKey ? this.labels.sending : this.labels.pending)
+                        ? key === sendingKey
+                            ? this.labels.sending
+                            : this.labels.pending
                         : this.labels.not_sent,
                     leadLabel,
-                    reasonText: state === "blocked"
-                        ? formatBlockedReason(crmOfflineReviewActions[entry.dependencyAction ?? blockedBy ?? "create"])
-                        : reason && getCrmOfflineReason(reason),
+                    reasonText:
+                        state === "blocked"
+                            ? formatBlockedReason(
+                                  crmOfflineReviewActions[
+                                      entry.dependencyAction ?? blockedBy ?? "create"
+                                  ]
+                              )
+                            : reason && getCrmOfflineReason(reason),
                     inputLines: canDiscard(entry) ? getInputLines(input) : [],
                     canOpen: pending && Boolean(labels?.has(leadId)),
                     canRetry: canRetry(entry),
@@ -339,7 +389,13 @@ export class CrmOfflineReview extends Component {
         if (button.ownerDocument.activeElement === button) {
             const { scope: leadScope, after: cursor } = this.pageRequest();
             this.focusPageHeading();
-            this.actionFocus = { key, action: button.dataset.reviewAction, scope, leadScope, cursor };
+            this.actionFocus = {
+                key,
+                action: button.dataset.reviewAction,
+                scope,
+                leadScope,
+                cursor,
+            };
         }
         const action = { scope, busy: true };
         this._setRowAction(key, action);
@@ -362,9 +418,9 @@ export class CrmOfflineReview extends Component {
         return this._runAction(
             key,
             button,
-            (entry) => entry.state === "pending" && this.review().entries.some(
-                (row) => row.key === entry.key && row.canOpen
-            ),
+            (entry) =>
+                entry.state === "pending" &&
+                this.review().entries.some((row) => row.key === entry.key && row.canOpen),
             () => this.env.crmOffline.openReviewLead(key),
             this.labels.open_failed,
             true
