@@ -1341,6 +1341,7 @@ def _run_side(directory, fixtures, label, source, selected, cancel, fixture, *, 
         '-hoot',
         '-/crm:TestCrmOfflineMobile.test_mobile_375x667',
         '-/crm:TestCrmOfflineMobile.test_mobile_412x915',
+        '-/crm:TestCrmOfflineMobile.test_pending_preview_space_and_touch',
     )
     common = ('--test-enable', '--stop-after-init', '--log-level=test')
     python_rows, python_run = _run_command(directory, fixtures, f'{label}-python', source, database,

@@ -183,7 +183,7 @@ run_odoo() {
 
 P2, scoped CRM and checkpoint examples:
 
-The `/crm` and Checkpoint B commands below include two viewport tests that need offline stage moves and quick create. Initialize with `-i crm --skip-auto-install` and no extra add-ons. Stock `-i crm` with auto-installed SMS also passed. Accounting blocks both actions.
+The `/crm` and Checkpoint B commands below include two viewport tests that need offline stage moves and quick create. The pending-preview test needs only offline quick create. Use a fresh database initialized with `-i crm --skip-auto-install` and no extra add-ons.
 
 ```sh
 # Three P2 arms per seed: two from the exact pin, one from the candidate.
@@ -202,7 +202,7 @@ For P3 reruns, use Pylint 4.0.5 installed in `$odoo_python`'s environment. Odoo 
 
 Use the same fresh database and data directory for the Python and Hoot runs within each arm. For each selected module with Hoot tests, check for a nonempty filter and a positive test count in both presets. A zero exit code does not prove those tests ran.
 
-P3 excludes the two viewport tests because Accounting blocks offline stage moves and quick create on the dependents fixture; [Checkpoint B](#checkpoints-and-primary-gate) runs both on an eligible fixture.
+P3 excludes the two viewport tests and the pending-preview test on the pin, branch and pin repeat. The expanded dependents fixture can block writes these tests require. A fresh CRM and Accounting install can still allow quick create. [Checkpoint B](#checkpoints-and-primary-gate) runs all three on an eligible fixture and checks refusal separately.
 
 ```sh
 selected=$(
@@ -221,7 +221,8 @@ python_tags=$(printf '%s\n' "$selected" | sed 's@^@/@; s@,@,/@g')
 hoot_tags=$(printf '%s\n' "$python_tags" | sed 's@/\([^,]*\)@/\1:WebSuite.test_unit_desktop,/\1:MobileWebSuite.test_unit_mobile@g')
 viewport_375='-/crm:TestCrmOfflineMobile.test_mobile_375x667'
 viewport_412='-/crm:TestCrmOfflineMobile.test_mobile_412x915'
-run_odoo -i "$selected" --with-demo --test-tags "$python_tags,-hoot,$viewport_375,$viewport_412" \
+pending_preview='-/crm:TestCrmOfflineMobile.test_pending_preview_space_and_touch'
+run_odoo -i "$selected" --with-demo --test-tags "$python_tags,-hoot,$viewport_375,$viewport_412,$pending_preview" \
     --test-enable --stop-after-init --log-level=test
 run_odoo --test-tags "$hoot_tags" --test-enable --stop-after-init --log-level=test
 ```
@@ -385,6 +386,16 @@ The earlier table below used cell verdicts for several invariants. The gate now 
 | G7 · The rep's change wins | **passed** | Explicit edits win, untouched values remain and stale forced contact values do not overwrite partner changes. |
 | G8 · Duplicate copies and acknowledgements | **failed on V7 only** | Reconcile forwarded copies, committed guard replies and browser acknowledgements. |
 | G9 · Create then use | **passed** | A dependent move uses the committed, authorized lead ID. |
+
+#### Focused native results: pending preview and P3 exclusions
+
+The Checkpoint B and F5 entries retain their historical results. These reruns cover the pending-preview eligibility change and the P3 exclusions. They do not change the release P3 or acceptance verdicts, and F6 remains unverified on physical devices.
+
+| Native selection | Fixture | Result |
+| --- | --- | --- |
+| Explicit preview preflight (`TestCrmOfflineMobile.test_pending_preview_space_and_touch`) | CRM and Accounting with an active `base_automation` rule | **failed** as expected (1 of 1, exit 1). Readiness blocked offline quick create, so Chrome did not start and the tour did not run. |
+| Focused P3 selection (`TestCrmOfflineMobile`) | Same fixture, using the shared P3 exclusions | **passed**: the helper's Back tour and the dedicated stage-move and quick-create refusal test (2 of 2). The two viewport tours and the preview test were not selected. |
+| Eligible native UI (`TestCrmOfflineMobile` and `TestCrmOfflineDesktop`) | CRM installed with `-i crm --skip-auto-install`; Chrome 152.0.7977.82 | **passed** (6 of 6). The 14-step tour at 412×915 opened the read-only preview with trusted Space and touch input. After reconnecting, the test verified an empty journal and exactly one matching lead in the expected stage. |
 
 ### Secondary evidence and further checks
 

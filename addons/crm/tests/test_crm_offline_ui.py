@@ -604,10 +604,11 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
         self.assertFalse(self.evidence['sends'], 'Returning to the pipeline sent a guarded write.')
 
     def test_pending_preview_space_and_touch(self):
-        blocked = self._blocked_mobile_writes()
-        if 'create' in blocked:
-            self._check_mobile_write_controls('412x915', blocked)
-            return
+        self.assertNotIn(
+            'create', self._blocked_mobile_writes(),
+            'Offline quick create is blocked. '
+            'Install CRM on a fresh database with -i crm --skip-auto-install and no extra add-ons.',
+        )
         self._start_mobile_tour('412x915', _PREVIEW_TOUR)
         self.assertEqual(self.cuts, [_CUT_PREVIEW])
         self.assertFalse(self.evidence['keys'], 'The pending create did not settle after reconnection.')

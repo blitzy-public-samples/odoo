@@ -298,6 +298,7 @@ Integrated Hoot passed 170/182 desktop and 154/176 mobile on one runner revision
 ## Delivered hunk trace
 
 The [modified](#modified-paths) and [added](#added-paths) tables record **349 hunks across 97 paths** (72 added, 25 modified). The comparison was `git diff --unified=0 --diff-algorithm=minimal ee8c13eaa57177845e36b2aee2d8717d013310dd ea5d47cf4a9 -- addons/crm addons/web`. The whitespace scan matched two base lines in `service_worker.js` (87 and 91), both delimiters reused in the navigation rewrite. The historical tables keep their own baselines.
+The `suite_report.py`, `test_crm_offline_ui.py`, `offline_report.md` and `offline_pull_request.md` rows give the file lengths after the pending-preview test and P3 selection changes.
 
 Each `-old +new` pair gives the start line and, after a comma, the line count. An omitted count means one line. “Outside §0.7.1” marks work beyond the plan's integration points. “Mixed” marks a hunk that contains both planned work and a departure. Naming a requirement explains the change; it does not approve a departure. See the [decision log](offline_decision_log.md) for alternatives and risks.
 
@@ -495,8 +496,8 @@ Each added file has one hunk against the assigned base. Its range covers the who
 | `addons/crm/controllers/offline.py` | 1–1800 | REQ-3/4/5/7, INV-3/4 · CRM server: guarded routes, readiness, metrics and scoped worker endpoint. |
 | `addons/crm/doc/offline_dashboard.json` | 1–216 | REQ-7/8 · Documents: Grafana template for the required local signals. |
 | `addons/crm/doc/offline_decision_log.md` | 1–496 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
-| `addons/crm/doc/offline_pull_request.md` | 1–2186 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
-| `addons/crm/doc/offline_report.md` | 1–581 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
+| `addons/crm/doc/offline_pull_request.md` | 1–2199 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
+| `addons/crm/doc/offline_report.md` | 1–592 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
 | `addons/crm/doc/offline_traceability.md` | 1–225 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
 | `addons/crm/models/crm_offline_journal.py` | 1–17 | REQ-3/6, INV-3/6 · CRM server: journal sequence fence. |
 | `addons/crm/models/crm_offline_operation.py` | 1–150 | REQ-3/6/7, INV-3 · CRM server: unique operation ledger, retention and metric queries. |
@@ -549,13 +550,13 @@ Each added file has one hunk against the assigned base. Its range covers the who
 | `addons/crm/tests/offline_gate/pg_observer.py` | 1–643 | REQ-7, INV-3 · Gate harness: observe committed state, locks and replay effects. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 1–2597 | REQ-7/8 · Gate harness: run the checks and record independent verdicts. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 1–8939 | REQ-7 · Run the reconnection matrix and other offline checks. Read chatter after it renders, and wait for Review controls to stop moving before tapping. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1–3957 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1–3958 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 1–996 | REQ-7 · Gate harness: control real connectivity and delivery of requests and replies. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 1–789 | REQ-6/7 · Gate harness: compare data, relationships, metadata and schema after upgrade (P2). |
 | `addons/crm/tests/test_crm_offline_guard.py` | 1–1872 | REQ-3/4/7, INV-3/4 · Tests: guard steps, business effects, rejection rollback, receipts and unchanged unkeyed routes. |
 | `addons/crm/tests/test_crm_offline_ledger.py` | 1–1171 | REQ-3/4/6/7, INV-3 · Tests: ledger constraints, access, fence and retention. |
 | `addons/crm/tests/test_crm_offline_routes.py` | 1–1514 | REQ-4/5/7 · Tests: readiness, eligibility, metrics authorization, worker headers and compatibility. |
-| `addons/crm/tests/test_crm_offline_ui.py` | 1–872 | REQ-2/5/7, INV-5/7 · Tests: native browser tours and healthy desktop behavior. |
+| `addons/crm/tests/test_crm_offline_ui.py` | 1–873 | REQ-2/5/7, INV-5/7 · Tests: native browser tours and healthy desktop behavior. |
 | `addons/web/static/src/core/offline/offline_journal.js` | 1–2213 | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 · Web offline service: durable intake, settlement, epoch and trace stores. |
 | `addons/web/static/src/core/offline/offline_scope.js` | 1–2083 | REQ-1/4, INV-4, D2/D3/D4/D16/D19 · Web offline service: owner state, keys, purge, boot checks and logout. |
 | `addons/web/static/tests/core/network/rpc_cache_provenance.test.js` | 1–2023 | REQ-1/7, INV-7, D18 · Tests: saved source and time, exact disk reads and default cache behavior. Check that a denied refresh revokes peer RAM and disk copies. |
@@ -615,6 +616,7 @@ The worker’s shell reader and tagged asset fetch helper implement the scoped w
 ## Comment and docstring audit
 
 Source at `ea5d47cf4a9` has **214 new or changed blocks** compared with `ee8c13eaa57177845e36b2aee2d8717d013310dd`: 107 comments and 107 docstrings. The comparison also found **37 baseline blocks that were removed or changed**.
+The `suite_report.py` rows for `run_p3` and `run_staged_audit` reflect the one-line shift from the P3 tag that excludes the pending-preview test.
 
 The parser reported no errors or flags on new or changed blocks. It flagged 78 of the 263 inherited blocks. This audit is separate from the staged audit against the release pin and from the release checks.
 
@@ -749,8 +751,8 @@ Line numbers and ranges locate the current blocks. “Pin” marks an original l
 | `addons/crm/tests/offline_gate/scenarios.py` | 5621 | Comment | Kept | REQ-7 | The history gap can appear before the thread reports that it is busy. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 5840 | Comment | Kept | REQ-7 | The previous fault can invalidate the saved boot generation. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 6510 | Comment | Kept | REQ-7 | The form's reconnect read could replace the snapshot being inspected. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1439–1447 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 3881–3888 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1440–1448 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 3882–3889 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 62 | Docstring | Kept | REQ-7 | Event correlation does not retain request or response bodies. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 126 | Docstring | Kept | REQ-7 | Framing errors omit wire data. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 205 | Docstring | Kept | REQ-7 | An idle keep-alive differs from a partial header without reading private stream buffers. |
@@ -2184,3 +2186,14 @@ The titles for the 15 new or revised Hoot cases below score **CLEAN** for V2 (Do
 | --- | --- | --- | --- |
 | Shared storage and cold boot decisions, RPC traceability rows, Web change summary and S4 follow-up | Technical | CLEAN | V1–V12, A1–A6 and A8–A10 pass. A7 is not applicable: there is no dialogue. The report separates verified page reuse from the failed timing target. |
 | New RPC provenance and cold pipeline test titles | Short-form | CLEAN | V2, V3 and V6 pass. Each title identifies the behavior or input under test. |
+
+### Technical text: pending-preview fixture and P3 selection
+
+**CLEAN.** The scoped Asimov review covers the report's fixture instructions, focused native results, and the two mobile fixture decisions. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. Code and inline code are excluded.
+
+| Text | Scorecard | What the reader can verify |
+| --- | --- | --- |
+| Eligible-fixture and P3 instructions | V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. | The preview needs only quick create. P3 omits three specific cases, and installing Accounting alone does not decide eligibility. |
+| Focused native results | V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. | The report distinguishes the expected preflight failure, the two selected mixed-fixture passes, and the eligible run that completed the preview and settled the create. |
+| Phone tour fixture and P3 mobile tour fixture decisions | V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. | The rows explain why refusal is a separate check and why the expanded fixture stays in P3. |
+| Pull request hunk trace and comment audit introductions | V1–V12 and A1–A6/A8–A10 pass. A7 does not apply. | The notes name the four file rows and two docstring rows that use later line numbers without changing the measured totals. |
