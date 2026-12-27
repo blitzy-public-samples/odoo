@@ -886,7 +886,12 @@ for (const outcome of ["saved", "missing", "unavailable", "retired"]) {
         await h.capture(openQuotes);
         await contains(".o_kanban_record:contains(Quote E)").click();
         expect(await waitFor(`${lead} input`)).toHaveValue("Quote E");
-        await waitUntil(() => h.store.getLead(5));
+        await waitUntil(() => h.crm.state.leadIds.has(5), {
+            message: "The online form did not save Quote E",
+        });
+        if (!(await h.store.getLead(5))) {
+            throw new Error("Quote E has no saved lead snapshot");
+        }
         await h.capture(openQuotes);
         patchWithCleanup(h.store, {
             async getSnapshotMembership(ids, options) {
@@ -4748,16 +4753,18 @@ test("Publish the verified shell when a different action alias arrives during pr
     const registryHash = session.registry_hash;
     const readKey = await getReadKey();
     const action = await waitForMountedPipelineAction(shell.pipeline);
-    const proof = await waitUntil(() =>
-        readBootProof(
-            h.crm,
-            shell.pipeline,
-            shell.data,
-            h.crm.pipelineBootReferences(shell.pipeline, null, action),
-            registryHash,
-            readKey
-        )
-    );
+    const bootReferences = () => h.crm.pipelineBootReferences(shell.pipeline, null, action);
+    const {
+        actions: [actionRead],
+        views: [viewRead],
+    } = bootReferences();
+    if (!actionRead || !viewRead) {
+        throw new Error("The mounted pipeline has no action or view disk reference");
+    }
+    await h.waitForSavedDiskData([actionRead, viewRead, ...shell.data]);
+    const readProof = () =>
+        readBootProof(h.crm, shell.pipeline, shell.data, bootReferences(), registryHash, readKey);
+    const proof = await readProof();
     expect(Boolean(proof)).toBe(true);
 
     const history = Reflect.get(globals, "history", window);
@@ -4799,24 +4806,29 @@ test("Publish the verified shell when a different action alias arrives during pr
     } = stage;
     expect(urls).toEqual(resources);
     const actionAlias = proof.actionParams.action_id === "crm" ? ACTION : "crm";
-    await rpc(
-        PIPELINE_ACTION_URL,
-        { ...proof.actionParams, action_id: actionAlias },
-        {
-            cache: { type: "disk", noCache: true },
-        }
-    );
-    const next = await waitUntil(async () => {
-        const candidate = await readBootProof(
-            h.crm,
-            shell.pipeline,
-            shell.data,
-            h.crm.pipelineBootReferences(shell.pipeline, null, action),
-            registryHash,
-            readKey
-        );
-        return candidate?.actionParams.action_id === actionAlias && candidate;
+    const aliasParams = { ...proof.actionParams, action_id: actionAlias };
+    const aliasRead = getRPCDiskReference(PIPELINE_ACTION_URL, aliasParams);
+    const releaseAliasWrite = Promise.withResolvers();
+    let aliasWriteStarted = false;
+    after(releaseAliasWrite.resolve);
+    patchWithCleanup(h.disk, {
+        async write(table, key, value) {
+            if (table === aliasRead.table && key === aliasRead.key) {
+                aliasWriteStarted = true;
+                await releaseAliasWrite.promise;
+            }
+            return super.write(table, key, value);
+        },
     });
+    try {
+        await rpc(PIPELINE_ACTION_URL, aliasParams, { cache: { type: "disk", noCache: true } });
+        await waitUntil(() => aliasWriteStarted, { message: "The alias disk write did not start" });
+        expect(await h.disk.read(aliasRead.table, aliasRead.key)).toBe(undefined);
+    } finally {
+        releaseAliasWrite.resolve();
+    }
+    await h.waitForSavedDiskData([aliasRead]);
+    const next = await readProof();
     expect(next.actionParams.action_id).toBe(actionAlias);
     expect(next.inputs.action).not.toEqual(proof.inputs.action);
 
@@ -7094,16 +7106,30 @@ for (const scenario of ["pipeline", "assets", "generation", "bookmark", "disk"])
         );
         const action = await waitForMountedPipelineAction(first);
         const readKey = await getReadKey();
-        const initialProof = await waitUntil(() =>
-            readBootProof(
+        const readCommittedProof = async (pipeline, data, previous) => {
+            const references = crm.pipelineBootReferences(pipeline, previous, action);
+            const {
+                actions: [actionRead],
+                views: [viewRead],
+            } = references;
+            if (!actionRead || !viewRead) {
+                throw new Error("The mounted pipeline has no action or view disk reference");
+            }
+            await h.waitForSavedDiskData([actionRead, viewRead, ...data]);
+            const proof = await readBootProof(
                 crm,
-                first,
-                initial.data,
-                crm.pipelineBootReferences(first, null, action),
+                pipeline,
+                data,
+                references,
                 registryHash,
                 readKey
-            )
-        );
+            );
+            if (!proof) {
+                throw new Error("The captured pipeline has no committed boot proof");
+            }
+            return proof;
+        };
+        const initialProof = await readCommittedProof(first, initial.data, null);
         const initialInputs = initialProof.inputs;
         const next = await h.capture(
             () => selectTeam("South"),
@@ -7114,16 +7140,7 @@ for (const scenario of ["pipeline", "assets", "generation", "bookmark", "disk"])
                 (shell) => shell === crm.pipelineShell && shell.pipeline.teamId === next.teamId
             )
         );
-        const proof = await waitUntil(() =>
-            readBootProof(
-                crm,
-                next,
-                capture.data,
-                crm.pipelineBootReferences(next, initialProof, action),
-                registryHash,
-                readKey
-            )
-        );
+        const proof = await readCommittedProof(next, capture.data, initialProof);
         const { inputs } = proof;
         expect(inputs.data).not.toEqual(initialInputs.data);
 

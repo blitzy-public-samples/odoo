@@ -1137,7 +1137,7 @@ export class OfflinePlugin extends Plugin {
             (() => {
                 browser.cancelIdleCallback?.(idleId);
                 idle.resolve();
-        });
+            });
         const preceding =
             (idle || [...writes.values()].some(Boolean)) && Promise.allSettled(writes.keys());
         if (!idle && preceding) {

@@ -13,7 +13,7 @@ from freezegun import freeze_time
 from lxml import html
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
-from odoo import SUPERUSER_ID, Command
+from odoo import SUPERUSER_ID, Command, http
 from odoo.exceptions import ConcurrencyError, ValidationError
 from odoo.http.dispatcher import JsonRPCDispatcher
 from odoo.http.routing_map import _generate_routing_rules
@@ -1392,6 +1392,58 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         root_worker = self.url_open('/web/service-worker.js', allow_redirects=False)
         self.assertEqual(root_worker.status_code, 200)
         self.assertNotEqual(root_worker.headers.get('Service-Worker-Allowed'), '/scoped_app/crm')
+
+    def test_web_shell_opts_in_to_eager_menu_proof(self):
+        self._sign_in(self._test_user)
+        shell = self.url_open('/odoo', allow_redirects=False)
+        self.assertEqual(shell.status_code, 200)
+        marker = 'odoo.loadMenusPromise = odoo.reloadMenus();'
+        script, = [text for text in html.fromstring(shell.content).xpath('//head/script/text()') if marker in text]
+        script = script.partition('const { user_context } = odoo.__session_info__;')[2]
+        self.assertEqual(script.count(marker), 1)
+        self.assertIn('odoo.scopedMenuBootstrap = { menus, response };', script)
+        self.assertIn('let menuURL = "/web/webclient/load_menus";', script)
+        self.assertIn('menuURL += `&lang=${lang}`;', script)
+        self.assertIn('const response = fetch(menuURL, {', script)
+
+        menu_url = '/web/webclient/load_menus'
+        header = 'X-Odoo-Menu-Owner'
+        ordinary = self.url_open(menu_url, allow_redirects=False)
+        opted_in = self.url_open(menu_url, headers={header: '1'}, allow_redirects=False)
+        inherited_lang = self.url_open(f'{menu_url}&lang=en_US', headers={header: '1'}, allow_redirects=False)
+        self.assertEqual((ordinary.status_code, opted_in.status_code, inherited_lang.status_code), (200, 200, 404))
+        self.assertNotIn(header, ordinary.headers)
+        self.assertEqual(json.loads(opted_in.headers[header]), [self.env.cr.dbname, self._test_user.id])
+        self.assertEqual(ordinary.headers['Cache-Control'], 'no-store')
+        self.assertEqual(opted_in.headers['Cache-Control'], 'no-store')
+        self.assertEqual(ordinary.content, opted_in.content)
+
+    def test_web_shell_menu_bootstrap_preserves_lazy_render(self):
+        routes = dict(_generate_routing_rules({'crm', 'web'}, nodb_only=False))
+        self.assertIs(routes['/odoo'].func.__func__, offline.CrmOfflineHome.web_client)
+        template = self.env['ir.ui.view'].with_user(self.system_user).create({
+            'name': 'Extended Web Client Shell',
+            'type': 'qweb',
+            'arch': '<main><t t-out="extension_marker"/></main>',
+        })
+        original = http.Response(template='web.webclient_bootstrap', qcontext={'extension_marker': 'original'})
+
+        class ExtendedHome(offline.CrmOfflineHome):
+            __module__ = HttpCase.__module__  # Keep the local extension out of the routing map.
+
+            def web_client(self, s_action=None, **kw):
+                response = super().web_client(s_action, **kw)
+                response.template = template.id
+                response.qcontext['extension_marker'] = 'set after super'
+                return response
+
+        with self.debug_mode(), patch.object(offline.Home, 'web_client', return_value=original):
+            response = ExtendedHome().web_client()
+            self.assertIs(response, original)
+            self.assertTrue(response.is_qweb)
+            self.assertEqual(response.get_data(), b'')
+            response.flatten()
+            self.assertEqual(response.get_data(as_text=True), '<main>set after super</main>')
 
     def test_scoped_installer_manifest_matches_worker_scope(self):
         self.authenticate(None, None)

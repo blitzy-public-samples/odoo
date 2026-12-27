@@ -7,7 +7,6 @@ import {
     mockDate,
     mockLocation,
     test,
-    waitUntil,
 } from "@odoo/hoot";
 import { CRYPTO_ALGO, Crypto, unwrapQueueKey, wrapQueueKey } from "@web/core/crypto";
 import { rpc, rpcBus } from "@web/core/network/rpc";
@@ -1991,8 +1990,23 @@ test("Intake prunes only the current owner's oldest trace records", async () => 
     }
     await committed;
 
+    const pruned = Promise.withResolvers();
+    patchWithCleanup(IDBDatabase.prototype, {
+        transaction(...args) {
+            const tx = super.transaction(...args);
+            if (
+                this.name === fixture.name &&
+                tx.mode === "readwrite" &&
+                tx.objectStoreNames.contains("trace")
+            ) {
+                tx.addEventListener("complete", pruned.resolve, { once: true });
+                tx.addEventListener("abort", () => pruned.reject(tx.error), { once: true });
+            }
+            return tx;
+        },
+    });
     const later = await add(journal, owner, { name: "Prune on intake" });
-    await waitUntil(async () => (await journal.listTraces(owner)).length === 1000);
+    await pruned.promise;
     const remaining = await journal.listTraces(owner);
     expect(remaining.length).toBe(1000);
     expect(remaining[0].id).toBe(firstId + 2);

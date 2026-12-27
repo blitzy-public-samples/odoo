@@ -492,12 +492,13 @@ async function navigationPredecessor(event, epoch) {
             matching = binding;
         } else {
             const client = await self.clients.get(clientId);
-            if (!client || scopes.some(
-                (scope) => {
+            if (
+                !client ||
+                scopes.some((scope) => {
                     const { pathname } = new URL(client.url);
                     return pathname === scope || pathname.startsWith(`${scope}/`);
-                }
-            )) {
+                })
+            ) {
                 return deniedBinding;
             }
         }
@@ -648,8 +649,8 @@ function rememberRedirectState(epoch, { redirectedAt = 0, proof }) {
                     (await journal.isOfflineShellRetired(epoch))
                 ) {
                     await cache.delete(key);
+                }
             }
-        }
         })
         .catch(() => null);
     return redirectWrite;
@@ -701,17 +702,17 @@ async function reapCache(cache, keepId) {
                     if (binding && binding.epoch === owner?.epoch && isId(binding.generation)) {
                         inUse.add(binding.generation);
                         retainDocumentAssets(binding, referenced);
-            }
+                    }
                     if (offline) {
                         reapableClients.add(id);
                     } else {
                         reapableClients.delete(id);
-            }
+                    }
                 } else {
                     offlineClients.delete(id);
                     reapableClients.delete(id);
                     await cache.delete(key);
-        }
+                }
             })
     );
     if (!owner) {

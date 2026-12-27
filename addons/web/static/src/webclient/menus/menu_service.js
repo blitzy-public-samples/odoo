@@ -41,15 +41,18 @@ export const menuService = {
     async start(env, { action }) {
         const shellOwner = shellIdentity();
         const eager = odoo.loadMenusPromise;
+        const bootstrap = odoo.scopedMenuBootstrap;
+        const eagerResponse = eager && bootstrap?.menus === eager ? bootstrap.response : null;
         void eager?.catch(() => null);
 
         async function fetchMenus(captured, reload) {
-            if (!captured && !reload && eager) {
+            const pairedResponse = !reload && eagerResponse;
+            if (!pairedResponse && !captured && !reload && eager) {
                 return { menus: await eager };
             }
             let url = loadMenusUrl;
             const options = { cache: "no-store" };
-            if (captured) {
+            if (!pairedResponse && captured) {
                 options.mode = "same-origin";
                 options.redirect = "error";
                 options.headers = { [OWNER_HEADER]: "1" };
@@ -58,12 +61,15 @@ export const menuService = {
                     url += `?${new URLSearchParams({ lang })}`;
                 }
             }
-            const response = await fetch(url, options);
+            const response = await (pairedResponse || fetch(url, options));
             if (!response.ok) {
                 throw new Error("Error while fetching menus");
             }
-            const replyOwner = captured && parseMenuReplyOwner(response.headers.get(OWNER_HEADER));
-            return { menus: await response.json(), replyOwner };
+            const replyOwner =
+                captured || pairedResponse
+                    ? parseMenuReplyOwner(response.headers.get(OWNER_HEADER))
+                    : undefined;
+            return { menus: pairedResponse ? await eager : await response.json(), replyOwner };
         }
 
         /**
@@ -229,7 +235,7 @@ export const menuService = {
         }
 
         async function updateMenus({ cache, reload = false } = {}) {
-            const compareEager = cache && eager;
+            const compareEager = cache && eager && !eagerResponse;
             if (compareEager) {
                 const menus = await eager.catch(() => null);
                 if (!menus || JSON.stringify(menus) === cache.payload) {
@@ -249,11 +255,13 @@ export const menuService = {
                 if (!captured && !canLoadOrdinaryMenus()) {
                     return;
                 }
-                if (captured && !replyOwner) {
-                    throw new Error("Menu reply has no owner proof");
-                }
-                if (captured && !sameIdentity(captured, replyOwner)) {
-                    throw new Error("Menu reply belongs to a different owner");
+                if (replyOwner !== undefined) {
+                    if (!replyOwner) {
+                        throw new Error("Menu reply has no owner proof");
+                    }
+                    if (!sameIdentity(captured ?? shellOwner, replyOwner)) {
+                        throw new Error("Menu reply belongs to a different owner");
+                    }
                 }
                 if (reload || (payload && payload !== publishedPayload)) {
                     menusData.set(menus);

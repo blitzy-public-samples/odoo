@@ -2461,10 +2461,27 @@ test("A superseded guarded failure does not leave CRM degraded", async () => {
     const retry = await wire.at(1);
     expect(retry.params.offline.op).toBe(first.params.offline.op);
     await settle(offline, () => retry.succeed([{ id: RECORD_ID }]));
+    const { op: key, trace } = first.params.offline;
+    let disconnectRecorded = false;
+    patchWithCleanup(journal, {
+        async noteTraceOutcome(owner, attempt, result) {
+            const saved = await super.noteTraceOutcome(owner, attempt, result);
+            if (attempt.span_id === trace.span_id && result.outcome === "connection_lost") {
+                disconnectRecorded = saved;
+            }
+            return saved;
+        },
+    });
     first.disconnect();
-    await waitUntil(async () =>
-        (await journal.listTraces(crm.owner)).some(({ outcome }) => outcome === "connection_lost")
-    );
+    await waitUntil(() => disconnectRecorded, {
+        message: "The superseded attempt's connection loss was not recorded",
+    });
+    const traces = await journal.listTraces(crm.owner);
+    expect(traces.find(({ span_id }) => span_id === trace.span_id)).toMatchObject({
+        key,
+        outcome: "connection_lost",
+        acknowledged: false,
+    });
     expect(crm.isDegraded()).toBe(false);
     expect(await offline.keyedEntries(HANDLER)).toEqual([]);
 });
@@ -5298,17 +5315,22 @@ test("A phone full-form create with a lost reply returns to its pending pipeline
     const action = getService("action");
     await action.doAction(actionId);
     const readKey = await offlineScope.getReadKey();
-    await waitUntil(
-        async () => {
-            const choice = crm.state.pipelines.find((pipeline) => pipeline.actionId === actionId);
-            const saved = choice && (await crm.readSaved("getPipeline", [choice]));
-            return (
-                saved?.bootData?.length &&
-                crm.pipelineDataAvailable(saved.bootData, session.registry_hash, readKey)
-            );
+    const { pipeline, data } = await waitUntil(
+        () => {
+            const shell = crm.pipelineShell;
+            return shell?.pipeline.actionId === actionId && shell.data.length && shell;
         },
-        { message: "The pipeline's grouped read did not reach the native RPC cache" }
+        { message: "The rendered pipeline did not save its grouped read references" }
     );
+    await Promise.all(data.map(({ committed }) => committed()));
+    const store = await crm.getStore();
+    const saved = await store.getPipeline(pipeline);
+    if (!saved?.bootData?.length) {
+        throw new Error("The saved pipeline has no grouped read references");
+    }
+    if (!(await crm.pipelineDataAvailable(saved.bootData, session.registry_hash, readKey))) {
+        throw new Error("The pipeline's grouped read did not reach the native RPC cache");
+    }
     await contains(".o-kanban-button-new").click();
     await waitFor(".o_lead_opportunity_form");
     const form = findComponent(
@@ -5580,9 +5602,12 @@ async function prepareSavedForm() {
     const mail = getService("mail.store");
     await Promise.all([mail.isReadyPromise, mail.messagingMenu.initializeCountersFetcher.fetch()]);
     const store = await crm.getStore();
-    await waitUntil(async () => (await store.getLead(RECORD_ID))?.data.specification?.name, {
-        message: "The authorized form read did not save its field specification",
+    await waitUntil(() => crm.state.leadIds.has(RECORD_ID), {
+        message: "The authorized form read did not save the lead",
     });
+    if (!(await store.getLead(RECORD_ID))?.data.specification?.name) {
+        throw new Error("The authorized form read did not save its field specification");
+    }
     const saving = crm.offline.submit(HANDLER, edit("Harbor North"));
     const first = await wire.at(0);
     onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }), { pure: true });

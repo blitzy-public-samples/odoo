@@ -1,6 +1,6 @@
 # CRM offline release report
 
-**Release blocked.** Desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still fail. Two unchanged stored-menu tests fail on `ea5d47cf4a9`, apart from the P3 ancestry failure. The reconnection matrix is incomplete, F9 fails the native no-read check, and F10 fails dark desktop rendering parity on `eee51baeffe`. Physical installation (F6) and native dark contrast remain unverified. See the [release preconditions](#release-preconditions).
+**Release blocked.** The earlier failures in desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still stand. Two unchanged stored-menu tests time out on the current source, so P3 fails even apart from ancestry. The reconnection matrix is incomplete. Some revisions cited here are working commits outside the delivery branch's history. For example, F9 failed the native no-read check on `ea5d47cf4a9` and F10 failed dark desktop rendering parity on `eee51baeffe`. Physical installation (F6) and native dark contrast remain unverified. See the [release preconditions](#release-preconditions).
 
 The requested `20.0-crm-offline` branch starts at `a240a91eb01223f59190f4853f748d675f68eaf2`. The assigned branch and the pin share ancestor `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The pin is not an ancestor of the merged tree, and the [97-path comparison](offline_pull_request.md#current-feature-scope-and-index-history) exceeds the 86-path plan. Neither release condition is met.
 
@@ -70,16 +70,16 @@ The [bootstrap template](../../web/views/webclient_templates.xml) and [stock men
 
 | Web path | Mode and requirement | Integration point or test scope |
 | --- | --- | --- |
-| [`addons/web/controllers/home.py`](../../web/controllers/home.py) | Updated outside the frozen file map · REQ-4, INV-4, D4 | The authenticated menu GET returns `X-Odoo-Menu-Owner` only on opt-in. The header names the request's database and user. A CRM controller would not supply proof on Web-only installations. |
+| [`addons/web/controllers/home.py`](../../web/controllers/home.py) | Earlier change outside the frozen file map · REQ-4, INV-4, D4 | The authenticated menu route returns `X-Odoo-Menu-Owner` only on opt-in. The header names the request's database and user. `home.py` is unchanged from `11afa7e881f`; it does not render the new eager hook. |
 | `addons/web/static/src/core/offline/offline_plugin.js` | Updated · REQ-3/4, D2/D3/D11/D13 | Adds the keyed sender and claim check at the existing queue and response seams. Scopes visited and many2x reads, and supplies the saved-choice adapter that retires visible options when their scope ends. CRM desktop batches choice writes and flushes them before a saved read. Unclaimed models keep the legacy sender. |
 | `addons/web/static/src/core/offline/offline_journal.js` | Created · REQ-3, INV-1/2/6, D1/D6/D9/D10 | Owns `offline_queue`, strict transactions, sequence, placeholder settlement, format changes and client attempt traces. The generic IndexedDB wrapper stays in place. |
-| [`addons/web/static/src/core/offline/offline_scope.js`](../../web/static/src/core/offline/offline_scope.js) | Created · REQ-1/4, INV-4, D2–D4/D16/D19 | Owns the device epoch, boot checks, keys, scoped menus and owner-end notices. Exposes the owner-backed start marker. Scoped reads require the matching epoch, registry hash and verified stamp. Writes commit the payload and stamp together. If journal storage is unsupported or denied, an owner-backed online shell can fall back to ordinary menus only if it has never established a fence. |
+| [`addons/web/static/src/core/offline/offline_scope.js`](../../web/static/src/core/offline/offline_scope.js) | Created · REQ-1/4, INV-4, D2–D4/D16/D19 | Owns the device epoch, boot checks, keys, scoped menus and owner-end notices. Exposes the owner-backed start marker. Scoped reads require the matching epoch, registry hash and verified stamp. Writes commit the payload and stamp together. If journal storage is unsupported or denied, an owner-backed online shell without a fence may load menus without saving them. |
 | `addons/web/static/src/core/crypto.js` | Updated · REQ-1/4, D3 | Accepts a native key and adds queue-key wrap and unwrap. Retains the online hex read-key codec. |
 | `addons/web/static/src/start.js` | Updated · REQ-1/4, D4/D5 | Opens the saved read key and checks the route before mounting the root. Captures the online shell for menu binding. Hides the page while checking an owner-end notice, then tears down the old client when the end is confirmed. |
 | `addons/web/static/src/core/network/rpc_cache.js` | Updated · REQ-1/4/5, D18 | Reports response capture time and source to opt-in readers without changing expiry. It uses native shared storage for cross-tab invalidation and rejects the per-tab fallback. The cache skips unused callback copies and revokes shared access when a scoped pipeline read is denied. Cold boot passes checked page replies to the first matching pipeline load; saved-lead navigation keeps its disk checks. `rpc.js` is unchanged. |
 | `addons/web/static/src/webclient/actions/action_plugin.js` | Updated · REQ-3/4, D3/D17 | Adds the optional `call_button` transport and installs the offline plugin's adapter on the stock relational picker. For cold startup, CRM's boot check passes the verified action description to the native action manager. |
 | `addons/web/static/src/service_worker.js` | Updated · REQ-1/4/5, D15/D16 | Uses the same script for both scopes. Binds the saved shell and assets to the active epoch and handles logout; retains `/odoo/offline` and the root cache name. |
-| [`addons/web/static/src/webclient/menus/menu_service.js`](../../web/static/src/webclient/menus/menu_service.js) | Updated · REQ-4, INV-4, D4 | Chooses the scoped or stock path from how the page started. Shows verified saved menus first and uses eager JSON only to detect a change. Checks response proof and the active epoch before publishing or saving under `{debug,db,uid}`. Explicit scoped reload checks proof but does not write the cache. |
+| [`addons/web/static/src/webclient/menus/menu_service.js`](../../web/static/src/webclient/menus/menu_service.js) | Updated · REQ-4, INV-4, D4 | Chooses the scoped or stock path from how the page started. Shows verified saved menus first. Checks the opted-in eager reply's proof and the active epoch before publishing or saving under `{debug,db,uid}`. Explicit scoped reload checks proof but does not write the cache. |
 | `addons/web/static/src/webclient/user_menu/user_menu_items.js` | Updated · REQ-4, D16 | Ends the local epoch before the original menu logout POST. |
 | `addons/web/static/src/core/session/check_identity.js` | Updated · REQ-4, D16 | Ends the local epoch before the identity dialog's original logout POST, even without a controlling worker. |
 | `addons/web/static/tests/core/offline/offline_journal.test.js` | Created · REQ-3/7, INV-1/2/6 | Focused Hoot checks cover strict intake, cross-connection order, epoch fencing, placeholder retirement, watermark, version changes and traces. |
@@ -91,27 +91,34 @@ The [bootstrap template](../../web/views/webclient_templates.xml) and [stock men
 
 ### Scoped menu reply evidence
 
-How the page started decides which path it uses. Every production web client starts through `startWebClient`. Worker-served offline boots use scoped menus. So do secure pages with a trusted shell identity that `startWebClient` marks as owner-backed. Other pages use eager JSON or an ordinary GET and never open the scoped menu cache, even if an owner binds. They still clear their menus when a local owner ends. If the browser lacks or denies journal storage, an owner-backed online shell can use ordinary menus. A shell that ever established an owner fence cannot use this fallback.
+Worker-served offline boots use saved scoped menus. Secure online pages that `startWebClient` marks as owner-backed use scoped menus if they have a trusted shell identity. Other pages keep their ordinary menu path without opening the scoped cache. Both paths clear their menus when the local owner ends.
 
-A warm online start displays the verified saved menu first. If the eager JSON matches, is empty or fails, the client sends no further menu request. If the JSON differs, or if there is no eager promise, the client sends one proof GET. A first start without a verified menu waits for one proof GET, in addition to the template's eager GET. This includes first use, a start after sign-out and a start after a registry change. The client never displays or saves eager JSON on the scoped path.
+On a CRM-installed database, [`CrmOfflineHome`](../controllers/offline.py) adds the eager opt-in at lazy render time for each stock bootstrap response. It does not update the stored Web template. On a healthy, secure start without a language override, the shell sends one eager GET with `X-Odoo-Menu-Owner: 1`. It pairs the HTTP response with the JSON promise so the menu service can check the status and owner without sending a second GET.
 
-A proof GET sends `X-Odoo-Menu-Owner: 1`. The client checks the authenticated owner in that response and the captured active epoch before it publishes or saves the menu. An explicit scoped reload sends one proof GET and leaves the cache untouched. A worker-served offline boot uses the verified saved menu without a refresh.
+The adapter leaves the stock bare `&lang` suffix alone. It does not cover Web-only shells or custom or stale templates that lack the stock eager code. The worker still suppresses the eager load on offline boots. Explicit scoped reload sends a separate proof GET and does not write the cache.
 
-The observations below come from the December 27, 2026 menu integration record. The full Web rerun on `ea5d47cf4a9` is listed under [release preconditions](#release-preconditions).
+A warm start can show verified saved menus while the eager request runs. A first start waits for a proved reply. A captured epoch must still be active before the service publishes or saves that reply. When journal storage is unsupported or denied and the shell has never established a fence, a paired reply must still succeed and prove the shell's identity. Without a pair, that fallback uses ordinary menus. Neither fallback opens or populates the menu cache.
 
-| Final patch check | Observed result |
+Two [focused CRM HTTP tests](../tests/test_crm_offline_routes.py) cover this integration. One checks the rendered shell and compares ordinary and opted-in menu GET status, headers and body. It also checks the inherited bare `&lang` path returns 404. The other checks that a controller can still change the template and context after `super()` and have those changes appear at render time.
+
+The cost probe passed on the current source. It used the large CRM fixture from the pin, updated with `-u crm`. The first upgraded start sent one menu GET. The response returned HTTP 200 with owner proof. Decoding finished 38.7 ms after the request began.
+
+The probe saw one stale cache version read. The browser saved the new menu only after checking the owner proof. The warm start hit the cache and sent one proved GET (`menu-costs.json`). This probe does not establish full P1 parity.
+
+A separate Chrome replay of the CRM adapter in `f3eea580f3a` covered other start paths. With journal access denied, the Pipeline rendered from one proved GET without creating a menu cache. Sales navigation added no menu requests. A warm start with a language override got the inherited `&lang` HTTP 404. It kept the verified menu without saving it again or sending another GET.
+
+The observations below come from the December 27, 2026 menu record, before the shell began using the first reply as proof. See [release preconditions](#release-preconditions) for the current Web suite.
+
+| Earlier check | Observed result |
 | --- | --- |
 | Ordinary HTTP against the exact pin | Authenticated GETs with and without `?lang=en_US` returned HTTP 200 with byte-identical JSON and matching normalized headers, including `Cache-Control: no-store`. Neither reply had `X-Odoo-Menu-Owner` or `Server-Timing`. The POST control still returned HTTP 405. The comparison omits per-request dates and cookies and ignores the order of `Allow` methods. See `menu-closure-contract.log`. |
 | Opted-in HTTP | The shared route returned HTTP 200 and the same JSON and cache policy as the ordinary GET. `X-Odoo-Menu-Owner` matched the authenticated database and user. See `scoped-menu.headers` and `scoped-menu.body`. |
 | Focused Web offline Hoot | Desktop and mobile each passed 286 Web offline cases, including 44 store-scoping cases (`w1_focused.log`). The menu cases cover eager comparison, proof failures, ordinary startup and owner end, and explicit reload without a cache write. |
 | Chrome with journal storage denied | A fresh authenticated tab denied the `offline_queue` open. CRM and Contacts still rendered. Startup and public menu reload each sent one ordinary GET and received HTTP 200, without requesting proof. |
-| **MENU-01 · First-start desktop request count remains open** | On the large CRM fixture, the pin and branch each sent one menu GET on each warm Pipeline start. On the first start, the pin sent one and the branch sent two. All replies returned HTTP 200. The harness matched the branch cache write and version reset to the proved reply (`smoke_p1.log`). The extra first-start GET still fails request parity. |
-| Upgrade cost probe | Four runs on a pinned database updated with `-u crm` saw one ordinary and one proved reply. The probe saw one stale version read and a cache write after proof, then one ordinary GET on the next start. The first proved menu took 4,365–4,721 ms, mostly first bundle compilation (`w2_cost_1.log` to `w2_cost_3.log`, `w2_cost_verify.log`). |
-| **MENU-03 · Frozen file map remains open** | The shared proof hook in `home.py` is outside the file map. A CRM-only hook would leave Web-only clients without proof for their shared menu cache. |
+| **MENU-01 · Earlier first-start desktop regression** | On the large CRM fixture, the pin and branch each sent one menu GET on each warm Pipeline start. On the first start, the pin sent one and the branch sent two. All replies returned HTTP 200. The harness matched the branch cache write and version reset to the proved reply (`smoke_p1.log`). |
+| **MENU-03 · Frozen file map remains open** | The earlier opt-in response header in `home.py` remains outside the file map. It still serves Web-only installations and is separate from the CRM shell adapter. |
 
-The upgrade probe ran directly from the harness. It did not run the full live gate or establish desktop parity.
-
-The [menu hook trace](offline_pull_request.md#final-menu-proof-hook-trace) names the changes in that patch. The [stock menu cases](offline_pull_request.md#pinned-menu-cases) still block P3 alongside the ancestry failure.
+See the [current first-start trace](offline_pull_request.md#current-first-start-menu-fetch-trace) and the [earlier menu hook trace](offline_pull_request.md#final-menu-proof-hook-trace) for their separate changes. The [stock menu cases](offline_pull_request.md#pinned-menu-cases) still block P3 alongside the ancestry failure.
 
 #### Historical menu evidence
 
@@ -241,13 +248,13 @@ The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Br
 
 ### Release preconditions
 
-Except where a result names the merged tree, these verdicts and counts describe the recorded runs, not a rerun on the merged revisions.
+P1 and P2 keep their earlier results. The suite runs below add evidence for P3 on the current source, but the full gate was not rerun.
 
 | Check | Verdict | Evidence and limit |
 | --- | --- | --- |
-| P1 · Desktop online parity | **failed** | Healthy desktop is slower than the pin. The traffic and rendering comparison also failed in both configurations. |
+| P1 · Desktop online parity | **failed** | Healthy desktop was slower than the pin. The traffic and rendering comparison also failed in both configurations. |
 | P2 · Clean upgrade | **failed** | CRM-only and demo dependents both passed upgrade, data, relationships, filestore, schema and browser smoke. Only metadata failed: the order of `res.partner.tz` values differed, and two runs of the pin also ordered them differently. |
-| P3 · Existing suite | **failed** | The full gate stopped at the ancestry check: the assigned base `ee8c13ea` is 36 upstream commits behind the pin. In direct Web runs, both [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) passed at the exact pin and timed out on `ea5d47cf4a9`. Those failures independently block P3. |
+| P3 · Existing suite | **failed** | The full gate stopped at the ancestry check: the assigned base `ee8c13ea` is 36 upstream commits behind the pin. Both [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) passed at the exact pin and timed out on the current source. Those failures also block P3. |
 
 **P1 traffic and rendering: failed.** Each configuration ran one English, light-mode capture with the branch and two runs of the pin. CRM matched the pin on 18 of 42 steps; 24 differed. Dependents matched on 19 of 42; 23 differed. Neither configuration sent a forbidden page request or an unexpected worker request. The capture counted 1,368 exact lead-reference deletes per configuration as idle storage work, leaving 54 unexpected storage events in CRM and 57 in dependents.
 
@@ -290,21 +297,23 @@ In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, 
 
 **P2 comparison.** The two pinned controls and the branch ran `-u crm --stop-after-init` from copies of the same dump for each configuration. The browser smoke opened the pipeline and a lead with history and verified guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. Only creation notices for the two new grants are suppressed during CRM loading. The metadata difference still counts as a failure.
 
-**Fresh-database suite runs.** Each selection ran on a fresh database with demo data. The merged revision was `ea5d47cf4a9`. The merged suite and live runs in this report used that working commit or an earlier one back to `2275da1c404`. Between the two, the product changed only the reason shown for a refused create, and the checks that reach it ran again afterward. Short revisions named here are working commits, not commits in the delivery history. Web ran at the exact pin `a240a91eb01` on the same host and with the same options. Odoo totals count suite methods; the Hoot columns count individual cases. A dash means the selection has no Hoot count in that column.
+**Fresh-database suite runs.** The table reports the current source except for the saved Web run at the exact pin `a240a91eb01`. Each selection used a fresh database with demo data. The pinned Web run used the same host and options and was not repeated. Chrome for Testing 152.0.7977.82 ran the browser suites. Odoo totals count suite methods; Hoot counts individual cases. A dash means no Hoot count for that selection.
 
-| Selection | Odoo failed / errors / tests | Desktop Hoot passed | Mobile Hoot passed | Run log |
+| Selection | Odoo failed / errors / tests | Desktop Hoot | Mobile Hoot passed | Run log |
 | --- | ---: | ---: | ---: | --- |
-| `/crm` | 0 / 0 / 257 | 996 (10,966 assertions) | 934 (10,388 assertions) | `crm-final.log` |
-| `/web` | 2 / 0 / 122 | 6,871 (2 failed) | 4,268 (21,173 assertions) | `web.log` |
+| `/crm` | 0 / 0 / 259 | 996 (10,968 assertions) | 934 (10,390 assertions) | `crm.log` |
+| `/web` | 1 / 0 / 122 | 6,883 passed, 2 failed | 4,280 (21,248 assertions) | `web.log` |
 | `/web` at the exact pin | 1 / 0 / 122 | 6,507 (29,658 assertions) | 3,969 (16,823 assertions) | `pinweb.log` |
 | `/test_lint` | 1 / 0 / 42 | — | — | `lint.log` |
 | 29 dependent add-ons with `base_automation` | 3 / 0 / 598 | 1,573 (11,542 assertions) | 78 (308 assertions) | `reg.log` |
 
-Eight CRM checks skipped because `base_automation` was not installed. A separate database with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` ran 102 route, guard and ledger tests with no skips, failures or errors (`auto.log`). The Hoot suite check passed (`hootcheck.log`). Web's HootSuite passed 198 cases on both revisions.
+Eight CRM checks skipped because `base_automation` was not installed. The separate database with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` ran 105 route, guard, ledger and deleted-activity tests (`auto.log`). None skipped, failed or raised an error. The Hoot suite check passed (`hootcheck.log`). Web's `HootSuite` passed 198 cases on the current source, as it did at the exact pin.
 
-The merged `WebSuite.test_unit_desktop` failed on two [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases). Both passed at the exact pin. On both revisions, `TestCloc.test_cloc_user_space` failed with “Cannot read properties of undefined (reading 'info')”. The Web pair does not replace the full P3 comparison of IDs, skips and assertions.
+Web's only failure was `WebSuite.test_unit_desktop`. The same two [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) each timed out after 15 s. Both passed at the exact pin. `TestCloc.test_cloc_user_space` passed this time. It fails intermittently: at the pin and earlier that day on `ea5d47cf4a9`, it reported “Cannot read properties of undefined (reading 'info')”. These runs do not replace the full P3 comparison of IDs, skips and assertions.
 
-The lint failure is inherited: `TestIndex.test_index_on_dependency` reported `resource.resource.calendar_id`. All three dependent failures are inherited. `test_perf_sql_queries_shop` ran 45 queries against a limit of 44 in `TestWebsiteAllPerformance`, and 50 against 47 in `TestWebsiteAllPerformanceShop`. The unchanged mobile main-flow tour stopped at step 221 of 315, as on the pin and the assigned base.
+The inherited lint failure is `TestIndex.test_index_on_dependency` on `resource.resource.calendar_id`. The same three inherited failures recurred among the dependents. `TestWebsiteAllPerformance.test_perf_sql_queries_shop` ran 45 queries against a limit of 44. `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` ran 50 against 47. The mobile main-flow tour stopped at step 221 of 315, as on the pin and the assigned base.
+
+Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S2 server update, S4 and F2–F11 live results predate that change. The focused reruns below do not replace them.
 
 **Focused autocomplete rerun.** The exact pinned case `@web/core/autocomplete/select option while a search is pending` passed in both native Hoot presets, with six assertions each (`autocomplete-exact-case.log`). The focused pass does not satisfy P3.
 
@@ -389,7 +398,7 @@ The earlier table below used cell verdicts for several invariants. The gate now 
 
 #### Focused native results: pending preview and P3 exclusions
 
-The Checkpoint B and F5 entries retain their historical results. These reruns cover the pending-preview eligibility change and the P3 exclusions. They do not change the release P3 or acceptance verdicts, and F6 remains unverified on physical devices.
+These earlier reruns cover pending-preview eligibility and the P3 exclusions. They do not replace the Checkpoint B or F5 results, change any release verdict, or verify installation on physical devices (F6).
 
 | Native selection | Fixture | Result |
 | --- | --- | --- |
@@ -399,25 +408,25 @@ The Checkpoint B and F5 entries retain their historical results. These reruns co
 
 ### Secondary evidence and further checks
 
-The live reruns used the harness scenarios directly on `ea5d47cf4a9`, once each, not the full gate. The table identifies results from other revisions or runs.
+F1, S2 send restart and client migration, S3 and the menu cost probe ran once each on the current source. They used the harness scenarios directly, not the full gate. Chrome for Testing 152.0.7977.82 ran these checks except for the installed app, which used Chrome 159.0.8154.58. The other live results come from `ea5d47cf4a9` or earlier revisions, as noted. No other live case was rerun.
 
 | Check | Final verdict | Evidence and limit | Earlier record |
 | --- | --- | --- | --- |
-| S1 · Concurrent edit from a second session | **passed** | Edits before and during replay preserved each rep's changed fields, unaffected values and tracking authors without a prompt. | **not run** in the initial record. |
-| S2 · Interrupt send and upgrade | **passed** | Send restart and client migration passed on the merged tree. The pending server update was not rerun; it keeps its [earlier pass](#s2-and-s4-focused-measurements). | The earlier server update held 20 keys and applied them in order after readiness returned. |
-| S3 · Shared-device isolation and attribution | **passed** | All seven cases passed: three session endings, three revocations and a late reply. The harness waits for the third tab's access check before fetching. | All seven also passed on `faec2fb05bd`. |
+| S1 · Concurrent edit from a second session | **passed** | On `ea5d47cf4a9`, edits before and during replay preserved each rep's changes, untouched values and tracking authors without a prompt. | **not run** in the initial record. |
+| S2 · Interrupt send and upgrade | **passed** | The stricter send restart check passed on the current source: 25 keys retired in 4.56 s, then all 50 in 5.67 s. Client migration passed at journal creation and legacy database deletion. | The weaker send restart result no longer counts. The pending server update keeps its [earlier pass](#s2-and-s4-focused-measurements). It was not rerun. |
+| S3 · Shared-device isolation and attribution | **passed** | On the current source, all seven cases passed: three session endings, three revocations and a late reply (`s3.json`). The harness waits for the third tab's access check before fetching. | All seven also passed on `faec2fb05bd`. |
 | S4 · Large-pipeline responsiveness | **failed** | Not rerun. All profiles missed the first-card, lead and label targets. Cut and weak exceeded the long-task ceiling. Only weak missed its drain window. | **not run** in the initial record. |
-| F1 · Cold launch and saved pipeline | **passed** | Desktop Chrome and the installed app at phone size both passed cold launch and the fallback checks. Neither run used a physical phone. | On `faec2fb05bd`, both also restored saved List and Kanban pages and three lead histories. An earlier root boot showed only the header. |
-| F2 · Missing data and pre-effect refusals | **passed** | The live scenario passed on the merged tree. | The earlier phone and degraded desktop runs checked 12 controls, protected Won, an unsafe edit, pre-update refusal and a held lead read. The helper and Back appeared before forwarding. |
-| F3 · Full saved lead context | **passed** | The live scenario passed on the merged tree. | `faec2fb05bd` matched details, notes and activities, including a 66-message history and a 30-message partial history. It verified gaps, refresh and eviction. |
+| F1 · Cold launch and saved pipeline | **passed** | On the current source, desktop Chrome and the installed app both passed cold launch and all five fallbacks. See `F1-desktop.json` and `F1-installed.json`. Neither run used a physical phone. | On `faec2fb05bd`, both also restored saved List and Kanban pages and three lead histories. An earlier root boot showed only the header. |
+| F2 · Missing data and pre-effect refusals | **passed** | The live scenario passed on `ea5d47cf4a9`. | The earlier phone and degraded desktop runs checked 12 controls, protected Won, an unsafe edit, pre-update refusal and a held lead read. The helper and Back appeared before forwarding. |
+| F3 · Full saved lead context | **passed** | The live scenario passed on `ea5d47cf4a9`. | `faec2fb05bd` matched details, notes and activities, including a 66-message history and a 30-message partial history. It verified gaps, refresh and eviction. |
 | F4 · Freshness and queue state | **passed** | All six cases passed: pending and sending, desktop Review, refused changes, paused changes, saved-on-phone age and no offline UI on healthy desktop. | All six also passed on `faec2fb05bd`. |
-| F5 · Touch layout | **passed** | Both viewport tours ran in merged `/crm`. Tours outside `/crm` were not rerun. | Both viewport tours also passed on a separate eligible `--skip-auto-install` registry. The earlier combined fixture with Accounting blocked the required actions. |
+| F5 · Touch layout | **passed** | Both native viewport tours passed in `/crm` on the current source (`crm.log`). No separate live F5 check ran. | Both tours also passed on `ea5d47cf4a9` and on a separate eligible `--skip-auto-install` registry. The earlier combined fixture with Accounting blocked the required actions. |
 | F6 · Install and relaunch on physical devices | **unverified** | Not rerun. Desktop Chrome does not establish installation or airplane-mode relaunch on Android Chrome or iPhone Safari. | **unverified**. No physical device recordings. |
 | F7 · Logout and session end | **passed** | All five cases passed: root and scoped menu logout, identity-dialog logout, uncontrolled-page logout and server expiry. F7 and S3 allow up to three revocation attempts if an in-flight request writes the session file back. | A narrower root test did not cover both scopes or all five endings. |
-| F8 · Guard compatibility and fail-closed dispatch | **passed** | The live scenario passed on the merged tree. | The earlier pending-profile run saw pinned 404, pre-update `not_ready`, a changed registry and unknown protocol. It saw no unkeyed fallback or early effect (`focused-F8.json`). |
+| F8 · Guard compatibility and fail-closed dispatch | **passed** | The live scenario passed on `ea5d47cf4a9`. | The earlier pending-profile run saw pinned 404, pre-update `not_ready`, a changed registry and unknown protocol. It saw no unkeyed fallback or early effect (`focused-F8.json`). |
 | F9 · Legacy queue exclusion | **failed** | Only the native no-read check failed. IndexedDB returned the full raw `crm.lead` row. The queue decoded the model selector but did not parse the payload, list the row or send it. The partner row was retrieved, listed and synced. | The earlier native probe recorded the same read (`f9-legacy.json`). |
 | F10 · Dark mode, right-to-left and translations | **failed** | `eee51baeffe` passed eight light-mode and mirroring checks. Six dark-palette checks remain unverified. Arabic light matched the pin on both presets; four dark comparisons differed only in Discuss. | On `faec2fb05bd`, all six desktop comparisons differed. See the [Arabic, theme and desktop rendering results](#f10-arabic-and-theme-evidence). |
-| F11 · Observability | **passed** | Not rerun on the merged tree. | `5b599f38161d` exercised the local signals with Odoo, Prometheus, Grafana, PostgreSQL and Chrome. The ledger-restoration follow-up did not rerun browser traces or the upgrade transition. |
+| F11 · Observability | **passed** | Not rerun on the current source. | `5b599f38161d` exercised the local signals with Odoo, Prometheus, Grafana, PostgreSQL and Chrome. The ledger-restoration follow-up did not rerun browser traces or the upgrade transition. |
 
 Earlier F1 and F3 checks read chatter before it finished rendering. The harness now waits for `aria-busy` to clear. The `gate-smoke11` run also passed the focused replay and shared-view checks listed [below](#supporting-runs-not-replacements-for-acceptance).
 
@@ -458,7 +467,17 @@ The final CRM Hoot rerun passed 66 desktop cases (886 assertions) and 55 mobile 
 
 ### S2 and S4 focused measurements
 
-In an earlier S2 timing run, Chrome was killed twice during a mixed batch of 25 edits and 25 notes. The first relaunch retired 25 entries in 4.78 s; the second retired all 50 by 6.66 s after its restore. The driver checked order and effects after each relaunch. The migration fixture observed the first `offline_queue` version change and a blocked legacy database deletion on separate profiles. Both reopened with a whole journal, and the version change removed both baseline rows. On relaunch, the migration probe found neither fixture row in IndexedDB read results. The branch did not list, promote or send either row. These runs did not test a legacy row that remained in the store. The control with an open pinned tab did send legacy writes. In the browser-backed server update, PostgreSQL observed CRM work with the module in `to upgrade`. The updater exited on SIGKILL, the recovery update exited 0, and all 20 original keys applied in order after readiness at the new hash. Recovery took 12.23 s, with 20 tracking values and an empty journal.
+**S2 send restart: passed on the current source.** The pass on `ea5d47cf4a9` no longer counts as evidence. The old check counted a committed ledger row and a missing queue row as retirement. A key lost on the device could pass. For each key, the stricter check needs two things: an ended trace that records the acknowledgement and the browser's trusted completion event for the strict retirement transaction.
+
+The batch held 25 revenue edits and 25 notes. The link flapped with seeds 148 and 149. After the first kill, 25 keys retired with 25 matching commit records and 25 stayed pending, 4.56 s after the link came back. After the second kill, all 50 retired with 50 matching records and none stayed pending, 5.67 s after the link came back. Both recoveries fit the 51.78 s window.
+
+Ledger order and counts matched. So did the tracking, message and notification counts. The final form and pipeline settled (`S2-mid-send.json`).
+
+**S2 client migration: passed on the current source.** Separate profiles tested interruptions at the first `offline_queue` version change and at blocked deletion of the legacy database. Both reopened with a complete journal. The version change removed both baseline rows. Neither row appeared in IndexedDB read results after relaunch.
+
+The client did not list, promote or send either row. This does not test a legacy row that remains in the store. The control with an open pinned tab did send legacy writes (`S2-client-migration.json`).
+
+**S2 pending server update: earlier pass, not rerun.** The run recorded in `23308584f89` saw PostgreSQL doing CRM update work with the module in `to upgrade`. The updater exited on SIGKILL. The recovery update exited 0, and all 20 original keys applied in order after readiness returned with the new hash. Recovery took 12.23 s, with 20 tracking values and an empty journal.
 
 S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The cut lasted 10 s; the flapping profile ran for 36 s at 2–10 s intervals. The weak link used a 400 ms round trip, 1% loss and 256 kbit/s. Peak resident memory had no pass target.
 
@@ -581,7 +600,7 @@ The presets mocked RPC and used native browser storage. They did not cut the net
 - **Agreement 5 · No desktop priming.** If a rep has never loaded a prerequisite list on desktop, that action may be unavailable at the first cut. A never-verified guard can also block intake on that outage.
 - **Agreement 6 · Revocation is not immediate offline.** A disconnected tab cannot learn about a server revocation. Revalidation withholds data on reconnect. If a lead stays visible and a related partner's access changes without a new signature, that saved detail needs its own refresh.
 - **Agreement 7 · Unwrapped desktop key window.** The plan allowed an extractable key until wrapping became possible. Current intake instead refuses new work until it can wrap the key. Any previous extractable recovery copy remains protected only by the profile, owner fence and server identity check until rewrapped.
-- **Agreement 8 · Healthy desktop costs.** The plan lists added bundle bytes and marker reads, a one-time menu wait, idle owner and snapshot writes, the worker update and background precache. It does not cover the [second GET on a first start](#scoped-menu-reply-evidence). INV-7 requires the pin's requests; INV-4 requires proof before the client saves menus for an owner. The ordinary response carries no proof and the eager promise still returns only JSON. The extra request remains open. The [earlier P1 timing runs](#p1-desktop-timing) also found a slowdown. The plan requires a revision to reduce bundle growth and does not waive the slowdown.
+- **Agreement 8 · Healthy desktop costs.** The plan lists added bundle bytes and marker reads, a one-time menu wait, idle owner and snapshot writes, the worker update and background precache. On the [stock CRM shell](#scoped-menu-reply-evidence), the eager menu response supplies its own proof without a second GET. The [earlier P1 timing runs](#p1-desktop-timing) found a slowdown. The plan requires a revision to reduce bundle growth and does not waive the slowdown.
 
 ### Device and remaining release limits
 

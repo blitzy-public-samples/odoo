@@ -14,6 +14,7 @@ from time import monotonic
 from urllib.parse import unquote
 from uuid import uuid4
 
+from markupsafe import Markup
 from psycopg2 import Error as DatabaseError
 from psycopg2 import IntegrityError
 from werkzeug.exceptions import (
@@ -50,9 +51,40 @@ from odoo.addons.mail.controllers.thread import ThreadController
 from odoo.addons.mail.models.mail_message import _image_dataurl
 from odoo.addons.utm.models.utm_mixin import UtmMixin
 from odoo.addons.web.controllers.dataset import DataSet
+from odoo.addons.web.controllers.home import Home
 from odoo.addons.web.models.models import PENDING_ATTACHMENTS_KEY, UnlinkBlockedError
 
 _CRM_WORKER_SCOPE = '/scoped_app/crm'
+_EAGER_MENUS = re.compile(
+    r'(^[ \t]*odoo\.reloadMenus = \(\) => fetch\(menuURL, \{ cache: "no-store" \}\)'
+    r'\.then\(res => res\.json\(\)\);)\n'
+    r'^[ \t]*odoo\.loadMenusPromise = odoo\.reloadMenus\(\);[ \t]*$',
+    re.MULTILINE,
+)
+_SCOPED_EAGER_MENUS = r'''\1
+                    {
+                        const reloadMenus = odoo.reloadMenus;
+                        odoo.reloadMenus = () => {
+                            if (document.documentElement.hasAttribute("data-odoo-offline-epoch")) {
+                                return null;
+                            }
+                            if (!window.isSecureContext) {
+                                return reloadMenus();
+                            }
+                            const response = fetch(menuURL, {
+                                cache: "no-store",
+                                mode: "same-origin",
+                                redirect: "error",
+                                headers: { "X-Odoo-Menu-Owner": "1" },
+                            });
+                            const menus = response.then(res => res.json());
+                            void menus.catch(() => null);
+                            odoo.scopedMenuBootstrap = { menus, response };
+                            return menus;
+                        };
+                        odoo.loadMenusPromise = odoo.reloadMenus();
+                        odoo.reloadMenus = reloadMenus;
+                    }'''
 _PROTOCOL_VERSION = 1
 _MAX_ID = 2**31 - 1
 _UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
@@ -1715,6 +1747,23 @@ def _offline_write_cursor(_controller, _rule, _args):
     dispatcher = request.dispatcher
     dispatcher.handle_error = partial(_offline_rpc_error, type(dispatcher).handle_error)
     return False
+
+
+class CrmOfflineHome(Home):
+
+    @http.route()
+    def web_client(self, s_action=None, **kw):
+        response = super().web_client(s_action, **kw)
+        if isinstance(response, http.Response) and response.template == 'web.webclient_bootstrap':
+            # Dispatch calls render on the wrapped response, not on its facade.
+            wrapped = response._wrapped__
+            render = wrapped.render
+
+            def render_with_menu_proof():
+                return Markup(_EAGER_MENUS.sub(_SCOPED_EAGER_MENUS, render(), count=1))
+
+            wrapped.render = render_with_menu_proof
+        return response
 
 
 class CrmOfflineDataSet(DataSet):

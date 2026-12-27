@@ -1209,6 +1209,11 @@ def _primary_ledger(assertions, entries, rows, final_states):
                  'The ledger did not record exactly one apply per accepted key.')
 
 
+def _acknowledged_trace(row, owner):
+    return (all(row[field] == owner[field] for field in ('db', 'uid', 'epoch')) and
+            row.get('acknowledged') is True and row.get('endedAt') is not None)
+
+
 async def _primary_progress(assertions, chrome, entries, window):
     keys = _keys(entries)
     owners = {(entry['db'], entry['uid']) for entry in entries}
@@ -1227,9 +1232,7 @@ async def _primary_progress(assertions, chrome, entries, window):
         states.update(queued)
         for row in journal['trace']:
             key = row['key']
-            if (key in keys and key not in queued and
-                all(row[field] == owner[field] for field in ('db', 'uid', 'epoch')) and
-                row.get('acknowledged') is True and row.get('endedAt') is not None and
+            if (key in keys and key not in queued and _acknowledged_trace(row, owner) and
                 row.get('outcome') in ('retired', 'stale', 'policy_settled')):
                 retirements[key] = {field: row[field] for field in ('attempt', 'endedAt', 'outcome')}
                 states[key] = 'retired'
@@ -8340,48 +8343,150 @@ def _s2_journal_v2(schema):
     return schema == {'version': JOURNAL_VERSION, 'stores': list(JOURNAL_STORES)}
 
 
+_S2_ENTRY_IDENTITY = ('db', 'uid', 'epoch', 'key', 'journal', 'seq', 'format')
+_S2_SETTLEMENT_PROBE = '''(origin, version, entries) => {
+    if (location.origin !== origin || window !== window.top) return;
+    const completed = window.__crmGateS2Settlements = [];
+    const expected = new Map(entries.map(entry => [entry.key, entry]));
+    const owner = entries[0];
+    const active = new WeakSet();
+    const matched = new WeakMap();
+    const sameKey = (key, exact) => Array.isArray(key) && indexedDB.cmp(key, exact) === 0;
+    const isSettlement = tx => tx.db.name === 'offline_queue' && tx.db.version === version &&
+        tx.mode === 'readwrite' && tx.durability === 'strict' &&
+        [...tx.objectStoreNames].join(' ') === 'counters placeholders queue scope';
+    const nativeGet = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function (...args) {
+        const request = Reflect.apply(nativeGet, this, args);
+        const tx = this.transaction;
+        if (!isSettlement(tx)) return request;
+        const [key] = args;
+        if (this.name === 'scope' && sameKey(key, ['active']) && !active.has(tx)) {
+            request.addEventListener('success', () => {
+                const row = request.result;
+                if (row?.state === 'active' && ['db', 'uid', 'epoch'].every(field => row[field] === owner[field])) {
+                    active.add(tx);
+                }
+            }, {once: true});
+        } else if (this.name === 'queue' && active.has(tx)) {
+            const entry = Array.isArray(key) && expected.get(key[2]);
+            if (!entry || !sameKey(key, [entry.db, entry.uid, entry.key])) return request;
+            request.addEventListener('success', () => {
+                const row = request.result;
+                if (!['pending', 'paused'].includes(row?.state) || row.dependency ||
+                        !Object.keys(entry).every(field => row[field] === entry[field])) return;
+                const deletion = {entry, queue: false, projection: false};
+                matched.set(tx, deletion);
+                tx.addEventListener('complete', event => {
+                    if (event.isTrusted && deletion.queue && deletion.projection) {
+                        completed.push({...entry, event: event.type, durability: tx.durability});
+                    }
+                }, {once: true});
+            }, {once: true});
+        }
+        return request;
+    };
+    const nativeDelete = IDBObjectStore.prototype.delete;
+    IDBObjectStore.prototype.delete = function (...args) {
+        const request = Reflect.apply(nativeDelete, this, args);
+        const deletion = matched.get(this.transaction);
+        if (!deletion) return request;
+        const {db, uid, key, format} = deletion.entry;
+        if (this.name === 'queue' && sameKey(args[0], [db, uid, key])) {
+            request.addEventListener('success', () => { deletion.queue = true; }, {once: true});
+        } else if (this.name === 'counters' && sameKey(args[0], [db, uid, 'projection', format, 'rows', key])) {
+            request.addEventListener('success', () => { deletion.projection = true; }, {once: true});
+        }
+        return request;
+    };
+}'''
+
+
+def _s2_queue_identity(queue):
+    return [tuple(row[field] for field in (*_S2_ENTRY_IDENTITY, 'state'))
+            for row in sorted(queue, key=lambda row: row['seq'])]
+
+
 def _s2_pending_before_replay(indexeddb, expected):
     schema = indexeddb['inventory'].get('offline_queue')
     journal = indexeddb['journal']
     _require(indexeddb['observed'] and _s2_journal_v2(schema) and journal is not None,
              'The restarted profile did not expose the complete deployed journal.')
     owner = {key: expected[0][key] for key in ('db', 'uid', 'epoch')}
-    fields = (*owner, 'key', 'journal', 'seq', 'state')
     queue = sorted(journal['queue'], key=lambda row: row['seq'])
     _require(journal['owner'] == owner | {'state': 'active'} and queue and queue[0]['attempted'] is True
              and all(entry['state'] == 'pending' for entry in expected)
-             and [tuple(row[field] for field in fields) for row in queue] ==
-                 [tuple(row[field] for field in fields) for row in expected],
+             and _s2_queue_identity(queue) == _s2_queue_identity(expected),
              'The killed profile did not reopen with exactly its unretired entries before replay.')
     return {'schema': schema, 'owner': owner, 'sequences': [row['seq'] for row in queue]}
 
 
-async def _s2_recover(target, ui, prefix, pending, window, proof):
+def _s2_matching_settlements(entries, witnesses, launch):
+    expected = {entry['key']: entry for entry in entries}
+    matches = {row['key']: row for row in witnesses
+               if row['key'] in expected and row.get('event') == 'complete' and row.get('durability') == 'strict'
+               and row.get('launch') == launch
+               and all(row.get(field) == expected[row['key']][field] for field in _S2_ENTRY_IDENTITY)}
+    return matches if matches.keys() == expected.keys() else None
+
+
+async def _s2_recover(target, ui, prefix, pending, window, proof, *, earlier_witnesses=()):
     chrome, observer, proxy = target.chrome, target.observer, target.proxy
     await _s2_keep_tabs(chrome, chrome.page)
     await _s2_chrome(ui.open, '/web/health', 'body')
-    remaining = [action.entry for action in (*prefix, *pending) if action.entry['seq'] >= proof['seq']]
+    entries = [action.entry for action in prefix]
+    pending_entries = [action.entry for action in pending]
+    earlier = [entry for entry in entries if entry['seq'] < proof['seq']]
+    recovering = [entry for entry in entries if entry['seq'] >= proof['seq']]
     disk = (await _s2_chrome(chrome.storage_snapshot))['indexeddb']
-    proof['reopened_before_replay'] = _s2_pending_before_replay(disk, remaining)
+    proof['reopened_before_replay'] = _s2_pending_before_replay(disk, recovering + pending_entries)
     _require_no_primary_write(proxy, proof['proxy_at_kill'])
+    launch = len(chrome.metadata()['invocations'])
+    previous = _s2_matching_settlements(earlier, earlier_witnesses, launch - 1)
+    _require(previous is not None, 'The earlier prefix lacks strict settlement evidence from its recovery launch.')
+    watched = [{field: entry[field] for field in _S2_ENTRY_IDENTITY} for entry in recovering]
+    source = f'(({_S2_SETTLEMENT_PROBE})({json.dumps(chrome.origin)}, {JOURNAL_VERSION}, {json.dumps(watched)}))'
+    await _s2_chrome(chrome._page_call, 'Page.addScriptToEvaluateOnNewDocument', {'source': source}, ui.tab)
     await asyncio.to_thread(chrome.navigate, ui.records['pipeline'] + '/' + str(ui.records['leads']['note']))
     await asyncio.to_thread(ui.visible, _FORM)
     await asyncio.to_thread(ui.ready)
-    entries = [action.entry for action in prefix]
     rows = await _wait_commit(target, entries, timeout=window.remaining())
+    keys = _keys(entries)
+    pending_identity = _s2_queue_identity(pending_entries)
+    owner = proof['reopened_before_replay']['owner'] | {'state': 'active'}
 
     def settled():
-        queue = _journal(chrome)['queue']
-        return _keys(queue) == _keys([action.entry for action in pending]) and all(
-            row['state'] == 'pending' for row in queue)
+        journal = _journal(chrome)
+        if journal['owner'] != owner or _s2_queue_identity(journal['queue']) != pending_identity:
+            return None
+        retirements = {
+            row['key']: {field: row[field] for field in ('acknowledged', 'endedAt', 'outcome')}
+            for row in journal['trace']
+            if row['key'] in keys and _acknowledged_trace(row, owner) and row.get('outcome') == 'retired'
+        }
+        if retirements.keys() != keys:
+            return None
+        witnessed = ui.evaluate('window.__crmGateS2Settlements ?? []')
+        fresh = _s2_matching_settlements(recovering, (row | {'launch': launch} for row in witnessed), launch)
+        return (retirements, previous | fresh) if fresh is not None else None
 
-    await _eventually(settled, timeout=window.remaining(), reason='The recovered browser did not retire the prefix.')
+    retirements, settlements = await _eventually(
+        settled, timeout=window.remaining(),
+        reason='The browser did not show strict settlement commits, acknowledgements and the exact pending suffix.')
     restarted = next(action for action in prefix if action.entry['seq'] == proof['seq'])
     resend = next((event for event in target.proxy.events[proof['held']:]
                    if event.kind == 'received' and event.op == restarted.key and event.timestamp > proof['killed_at']), None)
     _require(resend is not None, 'The interrupted operation did not resend with the same key.')
-    proof['G1'] = {'seconds_since_restore': monotonic() - window.start, 'retired': len(prefix),
-                   'remaining': len(pending), 'window_seconds': window.seconds, 'resend': resend.index}
+    proof['G1'] = {'seconds_since_restore': monotonic() - window.start, 'retired': len(settlements),
+                   'remaining': len(pending), 'window_seconds': window.seconds, 'resend': resend.index,
+                   'retirement_traces': [
+                       {'seq': entry['seq'], 'op': _key_digest(entry['key'])} | retirements[entry['key']]
+                       for entry in entries
+                   ], 'settlement_witnesses': [
+                       {'seq': entry['seq'], 'op': _key_digest(entry['key'])} |
+                       {field: settlements[entry['key']][field] for field in ('launch', 'event', 'durability')}
+                       for entry in entries
+                   ]}
     all_rows = await asyncio.to_thread(observer.ledger, journal=entries[0]['journal'])
     _check_order(entries, all_rows)
     proof['G2'] = {'sequence': [row['sequence'] for row in all_rows]}
@@ -8390,7 +8495,7 @@ async def _s2_recover(target, ui, prefix, pending, window, proof):
                                      for action in prefix), 'S2 replay committed a different operation mix.')
     _require(all(row['id'] == proof_id for row, proof_id in zip(all_rows, proof.get('earlier_ids', ()))),
              'Second replay changed the earlier ledger prefix.')
-    return [row['id'] for row in rows]
+    return [row['id'] for row in rows], list(settlements.values())
 
 
 async def _s2_final_ui(ui, window):
@@ -8510,7 +8615,7 @@ async def run_s2_mid_send(*, open_target, seed):
             first_window = _RecoveryWindow(next(event.timestamp for event in reversed(proxy.events)
                                                 if event.kind == 'restored'), window_seconds)
             await _finish_task(asyncio.create_task(asyncio.to_thread(chrome.relaunch)))
-            recovered = await _s2_recover(target, ui, prefix, suffix, first_window, evidence['recoveries'][0])
+            recovered, witnesses = await _s2_recover(target, ui, prefix, suffix, first_window, evidence['recoveries'][0])
             middle = await asyncio.to_thread(snapshot)
             evidence['recoveries'][0]['G3'] = _s2_effect_counts(before, middle, prefix)
             _require(webhook.count == webhook_count, 'S2 revenue edits or notes sent a webhook.')
@@ -8529,7 +8634,7 @@ async def run_s2_mid_send(*, open_target, seed):
         _require(sum(event.kind == 'restored' for event in proxy.events[flap_start:]) >= 2,
                  'The second seeded link schedule did not flap.')
         evidence['recoveries'][1]['earlier_ids'] = recovered
-        await _s2_recover(target, ui, actions, [], second_window, evidence['recoveries'][1])
+        await _s2_recover(target, ui, actions, [], second_window, evidence['recoveries'][1], earlier_witnesses=witnesses)
         after = await asyncio.to_thread(snapshot)
         evidence['recoveries'][1]['G3'] = _s2_effect_counts(middle, after, actions[_S2_CHECKPOINT:])
         _require(webhook.count == webhook_count, 'S2 revenue edits or notes sent a webhook.')

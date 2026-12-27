@@ -2962,11 +2962,13 @@ for (const [outcome, abortMarker, cancelLaunch] of [
         await locks.request("offline-keyed-send", () => {});
         expect(await restarted.journal.list(owner)).toEqual([]);
         if (unanswered) {
-            unanswered.succeed(true);
             const envelope = unanswered.body.params.offline;
-            await waitUntil(
-                async () => (await findTrace(journal, owner, envelope)).endedAt !== undefined
-            );
+            expect(envelope.trace.span_id).not.toBe(replay.body.params.offline.trace.span_id);
+            expect((await findTrace(journal, owner, envelope)).endedAt).toBe(undefined);
+            const respond = observeKeyedReplies(plugin);
+            await respond(unanswered, () => unanswered.succeed(true));
+            const trace = await findTrace(journal, owner, envelope);
+            expect(Number.isFinite(trace?.endedAt) && trace.endedAt >= trace.startedAt).toBe(true);
         }
         journal.close();
         restarted.journal.close();

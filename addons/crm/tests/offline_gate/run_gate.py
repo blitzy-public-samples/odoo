@@ -1209,19 +1209,17 @@ def _p1_menu_costs(ui):
     record = ui.evaluate('window.__crmGateMenu')
     _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
     scoped = [row['end'] for row in record['fetches'] if row['scoped']]
-    _require(len(timing) == len(record['fetches']) == 2 and len(scoped) == 1
-             and all(row['status'] == 200 for row in timing),
-             'The upgraded boot did not decode one ordinary and one scoped menu response.')
+    _require(len(timing) == len(record['fetches']) == len(scoped) == 1 and timing[0]['status'] == 200,
+             'The upgraded boot did not decode exactly one scoped menu response.')
     decoded = scoped[0]
-    _require(timing[1]['end'] <= decoded <= render,
+    _require(timing[0]['end'] <= decoded <= render,
              'Scoped menus did not finish loading before the pipeline rendered.')
     version_reads = [row for row in record['versionReads'] if row['end'] <= saved]
     _require(len(version_reads) == 1 and version_reads[0]['present'] and not version_reads[0]['matches'],
              'The upgraded boot did not see one stale menu cache version before saving.')
     version = version_reads[0]
-    _require(decoded <= version['start'] <= version['end'] <= saved
-             and not any(row['start'] < decoded for row in record['reads']),
-             'The upgraded boot did not bypass saved menus and commit the replacement after owner proof.')
+    _require(decoded <= saved and not any(row['start'] <= saved for row in record['reads']),
+             'The upgraded boot did not bypass stale menus and commit the replacement after owner proof.')
     ui.pipeline()
     hit = ui.wait(f"window.__crmGateMenu?.timeOrigin !== {record['timeOrigin']} && "
                   'window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu.reads.find(read => read.hit)')
@@ -1229,7 +1227,7 @@ def _p1_menu_costs(ui):
     warm = ui.evaluate('window.__crmGateMenu')
     _write(ui.target.directory / 'warm-menu-events.json', warm | {'network': warm_timing})
     _require(len(warm_timing) == len(warm['fetches']) == 1 and warm_timing[0]['status'] == 200
-             and not warm['fetches'][0]['scoped'], 'The warm boot did not use exactly one ordinary menu response.')
+             and warm['fetches'][0]['scoped'], 'The warm boot did not decode exactly one scoped menu response.')
     return {'changed_menu_fence_ms': saved - version['start'],
             'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
             'upgrade_menu': record | {'network': timing, 'write_committed_ms': saved,
