@@ -55,6 +55,8 @@ const localEndHooks = new Map();
 const keyedRequests = new WeakMap();
 const precaches = new Map();
 let journalTask;
+let journalOpened = false;
+let journalAccessDenied = false;
 let journalVersionChanged = false;
 let onlineBoot;
 let ownerBackedShell = false;
@@ -392,11 +394,16 @@ function onJournalVersionChange() {
     }
 }
 
+function supportsOfflineJournal() {
+    return browser.isSecureContext && browser.indexedDB && browser.crypto?.subtle;
+}
+
 export function getOfflineJournal() {
-    if (!browser.isSecureContext || !browser.indexedDB || !browser.crypto?.subtle) {
+    if (!supportsOfflineJournal()) {
         return Promise.resolve(null);
     }
     if (!journalTask) {
+        journalAccessDenied = false;
         const listeners = (journalListeners = new AbortController());
         journalTask = openOfflineJournal({
             makeCodec: (key) => new Crypto(key),
@@ -413,6 +420,7 @@ export function getOfflineJournal() {
             },
         })
             .then((journal) => {
+                journalOpened = true;
                 if (!listeners.signal.aborted) {
                     listenForEndingEvents(listeners.signal);
                     return journal;
@@ -421,8 +429,12 @@ export function getOfflineJournal() {
                 return null;
             })
             .catch((error) => {
-                if (!listeners.signal.aborted && error.name === "VersionError") {
-                    onJournalVersionChange();
+                if (!listeners.signal.aborted) {
+                    if (error.name === "VersionError") {
+                        onJournalVersionChange();
+                    } else if (error.name === "SecurityError") {
+                        journalAccessDenied = true;
+                    }
                 }
                 return null;
             });
@@ -449,6 +461,10 @@ async function notifyEnded(epoch, completion = false) {
     await Promise.allSettled(
         workers.map(async (worker) => worker.postMessage({ type: "offline_owner", state: "ended", epoch }))
     );
+}
+
+export function isOwnerBackedShell() {
+    return ownerBackedShell;
 }
 
 export function captureOnlineOwner() {
@@ -1295,6 +1311,11 @@ export async function captureOfflineMenuScope(signal) {
     }
     return {
         active,
+        canLoadOrdinaryMenus() {
+            return Boolean(online && onlineBoot && local() && getOfflineBootEpoch() === null &&
+                !journal && !journalOpened && !owner && !interestedOwner &&
+                (journalAccessDenied || !supportsOfflineJournal()));
+        },
         async run(expected, work) {
             if (!local() || !expected || !journal) {
                 return null;

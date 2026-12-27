@@ -109,6 +109,7 @@ _PROBE = r'''(() => {
     const menuVersions = '__DBVersion__';
     const menuVersionKey = '__version__';
     let menuResponse;
+    let menuRequestSequence = 0;
     let crmSequence = 0;
     let journalSequence = 0;
     let rpcSequence = 0;
@@ -239,7 +240,7 @@ _PROBE = r'''(() => {
         const menuDebug = key === scopedKey(true);
         if (key !== scopedKey(menuDebug)) return {};
         if (store === menuStore && typeof value === 'string' && value === menuResponse?.payload) {
-            return {menuKind: 'payload', menuDebug};
+            return {menuKind: 'payload', menuDebug, menuRequest: menuResponse.request};
         }
         if (store === menuVersions && value?.epoch === owner.epoch && value.registryHash === session.registry_hash) {
             return {menuKind: 'stamp', menuDebug};
@@ -467,7 +468,7 @@ _PROBE = r'''(() => {
         const route = typeof path === 'string' ? path.split('?')[0] : undefined;
         if (route === MENU_ROUTE && (options?.method ?? 'GET') === 'GET') {
             const url = new URL(path, location.href).href;
-            const menu = menuResponse = {};
+            const menu = menuResponse = {request: ++menuRequestSequence};
             const request = native.apply(this, args);
             request.then(response => {
                 if (menu === menuResponse && response.status === 200 && !response.redirected && response.url === url) {
@@ -2223,12 +2224,10 @@ def _history_window_writes(activity, commits):
 
 
 def _menu_writes(run):
-    responses = defaultdict(list)
+    requests = defaultdict(list)
     for row in run['page']:
-        if (_path(row) == _MENU_ROUTE and row['method'] == 'GET' and row['state'] == 'finished'
-                and row.get('status') == 200 and row.get('body', {}).get('kind') == 'json' and _body_observed(row)
-                and (document := _page_document(row))):
-            responses[document].append(_finished_at(row))
+        if _path(row) == _MENU_ROUTE and row['method'] == 'GET' and (document := _page_document(row)):
+            requests[document].append(row)
     writes, commits = defaultdict(list), defaultdict(list)
     for index, row in enumerate(run['activity']):
         if not (document := _page_document(row)) or not (transaction := row.get('menu_tx')):
@@ -2244,12 +2243,20 @@ def _menu_writes(run):
     for key, items in writes.items():
         document, _ = key
         operations = tuple((row['store'], row['op'], row.get('menuKind')) for _, row in items)
-        if operations not in (entries, reset + entries) or len(responses[document]) != 1 or len(commits[key]) != 1:
+        if operations not in (entries, reset + entries) or len(commits[key]) != 1:
             continue
-        debug = items[-2][1].get('menuDebug')
+        payload = items[-2][1]
+        debug = payload.get('menuDebug')
         if debug is None or debug is not items[-1][1].get('menuDebug'):
             continue
-        start, = responses[document]
+        request = payload.get('menuRequest')
+        if not request or request > len(requests[document]):
+            continue
+        response = requests[document][request - 1]
+        if (response['state'] != 'finished' or response.get('status') != 200
+                or response.get('body', {}).get('kind') != 'json' or not _body_observed(response)):
+            continue
+        start = _finished_at(response)
         end, = commits[key]
         if all(start <= row['at'] <= end for _, row in items):
             matched[document].append(items)

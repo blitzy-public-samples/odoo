@@ -291,10 +291,7 @@
                         user_context.lang = lang;
                         menuURL += `&amp;lang=${lang}`;
                     }
-                    odoo.reloadMenus = () =&gt; {
-                        const response = fetch(menuURL, { cache: "no-store" });
-                        return Object.assign(response.then(res =&gt; res.json()), { response });
-                    };
+                    odoo.reloadMenus = () =&gt; fetch(menuURL, { cache: "no-store" }).then(res =&gt; res.json());
                     odoo.loadMenusPromise = odoo.reloadMenus();
                 }
             </script>

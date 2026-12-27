@@ -3,12 +3,12 @@ import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
     cancelOnlineOwnerBinding,
     captureOfflineMenuScope,
-    getBoundOfflineOwner,
     getOfflineBootEpoch,
     getOfflineBootGeneration,
     getOfflineMenuVersion,
     getOfflineWorkerScope,
     invalidateBootReadiness,
+    isOwnerBackedShell,
     OfflineMenuDB,
     readOfflineMenuCache,
     readOfflineMenuVersion,
@@ -32,63 +32,36 @@ function parseMenuReplyOwner(proof) {
     }
 }
 
-function readMenuReplyOwner(response) {
-    const header = response?.ok && response.type !== "cors" && response.headers.get("X-Odoo-Menu-Owner");
-    return parseMenuReplyOwner(header);
-}
+const OWNER_HEADER = "X-Odoo-Menu-Owner";
 
 export const menuService = {
     dependencies: ["action"],
     async start(env, { action }) {
         const shellOwner = shellIdentity();
+        const eager = odoo.loadMenusPromise;
+        void eager?.catch(() => null);
 
-        function readTimingOwner(cutoff) {
-            // Updating only CRM leaves the old bootstrap template in the database.
-            const resource = `${window.location.origin}${loadMenusUrl}`;
-            let entry;
-            for (const candidate of window.performance.getEntriesByType("resource")) {
-                const { name } = candidate;
-                if (name === resource || name.startsWith(`${resource}?`) || name.startsWith(`${resource}#`)) {
-                    if (entry) {
-                        return null;
-                    }
-                    entry = candidate;
+        async function fetchMenus(captured, reload) {
+            if (!captured && !reload && eager) {
+                return { menus: await eager };
+            }
+            let url = loadMenusUrl;
+            const options = { cache: "no-store" };
+            if (captured) {
+                options.mode = "same-origin";
+                options.redirect = "error";
+                options.headers = { [OWNER_HEADER]: "1" };
+                const lang = !reload && new URLSearchParams(window.location.search).get("lang");
+                if (lang) {
+                    url += `?${new URLSearchParams({ lang })}`;
                 }
             }
-            if (!entry || entry.startTime > cutoff) {
-                return null;
-            }
-            return parseMenuReplyOwner(entry.serverTiming?.find(({ name }) => name === "menu-owner")?.description);
-        }
-
-        function checkReplyOwner(replyOwner) {
-            if (replyOwner && !sameIdentity(shellOwner, replyOwner)) {
-                throw new Error("Menu reply belongs to a different owner");
-            }
-        }
-
-        /**
-         * @param {boolean} [reload=false]
-         */
-        async function fetchMenus(reload) {
-            const eager = !reload && odoo.loadMenusPromise;
-            if (eager) {
-                const timingCutoff = eager.response ? undefined : window.performance.now();
-                const [menus, response] = await Promise.all([eager, eager.response]);
-                const replyOwner = menus && timingCutoff !== undefined
-                    ? readTimingOwner(timingCutoff)
-                    : readMenuReplyOwner(response);
-                checkReplyOwner(replyOwner);
-                return { menus, replyOwner, timingCutoff };
-            }
-            const response = await fetch(loadMenusUrl, { cache: "no-store" });
+            const response = await fetch(url, options);
             if (!response.ok) {
                 throw new Error("Error while fetching menus");
             }
-            const menus = await response.json();
-            const replyOwner = readMenuReplyOwner(response);
-            checkReplyOwner(replyOwner);
-            return { menus, replyOwner };
+            const replyOwner = captured && parseMenuReplyOwner(response.headers.get(OWNER_HEADER));
+            return { menus: await response.json(), replyOwner };
         }
 
         /**
@@ -120,13 +93,13 @@ export const menuService = {
         const debug = usePlugin(DebugModePlugin).isActive();
         const overlay = usePlugin(OverlayPlugin);
         const offlineBoot = getOfflineBootEpoch() !== null;
+        const scopedShell = offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellOwner);
         const version = getOfflineMenuVersion();
         const loadMenusUrl = `/web/webclient/load_menus`;
         let scopeTask;
         let scope;
         let active;
         let ended = false;
-        let pending;
         let publishedPayload;
         let releaseScope;
         let idleCallback;
@@ -137,7 +110,6 @@ export const menuService = {
                 return;
             }
             ended = true;
-            pending = undefined;
             menusData.set({});
             currentAppId.set(null);
             sessionStorage.removeItem("menu_id");
@@ -153,14 +125,13 @@ export const menuService = {
         const readyListener = new AbortController();
         onWillDestroy(() => {
             ended = true;
-            pending = undefined;
             menusData.set({});
             currentAppId.set(null);
             readyListener.abort();
             if (idleCallback !== undefined) {
                 window.cancelIdleCallback(idleCallback);
             }
-            if (!bindingStarted) {
+            if (scopedShell && !bindingStarted) {
                 cancelOnlineOwnerBinding();
             }
             releaseScope?.();
@@ -175,25 +146,29 @@ export const menuService = {
             }));
         }
 
-        const cacheVersion = version ? readOfflineMenuVersion().catch(() => undefined) : undefined;
+        let cacheVersion;
+        function getCacheVersion() {
+            return (cacheVersion ??= readOfflineMenuVersion().catch(() => undefined));
+        }
+
         const saved = (async () => {
-            const matchingVersion = version && (await cacheVersion) === version;
-            if (!version || ended) {
+            if (!version || ended || !scopedShell) {
                 return null;
             }
-            if (matchingVersion) {
-                await getScope();
+            await getScope();
+            const captured = active;
+            if (!captured) {
+                return null;
             }
-            return matchingVersion && active
-                ? scope.run(active, () => readOfflineMenuCache(debug, active))
-                : null;
+            return scope.run(captured, async () => {
+                const matchingVersion = (await getCacheVersion()) === version;
+                return matchingVersion ? readOfflineMenuCache(debug, captured) : null;
+            });
         })().catch(() => null);
 
-        async function capturePublishedOwner() {
-            if (!scope && getBoundOfflineOwner() && !ended) {
-                await getScope();
-            }
-            return active;
+        async function captureNetworkOwner() {
+            await getScope();
+            return active ?? (offlineBoot ? null : bindMenuOwner());
         }
 
         async function publish(work, captured) {
@@ -211,81 +186,78 @@ export const menuService = {
             return done;
         }
 
-        async function saveMenus(captured, afterMount = false) {
-            const entry = pending;
-            if (!entry || ended || !version) {
-                return;
-            }
-            const cache = await saved;
-            const previousVersion = await cacheVersion;
-            if (ended || pending !== entry) {
-                return;
-            }
-            const replyOwner = entry.timingCutoff === undefined
-                ? entry.replyOwner
-                : readTimingOwner(entry.timingCutoff);
-            if (!replyOwner && !afterMount) {
-                return;
-            }
-            pending = undefined;
-            if (!replyOwner || (cache?.menus && cache.payload === entry.payload)) {
-                return;
-            }
-            await scope.run(captured, () => {
-                if (!ended && sameIdentity(captured, replyOwner)) {
-                    const menuDB = new OfflineMenuDB(version, {
-                        previousVersion,
-                        epoch: captured.epoch,
-                    });
-                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), entry.payload);
+        async function saveMenus(captured, payload) {
+            await scope.run(captured, async () => {
+                const previousVersion = await getCacheVersion();
+                if (!ended) {
+                    const menuDB = new OfflineMenuDB(version, { previousVersion, epoch: captured.epoch });
+                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), payload);
                 }
             });
         }
 
+        async function bindMenuOwner() {
+            if (ended) {
+                return null;
+            }
+            bindingStarted = true;
+            const bound = await registerOnlineOwner();
+            if (active && active.epoch !== bound?.epoch) {
+                withholdMenus();
+            }
+            return ended ? null : (active ??= bound);
+        }
+
         function onWebClientReady() {
-            const bind = async () => {
-                if (ended) {
-                    return;
-                }
-                bindingStarted = true;
-                releaseScope ??= retainOfflineMenuScope();
-                const bound = await registerOnlineOwner();
-                if (!ended && bound && (!active || active.epoch === bound.epoch)) {
-                    await getScope();
-                    if (!ended && (!active || active.epoch === bound.epoch)) {
-                        active = bound;
-                        await saveMenus(bound, true);
-                    } else if (!ended) {
-                        withholdMenus();
-                    }
-                } else if (active) {
-                    withholdMenus();
-                }
-            };
             if (window.requestIdleCallback) {
-                idleCallback = window.requestIdleCallback(() => void bind().catch(() => null));
+                idleCallback = window.requestIdleCallback(() => void bindMenuOwner().catch(() => null));
             } else {
-                void bind().catch(() => null);
+                void bindMenuOwner().catch(() => null);
             }
         }
 
-        function publishNetwork({ menus, replyOwner, timingCutoff }, notify, captured) {
+        function canLoadOrdinaryMenus() {
+            return !scopedShell || scope?.canLoadOrdinaryMenus();
+        }
+
+        async function updateMenus({ cache, reload = false } = {}) {
+            const compareEager = cache && eager;
+            if (compareEager) {
+                const menus = await eager.catch(() => null);
+                if (!menus || JSON.stringify(menus) === cache.payload) {
+                    return;
+                }
+            }
+            const captured = !ended && scopedShell ? await captureNetworkOwner() : null;
+            if (ended || (!captured && !canLoadOrdinaryMenus())) {
+                return;
+            }
+            if ((reload || compareEager) && captured && !(await publish(() => true, captured))) {
+                return;
+            }
+            const { menus, replyOwner } = await fetchMenus(captured, reload);
             const payload = menus && JSON.stringify(menus);
-            return publish(() => {
-                if (payload && timingCutoff !== undefined && !replyOwner) {
-                    checkReplyOwner(readTimingOwner(timingCutoff));
+            const published = await publish(() => {
+                if (!captured && !canLoadOrdinaryMenus()) {
+                    return;
                 }
-                if (payload && (replyOwner || timingCutoff !== undefined)) {
-                    pending = { payload, replyOwner, timingCutoff };
+                if (captured && !replyOwner) {
+                    throw new Error("Menu reply has no owner proof");
                 }
-                if (payload && payload !== publishedPayload) {
+                if (captured && !sameIdentity(captured, replyOwner)) {
+                    throw new Error("Menu reply belongs to a different owner");
+                }
+                if (reload || (payload && payload !== publishedPayload)) {
                     menusData.set(menus);
                     publishedPayload = payload;
-                    if (notify) {
+                    if (cache || reload) {
                         env.bus.trigger("MENUS:APP-CHANGED");
                     }
                 }
             }, captured);
+            if (published && captured && version && payload && !reload && cache?.payload !== payload) {
+                void saveMenus(captured, payload).catch(() => null);
+            }
         }
 
         function publishSaved(cache, captured) {
@@ -305,34 +277,20 @@ export const menuService = {
                 }
                 throw new Error("Saved menus are unavailable");
             }
-        } else if (!ended) {
-            env.bus.addEventListener("WEB_CLIENT_READY", onWebClientReady, {
-                once: true,
-                signal: readyListener.signal,
-            });
-            const network = fetchMenus().catch((error) => ({ error }));
-            const first = await Promise.race([
-                saved.then((cache) => cache?.menus ? { cache } : network),
-                network.then((result) => result.error ? saved.then((cache) => cache?.menus ? { cache } : result) : result),
-            ]);
-            if (first.cache) {
-                const captured = active;
-                await publishSaved(first.cache, captured);
-                void network.then(async (reply) => {
-                    if (reply.menus && !ended) {
-                        await publishNetwork(reply, true, captured);
-                        await saveMenus(captured);
-                    }
-                }).catch(() => null);
-            } else if (!ended) {
-                if (first.error) {
-                    throw first.error;
+        } else {
+            const cache = await saved;
+            if (!ended && scopedShell) {
+                env.bus.addEventListener("WEB_CLIENT_READY", onWebClientReady, {
+                    once: true,
+                    signal: readyListener.signal,
+                });
+            }
+            if (cache?.menus) {
+                if (await publishSaved(cache, active)) {
+                    void updateMenus({ cache }).catch(() => null);
                 }
-                const captured = await capturePublishedOwner();
-                await publishNetwork(first, false, captured);
-                if (captured) {
-                    void saveMenus(captured).catch(() => null);
-                }
+            } else {
+                await updateMenus();
             }
         }
 
@@ -349,19 +307,7 @@ export const menuService = {
                 return menu;
             },
             async reload() {
-                if (ended || (active && !(await scope.run(active, () => true)))) {
-                    withholdMenus();
-                    return;
-                }
-                const { menus } = await fetchMenus(true);
-                const published = await publish(() => {
-                    menusData.set(menus);
-                    publishedPayload = JSON.stringify(menus);
-                }, await capturePublishedOwner());
-                if (!published || ended) {
-                    return;
-                }
-                env.bus.trigger("MENUS:APP-CHANGED");
+                await updateMenus({ reload: true });
             },
             async selectMenu(menu) {
                 menu = typeof menu === "number" ? getMenu(menu) : menu;

@@ -100,12 +100,10 @@ class Home(Controller):
             request.update_context(lang=lang)
 
         menus = request.env["ir.ui.menu"].load_web_menus(request.session.debug)
-        owner = json.dumps([request.db, request.env.uid])
-        return request.make_json_response(menus, [
-            ('Cache-Control', 'no-store'),
-            ('X-Odoo-Menu-Owner', owner),
-            ('Server-Timing', 'menu-owner;desc=' + json.dumps(owner)),
-        ])
+        headers = [('Cache-Control', 'no-store')]
+        if request.httprequest.headers.get('X-Odoo-Menu-Owner') == '1':
+            headers.append(('X-Odoo-Menu-Owner', json.dumps([request.db, request.env.uid])))
+        return request.make_json_response(menus, headers)
 
     def _login_redirect(self, uid, redirect=None):
         return _get_login_redirect_url(uid, redirect)

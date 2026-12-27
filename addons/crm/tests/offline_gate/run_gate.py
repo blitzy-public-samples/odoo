@@ -973,8 +973,12 @@ class _Runtime:
                     result['pinned_menu'] = ui.wait('window.__crmGateMenu?.reads.find(read => read.hit)')
                 pin.stop()
                 self.upgrade(fixtures, database, branch.directory)
-                branch.start()
                 with chrome:
+                    # A restored page can consume the stale cache as soon as the branch is reachable.
+                    for page in chrome.targets():
+                        if page['kind'] == 'page' and page['attached'] and page['id'] != chrome.page:
+                            chrome.close_tab(page['id'])
+                    branch.start()
                     _p1_install_menu_probe(chrome)
                     ui = _Ui(branch, DESKTOP)
                     with chrome.script_trace() as trace:
@@ -1071,7 +1075,7 @@ def _p1_install_menu_probe(chrome):
             if (tx.db.name === "webclient_menu" && tx.mode === "readonly") {
                 if (this.name === "menu") {
                     tx.addEventListener("complete", () => {
-                        record.reads.push({ end: performance.now(), hit: request.result !== undefined });
+                        record.reads.push({ start, end: performance.now(), hit: request.result !== undefined });
                     }, { once: true });
                 } else if (this.name === "__DBVersion__" && args[0] === "__version__") {
                     tx.addEventListener("complete", () => {
@@ -1096,7 +1100,9 @@ def _p1_install_menu_probe(chrome):
         Response.prototype.json = function (...args) {
             const result = json.apply(this, args);
             if (this.ok && this.url && new URL(this.url).pathname === "/web/webclient/load_menus") {
-                result.then(() => record.fetches.push(performance.now()), () => {});
+                result.then(() => record.fetches.push({
+                    end: performance.now(), scoped: this.headers.has("X-Odoo-Menu-Owner"),
+                }), () => {});
             }
             return result;
         };
@@ -1150,28 +1156,47 @@ def _p1_parse_bundle(trace, origin, requests):
             'events': events, 'url_tagged_events': Counter(row['name'] for row in bundles)}
 
 
+def _p1_menu_timing(ui):
+    return ui.evaluate('''(async () => {
+        await odoo.loadMenusPromise?.catch(() => null);
+        return performance.getEntriesByType("resource")
+            .filter(entry => new URL(entry.name).pathname === "/web/webclient/load_menus")
+            .map(entry => ({ start: entry.startTime, end: entry.responseEnd, status: entry.responseStatus }));
+    })()''')
+
+
 def _p1_menu_costs(ui):
-    record = ui.wait('window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu')
-    timing = ui.evaluate('''performance.getEntriesByType("resource")
-        .filter(entry => new URL(entry.name).pathname === "/web/webclient/load_menus")
-        .map(entry => ({ start: entry.startTime, end: entry.responseEnd, status: entry.responseStatus }))''')
-    _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
-    version_reads = [row for row in record['versionReads'] if row['end'] <= record['pipelineRendered']]
-    _require(len(timing) == len(record['fetches']) == len(version_reads) == 1 and timing[0]['status'] == 200
-             and version_reads[0]['present'] and not version_reads[0]['matches']
-             and not any(row['end'] <= record['pipelineRendered'] for row in record['reads']),
-             'The upgraded boot did not bypass the stale menu cache and decode one network response.')
-    version, decoded = version_reads[0], record['fetches'][0]
-    _require(timing[0]['start'] <= decoded <= record['pipelineRendered'],
-             'Menus did not finish loading before the pipeline rendered.')
+    render = ui.wait('window.__crmGateMenu?.pipelineRendered')
     saved = ui.wait('window.__crmGateMenu?.writes[0]')
+    timing = _p1_menu_timing(ui)
+    record = ui.evaluate('window.__crmGateMenu')
+    _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
+    scoped = [row['end'] for row in record['fetches'] if row['scoped']]
+    _require(len(timing) == len(record['fetches']) == 2 and len(scoped) == 1
+             and all(row['status'] == 200 for row in timing),
+             'The upgraded boot did not decode one ordinary and one scoped menu response.')
+    decoded = scoped[0]
+    _require(timing[1]['end'] <= decoded <= render,
+             'Scoped menus did not finish loading before the pipeline rendered.')
+    version_reads = [row for row in record['versionReads'] if row['end'] <= saved]
+    _require(len(version_reads) == 1 and version_reads[0]['present'] and not version_reads[0]['matches'],
+             'The upgraded boot did not see one stale menu cache version before saving.')
+    version = version_reads[0]
+    _require(decoded <= version['start'] <= version['end'] <= saved
+             and not any(row['start'] < decoded for row in record['reads']),
+             'The upgraded boot did not bypass saved menus and commit the replacement after owner proof.')
     ui.pipeline()
     hit = ui.wait(f"window.__crmGateMenu?.timeOrigin !== {record['timeOrigin']} && "
-                  'window.__crmGateMenu?.reads.find(read => read.hit)')
-    return {'changed_menu_fence_ms': version['end'] - version['start'],
+                  'window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu.reads.find(read => read.hit)')
+    warm_timing = _p1_menu_timing(ui)
+    warm = ui.evaluate('window.__crmGateMenu')
+    _write(ui.target.directory / 'warm-menu-events.json', warm | {'network': warm_timing})
+    _require(len(warm_timing) == len(warm['fetches']) == 1 and warm_timing[0]['status'] == 200
+             and not warm['fetches'][0]['scoped'], 'The warm boot did not use exactly one ordinary menu response.')
+    return {'changed_menu_fence_ms': saved - version['start'],
             'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
-            'upgrade_menu': record | {'network': timing[0], 'write_committed_ms': saved,
-                                      'wait_after_version_check_ms': max(0, decoded - version['end'])}}
+            'upgrade_menu': record | {'network': timing, 'write_committed_ms': saved,
+                                      'wait_after_version_check_ms': saved - version['end']}}
 
 
 def _p1_action(ui, action, selector):
