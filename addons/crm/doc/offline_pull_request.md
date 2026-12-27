@@ -270,7 +270,7 @@ Integrated Hoot passed 170/182 desktop and 154/176 mobile on one runner revision
 
 ## Delivered hunk trace
 
-The tables use `git diff --cached --unified=0 --diff-algorithm=minimal ee8c13eaa57177845e36b2aee2d8717d013310dd` with a private index over `ab7cbed19e9` and the four revised documents. The comparison still has **360 hunks across 100 paths**: 72 added and 28 modified, with no rename, copy or deletion. The timing repeat and storage-cost changes extend the one added hunk in `parity.py`. Each Markdown document is also one added hunk. Filling the dependents counts in place does not change either document's range.
+The tables use `git diff --cached --unified=0 --diff-algorithm=minimal ee8c13eaa57177845e36b2aee2d8717d013310dd` with a private index over `ab7cbed19e9` and the four revised documents. The comparison still has **360 hunks across 100 paths**: 72 added and 28 modified, with no rename, copy or deletion. The timing repeat and storage-cost changes extend the one added hunk in `parity.py`. The viewport fixture check and P3 selection extend the existing added hunks in `test_crm_offline_ui.py` and `suite_report.py` without changing the hunk or path counts. Each Markdown document is also one added hunk. Filling the dependents counts in place does not change either document's range.
 
 All 86 planned paths are present. Fourteen paths outside the file map account for 31 integration hunks. They include five new Hoot modules for the desktop repair and the restored pin autocomplete test. The repair also changes two existing CRM Hoot files and the Web RPC cache tests. For the same scoped set against the pin, 99 paths have 356 hunks. The shipped file filter selects 345. The anchor matcher marks 67 of the 356 hunks outside the planned integration points, including hunks in unlisted files. A requirement in the table explains the change; it does not clear a scope departure.
 
@@ -397,9 +397,9 @@ Each added path has one hunk. The ranges include the final P1 wording and the re
 | --- | --- | --- |
 | `addons/crm/controllers/offline.py` | 1–1748 | REQ-3/4/5/7, INV-3/4 · CRM server: guarded routes, readiness, metrics and scoped worker endpoint. |
 | `addons/crm/doc/offline_dashboard.json` | 1–216 | REQ-7/8 · Documents: Grafana template for the required local signals. |
-| `addons/crm/doc/offline_decision_log.md` | 1–464 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
-| `addons/crm/doc/offline_pull_request.md` | 1–1792 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
-| `addons/crm/doc/offline_report.md` | 1–532 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
+| `addons/crm/doc/offline_decision_log.md` | 1–465 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
+| `addons/crm/doc/offline_pull_request.md` | 1–1807 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
+| `addons/crm/doc/offline_report.md` | 1–539 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
 | `addons/crm/doc/offline_traceability.md` | 1–221 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
 | `addons/crm/models/crm_offline_journal.py` | 1–17 | REQ-3/6, INV-3/6 · CRM server: journal sequence fence. |
 | `addons/crm/models/crm_offline_operation.py` | 1–150 | REQ-3/6/7, INV-3 · CRM server: unique operation ledger, retention and metric queries. |
@@ -452,13 +452,13 @@ Each added path has one hunk. The ranges include the final P1 wording and the re
 | `addons/crm/tests/offline_gate/pg_observer.py` | 1–643 | REQ-7, INV-3 · Gate harness: observe committed state, locks and replay effects. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 1–2535 | REQ-7/8 · Gate harness: run the checks and record independent verdicts. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 1–8521 | REQ-7 · Run the reconnection matrix and other offline checks. Read chatter after it renders, and wait for Review controls to stop moving before tapping. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1–3952 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1–3957 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 1–996 | REQ-7 · Gate harness: control real connectivity and delivery of requests and replies. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 1–789 | REQ-6/7 · Gate harness: compare data, relationships, metadata and schema after upgrade (P2). |
 | `addons/crm/tests/test_crm_offline_guard.py` | 1–1752 | REQ-3/4/7, INV-3/4 · Tests: guard steps, business effects, rejection rollback, receipts and unchanged unkeyed routes. |
 | `addons/crm/tests/test_crm_offline_ledger.py` | 1–1085 | REQ-3/4/6/7, INV-3 · Tests: ledger constraints, access, fence and retention. |
 | `addons/crm/tests/test_crm_offline_routes.py` | 1–1303 | REQ-4/5/7 · Tests: readiness, eligibility, metrics authorization, worker headers and compatibility. |
-| `addons/crm/tests/test_crm_offline_ui.py` | 1–870 | REQ-2/5/7, INV-5/7 · Tests: native browser tours and healthy desktop behavior. |
+| `addons/crm/tests/test_crm_offline_ui.py` | 1–872 | REQ-2/5/7, INV-5/7 · Tests: native browser tours and healthy desktop behavior. |
 | `addons/web/static/src/core/offline/offline_journal.js` | 1–1709 | REQ-3/4, INV-1/2/4/6, D1/D6/D9/D10 · Web offline service: durable intake, settlement, epoch and trace stores. |
 | `addons/web/static/src/core/offline/offline_scope.js` | 1–1767 | REQ-1/4, INV-4, D2/D3/D4/D16/D19 · Web offline service: owner state, keys, purge, boot checks and logout. |
 | `addons/web/static/tests/core/network/rpc_cache_provenance.test.js` | 1–1754 | REQ-1/7, INV-7, D18 · Tests: saved source and time, exact disk reads and default cache behavior. Check that a denied refresh revokes peer RAM and disk copies. |
@@ -618,8 +618,8 @@ The table keeps the earlier trim, removal and restoration decisions and updates 
 | `addons/crm/tests/offline_gate/scenarios.py` | 5247 | Comment | Kept | REQ-7 | The history gap can appear before the thread reports that it is busy. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 5466 | Comment | Kept | REQ-7 | The previous fault can invalidate the saved boot generation. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 6113 | Comment | Kept | REQ-7 | The form's reconnect read could replace the snapshot being inspected. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1434–1442 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 3876–3883 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1439–1447 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 3881–3888 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 62 | Docstring | Kept | REQ-7 | Event correlation does not retain request or response bodies. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 126 | Docstring | Kept | REQ-7 | Framing errors omit wire data. |
 | `addons/crm/tests/offline_gate/tcp_proxy.py` | 205 | Docstring | Kept | REQ-7 | An idle keep-alive differs from a partial header without reading private stream buffers. |
@@ -1790,3 +1790,18 @@ This Asimov review covers only two rows in `offline_decision_log.md`. On recheck
 | List · V7 Pity the reader (soft, worst) | “A new activation or a stale scope cancels the result.” | “Ignore the result after another open attempt or a change of view, route, owner, companies or access.” | Names the events that make the local result unsafe to use. |
 | Stage descriptions · A1 Plate Glass Clarity (soft) | “Check connectivity in the CRM header when the stock hover delay ends.” | “Skip the tooltip in the CRM header if CRM is degraded when the hover delay ends.” | States the existing CRM condition and what the header does without suggesting a network probe. |
 | Stage descriptions · V6 Say what you mean (hard) | “The description is not shown while degraded, even after an earlier online hover.” | “While degraded, new hovers can't show even previously loaded descriptions.” | Limits the claim to new hovers rather than implying the header dismisses a tooltip already open. |
+
+### Technical text: viewport tour fixtures and results
+
+This review covers the Phone tour fixture and P3 mobile tour fixture [decisions](offline_decision_log.md), the [report](offline_report.md#run-setup) commands and results, and the [delivered hunk trace](#delivered-hunk-trace). V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. All unlisted first-pass principles and all applicable principles on recheck (V1–V12, A1–A6 and A8–A10) pass. A7 does not apply: no dialogue.
+
+| Piece | First pass | Recheck |
+| --- | --- | --- |
+| P3 mobile tour fixture decision | **CLEAN**: V6 and A1 soft. | **CLEAN**: no violations. |
+| Report commands, CRM counts and F5 | **CLEAN**: V2 and A9 soft in F5. | **CLEAN**: no violations. |
+| Phone tour fixture decision and hunk trace | **CLEAN**: no violations. | **CLEAN**: no rewrites needed. |
+
+| Piece and principle | Exact draft | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| P3 decision · V6 Say what you mean; A1 Plate Glass Clarity (soft) | “Fixed selectors keep the same fixtures and comparison rules.” | “The fixtures and comparison rules stay unchanged.” | States what stays the same without making test selectors sound like fixture settings. |
+| F5 · V2 Do not ramble; A9 Efficiency Over Polish (soft) | “Both viewport tours (375×667 and 412×915) completed all 43 steps, including the pending-card check on the mounted pipeline before replay. They passed on stock CRM in the `/crm` run above and on a separate `--skip-auto-install` registry.” | “Both viewport tours (375×667 and 412×915) completed all 43 steps on stock CRM in the `/crm` run above and on a separate `--skip-auto-install` registry. The tours checked the pending card on the mounted pipeline before replay.” | Puts the step count and both fixtures in one place instead of stating the pass twice. |

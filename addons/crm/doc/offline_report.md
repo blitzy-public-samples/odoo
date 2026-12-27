@@ -161,6 +161,8 @@ run_odoo() {
 
 P2, scoped CRM and checkpoint examples:
 
+The `/crm` and Checkpoint B commands below include two viewport tests that need offline stage moves and quick create. Initialize with `-i crm --skip-auto-install` and no extra add-ons. Stock `-i crm` with auto-installed SMS also passed. Accounting blocks both actions.
+
 ```sh
 # Three P2 arms per seed: two from the exact pin, one from the candidate.
 run_odoo -u crm --stop-after-init
@@ -178,6 +180,8 @@ For P3 reruns, use Pylint 4.0.5 installed in `$odoo_python`'s environment. Odoo 
 
 Use the same fresh database and data directory for the Python and Hoot runs within each arm. For each selected module with Hoot tests, check for a nonempty filter and a positive test count in both presets. A zero exit code does not prove those tests ran.
 
+P3 excludes the two viewport tests because Accounting blocks offline stage moves and quick create on the dependents fixture; [Checkpoint B](#checkpoints-and-primary-gate) runs both on an eligible fixture.
+
 ```sh
 selected=$(
     PYTHONPATH="$gate_tree/addons/crm/tests/offline_gate" "$odoo_python" -B - "$pin_tree" <<'PY'
@@ -193,7 +197,10 @@ PY
 : "${selected:?P3 module selection is empty}"
 python_tags=$(printf '%s\n' "$selected" | sed 's@^@/@; s@,@,/@g')
 hoot_tags=$(printf '%s\n' "$python_tags" | sed 's@/\([^,]*\)@/\1:WebSuite.test_unit_desktop,/\1:MobileWebSuite.test_unit_mobile@g')
-run_odoo -i "$selected" --with-demo --test-tags "$python_tags,-hoot" --test-enable --stop-after-init --log-level=test
+viewport_375='-/crm:TestCrmOfflineMobile.test_mobile_375x667'
+viewport_412='-/crm:TestCrmOfflineMobile.test_mobile_412x915'
+run_odoo -i "$selected" --with-demo --test-tags "$python_tags,-hoot,$viewport_375,$viewport_412" \
+    --test-enable --stop-after-init --log-level=test
 run_odoo --test-tags "$hoot_tags" --test-enable --stop-after-init --log-level=test
 ```
 
@@ -258,11 +265,11 @@ In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, 
 
 **P2 comparison.** The two pinned controls and the branch ran `-u crm --stop-after-init` from copies of the same dump for each configuration. The browser smoke opened the pipeline and a lead with history and verified guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. Only creation notices for the two new grants are suppressed during CRM loading. The metadata difference still counts as a failure.
 
-**Fresh-database suite runs.** The Odoo runner includes browser suite methods in its totals; individual Hoot cases are counted separately. The revisions `6adf3afb457`, `faec2fb05bd`, `4bb68198a77` and `ab7cbed19e9` were working commits. The branch delivers their combined result as one commit, so its history does not list them.
+**Fresh-database suite runs.** The Odoo runner includes browser suite methods in its totals; individual Hoot cases are counted separately. The `/crm` run used `-i crm --with-demo --test-tags /crm`. The revisions `6adf3afb457`, `faec2fb05bd` and `ab7cbed19e9` are working commits, not commits in the delivery history.
 
 | Selection and revision | Odoo failed / errors / tests | Desktop Hoot passed | Mobile Hoot passed | Run log |
 | --- | ---: | ---: | ---: | --- |
-| `/crm` · `4bb68198a77` | 0 / 0 / 246 | 925 (9,970 assertions) | 868 (9,441 assertions) | `crm_suite7.log` |
+| `/crm` · delivered code with the viewport fixture check | 0 / 0 / 246 | 925 (9,970 assertions) | 868 (9,438 assertions) | `gate-crm.log` |
 | `/web` · `faec2fb05bd` | 1 / 0 / 122 | 6,854 (2 failed) | 4,252 (20,857 assertions) | `web_suite6.log` |
 | 31 regression modules (including `/crm`, excluding `/web`), plus `base_automation` · `faec2fb05bd` | 7 / 0 / 891 | 2,503 (21,539 assertions) | 950 (9,757 assertions) | `reg3.log` |
 
@@ -353,7 +360,7 @@ For V7 the mounted model and the online control sent two different stage values 
 | F2 · Missing data and pre-effect refusals | **passed** | Focused phone and degraded desktop runs checked 12 controls plus protected Won, an unsafe edit, pre-update refusal and a held lead read. The helper and Back appeared before forwarding; the requested form rendered after release. Supplemental Hoot commands did not report a case verdict. | **not run**. Component and selected live refusal checks did not cover all layers or a held read. A saved-stage drop in a partial build did not queue. |
 | F3 · Full saved lead context | **passed** | The `faec2fb05bd` run matched saved details, notes and activities, including a 66-message history and a 30-message partial history. It verified the history gap, replacement of saved messages and activities on refresh, and the missing-history message after eviction. | **unverified**. The first-open cut missed a message; a warmed repeat showed notes and activities but did not prove exact saved content and eviction. |
 | F4 · Freshness and queue state | **passed** | All six focused cases passed on `faec2fb05bd`. They checked pending and sending, desktop Review, refused and paused changes, saved-on-phone age, and no offline UI on healthy desktop. | **unverified**. Component checks did not cover every state in a committed flow. |
-| F5 · Touch layout | **passed** | Targeted native tours passed at 375×667 and 412×915, including the pending card on the mounted pipeline before replay. The earlier combined run failed. | **unverified**. Earlier trusted touch tours at both sizes saw no viewport overflow, but the combined native UI run did not pass. |
+| F5 · Touch layout | **passed** | Both viewport tours (375×667 and 412×915) completed all 43 steps on stock CRM in the `/crm` run above and on a separate `--skip-auto-install` registry. The tours checked the pending card on the mounted pipeline before replay. With Accounting installed, both fail and name the blocked actions. The earlier combined run failed. | **unverified**. Earlier trusted touch tours at both sizes saw no viewport overflow, but the combined native UI run did not pass. |
 | F6 · Install and relaunch on physical devices | **unverified** | No Android Chrome or iPhone Safari recordings. The desktop Chrome installed launch does not prove installation or airplane-mode relaunch on either phone. | **unverified** on both snapshots. No physical device recordings. |
 | F7 · Logout and session end | **passed** | Five focused cases covered root and scoped menu logout, the identity dialog, uncontrolled-page logout and server expiry. Each cleared both caches and reopened both scopes on the neutral page. | **unverified**. Root cleanup reached neutral boot with the owner channel blocked. A separate peer-login race showed a placeholder. The root two-tab success and failed-POST retry below did not cover both scopes or all five endings. |
 | F8 · Guard compatibility and fail-closed dispatch | **passed** | The focused pending-profile run saw pinned 404, pre-update `not_ready`, a changed registry and unknown protocol. It saw neither an unkeyed fallback nor an early effect, then observed the same key apply. Evidence: `focused-F8.json`. | **unverified**. Checkpoint A proved direct 404, `not_ready`, `changed` and ready; it did not follow a pending browser profile. |

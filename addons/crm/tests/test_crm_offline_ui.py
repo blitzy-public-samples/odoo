@@ -746,12 +746,14 @@ class TestCrmOfflineMobile(_CrmOfflineUiFixture, HttpCase):
         self.assertGreater(self.evidence['touch'], 0, 'Chrome did not enable touch.')
 
     def _check_mobile(self, viewport):
+        blocked = self._blocked_mobile_writes()
+        self.assertFalse(
+            blocked,
+            f"Blocked mobile writes: {', '.join(sorted(blocked))}. "
+            'Install CRM on a fresh database with -i crm --skip-auto-install and no extra add-ons.',
+        )
         self.assertTrue(self.rotting_lead.is_rotting)
         self.assertFalse(self.edit_lead.is_rotting)
-        blocked = self._blocked_mobile_writes()
-        if blocked:
-            self._check_mobile_write_controls(viewport, blocked)
-            return
         self._start_mobile_tour(viewport, _TOUR)
         self.assertEqual(self.cuts, [*_CUT_READS, _CUT_SAVE])
         self.assertEqual(self.pending_cards, [(True, 1)],
