@@ -4,7 +4,7 @@
 
 **Target-state assumption: complete Odoo retirement.** This assessment covers lead capture through the quotation handoff. Salesforce would own CRM and customer identity, make conversion one-way and simplify assignment by dropping capacity weighting, merge and conversion effects. Sellers would quote in Salesforce; only eligible committed Orders would go to replacement finance. Named successors would own fulfilment, projects and required channel functions; unused functions would be formally retired. No final capability, data ownership, workflow or integration would depend on Odoo. Optional coexistence ends by [GATE-05](target-state-architecture.md#gate-05).
 
-The [CSV assessment](current-to-future-state-gap-analysis.csv) traces 730 legacy rules across 815 decisions. Disposition: 12 Keep, 202 Change, 75 Retire, 526 Pending review. Delivery fit: 36 Standard, 226 Configure, 8 Custom, 0 Product, 0 Retain/Integrate, 545 Pending review. Status: 226 Proposed, 589 Pending. 435 rows identify shutdown work. The evidence describes shipped behavior and documented products, not customer deployment, entitlements or approvals.
+The [CSV assessment](current-to-future-state-gap-analysis.csv) traces 730 legacy rules across 828 decisions. Disposition: 12 Keep, 203 Change, 75 Retire, 538 Pending review. Delivery fit: 36 Standard, 226 Configure, 8 Custom, 0 Product, 0 Retain/Integrate, 558 Pending review. Status: 226 Proposed, 602 Pending. 448 rows identify shutdown work. The evidence describes shipped behavior and documented products, not customer deployment, entitlements or approvals.
 
 ## Material differences and business impacts
 
@@ -19,20 +19,20 @@ A gap is material unless it is both Keep and Standard. The final-state consequen
 | Customer interface ([GAP-CUST-02](#gap-cust-02), [GAP-QUOTE-13](#gap-quote-13), [GAP-PLAT-18](#gap-plat-18)) | Salesforce would own Accounts and Contacts; sellers confirm the buyer, not merely view a suggestion ([GAP-QUOTE-20](#gap-quote-20)). Only coexistence would copy identity to Odoo ([GAP-CUST-75](#gap-cust-75)). Under [DEC-17](target-state-architecture.md#dec-17), the replacement finance system would own billing profiles, tax and settlement. [INT-37](target-integration-architecture.md#int-37) would send eligible committed Order lines and billing references, not Draft Orders; missing billing data or rejection holds only the handoff for reconciliation by Order ID. |
 | Quotation status and timing ([GAP-QUOTE-01](#gap-quote-01), [GAP-PLAT-10](#gap-plat-10)) | [DEC-04](target-state-architecture.md#dec-04) proposes Salesforce Quotes, Orders, Products and Price Books. Sales would maintain prices by company and currency and approve exceptions before acceptance. Sellers would see committed commercial status directly; drafts leave deal stage and outcome unchanged. Finance status would return via [INT-38](target-integration-architecture.md#int-38) if selected; otherwise authorized users would look it up in finance ([GAP-PLAT-56](#gap-plat-56)). Odoo status polling and recovery lag apply only in coexistence ([GAP-QUOTE-29](#gap-quote-29)). |
 | Expected amount ([GAP-QUOTE-05](#gap-quote-05), [GAP-PLAT-17](#gap-plat-17)) | New-deal conversion would seed `Amount` and **Business expected amount**; attachment preserves both. Each confirmation path needs [DEC-13](target-state-architecture.md#dec-13) policy approval and [DEC-14 readership clearance](target-integration-architecture.md#confirmation-amount-readership). Final confirmation would raise only the business value once for a higher untaxed same-company/currency total. During coexistence, [INT-17](target-integration-architecture.md#amount-at-application) would compare each immutable snapshot once against each field’s own then-current value, raising only if higher; intervening seller edits can change either result. Raising standard `Amount` also requires separate approval and proof of editability without products or Quote sync ([GAP-QUOTE-28](#gap-quote-28)). Neither path writes `ExpectedRevenue`, which weights `Amount`; [INP-12](target-state-architecture.md#inp-12) would decide whether to add [Weighted business expected amount](#gap-score-04). |
-| Project and order links ([GAP-QUOTE-03](#gap-quote-03), [GAP-QUOTE-06](#gap-quote-06), [GAP-QUOTE-07](#gap-quote-07), [GAP-QUOTE-17](#gap-quote-17), [GAP-PLAT-19](#gap-plat-19)) | Salesforce would link Orders; the replacement project system would own projects and rebill associations. Under [DEC-16](target-state-architecture.md#dec-16) and [DEC-18](target-state-architecture.md#dec-18), owners would decide separately on Project–Opportunity association, automated project defaulting and automated rebill linking; [INT-39](target-integration-architecture.md#int-39) would be optional. Otherwise staff would select the project or link the rebill manually where needed. No choice would hold drafting. Only coexistence would write Odoo project links or defaults. |
+| Project and order links ([GAP-QUOTE-03](#gap-quote-03), [GAP-QUOTE-06](#gap-quote-06), [GAP-QUOTE-07](#gap-quote-07), [GAP-QUOTE-17](#gap-quote-17), [GAP-PLAT-19](#gap-plat-19)) | Salesforce would link Orders; the replacement project system would own projects and rebill associations. Separate options under [DEC-16](target-state-architecture.md#dec-16) and [DEC-18](target-state-architecture.md#dec-18): Project–Opportunity links, automated defaults, automated rebill links, Order–Project links ([GAP-PLAT-105](#gap-plat-105)), project status ([GAP-PLAT-106](#gap-plat-106)) and approved rebill intake ([GAP-PLAT-107](#gap-plat-107)). [INT-39](target-integration-architecture.md#int-39) would be optional; staff could select projects or link rebills manually. None would hold drafting. Odoo project links and defaults would be transitional only. |
 | Website ([GAP-PLAT-24](#gap-plat-24), [GAP-PLAT-25](#gap-plat-25)) | The replacement site would own forms, files and visits. Salesforce Web-to-Lead, its website form for creating Leads, cannot carry files; preserve required uploads through an approved intake path. Only permitted known visits would link to CRM. |
 | Chat ([GAP-PLAT-26](#gap-plat-26)) | The replacement chat platform would send eligible context to Salesforce; operators would enter other Leads manually. Origin and participant access need separate approval. |
-| Events ([GAP-PLAT-27](#gap-plat-27)) | The replacement events platform would feed one Lead per eligible registration, not per group booking or matching rule. |
+| Events ([GAP-PLAT-27](#gap-plat-27)) | The replacement events platform would feed one Lead per eligible registration, not per group booking or rule. Separate options: Order-driven bookings ([GAP-LEAD-033](#gap-lead-033)) and registration buyer corrections ([GAP-CUST-16](#gap-cust-16)). |
 | Surveys ([GAP-PLAT-28](#gap-plat-28)) | The replacement survey platform would send qualifying responses for Leads, not Opportunities. |
 | Email marketing ([GAP-PLAT-29](#gap-plat-29)) | The replacement email marketing platform would manage consent and delivery; Salesforce would own attribution and CRM counts. If selected, a Recall successor would route replies to the team inbox. |
 | Mailbox and replies ([RET-26](target-state-architecture.md#ret-26), [INT-02](target-integration-architecture.md#int-02), [INT-03](target-integration-architecture.md#int-03)) | Enterprise mail would route inboxes and thread authorized replies in Salesforce. Mailbox search, contact matching and Lead/file actions depend on add-in entitlement and approval. |
-| SMS ([GAP-PLAT-30](#gap-plat-30), [INT-23](target-integration-architecture.md#int-23)) | Marketing SMS would enforce opt-outs and reconcile receipts; decide [single](#gap-act-09) and [bulk](#gap-act-87) CRM texting and [site-only messaging](#gap-act-75) separately. |
+| SMS ([GAP-PLAT-30](#gap-plat-30), [INT-23](target-integration-architecture.md#int-23)) | Marketing SMS would enforce opt-outs and reconcile receipts; decide [single](#gap-act-09) and [bulk](#gap-act-87) CRM texting and [site-only SMS](#gap-act-88) separately. |
 | Channel exits | Legacy CRM bridges would stop. Prove non-use and record data disposition before retiring any unused operation ([R5](target-state-architecture.md#r5)). Odoo polling lag or missed transitions apply only during coexistence. |
 | Reporting and legacy write-backs ([GAP-ACT-11](#gap-act-11), [GAP-ACT-76](#gap-act-76), [GAP-ACT-95](#gap-act-95), [GAP-ACT-80](#gap-act-80)) | Salesforce would own CRM counts and reader-managed subscriptions. Digest measures ([GAP-LEAD-095](#gap-lead-095)) and [seller-goal measures and targets](high-level-design.md#reporting-policy) await [INP-12](target-state-architecture.md#inp-12); subscriptions do not carry them over. Campaign variant comparison (A/B testing) would no longer use CRM counts to pick winners; other criteria or manual selection remain candidates. Visitor fallback, chat backlink and Contacts count/drill-down would end separately ([GAP-CUST-47](#gap-cust-47), [GAP-ACT-16](#gap-act-16), [GAP-CUST-70](#gap-cust-70)). |
 
 ## Decisions needed before implementation
 
-[GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates) hold only named work. Filter `dependency_or_risk` for `Blocks decommissioning:`. [GATE-05](target-state-architecture.md#gate-05) authorizes shutdown when every [dependency](target-state-architecture.md#dependency-register) is ready and every [blocker](target-state-architecture.md#blocker-register) cleared. Per tenant, accept each required successor and approve each retirement and its data disposition. Record removal, supplier closure and eligible copy destruction afterward ([R10](target-state-architecture.md#r10)). Evidence suppliers do not approve [replacement decisions](target-state-architecture.md#replacement-decisions).
+[GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates) hold only named work. Filter `dependency_or_risk` for `Blocks decommissioning:`. [GATE-05](target-state-architecture.md#gate-05) authorizes shutdown when every [dependency](target-state-architecture.md#dependency-register) is ready and every [blocker](target-state-architecture.md#blocker-register) cleared. Per tenant, accept each required successor and approve each retirement and its data disposition. Record removal, supplier closure and eligible copy destruction afterward ([R10](target-state-architecture.md#r10)). See [scoped approval routing](#scoped-approval-routing).
 
 | Approver | Implementation holds by scope | [GATE-05](target-state-architecture.md#gate-05) closure |
 | --- | --- | --- |
@@ -41,8 +41,8 @@ A gap is material unless it is both Keep and Standard. The final-state consequen
 | Sales Operations Manager | Lifecycle and conversion ([DEC-03](target-state-architecture.md#dec-03), [GAP-CONV-02](#gap-conv-02)); assignment ([DEC-07](target-state-architecture.md#dec-07)); scoring ([DEC-08](target-state-architecture.md#dec-08)); affected partner operations ([DEC-11](target-state-architecture.md#dec-11), [GAP-PLAT-34](#gap-plat-34)), intake, add-in, files ([GAP-LEAD-128](#gap-lead-128)), CRM SMS and reports only as needed. | Accept CRM replacement and close legacy schedules and signed actions ([DEC-27](target-state-architecture.md#dec-27), [GAP-OUTC-09](#gap-outc-09)). |
 | Customer Data Steward | Identity, buyer confirmation, enrichment and duplicate/conversion matching ([DEC-05](target-state-architecture.md#dec-05), [DEC-09](target-state-architecture.md#dec-09), [GAP-QUOTE-20](#gap-quote-20)). | Reconcile identities and billing keys; close Contacts counts ([GAP-CUST-70](#gap-cust-70)). |
 | Sales Order Process Owner | Quote, pricing and Order fit, including Closed Won eligibility ([DEC-04](target-state-architecture.md#dec-04), [GAP-PLAT-16](#gap-plat-16), [GAP-QUOTE-18](#gap-quote-18)); separate amount and order/project options ([DEC-13](target-state-architecture.md#dec-13), [DEC-16](target-state-architecture.md#dec-16), [GAP-PLAT-17](#gap-plat-17)). | Reconcile open Quotes and Orders; close any temporary draft commands ([GAP-QUOTE-27](#gap-quote-27)). |
-| Finance Process Owner | Billing, settlement, ledger, eligible Order and status exchanges ([DEC-17](target-state-architecture.md#dec-17), [GAP-PLAT-18](#gap-plat-18), [GAP-PLAT-56](#gap-plat-56)); co-approve required rate publication under [DEC-20](target-state-architecture.md#dec-20). | Reconcile open invoices, balances and holds; prove independent history ([GAP-PLAT-61](#gap-plat-61)). |
-| Project Delivery Owner | Project successor and rebill exchange ([DEC-18](target-state-architecture.md#dec-18), [GAP-PLAT-19](#gap-plat-19)). The Sales Order Process Owner approves quotation-link policy. | Accept transferred open work and rebill evidence. |
+| Finance Process Owner | Quote-time tax policy ([GAP-PLAT-102](#gap-plat-102)); billing, settlement, ledger, eligible Order release and status ([DEC-17](target-state-architecture.md#dec-17), [GAP-PLAT-18](#gap-plat-18), [GAP-PLAT-56](#gap-plat-56)); co-approve required rate publication ([DEC-20](target-state-architecture.md#dec-20)). | Reconcile open invoices, balances and holds; prove independent history ([GAP-PLAT-61](#gap-plat-61)). |
+| Project Delivery Owner | Project-system adoption ([GAP-PLAT-19](#gap-plat-19)) and eligible rebill inputs ([GAP-PLAT-107](#gap-plat-107)) under [DEC-18](target-state-architecture.md#dec-18). Sales Order Process Owner approves quotation-link policy. | Accept transferred open work and rebill evidence. |
 | Integration Owner | Affected exchange transport, replay, identities, retries and inboxes ([DEC-06](target-state-architecture.md#dec-06), [DEC-15](target-state-architecture.md#dec-15)); bridge contracts only if needed ([GAP-PLAT-07](#gap-plat-07)). | Reconcile callers and queues; prove endpoints and jobs stop ([DEC-26](target-state-architecture.md#dec-26), [GAP-PLAT-39](#gap-plat-39), [GAP-PLAT-60](#gap-plat-60)). |
 | Marketing Operations Manager | Website/directories ([DEC-19](target-state-architecture.md#dec-19), [GAP-PLAT-24](#gap-plat-24), [GAP-PLAT-35](#gap-plat-35)); chat, event, survey, marketing email/SMS and provider paths separately ([DEC-12](target-state-architecture.md#dec-12), [GAP-PLAT-43](#gap-plat-43)). | Verify redirects, consent and record disposition; sign off unused channels. |
 | Enterprise Architect with fulfilment and procurement process owners | Only affected fulfilment or purchasing operations ([DEC-24](target-state-architecture.md#dec-24)). | Accept inventory/delivery and vendor commitments or evidenced retirement. |
@@ -58,7 +58,7 @@ Full assessments and rule/design traces are in the appendix. Filter the CSV by c
 
 | Capability | Active rules | Gap rows | Direct fits | Appendix detail |
 | --- | --- | --- | --- | --- |
-| Lead and opportunity creation | 121 | 128 | 0 | [Assessment](#assessment-lead); [trace](#trace-lead) |
+| Lead and opportunity creation | 121 | 129 | 0 | [Assessment](#assessment-lead); [trace](#trace-lead) |
 | Stage transitions | 21 | 22 | 1 | [Assessment](#assessment-stage); [trace](#trace-stage) |
 | Won and lost outcomes | 25 | 21 | 0 | [Assessment](#assessment-outc); [trace](#trace-outc) |
 | Assignment and reassignment | 80 | 66 | 0 | [Assessment](#assessment-asgn); [trace](#trace-asgn) |
@@ -67,13 +67,26 @@ Full assessments and rule/design traces are in the appendix. Filter the CSV by c
 | Conversion | 25 | 24 | 0 | [Assessment](#assessment-conv); [trace](#trace-conv) |
 | Customer linkage | 74 | 76 | 0 | [Assessment](#assessment-cust); [trace](#trace-cust) |
 | Record visibility | 184 | 186 | 0 | [Assessment](#assessment-vis); [trace](#trace-vis) |
-| Quotation handoff | 23 | 33 | 0 | [Assessment](#assessment-quote); [trace](#trace-quote) |
+| Quotation handoff | 23 | 34 | 0 | [Assessment](#assessment-quote); [trace](#trace-quote) |
 | Mail, activities and meetings | 91 | 94 | 1 | [Assessment](#assessment-act); [trace](#trace-act) |
-| Platform and uncataloged | 0 | 80 | 0 | [Assessment](#assessment-plat); [trace](#trace-plat) |
+| Platform and uncataloged | 0 | 91 | 0 | [Assessment](#assessment-plat); [trace](#trace-plat) |
 
 ## Evidence appendix
 
 The appendix pairs the full assessment with design references and catalog evidence, explains the counts and assumptions, and points to open decisions and the companion CSV.
+
+### Scoped approval routing
+
+Evidence suppliers do not approve decisions. [GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates) hold only the named work; Odoo coexistence, if selected, is temporary. [GATE-05](target-state-architecture.md#gate-05) separately authorizes shutdown only after every RET dependency meets its readiness criteria and every BLK blocker is cleared.
+
+| Decision and status | Who approves what | Scope of hold |
+| --- | --- | --- |
+| [DEC-04](target-state-architecture.md#dec-04) — Proposed | **Sales Order Process Owner:** seller-led quotation, pricing and Order process fit. **Enterprise Architect:** edition and product fit. | [GATE-03](target-state-architecture.md#gate-03): affected quotation and Order work only. |
+| [DEC-13](target-state-architecture.md#dec-13) — Proposed | **Sales Operations Manager:** conversion and forecast basis. **Sales Order Process Owner:** confirmation amount policy, with separate approval for the optional transitional write to standard `Amount`. **Security and Access Owner:** derived-data access under [DEC-14](target-state-architecture.md#dec-14). | [GATE-02](target-state-architecture.md#gate-02): affected new-deal amount seeding and forecast work. [GATE-03](target-state-architecture.md#gate-03): confirmation amount effects, with the transitional standard `Amount` write held separately. |
+| [DEC-14](target-state-architecture.md#dec-14) — Proposed | **Security and Access Owner:** scoped commercial and service access, and confirmation readership. For both confirmation paths, prove that readers without source Order access cannot see or infer exact totals, or sign a written, purpose-limited disclosure exception covering the current company, Orders, audience and outputs. The exception does not grant source Order access. | Affected Quote, Order and catalog access and both confirmation amount paths; transitional grants only for selected operations. |
+| [DEC-21](target-state-architecture.md#dec-21) — Pending | **Security and Access Owner:** cross-system data disposition, erasure and portability. **Legal and Records Management:** lawful exceptions, including retention and legal holds. **Finance Process Owner:** financial records. | Implementation: affected data loads and privacy handling for the affected stores and processors. Shutdown: prove copy disposition, archive controls and legal holds. |
+| [DEC-26](target-state-architecture.md#dec-26) — Pending | **Enterprise Architect:** shared-service replacement and contractual exit. **Security and Access Owner:** access transfer and revocation. **Integration Owner:** endpoint and job cutover. | Implementation: work that needs the affected services. Shutdown: prove access revocation, stopped legacy routes and jobs, and readiness for contractual exit; record runtime removal and actual contract closure after authorization. |
+| [DEC-27](target-state-architecture.md#dec-27) — Pending | **Marketing Operations Manager:** channels. **Customer Data Steward:** enrichment. **Sales Operations Manager:** CRM effects. | Only the affected operation. For shutdown, record sign-off, evidence of non-use or an accepted replacement, and data disposition. |
 
 ### Full assessment by capability
 
@@ -120,7 +133,7 @@ Part 1
 | <a id="gap-lead-030"></a>[GAP-LEAD-030](#trace-gap-lead-030) | Event notes after attendee edits | Pending review | Pending review | Pending |
 | <a id="gap-lead-031"></a>[GAP-LEAD-031](#trace-gap-lead-031) | Contact changes in order groups | Pending review | Pending review | Pending |
 | <a id="gap-lead-032"></a>[GAP-LEAD-032](#trace-gap-lead-032) | Event grouping selector | Change | Configure | Proposed |
-| <a id="gap-lead-033"></a>[GAP-LEAD-033](#trace-gap-lead-033) | Paid orders and Draft attendee eligibility | Change | Pending review | Pending |
+| <a id="gap-lead-033"></a>[GAP-LEAD-033](#trace-gap-lead-033) | Provision missing event registrations | Change | Pending review | Pending |
 | <a id="gap-lead-034"></a>[GAP-LEAD-034](#trace-gap-lead-034) | Website form route eligibility and safe rendering | Change | Pending review | Pending |
 | <a id="gap-lead-035"></a>[GAP-LEAD-035](#trace-gap-lead-035) | Website upload policy | Pending review | Pending review | Pending |
 | <a id="gap-lead-036"></a>[GAP-LEAD-036](#trace-gap-lead-036) | Website default team selector | Change | Configure | Proposed |
@@ -226,6 +239,7 @@ Part 3
 | <a id="gap-lead-139"></a>[GAP-LEAD-139](#trace-gap-lead-139) | Transitional registration answer mapping | Pending review | Pending review | Pending |
 | <a id="gap-lead-140"></a>[GAP-LEAD-140](#trace-gap-lead-140) | Transitional import-capable event feed | Pending review | Pending review | Pending |
 | <a id="gap-lead-141"></a>[GAP-LEAD-141](#trace-gap-lead-141) | Transitional event visitor attribution | Pending review | Pending review | Pending |
+| <a id="gap-lead-142"></a>[GAP-LEAD-142](#trace-gap-lead-142) | Priced-line Draft registration Lead admission | Pending review | Pending review | Pending |
 
 <a id="assessment-stage"></a>
 #### Stage transitions
@@ -521,7 +535,7 @@ Part 1
 | <a id="gap-cust-13"></a>[GAP-CUST-13](#trace-gap-cust-13) | Preserve verified Lead coordinates | Pending review | Pending review | Pending |
 | <a id="gap-cust-14"></a>[GAP-CUST-14](#trace-gap-cust-14) | Choose whether to geocode Lead addresses | Pending review | Pending review | Pending |
 | <a id="gap-cust-15"></a>[GAP-CUST-15](#trace-gap-cust-15) | Do not inherit Lead coordinates on Contact | Pending review | Pending review | Pending |
-| <a id="gap-cust-16"></a>[GAP-CUST-16](#trace-gap-cust-16) | Refresh attendee data, not the buyer | Pending review | Pending review | Pending |
+| <a id="gap-cust-16"></a>[GAP-CUST-16](#trace-gap-cust-16) | Order buyer propagation to event registrations | Pending review | Pending review | Pending |
 | <a id="gap-cust-17"></a>[GAP-CUST-17](#trace-gap-cust-17) | Review signed-in chat customer handling | Pending review | Pending review | Pending |
 | <a id="gap-cust-18"></a>[GAP-CUST-18](#trace-gap-cust-18) | Handle websites with no scheme | Pending review | Pending review | Pending |
 | <a id="gap-cust-19"></a>[GAP-CUST-19](#trace-gap-cust-19) | Confirm shared-email matches | Pending review | Pending review | Pending |
@@ -826,7 +840,7 @@ Compare the choices for requesting a draft, linking orders and projects, and ref
 | <a id="gap-quote-18"></a>[GAP-QUOTE-18](#trace-gap-quote-18) | Quotation eligibility after Closed Won | Pending review | Pending review | Pending |
 | <a id="gap-quote-19"></a>[GAP-QUOTE-19](#trace-gap-quote-19) | Draft prefill and tracking reference | Pending review | Pending review | Pending |
 | <a id="gap-quote-20"></a>[GAP-QUOTE-20](#trace-gap-quote-20) | Require explicit Existing selection | Change | Configure | Proposed |
-| <a id="gap-quote-21"></a>[GAP-QUOTE-21](#trace-gap-quote-21) | Viewer-scoped order count and converted total | Change | Pending review | Pending |
+| <a id="gap-quote-21"></a>[GAP-QUOTE-21](#trace-gap-quote-21) | Viewer-scoped linked Order count | Change | Pending review | Pending |
 | <a id="gap-quote-22"></a>[GAP-QUOTE-22](#trace-gap-quote-22) | General confirmation-state guard | Change | Pending review | Pending |
 | <a id="gap-quote-23"></a>[GAP-QUOTE-23](#trace-gap-quote-23) | Linked orders navigation | Pending review | Pending review | Pending |
 | <a id="gap-quote-24"></a>[GAP-QUOTE-24](#trace-gap-quote-24) | Optional cancelled-quotation visibility (nonblocking) | Pending review | Pending review | Pending |
@@ -834,11 +848,12 @@ Compare the choices for requesting a draft, linking orders and projects, and ref
 | <a id="gap-quote-26"></a>[GAP-QUOTE-26](#trace-gap-quote-26) | Optional Orders shortcut hiding at zero readable orders | Pending review | Pending review | Pending |
 | <a id="gap-quote-27"></a>[GAP-QUOTE-27](#trace-gap-quote-27) | Temporary quotation commands | Pending review | Pending review | Pending |
 | <a id="gap-quote-28"></a>[GAP-QUOTE-28](#trace-gap-quote-28) | Temporary confirmation snapshots | Pending review | Pending review | Pending |
-| <a id="gap-quote-29"></a>[GAP-QUOTE-29](#trace-gap-quote-29) | Temporary viewer-scoped status collection | Pending review | Pending review | Pending |
+| <a id="gap-quote-29"></a>[GAP-QUOTE-29](#trace-gap-quote-29) | Temporary viewer-scoped status collection; [gross reporting is separate](#gap-quote-34) | Pending review | Pending review | Pending |
 | <a id="gap-quote-30"></a>[GAP-QUOTE-30](#trace-gap-quote-30) | Temporary existing-order link | Pending review | Pending review | Pending |
 | <a id="gap-quote-31"></a>[GAP-QUOTE-31](#trace-gap-quote-31) | Temporary project link | Pending review | Pending review | Pending |
 | <a id="gap-quote-32"></a>[GAP-QUOTE-32](#trace-gap-quote-32) | Temporary project default on drafting | Pending review | Pending review | Pending |
 | <a id="gap-quote-33"></a>[GAP-QUOTE-33](#trace-gap-quote-33) | Temporary automatic rebilling reference | Pending review | Pending review | Pending |
+| <a id="gap-quote-34"></a>[GAP-QUOTE-34](#trace-gap-quote-34) | Viewer-scoped tax-inclusive Order gross report; [counts are separate](#gap-quote-21) | Change | Pending review | Pending |
 
 <a id="assessment-act"></a>
 #### Mail, activities and meetings
@@ -974,11 +989,11 @@ Part 1
 | <a id="gap-plat-15"></a>[GAP-PLAT-15](#trace-gap-plat-15) | Temporary collector grants and revocation | Pending review | Pending review | Pending |
 | <a id="gap-plat-16"></a>[GAP-PLAT-16](#trace-gap-plat-16) | Quotation, order, product and pricing authority | Pending review | Pending review | Pending |
 | <a id="gap-plat-17"></a>[GAP-PLAT-17](#trace-gap-plat-17) | Independent business expected amount | Pending review | Pending review | Pending |
-| <a id="gap-plat-18"></a>[GAP-PLAT-18](#trace-gap-plat-18) | Eligible Order handoff and buyer billing key | Pending review | Pending review | Pending |
+| <a id="gap-plat-18"></a>[GAP-PLAT-18](#trace-gap-plat-18) | Initial Order billing release after confirmation; [billing key is separate](#gap-plat-103) | Pending review | Pending review | Pending |
 | <a id="gap-plat-19"></a>[GAP-PLAT-19](#trace-gap-plat-19) | Project delivery system adoption and exit | Pending review | Pending review | Pending |
-| <a id="gap-plat-20"></a>[GAP-PLAT-20](#trace-gap-plat-20) | Pre-order stock and carrier checks, order release and fulfilment status | Pending review | Pending review | Pending |
+| <a id="gap-plat-20"></a>[GAP-PLAT-20](#trace-gap-plat-20) | Salesforce Order release and fulfilment status | Pending review | Pending review | Pending |
 | <a id="gap-plat-21"></a>[GAP-PLAT-21](#trace-gap-plat-21) | Procurement and open commitments | Pending review | Pending review | Pending |
-| <a id="gap-plat-22"></a>[GAP-PLAT-22](#trace-gap-plat-22) | Optional storefront order publication to Salesforce | Pending review | Pending review | Pending |
+| <a id="gap-plat-22"></a>[GAP-PLAT-22](#trace-gap-plat-22) | Optional storefront Order publication; commerce-only paid checkout release | Pending review | Pending review | Pending |
 | <a id="gap-plat-23"></a>[GAP-PLAT-23](#trace-gap-plat-23) | Loyalty, coupons and discount obligations | Pending review | Pending review | Pending |
 | <a id="gap-plat-24"></a>[GAP-PLAT-24](#trace-gap-plat-24) | Website routes, submissions and intake files | Pending review | Pending review | Pending |
 | <a id="gap-plat-25"></a>[GAP-PLAT-25](#trace-gap-plat-25) | Known visitor attribution | Pending review | Pending review | Pending |
@@ -1042,6 +1057,17 @@ Part 2
 | <a id="gap-plat-79"></a>[GAP-PLAT-79](#trace-gap-plat-79) | Ongoing data rights across systems and restores | Pending review | Pending review | Pending |
 | <a id="gap-plat-100"></a>[GAP-PLAT-100](#trace-gap-plat-100) | Temporary quotation extension and durable replay | Pending review | Pending review | Pending |
 | <a id="gap-plat-101"></a>[GAP-PLAT-101](#trace-gap-plat-101) | Scoped final read identities | Pending review | Pending review | Pending |
+| <a id="gap-plat-102"></a>[GAP-PLAT-102](#trace-gap-plat-102) | Quote-time fiscal policy and verification | Pending review | Pending review | Pending |
+| <a id="gap-plat-103"></a>[GAP-PLAT-103](#trace-gap-plat-103) | Finance billing-key setup and repair | Pending review | Pending review | Pending |
+| <a id="gap-plat-104"></a>[GAP-PLAT-104](#trace-gap-plat-104) | Committed billing amendment and cancellation with terminal Finance proof | Pending review | Pending review | Pending |
+| <a id="gap-plat-105"></a>[GAP-PLAT-105](#trace-gap-plat-105) | Order–Project link | Pending review | Pending review | Pending |
+| <a id="gap-plat-106"></a>[GAP-PLAT-106](#trace-gap-plat-106) | Revisioned project status | Pending review | Pending review | Pending |
+| <a id="gap-plat-107"></a>[GAP-PLAT-107](#trace-gap-plat-107) | Approved rebill intake | Pending review | Pending review | Pending |
+| <a id="gap-plat-108"></a>[GAP-PLAT-108](#trace-gap-plat-108) | Pre-order stock verification | Pending review | Pending review | Pending |
+| <a id="gap-plat-109"></a>[GAP-PLAT-109](#trace-gap-plat-109) | Pre-order carrier-price verification | Pending review | Pending review | Pending |
+| <a id="gap-plat-110"></a>[GAP-PLAT-110](#trace-gap-plat-110) | Optional seller loyalty redemption | Pending review | Pending review | Pending |
+| <a id="gap-plat-111"></a>[GAP-PLAT-111](#trace-gap-plat-111) | Controlled Finance source for the [Order gross report](#gap-quote-34) | Pending review | Pending review | Pending |
+| <a id="gap-plat-112"></a>[GAP-PLAT-112](#trace-gap-plat-112) | Order-triggered project and task generation | Pending review | Pending review | Pending |
 
 ### Direct fits
 
@@ -1099,7 +1125,7 @@ Part 1
 | <a id="trace-gap-lead-030"></a>[GAP-LEAD-030](#gap-lead-030) | [INT-42](target-integration-architecture.md#int-42); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-144](current-state/business-rules-catalog.md#crm-br-144) |
 | <a id="trace-gap-lead-031"></a>[GAP-LEAD-031](#gap-lead-031) | [INT-42](target-integration-architecture.md#int-42); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-145](current-state/business-rules-catalog.md#crm-br-145) |
 | <a id="trace-gap-lead-032"></a>[GAP-LEAD-032](#gap-lead-032) | [INT-42](target-integration-architecture.md#int-42); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-146](current-state/business-rules-catalog.md#crm-br-146) |
-| <a id="trace-gap-lead-033"></a>[GAP-LEAD-033](#gap-lead-033) | [INT-42](target-integration-architecture.md#int-42); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-147](current-state/business-rules-catalog.md#crm-br-147) |
+| <a id="trace-gap-lead-033"></a>[GAP-LEAD-033](#gap-lead-033) | [INT-60](target-integration-architecture.md#int-60); [HLD-10](high-level-design.md#hld-10) | [CRM-BR-147](current-state/business-rules-catalog.md#crm-br-147) |
 | <a id="trace-gap-lead-034"></a>[GAP-LEAD-034](#gap-lead-034) | [INT-01](target-integration-architecture.md#int-01); [HLD-01](high-level-design.md#hld-01); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-148](current-state/business-rules-catalog.md#crm-br-148) |
 | <a id="trace-gap-lead-035"></a>[GAP-LEAD-035](#gap-lead-035) | [INT-01](target-integration-architecture.md#int-01); [INT-44](target-integration-architecture.md#int-44); [INT-45](target-integration-architecture.md#int-45) | [CRM-BR-151](current-state/business-rules-catalog.md#crm-br-151) |
 | <a id="trace-gap-lead-036"></a>[GAP-LEAD-036](#gap-lead-036) | [INT-01](target-integration-architecture.md#int-01); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-152](current-state/business-rules-catalog.md#crm-br-152) |
@@ -1180,7 +1206,7 @@ Part 3
 | <a id="trace-gap-lead-101"></a>[GAP-LEAD-101](#gap-lead-101) | [HLD-01](high-level-design.md#hld-01) | [CRM-BR-226](current-state/business-rules-catalog.md#crm-br-226) |
 | <a id="trace-gap-lead-102"></a>[GAP-LEAD-102](#gap-lead-102) | [HLD-01](high-level-design.md#hld-01) | [CRM-BR-227](current-state/business-rules-catalog.md#crm-br-227) |
 | <a id="trace-gap-lead-103"></a>[GAP-LEAD-103](#gap-lead-103) | [HLD-13](high-level-design.md#hld-13); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-228](current-state/business-rules-catalog.md#crm-br-228) |
-| <a id="trace-gap-lead-104"></a>[GAP-LEAD-104](#gap-lead-104) | [INT-10](target-integration-architecture.md#int-10); [HLD-10](high-level-design.md#hld-10) | [CRM-BR-737](current-state/business-rules-catalog.md#crm-br-737) |
+| <a id="trace-gap-lead-104"></a>[GAP-LEAD-104](#gap-lead-104) | [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03); [INT-10](target-integration-architecture.md#int-10) | [CRM-BR-737](current-state/business-rules-catalog.md#crm-br-737) |
 | <a id="trace-gap-lead-105"></a>[GAP-LEAD-105](#gap-lead-105) | [INT-09](target-integration-architecture.md#int-09); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-738](current-state/business-rules-catalog.md#crm-br-738) |
 | <a id="trace-gap-lead-106"></a>[GAP-LEAD-106](#gap-lead-106) | [INT-14](target-integration-architecture.md#int-14); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-208](current-state/business-rules-catalog.md#crm-br-208) |
 | <a id="trace-gap-lead-120"></a>[GAP-LEAD-120](#gap-lead-120) | [INT-43](target-integration-architecture.md#int-43); [HLD-01](high-level-design.md#hld-01) | [CRM-BR-134](current-state/business-rules-catalog.md#crm-br-134) |
@@ -1195,7 +1221,7 @@ Part 3
 | <a id="trace-gap-lead-129"></a>[GAP-LEAD-129](#gap-lead-129) | [INT-05](target-integration-architecture.md#int-05); [INT-41](target-integration-architecture.md#int-41) | See [GAP-LEAD-009](#gap-lead-009) |
 | <a id="trace-gap-lead-130"></a>[GAP-LEAD-130](#gap-lead-130) | [INT-06](target-integration-architecture.md#int-06); [INT-42](target-integration-architecture.md#int-42) | See [GAP-LEAD-013](#gap-lead-013) |
 | <a id="trace-gap-lead-131"></a>[GAP-LEAD-131](#gap-lead-131) | [INT-07](target-integration-architecture.md#int-07); [INT-43](target-integration-architecture.md#int-43) | See [GAP-LEAD-012](#gap-lead-012) |
-| <a id="trace-gap-lead-132"></a>[GAP-LEAD-132](#gap-lead-132) | [INT-12](target-integration-architecture.md#int-12); [INT-10](target-integration-architecture.md#int-10) | See [GAP-LEAD-104](#gap-lead-104) |
+| <a id="trace-gap-lead-132"></a>[GAP-LEAD-132](#gap-lead-132) | [INT-12](target-integration-architecture.md#int-12) | See [GAP-LEAD-104](#gap-lead-104) |
 | <a id="trace-gap-lead-133"></a>[GAP-LEAD-133](#gap-lead-133) | [INT-28](target-integration-architecture.md#int-28); [INT-45](target-integration-architecture.md#int-45) | See [GAP-LEAD-096](#gap-lead-096) |
 | <a id="trace-gap-lead-134"></a>[GAP-LEAD-134](#gap-lead-134) | [INT-30](target-integration-architecture.md#int-30); [INT-47](target-integration-architecture.md#int-47) | See [GAP-LEAD-018](#gap-lead-018) |
 | <a id="trace-gap-lead-135"></a>[GAP-LEAD-135](#gap-lead-135) | [INT-05](target-integration-architecture.md#int-05); [INT-41](target-integration-architecture.md#int-41) | See [GAP-LEAD-011](#gap-lead-011) |
@@ -1205,6 +1231,7 @@ Part 3
 | <a id="trace-gap-lead-139"></a>[GAP-LEAD-139](#gap-lead-139) | [INT-06](target-integration-architecture.md#int-06); [INT-42](target-integration-architecture.md#int-42) | See [GAP-LEAD-014](#gap-lead-014) |
 | <a id="trace-gap-lead-140"></a>[GAP-LEAD-140](#gap-lead-140) | [INT-06](target-integration-architecture.md#int-06); [INT-42](target-integration-architecture.md#int-42) | See [GAP-LEAD-025](#gap-lead-025) |
 | <a id="trace-gap-lead-141"></a>[GAP-LEAD-141](#gap-lead-141) | [INT-06](target-integration-architecture.md#int-06); [INT-42](target-integration-architecture.md#int-42) | See [GAP-LEAD-029](#gap-lead-029) |
+| <a id="trace-gap-lead-142"></a>[GAP-LEAD-142](#gap-lead-142) | [INT-42](target-integration-architecture.md#int-42); [HLD-01](high-level-design.md#hld-01) | See [GAP-LEAD-033](#gap-lead-033) |
 
 <a id="trace-stage"></a>
 #### Stage transitions trace
@@ -1503,7 +1530,7 @@ Part 1
 | <a id="trace-gap-cust-13"></a>[GAP-CUST-13](#gap-cust-13) | [INT-11](target-integration-architecture.md#int-11); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-405](current-state/business-rules-catalog.md#crm-br-405) |
 | <a id="trace-gap-cust-14"></a>[GAP-CUST-14](#gap-cust-14) | [INT-11](target-integration-architecture.md#int-11); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-406](current-state/business-rules-catalog.md#crm-br-406) |
 | <a id="trace-gap-cust-15"></a>[GAP-CUST-15](#gap-cust-15) | [INT-11](target-integration-architecture.md#int-11); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-407](current-state/business-rules-catalog.md#crm-br-407) |
-| <a id="trace-gap-cust-16"></a>[GAP-CUST-16](#gap-cust-16) | [INT-42](target-integration-architecture.md#int-42); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-409](current-state/business-rules-catalog.md#crm-br-409) |
+| <a id="trace-gap-cust-16"></a>[GAP-CUST-16](#gap-cust-16) | [INT-60](target-integration-architecture.md#int-60); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-409](current-state/business-rules-catalog.md#crm-br-409) |
 | <a id="trace-gap-cust-17"></a>[GAP-CUST-17](#gap-cust-17) | [INT-41](target-integration-architecture.md#int-41); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-410](current-state/business-rules-catalog.md#crm-br-410) |
 | <a id="trace-gap-cust-18"></a>[GAP-CUST-18](#gap-cust-18) | [HLD-08](high-level-design.md#hld-08) | [CRM-BR-411](current-state/business-rules-catalog.md#crm-br-411) |
 | <a id="trace-gap-cust-19"></a>[GAP-CUST-19](#gap-cust-19) | [HLD-07](high-level-design.md#hld-07); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-412](current-state/business-rules-catalog.md#crm-br-412) |
@@ -1668,11 +1695,11 @@ Part 2
 | <a id="trace-gap-vis-083"></a>[GAP-VIS-083](#gap-vis-083) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-546](current-state/business-rules-catalog.md#crm-br-546) |
 | <a id="trace-gap-vis-084"></a>[GAP-VIS-084](#gap-vis-084) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-547](current-state/business-rules-catalog.md#crm-br-547) |
 | <a id="trace-gap-vis-085"></a>[GAP-VIS-085](#gap-vis-085) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-548](current-state/business-rules-catalog.md#crm-br-548) |
-| <a id="trace-gap-vis-086"></a>[GAP-VIS-086](#gap-vis-086) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-549](current-state/business-rules-catalog.md#crm-br-549) |
-| <a id="trace-gap-vis-087"></a>[GAP-VIS-087](#gap-vis-087) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-550](current-state/business-rules-catalog.md#crm-br-550) |
+| <a id="trace-gap-vis-086"></a>[GAP-VIS-086](#gap-vis-086) | [INT-61](target-integration-architecture.md#int-61); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-549](current-state/business-rules-catalog.md#crm-br-549) |
+| <a id="trace-gap-vis-087"></a>[GAP-VIS-087](#gap-vis-087) | [INT-61](target-integration-architecture.md#int-61); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-550](current-state/business-rules-catalog.md#crm-br-550) |
 | <a id="trace-gap-vis-088"></a>[GAP-VIS-088](#gap-vis-088) | [INT-37](target-integration-architecture.md#int-37); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-551](current-state/business-rules-catalog.md#crm-br-551) |
 | <a id="trace-gap-vis-089"></a>[GAP-VIS-089](#gap-vis-089) | [INT-38](target-integration-architecture.md#int-38); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-552](current-state/business-rules-catalog.md#crm-br-552) |
-| <a id="trace-gap-vis-090"></a>[GAP-VIS-090](#gap-vis-090) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-553](current-state/business-rules-catalog.md#crm-br-553) |
+| <a id="trace-gap-vis-090"></a>[GAP-VIS-090](#gap-vis-090) | [INT-61](target-integration-architecture.md#int-61); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-553](current-state/business-rules-catalog.md#crm-br-553) |
 | <a id="trace-gap-vis-091"></a>[GAP-VIS-091](#gap-vis-091) | [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-554](current-state/business-rules-catalog.md#crm-br-554) |
 | <a id="trace-gap-vis-092"></a>[GAP-VIS-092](#gap-vis-092) | [HLD-02](high-level-design.md#hld-02); [HLD-12](high-level-design.md#hld-12); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-555](current-state/business-rules-catalog.md#crm-br-555) |
 | <a id="trace-gap-vis-093"></a>[GAP-VIS-093](#gap-vis-093) | [HLD-09](high-level-design.md#hld-09); [HLD-03](high-level-design.md#hld-03); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-556](current-state/business-rules-catalog.md#crm-br-556) |
@@ -1808,7 +1835,7 @@ Trace the legacy buyer, draft, confirmation, order, and project rules to the pro
 | <a id="trace-gap-quote-18"></a>[GAP-QUOTE-18](#gap-quote-18) | [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-09](#gap-quote-09) |
 | <a id="trace-gap-quote-19"></a>[GAP-QUOTE-19](#gap-quote-19) | [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-01](#gap-quote-01) |
 | <a id="trace-gap-quote-20"></a>[GAP-QUOTE-20](#gap-quote-20) | [HLD-10](high-level-design.md#hld-10); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-641](current-state/business-rules-catalog.md#crm-br-641) |
-| <a id="trace-gap-quote-21"></a>[GAP-QUOTE-21](#gap-quote-21) | [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12); [INT-46](target-integration-architecture.md#int-46) | [CRM-BR-115](current-state/business-rules-catalog.md#crm-br-115) |
+| <a id="trace-gap-quote-21"></a>[GAP-QUOTE-21](#gap-quote-21) | [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12) | [CRM-BR-115](current-state/business-rules-catalog.md#crm-br-115) |
 | <a id="trace-gap-quote-22"></a>[GAP-QUOTE-22](#gap-quote-22) | [HLD-10](high-level-design.md#hld-10) | [CRM-BR-651](current-state/business-rules-catalog.md#crm-br-651) |
 | <a id="trace-gap-quote-23"></a>[GAP-QUOTE-23](#gap-quote-23) | [HLD-10](high-level-design.md#hld-10) | [CRM-BR-640](current-state/business-rules-catalog.md#crm-br-640); [CRM-BR-650](current-state/business-rules-catalog.md#crm-br-650) |
 | <a id="trace-gap-quote-24"></a>[GAP-QUOTE-24](#gap-quote-24) | [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-10](#gap-quote-10) |
@@ -1821,6 +1848,7 @@ Trace the legacy buyer, draft, confirmation, order, and project rules to the pro
 | <a id="trace-gap-quote-31"></a>[GAP-QUOTE-31](#gap-quote-31) | [INT-20](target-integration-architecture.md#int-20); [INT-39](target-integration-architecture.md#int-39) | See [GAP-QUOTE-06](#gap-quote-06); See [GAP-QUOTE-07](#gap-quote-07) |
 | <a id="trace-gap-quote-32"></a>[GAP-QUOTE-32](#gap-quote-32) | [INT-16](target-integration-architecture.md#int-16); [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-06](#gap-quote-06) |
 | <a id="trace-gap-quote-33"></a>[GAP-QUOTE-33](#gap-quote-33) | [INT-16](target-integration-architecture.md#int-16); [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-07](#gap-quote-07) |
+| <a id="trace-gap-quote-34"></a>[GAP-QUOTE-34](#gap-quote-34) | [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12); [INT-63](target-integration-architecture.md#int-63); [INT-46](target-integration-architecture.md#int-46) | See [GAP-QUOTE-21](#gap-quote-21) |
 
 <a id="trace-act"></a>
 #### Mail, activities and meetings trace
@@ -1961,7 +1989,7 @@ Part 1
 | <a id="trace-gap-plat-19"></a>[GAP-PLAT-19](#gap-plat-19) | [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06); [INT-39](target-integration-architecture.md#int-39) | Uncataloged |
 | <a id="trace-gap-plat-20"></a>[GAP-PLAT-20](#gap-plat-20) | [INT-40](target-integration-architecture.md#int-40); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-21"></a>[GAP-PLAT-21](#gap-plat-21) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
-| <a id="trace-gap-plat-22"></a>[GAP-PLAT-22](#gap-plat-22) | [INT-48](target-integration-architecture.md#int-48); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
+| <a id="trace-gap-plat-22"></a>[GAP-PLAT-22](#gap-plat-22) | [INT-48](target-integration-architecture.md#int-48); [ARC-02](target-state-architecture.md#arc-02); [INT-38](target-integration-architecture.md#int-38) | Not applicable |
 | <a id="trace-gap-plat-23"></a>[GAP-PLAT-23](#gap-plat-23) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-24"></a>[GAP-PLAT-24](#gap-plat-24) | [INT-01](target-integration-architecture.md#int-01); [ARC-02](target-state-architecture.md#arc-02) | Uncataloged |
 | <a id="trace-gap-plat-25"></a>[GAP-PLAT-25](#gap-plat-25) | [INT-44](target-integration-architecture.md#int-44); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
@@ -2000,7 +2028,7 @@ Part 2
 | <a id="trace-gap-plat-53"></a>[GAP-PLAT-53](#gap-plat-53) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-54"></a>[GAP-PLAT-54](#gap-plat-54) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-55"></a>[GAP-PLAT-55](#gap-plat-55) | [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
-| <a id="trace-gap-plat-56"></a>[GAP-PLAT-56](#gap-plat-56) | [INT-38](target-integration-architecture.md#int-38); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-56"></a>[GAP-PLAT-56](#gap-plat-56) | [INT-38](target-integration-architecture.md#int-38); [ARC-03](target-state-architecture.md#arc-03); [INT-48](target-integration-architecture.md#int-48) | Not applicable |
 | <a id="trace-gap-plat-57"></a>[GAP-PLAT-57](#gap-plat-57) | [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
 | <a id="trace-gap-plat-58"></a>[GAP-PLAT-58](#gap-plat-58) | [HLD-09](high-level-design.md#hld-09); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-59"></a>[GAP-PLAT-59](#gap-plat-59) | [INT-41](target-integration-architecture.md#int-41); [HLD-09](high-level-design.md#hld-09) | Not applicable |
@@ -2025,6 +2053,17 @@ Part 2
 | <a id="trace-gap-plat-79"></a>[GAP-PLAT-79](#gap-plat-79) | [ARC-06](target-state-architecture.md#arc-06); [ARC-05](target-state-architecture.md#arc-05) | Not applicable |
 | <a id="trace-gap-plat-100"></a>[GAP-PLAT-100](#gap-plat-100) | [INT-16](target-integration-architecture.md#int-16); [INT-15](target-integration-architecture.md#int-15); [INT-17](target-integration-architecture.md#int-17); [INT-18](target-integration-architecture.md#int-18); [INT-19](target-integration-architecture.md#int-19); [INT-20](target-integration-architecture.md#int-20); [ARC-04](target-state-architecture.md#arc-04) | Not applicable |
 | <a id="trace-gap-plat-101"></a>[GAP-PLAT-101](#gap-plat-101) | [ARC-04](target-state-architecture.md#arc-04); [HLD-09](high-level-design.md#hld-09); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-102"></a>[GAP-PLAT-102](#gap-plat-102) | [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-103"></a>[GAP-PLAT-103](#gap-plat-103) | [INT-37](target-integration-architecture.md#int-37); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-104"></a>[GAP-PLAT-104](#gap-plat-104) | [INT-37](target-integration-architecture.md#int-37); [HLD-10](high-level-design.md#hld-10); [INT-38](target-integration-architecture.md#int-38) | Not applicable |
+| <a id="trace-gap-plat-105"></a>[GAP-PLAT-105](#gap-plat-105) | [INT-39](target-integration-architecture.md#int-39); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-106"></a>[GAP-PLAT-106](#gap-plat-106) | [INT-39](target-integration-architecture.md#int-39); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-107"></a>[GAP-PLAT-107](#gap-plat-107) | [INT-39](target-integration-architecture.md#int-39); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-108"></a>[GAP-PLAT-108](#gap-plat-108) | [INT-40](target-integration-architecture.md#int-40); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
+| <a id="trace-gap-plat-109"></a>[GAP-PLAT-109](#gap-plat-109) | [INT-40](target-integration-architecture.md#int-40); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
+| <a id="trace-gap-plat-110"></a>[GAP-PLAT-110](#gap-plat-110) | [INT-62](target-integration-architecture.md#int-62); [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
+| <a id="trace-gap-plat-111"></a>[GAP-PLAT-111](#gap-plat-111) | [INT-63](target-integration-architecture.md#int-63); [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12) | Not applicable |
+| <a id="trace-gap-plat-112"></a>[GAP-PLAT-112](#gap-plat-112) | [ARC-06](target-state-architecture.md#arc-06); [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 
 ### Baseline and evidence limits
 
@@ -2045,7 +2084,7 @@ Part 2
 
 ### How the counts were derived
 
-Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 45 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 41 rows are `Uncataloged` and 41 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order. The 435 decommissioning rows are counted once each by the literal `Blocks decommissioning:` segment; a row can qualify without blocking implementation.
+Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 47 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 41 rows are `Uncataloged` and 52 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order. The 448 decommissioning rows are counted once each by the literal `Blocks decommissioning:` segment; a row can qualify without blocking implementation.
 
 ### Assumptions and open decisions
 
