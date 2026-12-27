@@ -4,7 +4,7 @@
 
 **Target-state assumption: complete Odoo retirement.** This assessment covers lead capture through the quotation handoff. Salesforce would own CRM and customer identity, make conversion one-way and simplify assignment by dropping capacity weighting, merge and conversion effects. Sellers would quote in Salesforce; only eligible committed Orders would go to replacement finance. Named successors would own fulfilment, projects and required channel functions; unused functions would be formally retired. No final capability, data ownership, workflow or integration would depend on Odoo. Optional coexistence ends by [GATE-05](target-state-architecture.md#gate-05).
 
-The [CSV assessment](current-to-future-state-gap-analysis.csv) traces 730 legacy rules across 828 decisions. Disposition: 12 Keep, 203 Change, 75 Retire, 538 Pending review. Delivery fit: 36 Standard, 226 Configure, 8 Custom, 0 Product, 0 Retain/Integrate, 558 Pending review. Status: 226 Proposed, 602 Pending. 448 rows identify shutdown work. The evidence describes shipped behavior and documented products, not customer deployment, entitlements or approvals.
+The [CSV assessment](current-to-future-state-gap-analysis.csv) traces 730 legacy rules across 843 decisions. Disposition: 12 Keep, 202 Change, 75 Retire, 554 Pending review. Delivery fit: 36 Standard, 226 Configure, 8 Custom, 0 Product, 0 Retain/Integrate, 573 Pending review. Status: 226 Proposed, 617 Pending. 463 rows identify shutdown work. The evidence describes shipped behavior and documented products, not customer deployment, entitlements or approvals.
 
 ## Material differences and business impacts
 
@@ -22,7 +22,7 @@ A gap is material unless it is both Keep and Standard. The final-state consequen
 | Project and order links ([GAP-QUOTE-03](#gap-quote-03), [GAP-QUOTE-06](#gap-quote-06), [GAP-QUOTE-07](#gap-quote-07), [GAP-QUOTE-17](#gap-quote-17), [GAP-PLAT-19](#gap-plat-19)) | Salesforce would link Orders; the replacement project system would own projects and rebill associations. Separate options under [DEC-16](target-state-architecture.md#dec-16) and [DEC-18](target-state-architecture.md#dec-18): Project–Opportunity links, automated defaults, automated rebill links, Order–Project links ([GAP-PLAT-105](#gap-plat-105)), project status ([GAP-PLAT-106](#gap-plat-106)) and approved rebill intake ([GAP-PLAT-107](#gap-plat-107)). [INT-39](target-integration-architecture.md#int-39) would be optional; staff could select projects or link rebills manually. None would hold drafting. Odoo project links and defaults would be transitional only. |
 | Website ([GAP-PLAT-24](#gap-plat-24), [GAP-PLAT-25](#gap-plat-25)) | The replacement site would own forms, files and visits. Salesforce Web-to-Lead, its website form for creating Leads, cannot carry files; preserve required uploads through an approved intake path. Only permitted known visits would link to CRM. |
 | Chat ([GAP-PLAT-26](#gap-plat-26)) | The replacement chat platform would send eligible context to Salesforce; operators would enter other Leads manually. Origin and participant access need separate approval. |
-| Events ([GAP-PLAT-27](#gap-plat-27)) | The replacement events platform would feed one Lead per eligible registration, not per group booking or rule. Separate options: Order-driven bookings ([GAP-LEAD-033](#gap-lead-033)) and registration buyer corrections ([GAP-CUST-16](#gap-cust-16)). |
+| Events ([GAP-PLAT-27](#gap-plat-27)) | Intake would create one Lead per eligible registration, not per booking or rule. Decide seller [booking](#gap-lead-033) and [buyer correction](#gap-cust-16), and settled-checkout [booking](#gap-plat-118) and [correction](#gap-plat-127), separately. |
 | Surveys ([GAP-PLAT-28](#gap-plat-28)) | The replacement survey platform would send qualifying responses for Leads, not Opportunities. |
 | Email marketing ([GAP-PLAT-29](#gap-plat-29)) | The replacement email marketing platform would manage consent and delivery; Salesforce would own attribution and CRM counts. If selected, a Recall successor would route replies to the team inbox. |
 | Mailbox and replies ([RET-26](target-state-architecture.md#ret-26), [INT-02](target-integration-architecture.md#int-02), [INT-03](target-integration-architecture.md#int-03)) | Enterprise mail would route inboxes and thread authorized replies in Salesforce. Mailbox search, contact matching and Lead/file actions depend on add-in entitlement and approval. |
@@ -32,7 +32,7 @@ A gap is material unless it is both Keep and Standard. The final-state consequen
 
 ## Decisions needed before implementation
 
-[GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates) hold only named work. Filter `dependency_or_risk` for `Blocks decommissioning:`. [GATE-05](target-state-architecture.md#gate-05) authorizes shutdown when every [dependency](target-state-architecture.md#dependency-register) is ready and every [blocker](target-state-architecture.md#blocker-register) cleared. Per tenant, accept each required successor and approve each retirement and its data disposition. Record removal, supplier closure and eligible copy destruction afterward ([R10](target-state-architecture.md#r10)). See [scoped approval routing](#scoped-approval-routing).
+[GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates) hold only named work. Separately, [GATE-05](target-state-architecture.md#gate-05) authorizes shutdown when every [dependency](target-state-architecture.md#dependency-register) is ready and every [blocker](target-state-architecture.md#blocker-register) cleared. Per tenant, accept each required successor and approve each retirement and its data disposition. Record removal, supplier closure and eligible copy destruction afterward ([R10](target-state-architecture.md#r10)). Use the [shutdown worklist](#shutdown-worklist) for all flagged decisions.
 
 | Approver | Implementation holds by scope | [GATE-05](target-state-architecture.md#gate-05) closure |
 | --- | --- | --- |
@@ -41,7 +41,7 @@ A gap is material unless it is both Keep and Standard. The final-state consequen
 | Sales Operations Manager | Lifecycle and conversion ([DEC-03](target-state-architecture.md#dec-03), [GAP-CONV-02](#gap-conv-02)); assignment ([DEC-07](target-state-architecture.md#dec-07)); scoring ([DEC-08](target-state-architecture.md#dec-08)); affected partner operations ([DEC-11](target-state-architecture.md#dec-11), [GAP-PLAT-34](#gap-plat-34)), intake, add-in, files ([GAP-LEAD-128](#gap-lead-128)), CRM SMS and reports only as needed. | Accept CRM replacement and close legacy schedules and signed actions ([DEC-27](target-state-architecture.md#dec-27), [GAP-OUTC-09](#gap-outc-09)). |
 | Customer Data Steward | Identity, buyer confirmation, enrichment and duplicate/conversion matching ([DEC-05](target-state-architecture.md#dec-05), [DEC-09](target-state-architecture.md#dec-09), [GAP-QUOTE-20](#gap-quote-20)). | Reconcile identities and billing keys; close Contacts counts ([GAP-CUST-70](#gap-cust-70)). |
 | Sales Order Process Owner | Quote, pricing and Order fit, including Closed Won eligibility ([DEC-04](target-state-architecture.md#dec-04), [GAP-PLAT-16](#gap-plat-16), [GAP-QUOTE-18](#gap-quote-18)); separate amount and order/project options ([DEC-13](target-state-architecture.md#dec-13), [DEC-16](target-state-architecture.md#dec-16), [GAP-PLAT-17](#gap-plat-17)). | Reconcile open Quotes and Orders; close any temporary draft commands ([GAP-QUOTE-27](#gap-quote-27)). |
-| Finance Process Owner | Quote-time tax policy ([GAP-PLAT-102](#gap-plat-102)); billing, settlement, ledger, eligible Order release and status ([DEC-17](target-state-architecture.md#dec-17), [GAP-PLAT-18](#gap-plat-18), [GAP-PLAT-56](#gap-plat-56)); co-approve required rate publication ([DEC-20](target-state-architecture.md#dec-20)). | Reconcile open invoices, balances and holds; prove independent history ([GAP-PLAT-61](#gap-plat-61)). |
+| Finance Process Owner | Quote-time tax policy ([GAP-PLAT-122](#gap-plat-122)); billing, settlement, ledger, eligible Order release and status ([DEC-17](target-state-architecture.md#dec-17), [GAP-PLAT-18](#gap-plat-18), [GAP-PLAT-56](#gap-plat-56)); co-approve required rate publication ([DEC-20](target-state-architecture.md#dec-20)). | Reconcile open invoices, balances and holds; prove independent history ([GAP-PLAT-61](#gap-plat-61)). |
 | Project Delivery Owner | Project-system adoption ([GAP-PLAT-19](#gap-plat-19)) and eligible rebill inputs ([GAP-PLAT-107](#gap-plat-107)) under [DEC-18](target-state-architecture.md#dec-18). Sales Order Process Owner approves quotation-link policy. | Accept transferred open work and rebill evidence. |
 | Integration Owner | Affected exchange transport, replay, identities, retries and inboxes ([DEC-06](target-state-architecture.md#dec-06), [DEC-15](target-state-architecture.md#dec-15)); bridge contracts only if needed ([GAP-PLAT-07](#gap-plat-07)). | Reconcile callers and queues; prove endpoints and jobs stop ([DEC-26](target-state-architecture.md#dec-26), [GAP-PLAT-39](#gap-plat-39), [GAP-PLAT-60](#gap-plat-60)). |
 | Marketing Operations Manager | Website/directories ([DEC-19](target-state-architecture.md#dec-19), [GAP-PLAT-24](#gap-plat-24), [GAP-PLAT-35](#gap-plat-35)); chat, event, survey, marketing email/SMS and provider paths separately ([DEC-12](target-state-architecture.md#dec-12), [GAP-PLAT-43](#gap-plat-43)). | Verify redirects, consent and record disposition; sign off unused channels. |
@@ -65,11 +65,11 @@ Full assessments and rule/design traces are in the appendix. Filter the CSV by c
 | Scoring and probability | 45 | 45 | 1 | [Assessment](#assessment-score); [trace](#trace-score) |
 | Duplicate detection and merge | 41 | 40 | 1 | [Assessment](#assessment-dupe); [trace](#trace-dupe) |
 | Conversion | 25 | 24 | 0 | [Assessment](#assessment-conv); [trace](#trace-conv) |
-| Customer linkage | 74 | 76 | 0 | [Assessment](#assessment-cust); [trace](#trace-cust) |
-| Record visibility | 184 | 186 | 0 | [Assessment](#assessment-vis); [trace](#trace-vis) |
-| Quotation handoff | 23 | 34 | 0 | [Assessment](#assessment-quote); [trace](#trace-quote) |
+| Customer linkage | 74 | 77 | 0 | [Assessment](#assessment-cust); [trace](#trace-cust) |
+| Record visibility | 184 | 188 | 0 | [Assessment](#assessment-vis); [trace](#trace-vis) |
+| Quotation handoff | 23 | 35 | 0 | [Assessment](#assessment-quote); [trace](#trace-quote) |
 | Mail, activities and meetings | 91 | 94 | 1 | [Assessment](#assessment-act); [trace](#trace-act) |
-| Platform and uncataloged | 0 | 91 | 0 | [Assessment](#assessment-plat); [trace](#trace-plat) |
+| Platform and uncataloged | 0 | 102 | 0 | [Assessment](#assessment-plat); [trace](#trace-plat) |
 
 ## Evidence appendix
 
@@ -84,9 +84,1943 @@ Evidence suppliers do not approve decisions. [GATE-01 to GATE-04](target-state-a
 | [DEC-04](target-state-architecture.md#dec-04) — Proposed | **Sales Order Process Owner:** seller-led quotation, pricing and Order process fit. **Enterprise Architect:** edition and product fit. | [GATE-03](target-state-architecture.md#gate-03): affected quotation and Order work only. |
 | [DEC-13](target-state-architecture.md#dec-13) — Proposed | **Sales Operations Manager:** conversion and forecast basis. **Sales Order Process Owner:** confirmation amount policy, with separate approval for the optional transitional write to standard `Amount`. **Security and Access Owner:** derived-data access under [DEC-14](target-state-architecture.md#dec-14). | [GATE-02](target-state-architecture.md#gate-02): affected new-deal amount seeding and forecast work. [GATE-03](target-state-architecture.md#gate-03): confirmation amount effects, with the transitional standard `Amount` write held separately. |
 | [DEC-14](target-state-architecture.md#dec-14) — Proposed | **Security and Access Owner:** scoped commercial and service access, and confirmation readership. For both confirmation paths, prove that readers without source Order access cannot see or infer exact totals, or sign a written, purpose-limited disclosure exception covering the current company, Orders, audience and outputs. The exception does not grant source Order access. | Affected Quote, Order and catalog access and both confirmation amount paths; transitional grants only for selected operations. |
+| [Original checkout settlement proof](#gap-plat-117) — Pending | **Finance Process Owner:** approve the original match and evidence path under [DEC-17](target-state-architecture.md#dec-17), independently of [seller display](#gap-plat-56) and [billing correction](#gap-plat-104). **Sales Order Process Owner and retail/eCommerce process owner:** approve the separate [checkout and dispatch policy](#gap-plat-22). | Hold affected checkout reconciliation or release without verified proof, not seller status. For [GATE-05](target-state-architecture.md#gate-05), reconcile original tender, amounts and scoped checkout and Order keys and prove the chosen evidence route without Odoo. |
+| Settled storefront [booking](#gap-plat-118) and [correction](#gap-plat-127) — separately Pending | **Marketing Operations Manager:** choose native/automated, controlled manual or retirement for each under [DEC-12](target-state-architecture.md#dec-12). **Sales Order Process Owner and retail/eCommerce process owner:** approve source and dispatcher under [DEC-25](target-state-architecture.md#dec-25). **Finance Process Owner:** approve original proof under [DEC-17](target-state-architecture.md#dec-17), not registration writes. **Customer Data Steward:** approve [buyer linkage](#gap-cust-77) separately from the exchange. | [GATE-04](target-state-architecture.md#gate-04): hold only the affected operation. [GATE-05](target-state-architecture.md#gate-05): reconcile checkout, booking, line and registration keys and close each legacy route or record evidenced retirement under [RET-09](target-state-architecture.md#ret-09) and [RET-14](target-state-architecture.md#ret-14). |
 | [DEC-21](target-state-architecture.md#dec-21) — Pending | **Security and Access Owner:** cross-system data disposition, erasure and portability. **Legal and Records Management:** lawful exceptions, including retention and legal holds. **Finance Process Owner:** financial records. | Implementation: affected data loads and privacy handling for the affected stores and processors. Shutdown: prove copy disposition, archive controls and legal holds. |
 | [DEC-26](target-state-architecture.md#dec-26) — Pending | **Enterprise Architect:** shared-service replacement and contractual exit. **Security and Access Owner:** access transfer and revocation. **Integration Owner:** endpoint and job cutover. | Implementation: work that needs the affected services. Shutdown: prove access revocation, stopped legacy routes and jobs, and readiness for contractual exit; record runtime removal and actual contract closure after authorization. |
 | [DEC-27](target-state-architecture.md#dec-27) — Pending | **Marketing Operations Manager:** channels. **Customer Data Steward:** enrichment. **Sales Operations Manager:** CRM effects. | Only the affected operation. For shutdown, record sign-off, evidence of non-use or an accepted replacement, and data disposition. |
+
+### Shutdown worklist
+
+Use this index for the 463 decisions whose [CSV](current-to-future-state-gap-analysis.csv) marks `Blocks decommissioning:`. Start with the row owner for the assessment or the authority for the particular sign-off. A gap can appear in several routes; each role decides only its named scope. The CSV records the exact operation, condition and prospective acceptance check. The worklist records no approval or shutdown date.
+
+Planning and delivery holds stay under [GATE-01 to GATE-04](target-state-architecture.md#outstanding-inputs-approvals-and-gates). For [GATE-05](target-state-architecture.md#gate-05), accept each required successor or sign each evidenced retirement and its data disposition by tenant and company. Close every RET and clear every BLK; record owner-signed non-applicability with inventory evidence where a blocker does not apply. The Enterprise Architect records authorization with accountable owners. Authorization is not [R10 completion evidence](target-state-architecture.md#r10): record actual runtime removal, supplier termination or expiry, final settlement and verified destruction of eligible shutdown-dependent copies afterward. Continue to protect and track lawful retained or held copies.
+
+| Find work by | Use this part of the index |
+| --- | --- |
+| Catalog/CSV owner | [Row-owner index](#shutdown-row-owners): the owner named in `decision_owner`, not a list of co-approvers. |
+| Lead approval and evidence clearance | [Decision groups](#shutdown-decisions), [dependency groups](#shutdown-dependencies), [blocker groups](#shutdown-blockers) and [retirement records](#shutdown-retirements): each group links to its architecture authority and scoped assessment rows. |
+| Operation-specific approval | [Scoped leads and co-approvers](#shutdown-operations): named approval slices that cross row ownership. |
+| Evidence supply | [Input register](target-state-architecture.md#input-register) and [input routing](target-state-architecture.md#input-routing) distinguish evidence from approval. The CRM System Administrator supplies deployed settings, inventories and control totals; process, provider, processor and vendor evidence does not by itself grant approval authority. Roles that supply evidence and also decide a named scope appear as approvers only in that scope. |
+
+<a id="shutdown-row-owners"></a>
+#### Row-owner index
+
+Every flagged gap appears once here under its CSV `decision_owner`, including catalog owners whose rows require another role’s decision.
+
+##### Customer Data Steward (60)
+
+- [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-05][], [GAP-CUST-06][], [GAP-CUST-07][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-14][], [GAP-CUST-16][], [GAP-CUST-17][]
+- [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-52][]
+- [GAP-CUST-53][], [GAP-CUST-54][], [GAP-CUST-55][], [GAP-CUST-56][], [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][], [GAP-CUST-61][], [GAP-CUST-62][], [GAP-CUST-63][], [GAP-CUST-64][]
+- [GAP-CUST-70][], [GAP-CUST-71][], [GAP-CUST-72][], [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-DUPE-08][], [GAP-DUPE-09][], [GAP-DUPE-10][]
+- [GAP-DUPE-19][], [GAP-DUPE-25][], [GAP-DUPE-27][], [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-38][], [GAP-DUPE-39][]
+
+##### Enterprise Architect (27)
+
+- [GAP-PLAT-11][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-33][], [GAP-PLAT-36][], [GAP-PLAT-42][], [GAP-PLAT-44][], [GAP-PLAT-46][], [GAP-PLAT-48][], [GAP-PLAT-49][]
+- [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-53][], [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-57][], [GAP-PLAT-62][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][]
+- [GAP-PLAT-69][], [GAP-PLAT-71][], [GAP-SCORE-44][]
+
+##### Finance Process Owner (14)
+
+- [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-107][], [GAP-PLAT-111][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-116][], [GAP-PLAT-117][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-18][], [GAP-PLAT-56][]
+- [GAP-PLAT-61][], [GAP-PLAT-70][]
+
+##### Integration Owner (9)
+
+- [GAP-PLAT-02][], [GAP-PLAT-08][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-15][], [GAP-PLAT-37][], [GAP-PLAT-39][], [GAP-PLAT-60][], [GAP-PLAT-75][]
+
+##### Marketing Operations Manager (80)
+
+- [GAP-LEAD-008][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-024][]
+- [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][]
+- [GAP-LEAD-037][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-040][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][], [GAP-LEAD-047][], [GAP-LEAD-048][], [GAP-LEAD-049][]
+- [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-089][], [GAP-LEAD-120][], [GAP-LEAD-121][]
+- [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][]
+- [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-PLAT-118][], [GAP-PLAT-24][], [GAP-PLAT-25][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][]
+- [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-35][], [GAP-PLAT-43][], [GAP-PLAT-52][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-127][]
+
+##### Procurement process owner (1)
+
+- [GAP-PLAT-115][]
+
+##### Project Delivery Owner (3)
+
+- [GAP-PLAT-19][], [GAP-PLAT-106][], [GAP-PLAT-112][]
+
+##### Sales Operations Manager (117)
+
+- [GAP-ACT-02][], [GAP-ACT-08][], [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-21][], [GAP-ACT-28][], [GAP-ACT-42][], [GAP-ACT-49][], [GAP-ACT-50][]
+- [GAP-ACT-52][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-80][], [GAP-ACT-81][]
+- [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-89][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-30][]
+- [GAP-ASGN-31][], [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][]
+- [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-58][], [GAP-ASGN-59][], [GAP-ASGN-64][], [GAP-ASGN-66][], [GAP-CONV-02][], [GAP-CONV-05][], [GAP-CONV-07][], [GAP-CONV-08][], [GAP-CONV-09][]
+- [GAP-CONV-10][], [GAP-CONV-11][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-019][], [GAP-LEAD-022][], [GAP-LEAD-041][], [GAP-LEAD-061][], [GAP-LEAD-062][]
+- [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-067][], [GAP-LEAD-070][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-088][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][]
+- [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-LEAD-100][], [GAP-LEAD-102][], [GAP-LEAD-103][], [GAP-LEAD-104][], [GAP-LEAD-105][], [GAP-LEAD-128][], [GAP-LEAD-132][]
+- [GAP-LEAD-133][], [GAP-OUTC-08][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-01][], [GAP-PLAT-14][], [GAP-PLAT-34][], [GAP-SCORE-19][], [GAP-SCORE-20][]
+- [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-SCORE-45][], [GAP-STAGE-07][], [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-STAGE-21][]
+
+##### Sales Order Process Owner (49)
+
+- [GAP-PLAT-10][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-47][], [GAP-PLAT-63][], [GAP-PLAT-72][], [GAP-PLAT-105][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][]
+- [GAP-PLAT-120][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][]
+- [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-17][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][]
+- [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-QUOTE-35][]
+- [GAP-PLAT-128][]
+
+##### Security and Access Owner (103)
+
+- [GAP-PLAT-09][], [GAP-PLAT-38][], [GAP-PLAT-40][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-VIS-004][], [GAP-VIS-005][]
+- [GAP-VIS-006][], [GAP-VIS-010][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-022][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][]
+- [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-036][], [GAP-VIS-037][], [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][]
+- [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-051][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-058][], [GAP-VIS-059][]
+- [GAP-VIS-060][], [GAP-VIS-070][], [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-080][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][]
+- [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-094][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-105][]
+- [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][], [GAP-VIS-146][], [GAP-VIS-147][], [GAP-VIS-154][]
+- [GAP-VIS-167][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][]
+- [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+<a id="shutdown-operations"></a>
+#### Scoped leads and co-approvers
+
+Use these routes in addition to the authority groups below. Each row links the related shutdown decisions, including those owned by another role. The named roles apply only to the specified operation or condition in the linked assessment and CSV; do not propagate one operation’s approvals to another. For successors, apply the separate [security approval by purpose and tenant/company](target-state-architecture.md#successor-security-approval); a process owner’s acceptance does not approve grants or storage, and a route approval does not approve the business use.
+
+| Named role | Scoped operation groups |
+| --- | --- |
+| Customer Data Steward | [Site visits](#shutdown-operation-03); [Final chat and legacy shortcut closure](#shutdown-operation-04); [Bridge collection grants](#shutdown-operation-05); [Event source and intake](#shutdown-operation-07); [Event bookings and buyer corrections](#shutdown-operation-09); [Enrichment recovery and scheduling](#shutdown-operation-10); [Buyer and billing binding](#shutdown-operation-16); [Merge and Task handoff](#shutdown-operation-18); [Ledger, billing and invoice service](#shutdown-operation-25); [Partner operations](#shutdown-operation-35); [Contacts and channel retirements](#shutdown-operation-37); [Learning](#shutdown-operation-44) |
+| Enterprise Architect | [Bridge collection grants](#shutdown-operation-05); [Transitional chat reads and writes](#shutdown-operation-06); [Shortage notice](#shutdown-operation-12); [Buyer and billing binding](#shutdown-operation-16); [Commercial fit and activity types](#shutdown-operation-17); [Selected bridge and sequence](#shutdown-operation-21); [Commercial amount and reconfirmation](#shutdown-operation-23); [Fulfilment and invoice basis](#shutdown-operation-27); [Procurement and outsourced work](#shutdown-operation-28); [Rates and gross authority](#shutdown-operation-29); [Sales references and campaign attribution](#shutdown-operation-30); [Calendar use and closure](#shutdown-operation-33); [Mail gateway and endpoint retirement](#shutdown-operation-38); [Digest, goals and reporting](#shutdown-operation-39); [Collaboration and workplace](#shutdown-operation-40); [Workforce and facilities](#shutdown-operation-43); [Learning](#shutdown-operation-44); [Estate and discovery](#shutdown-operation-45); [Contractual and physical exit](#shutdown-operation-47) |
+| Finance Process Owner | [Event source and intake](#shutdown-operation-07); [Event bookings and buyer corrections](#shutdown-operation-09); [Buyer and billing binding](#shutdown-operation-16); [Project and Order delivery](#shutdown-operation-22); [Commercial amount and reconfirmation](#shutdown-operation-23); [Quote-time fiscal, signature and prepayment](#shutdown-operation-24); [Ledger, billing and invoice service](#shutdown-operation-25); [Commerce, checkout and retail](#shutdown-operation-26); [Fulfilment and invoice basis](#shutdown-operation-27); [Procurement and outsourced work](#shutdown-operation-28); [Rates and gross authority](#shutdown-operation-29); [Workforce and facilities](#shutdown-operation-43); [Data disposition and rights](#shutdown-operation-46) |
+| Integration Owner | [Inbox and reply routing](#shutdown-operation-01); [Website and form intake](#shutdown-operation-02); [Site visits](#shutdown-operation-03); [Final chat and legacy shortcut closure](#shutdown-operation-04); [Bridge collection grants](#shutdown-operation-05); [Transitional chat reads and writes](#shutdown-operation-06); [Event source and intake](#shutdown-operation-07); [Survey operations](#shutdown-operation-08); [Event bookings and buyer corrections](#shutdown-operation-09); [Enrichment recovery and scheduling](#shutdown-operation-10); [Prospect and reveal providers](#shutdown-operation-11); [Shortage notice](#shutdown-operation-12); [Partner grades, portal and directories](#shutdown-operation-13); [Legacy Order-side creation and signed actions](#shutdown-operation-14); [Links and amount readership](#shutdown-operation-15); [Buyer and billing binding](#shutdown-operation-16); [Selected bridge and sequence](#shutdown-operation-21); [Project and Order delivery](#shutdown-operation-22); [Quote-time fiscal, signature and prepayment](#shutdown-operation-24); [Ledger, billing and invoice service](#shutdown-operation-25); [Commerce, checkout and retail](#shutdown-operation-26); [Fulfilment and invoice basis](#shutdown-operation-27); [Procurement and outsourced work](#shutdown-operation-28); [Rates and gross authority](#shutdown-operation-29); [Sales references and campaign attribution](#shutdown-operation-30); [Senders and suppression](#shutdown-operation-31); [Campaigns and Recall](#shutdown-operation-32); [Automation and webhook closure](#shutdown-operation-34); [Partner operations](#shutdown-operation-35); [Mail gateway and endpoint retirement](#shutdown-operation-38); [Digest, goals and reporting](#shutdown-operation-39); [Collaboration and workplace](#shutdown-operation-40); [Tracked cards](#shutdown-operation-41); [Contractual and physical exit](#shutdown-operation-47) |
+| Legal and Records Management | [Data disposition and rights](#shutdown-operation-46) |
+| Marketing Operations Manager | [Inbox and reply routing](#shutdown-operation-01); [Website and form intake](#shutdown-operation-02); [Site visits](#shutdown-operation-03); [Final chat and legacy shortcut closure](#shutdown-operation-04); [Bridge collection grants](#shutdown-operation-05); [Transitional chat reads and writes](#shutdown-operation-06); [Event source and intake](#shutdown-operation-07); [Survey operations](#shutdown-operation-08); [Event bookings and buyer corrections](#shutdown-operation-09); [Prospect and reveal providers](#shutdown-operation-11); [Partner grades, portal and directories](#shutdown-operation-13); [Sales references and campaign attribution](#shutdown-operation-30); [Senders and suppression](#shutdown-operation-31); [Campaigns and Recall](#shutdown-operation-32); [Contacts and channel retirements](#shutdown-operation-37); [Tracked cards](#shutdown-operation-41) |
+| Procurement and Vendor Management | [Contractual and physical exit](#shutdown-operation-47) |
+| Project Delivery Owner | [Project and Order delivery](#shutdown-operation-22) |
+| Sales Operations Manager | [Inbox and reply routing](#shutdown-operation-01); [Website and form intake](#shutdown-operation-02); [Bridge collection grants](#shutdown-operation-05); [Enrichment recovery and scheduling](#shutdown-operation-10); [Shortage notice](#shutdown-operation-12); [Partner grades, portal and directories](#shutdown-operation-13); [Legacy Order-side creation and signed actions](#shutdown-operation-14); [Links and amount readership](#shutdown-operation-15); [Merge and Task handoff](#shutdown-operation-18); [Scoring and diagnostics](#shutdown-operation-19); [Commercial amount and reconfirmation](#shutdown-operation-23); [Commerce, checkout and retail](#shutdown-operation-26); [Sales references and campaign attribution](#shutdown-operation-30); [Senders and suppression](#shutdown-operation-31); [Campaigns and Recall](#shutdown-operation-32); [Calendar use and closure](#shutdown-operation-33); [Automation and webhook closure](#shutdown-operation-34); [Partner operations](#shutdown-operation-35); [File transfer and access](#shutdown-operation-36); [Contacts and channel retirements](#shutdown-operation-37); [Digest, goals and reporting](#shutdown-operation-39); [Collaboration and workplace](#shutdown-operation-40); [CRM lifecycle controls](#shutdown-operation-42) |
+| Sales Order Process Owner | [Bridge collection grants](#shutdown-operation-05); [Event source and intake](#shutdown-operation-07); [Event bookings and buyer corrections](#shutdown-operation-09); [Partner grades, portal and directories](#shutdown-operation-13); [Legacy Order-side creation and signed actions](#shutdown-operation-14); [Links and amount readership](#shutdown-operation-15); [Buyer and billing binding](#shutdown-operation-16); [Commercial fit and activity types](#shutdown-operation-17); [Quote and Order reader access](#shutdown-operation-20); [Selected bridge and sequence](#shutdown-operation-21); [Project and Order delivery](#shutdown-operation-22); [Commercial amount and reconfirmation](#shutdown-operation-23); [Quote-time fiscal, signature and prepayment](#shutdown-operation-24); [Ledger, billing and invoice service](#shutdown-operation-25); [Commerce, checkout and retail](#shutdown-operation-26); [Fulfilment and invoice basis](#shutdown-operation-27); [Procurement and outsourced work](#shutdown-operation-28); [Rates and gross authority](#shutdown-operation-29) |
+| Security and Access Owner | [Inbox and reply routing](#shutdown-operation-01); [Website and form intake](#shutdown-operation-02); [Site visits](#shutdown-operation-03); [Final chat and legacy shortcut closure](#shutdown-operation-04); [Bridge collection grants](#shutdown-operation-05); [Transitional chat reads and writes](#shutdown-operation-06); [Event source and intake](#shutdown-operation-07); [Survey operations](#shutdown-operation-08); [Event bookings and buyer corrections](#shutdown-operation-09); [Enrichment recovery and scheduling](#shutdown-operation-10); [Prospect and reveal providers](#shutdown-operation-11); [Shortage notice](#shutdown-operation-12); [Partner grades, portal and directories](#shutdown-operation-13); [Legacy Order-side creation and signed actions](#shutdown-operation-14); [Links and amount readership](#shutdown-operation-15); [Buyer and billing binding](#shutdown-operation-16); [Commercial fit and activity types](#shutdown-operation-17); [Merge and Task handoff](#shutdown-operation-18); [Scoring and diagnostics](#shutdown-operation-19); [Quote and Order reader access](#shutdown-operation-20); [Selected bridge and sequence](#shutdown-operation-21); [Project and Order delivery](#shutdown-operation-22); [Commercial amount and reconfirmation](#shutdown-operation-23); [Quote-time fiscal, signature and prepayment](#shutdown-operation-24); [Ledger, billing and invoice service](#shutdown-operation-25); [Commerce, checkout and retail](#shutdown-operation-26); [Fulfilment and invoice basis](#shutdown-operation-27); [Procurement and outsourced work](#shutdown-operation-28); [Rates and gross authority](#shutdown-operation-29); [Sales references and campaign attribution](#shutdown-operation-30); [Senders and suppression](#shutdown-operation-31); [Campaigns and Recall](#shutdown-operation-32); [Calendar use and closure](#shutdown-operation-33); [Automation and webhook closure](#shutdown-operation-34); [Partner operations](#shutdown-operation-35); [File transfer and access](#shutdown-operation-36); [Contacts and channel retirements](#shutdown-operation-37); [Mail gateway and endpoint retirement](#shutdown-operation-38); [Digest, goals and reporting](#shutdown-operation-39); [Collaboration and workplace](#shutdown-operation-40); [Tracked cards](#shutdown-operation-41); [CRM lifecycle controls](#shutdown-operation-42); [Workforce and facilities](#shutdown-operation-43); [Learning](#shutdown-operation-44); [Estate and discovery](#shutdown-operation-45); [Data disposition and rights](#shutdown-operation-46); [Contractual and physical exit](#shutdown-operation-47) |
+| Process and service owners | Find the affected domain in the [dependency groups](#shutdown-dependencies) and the operation below; [INP-13](target-state-architecture.md#inp-13) identifies the deployed owner. Approve only your own process or service. |
+
+<a id="shutdown-operation-01"></a>
+**[Inbox and reply routing](target-state-architecture.md#gate-inbox-defaults):** Marketing Operations Manager: separate chat intake only; Sales Operations Manager: new-message assignment only; Security and Access Owner: company and access for applicable admission, routing and replies; Integration Owner: inbox contract, persisted route, recovery and exit.
+
+- [GAP-ACT-02][], [GAP-ACT-28][], [GAP-ACT-89][], [GAP-ASGN-07][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-077][]
+
+<a id="shutdown-operation-02"></a>
+**[Website and form intake](target-state-architecture.md#website-intake-options):** Marketing Operations Manager: site/form branch and any approved attribution; Security and Access Owner: trusted route, consent and scoped fields; Integration Owner: server binding, keys, capacity and recovery when applicable; Sales Operations Manager: eligible seller/queue routing when used.
+
+- [GAP-ASGN-59][], [GAP-CUST-07][], [GAP-CUST-46][], [GAP-LEAD-008][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-067][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-126][]
+- [GAP-PLAT-24][]
+
+<a id="shutdown-operation-03"></a>
+**[Site visits](target-state-architecture.md#ret-12):** Marketing Operations Manager: continued visits and attribution; Security and Access Owner: scoped visit data, readership and retention; Customer Data Steward: CRM match, survivor or indicator policy where the row calls for it; Integration Owner: selected join or collection, not site adoption.
+
+- [GAP-CUST-49][], [GAP-CUST-51][], [GAP-CUST-73][], [GAP-CUST-76][], [GAP-DUPE-08][], [GAP-PLAT-25][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][]
+
+<a id="shutdown-operation-04"></a>
+**[Final chat and legacy shortcut closure](target-state-architecture.md#gate-interface-access):** Marketing Operations Manager: chat/channel choice or the named shortcut/backlink retirement; Security and Access Owner: selected operation, actor, company, data and retention separately; Customer Data Steward: for Contact linking, identity and fill-only policy; Integration Owner: contract or route where selected, not operation grants.
+
+- [GAP-ACT-16][], [GAP-CUST-17][], [GAP-DUPE-31][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-127][], [GAP-PLAT-26][], [GAP-PLAT-59][], [GAP-VIS-012][]
+- [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-188][]
+
+<a id="shutdown-operation-05"></a>
+**[Bridge collection grants](target-state-architecture.md#gate-channel-grants):** Enterprise Architect: bounded coexistence only; Security and Access Owner: read-only grants separately per feed; Integration Owner: projection, delivery and reconciliation; Marketing Operations Manager: business collection scope where named; Sales Operations Manager: transitional partner grade policy; Customer Data Steward and Sales Order Process Owner: only the Contact or Order-buyer policy assigned in the listed operations.
+
+- [GAP-ACT-96][], [GAP-CUST-76][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][]
+- [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-PLAT-15][]
+
+<a id="shutdown-operation-06"></a>
+**[Transitional chat reads and writes](target-state-architecture.md#gate-interface-access):** Enterprise Architect: bounded wave only; Marketing Operations Manager: separate business need; Security and Access Owner: each individual temporary operation and effective grants; Integration Owner: keys, operation contract and exit.
+
+- [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-189][]
+
+<a id="shutdown-operation-07"></a>
+**[Event source and intake](target-state-architecture.md#ret-14):** Marketing Operations Manager: event intake, event source and each selected operation; Security and Access Owner: field, consent, company and source grants; Integration Owner: retained delivery, correlation and recovery; Customer Data Steward: attendee Contact matching/reuse where assigned; event process owner: event adoption and source business disposition; Finance Process Owner: monetary refunds only; Sales Order Process Owner: priced registration guard where applicable.
+
+- [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][]
+- [GAP-LEAD-032][], [GAP-LEAD-089][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-142][], [GAP-PLAT-27][], [GAP-PLAT-73][], [GAP-PLAT-77][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][]
+- [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][]
+
+<a id="shutdown-operation-08"></a>
+**[Survey operations](target-state-architecture.md#ret-15):** Marketing Operations Manager: survey use, eligible responses and channel disposition; Security and Access Owner: scoped source access, publication, privacy and retention; Integration Owner: retained trigger, route and replay; survey process owner: survey adoption/source business disposition.
+
+- [GAP-LEAD-012][], [GAP-LEAD-024][], [GAP-LEAD-120][], [GAP-PLAT-28][], [GAP-PLAT-74][], [GAP-PLAT-78][], [GAP-VIS-023][], [GAP-VIS-175][]
+
+<a id="shutdown-operation-09"></a>
+**[Event bookings and buyer corrections](target-state-architecture.md#ret-14):** Marketing Operations Manager: event coverage, booking or correction operation; Sales Order Process Owner: corresponding commitment, trigger and eligible lines; Customer Data Steward: buyer identity and conflict handling for corrections; retail/eCommerce process owner: storefront-origin booking and correction only; Finance Process Owner: original settlement in storefront booking and correction, not Events write policy; Security and Access Owner and Integration Owner: scoped grants and selected contracts respectively.
+
+- [GAP-CUST-16][], [GAP-LEAD-033][], [GAP-PLAT-118][], [GAP-CUST-77][], [GAP-QUOTE-08][], [GAP-PLAT-127][]
+
+<a id="shutdown-operation-10"></a>
+**[Enrichment recovery and scheduling](target-state-architecture.md#gate-enrichment-scheduling):** Customer Data Steward: enrichment provider, data use and contact policy; Sales Operations Manager: optional automatic scheduling with Customer Data Steward; Security and Access Owner: permitted data and retention; Integration Owner: recovery only if selected; provider availability, credits and response samples are evidence, not sign-off.
+
+- [GAP-ACT-21][], [GAP-CUST-10][], [GAP-CUST-64][], [GAP-LEAD-105][]
+
+<a id="shutdown-operation-11"></a>
+**[Prospect and reveal providers](target-state-architecture.md#ret-32):** Marketing Operations Manager: prospect/reveal provider or channel retirement; Security and Access Owner: applicable data/access and retention; Integration Owner: retained contract and operational exit only (not provider credit/response evidence alone).
+
+- [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][]
+- [GAP-LEAD-047][], [GAP-LEAD-048][], [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][]
+- [GAP-LEAD-134][], [GAP-PLAT-43][], [GAP-VIS-036][], [GAP-VIS-037][], [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][]
+- [GAP-VIS-046][]
+
+<a id="shutdown-operation-12"></a>
+**[Shortage notice](target-state-architecture.md#r5):** Sales Operations Manager: shortage-notice need, recipients and last-send cutoff only if temporary reveal is selected; Integration Owner: delivery, repeat control and exit; Security and Access Owner: disclosure; Enterprise Architect: bounded wave, not notice policy.
+
+- [GAP-ACT-98][]
+
+<a id="shutdown-operation-13"></a>
+**[Partner grades, portal and directories](target-state-architecture.md#r7):** Sales Operations Manager: partner portal or grade policy separately; Sales Order Process Owner: qualifying Order and grade trigger for GAP-LEAD-104 only; Security and Access Owner: retained or revoked access; Marketing Operations Manager: public directory alone; Integration Owner: retained contract or technical exit, not partner policy.
+
+- [GAP-LEAD-104][], [GAP-LEAD-132][], [GAP-PLAT-34][], [GAP-PLAT-35][], [GAP-VIS-124][]
+
+<a id="shutdown-operation-14"></a>
+**[Legacy Order-side creation and signed actions](target-state-architecture.md#r2):** Sales Order Process Owner: retirement of Order-side opportunity creation; Sales Operations Manager: signed CRM action disposition; Security and Access Owner: revocation and denial proof; Integration Owner: signed-action route and endpoint cutoff.
+
+- [GAP-CONV-08][], [GAP-LEAD-100][], [GAP-OUTC-09][], [GAP-PLAT-38][], [GAP-PLAT-60][]
+
+<a id="shutdown-operation-15"></a>
+**[Links and amount readership](target-state-architecture.md#gate-quotation-access):** Sales Order Process Owner: Order link or confirmation amount by operation; Sales Operations Manager: affected conversion/forecast basis; Security and Access Owner: scoped link access or derived-data clearance; Integration Owner: approved replay/technical exit for the selected bridge only.
+
+- [GAP-PLAT-17][], [GAP-QUOTE-03][], [GAP-QUOTE-05][], [GAP-QUOTE-28][], [GAP-QUOTE-30][]
+
+<a id="shutdown-operation-16"></a>
+**[Buyer and billing binding](target-state-architecture.md#billing-key-binding):** Customer Data Steward: buyer policy and identity binding, separately from billing; Enterprise Architect: company-to-legal-entity mapping and any selected coexistence; Finance Process Owner: billing profile, fiscal authority or repair where assigned; Sales Order Process Owner: affected draft/buyer behavior; Security and Access Owner: buyer/actor access; Integration Owner: selected mapping or delivery route only.
+
+- [GAP-CUST-08][], [GAP-CUST-29][], [GAP-CUST-75][], [GAP-PLAT-10][], [GAP-PLAT-103][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-20][], [GAP-QUOTE-25][]
+- [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-VIS-080][]
+
+<a id="shutdown-operation-17"></a>
+**[Commercial fit and activity types](target-state-architecture.md#dec-04-platform-evidence):** Sales Order Process Owner: commercial and per-object activity-type decision; Enterprise Architect: edition/product fit and reference alignment, not commercial policy; Security and Access Owner: setup, picker, record and catalog grants separately.
+
+- [GAP-ASGN-30][], [GAP-PLAT-16][], [GAP-PLAT-58][], [GAP-PLAT-100][], [GAP-QUOTE-01][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-VIS-070][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][]
+- [GAP-VIS-085][], [GAP-VIS-091][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+<a id="shutdown-operation-18"></a>
+**[Merge and Task handoff](target-state-architecture.md#dec-09):** Customer Data Steward: survivor, audit-note or duplicate handling; Sales Operations Manager: open Task handoff only; Security and Access Owner: company readership, Order-read scope and disposition where assigned.
+
+- [GAP-DUPE-25][], [GAP-DUPE-33][], [GAP-VIS-112][]
+
+<a id="shutdown-operation-19"></a>
+**[Scoring and diagnostics](target-state-architecture.md#dec-08):** Sales Operations Manager: advisory scoring and diagnostics; Security and Access Owner: manual/read role, run identity or restricted diagnostics as assigned.
+
+- [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-VIS-106][], [GAP-VIS-115][]
+
+<a id="shutdown-operation-20"></a>
+**[Quote and Order reader access](target-state-architecture.md#dec-14):** Security and Access Owner: viewer, inheritance and confirmation actor grants; Sales Order Process Owner: independently counts, shortcuts and confirmation-state mapping.
+
+- [GAP-QUOTE-10][], [GAP-QUOTE-16][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-26][]
+
+<a id="shutdown-operation-21"></a>
+**[Selected bridge and sequence](target-state-architecture.md#dec-22):** Enterprise Architect: direct or bounded coexistence and sequence only; Integration Owner: selected replay, status snapshots and operation binding; Security and Access Owner: selected grants and revocation; Sales Order Process Owner: affected temporary draft, link or amount policy; the linked final-state operations do not require approval to coexist.
+
+- [GAP-ACT-97][], [GAP-ACT-98][], [GAP-CUST-75][], [GAP-PLAT-08][], [GAP-PLAT-09][], [GAP-PLAT-10][], [GAP-PLAT-15][], [GAP-PLAT-57][], [GAP-PLAT-100][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][]
+- [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+
+<a id="shutdown-operation-22"></a>
+**[Project and Order delivery](target-state-architecture.md#dec-16):** Sales Order Process Owner: quotation links, seller-facing use or confirmed-Order trigger as assigned; Project Delivery Owner: project adoption, own records, association and work evidence; Finance Process Owner: rebill inputs, balances and acceptance when assigned; Security and Access Owner: scoped access; Integration Owner: any separately selected exchange.
+
+- [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-PLAT-19][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-112][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][], [GAP-QUOTE-31][], [GAP-QUOTE-32][]
+- [GAP-QUOTE-33][]
+
+<a id="shutdown-operation-23"></a>
+**[Commercial amount and reconfirmation](target-state-architecture.md#commercial-amount-proof):** Sales Order Process Owner: commercial confirmation or report choice; Sales Operations Manager: conversion or forecast basis when affected; Security and Access Owner: derived field/report readers; Finance Process Owner: financial consequences of reconfirmation, or gross/rate authority only; Enterprise Architect with affected fulfilment process owner: no repeat fulfilment for reconfirmation.
+
+- [GAP-LEAD-070][], [GAP-PLAT-17][], [GAP-PLAT-111][], [GAP-QUOTE-05][], [GAP-QUOTE-28][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-45][]
+
+<a id="shutdown-operation-24"></a>
+**[Quote-time fiscal, signature and prepayment](target-state-architecture.md#quote-fiscal-authority):** Sales Order Process Owner: commercial issue/acceptance, signature or deposit-related hold; Finance Process Owner: entity/type fiscal policy independently of the manual result, and prepayment scope including outstanding signed quotes; Security and Access Owner: signer/payer and evidence scope; Integration Owner: the selected manual result or delivery/callback contract and issued-link cutoff where applicable. For GAP-PLAT-128, the Sales Order Process Owner decides buyer views and actions; the Enterprise Architect checks product fit, the Security and Access Owner approves buyer scope, and the Integration Owner closes issued routes.
+
+- [GAP-PLAT-102][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-128][]
+
+<a id="shutdown-operation-25"></a>
+**[Ledger, billing and invoice service](target-state-architecture.md#dec-17-invoice-self-service):** Finance Process Owner: ledger, release, correction, status, invoice access and online payment independently; Customer Data Steward: ledger identity boundary only; Sales Order Process Owner: commercial Order eligibility and corrections only; retail/eCommerce process owner: storefront release eligibility only; Security and Access Owner: grants, fields and retention; Integration Owner: named contract, links and callbacks, not billing policy.
+
+- [GAP-PLAT-18][], [GAP-PLAT-56][], [GAP-PLAT-70][], [GAP-PLAT-104][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-VIS-088][], [GAP-VIS-089][]
+
+<a id="shutdown-operation-26"></a>
+**[Commerce, checkout and retail](target-state-architecture.md#storefront-order-artifact):** Sales Order Process Owner with relevant retail/eCommerce or restaurant process owner: checkout, retail/POS, independent buyer line/header and staff reads, or loyalty by operation; Sales Operations Manager: separate kiosk routing; Finance Process Owner: settlement match or financial treatment only; Security and Access Owner: data, grant and company scope; Integration Owner: selected exchange and cutoff; fulfilment process owner: release eligibility, not settlement.
+
+- [GAP-ASGN-33][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-47][], [GAP-PLAT-63][], [GAP-PLAT-72][], [GAP-PLAT-110][], [GAP-PLAT-117][], [GAP-VIS-004][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-090][]
+
+<a id="shutdown-operation-27"></a>
+**[Fulfilment and invoice basis](target-state-architecture.md#dec-24):** Enterprise Architect: affected fulfilment or estate adoption/fit; fulfilment, manufacturing or repair process owner: own operation; Finance Process Owner with fulfilment process owner: delivered-quantity billing rule separately from adoption and any storefront settlement proof assigned to Finance; Sales Order Process Owner: seller commitment when applicable; Security and Access Owner: permitted data; Integration Owner: separately selected feed, correlation and evidence.
+
+- [GAP-PLAT-20][], [GAP-PLAT-46][], [GAP-PLAT-62][], [GAP-PLAT-71][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-116][], [GAP-QUOTE-35][]
+
+<a id="shutdown-operation-28"></a>
+**[Procurement and outsourced work](target-state-architecture.md#dec-24-outsourced-purchase):** Enterprise Architect with procurement process owner: procurement adoption; procurement process owner with Sales Order Process Owner: Order-to-purchase eligibility and handoff only; Finance Process Owner: supplier commitments/invoice reconciliation; Security and Access Owner: purpose, access and evidence; Integration Owner: selected exchange only.
+
+- [GAP-PLAT-21][], [GAP-PLAT-115][]
+
+<a id="shutdown-operation-29"></a>
+**[Rates and gross authority](target-state-architecture.md#entity-rate-proof):** Enterprise Architect: company/currency mapping or rate projection; Finance Process Owner: ledger currency and rates, effective date and rounding; Security and Access Owner: scoped access; Integration Owner: selected projection only; Sales Order Process Owner: affected sales use or report variant.
+
+- [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-111][], [GAP-QUOTE-34][], [GAP-SCORE-19][], [GAP-SCORE-44][]
+
+<a id="shutdown-operation-30"></a>
+**[Sales references and campaign attribution](target-state-architecture.md#ret-21):** Enterprise Architect: sales reference authority and mapping; Marketing Operations Manager: attribution stewardship as assigned, not every tag or team field; Sales Operations Manager: assignment design for company-less teams only; Security and Access Owner and Integration Owner: each temporary grant and complete-read contract separately if selected.
+
+- [GAP-ACT-81][], [GAP-ACT-97][], [GAP-ASGN-31][], [GAP-ASGN-58][], [GAP-DUPE-19][], [GAP-LEAD-022][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-LEAD-067][], [GAP-PLAT-08][], [GAP-PLAT-33][], [GAP-QUOTE-19][]
+- [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-094][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][]
+
+<a id="shutdown-operation-31"></a>
+**[Senders and suppression](target-state-architecture.md#sender-authority):** Sales Operations Manager: CRM single and bulk or CRM recipient policy, not channel adoption; Marketing Operations Manager: email/SMS marketing and Website-only sends, and shared blocks only where senders are shared; Security and Access Owner: privacy, purpose, grants and authorized suppression; Integration Owner: contract where selected; sender/queue/receipt evidence alone does not confer approval.
+
+- [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-20][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-PLAT-29][], [GAP-PLAT-30][]
+- [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-190][]
+
+<a id="shutdown-operation-32"></a>
+**[Campaigns and Recall](target-state-architecture.md#ret-16):** Marketing Operations Manager: campaign operation, Recall or channel attribution; Sales Operations Manager: Salesforce result or follow-up policy; Security and Access Owner: recipient and reader scope; Integration Owner: retained correlation, reply route and recovery, not campaign policy.
+
+- [GAP-ACT-11][], [GAP-ACT-67][], [GAP-ACT-96][], [GAP-LEAD-096][], [GAP-LEAD-133][], [GAP-PLAT-75][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-182][], [GAP-VIS-183][]
+
+<a id="shutdown-operation-33"></a>
+**[Calendar use and closure](target-state-architecture.md#r8):** Security and Access Owner: privacy, scopes and connector exit; Sales Operations Manager and affected calendar owner: organizer, invites and non-CRM scheduling as applicable; Enterprise Architect licence entitlement is evidence, not calendar authorization.
+
+- [GAP-ACT-42][], [GAP-ACT-52][], [GAP-DUPE-27][], [GAP-PLAT-01][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-146][], [GAP-VIS-147][]
+
+<a id="shutdown-operation-34"></a>
+**[Automation and webhook closure](target-state-architecture.md#gate-webhook-access):** Integration Owner: webhook contract, route and job exit; Security and Access Owner: retained inbound caller and target authorization, access and revocation; Sales Operations Manager: CRM effect choice under DEC-27, not technical contract.
+
+- [GAP-LEAD-103][], [GAP-PLAT-02][], [GAP-PLAT-39][], [GAP-STAGE-21][], [GAP-VIS-010][], [GAP-VIS-154][]
+
+<a id="shutdown-operation-35"></a>
+**[Partner operations](target-state-architecture.md#gate-partner-policy):** Sales Operations Manager: partner policy, distinct partner operations and geocoding only if needed; Security and Access Owner: role, partner assignment, company and operation grant; Customer Data Steward: specific allowed Contact fields; Integration Owner: selected contracts and technical exit, not geocoder availability evidence alone.
+
+- [GAP-ACT-08][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][]
+- [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-66][], [GAP-CONV-07][], [GAP-CONV-09][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-05][], [GAP-CUST-14][], [GAP-CUST-52][]
+- [GAP-CUST-53][], [GAP-CUST-72][], [GAP-LEAD-019][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-STAGE-07][], [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-022][]
+- [GAP-VIS-121][], [GAP-VIS-125][], [GAP-VIS-126][]
+
+<a id="shutdown-operation-36"></a>
+**[File transfer and access](target-state-architecture.md#gate-file-upload):** Sales Operations Manager: file policy or accepted substitute/retirement; Security and Access Owner: approved upload, evidence access and retention, not successor file policy.
+
+- [GAP-LEAD-087][], [GAP-LEAD-088][], [GAP-LEAD-128][]
+
+<a id="shutdown-operation-37"></a>
+**[Contacts and channel retirements](target-state-architecture.md#r1):** Customer Data Steward: Contacts count/lookup retirement; Marketing Operations Manager: website/channel shortcuts, write-backs and use; Sales Operations Manager: CRM recipient policy where assigned; Security and Access Owner: privacy and access.
+
+- [GAP-ACT-16][], [GAP-ACT-75][], [GAP-CUST-09][], [GAP-CUST-31][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-50][], [GAP-CUST-70][]
+
+<a id="shutdown-operation-38"></a>
+**[Mail gateway and endpoint retirement](target-state-architecture.md#ret-26):** Enterprise Architect: shared mail service selection only; Integration Owner with mail service owner: approved aliases, queue and gateway exit; Security and Access Owner: permitted recipient and alias grants only.
+
+- [GAP-PLAT-37][], [GAP-PLAT-60][]
+
+<a id="shutdown-operation-39"></a>
+**[Digest, goals and reporting](target-state-architecture.md#r6):** Sales Operations Manager: CRM reporting, measures and recipients where assigned; Security and Access Owner: recipient and administrator scope; Enterprise Architect with report owners: enterprise reports and exports; Integration Owner: old delivery and schedule shutdown, not measure approval.
+
+- [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-80][], [GAP-CONV-10][], [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-OUTC-10][], [GAP-OUTC-11][]
+- [GAP-PLAT-42][], [GAP-VIS-055][], [GAP-VIS-072][], [GAP-VIS-073][]
+
+<a id="shutdown-operation-40"></a>
+**[Collaboration and workplace](target-state-architecture.md#ret-25-activity-setup):** Enterprise Architect with workplace service and affected domain owners: collaboration, non-CRM types or personal work by operation; Sales Operations Manager: CRM type policy; Security and Access Owner: scoped type grants or retention; Integration Owner: existing mail only if there is an actual dependency.
+
+- [GAP-PLAT-14][], [GAP-PLAT-36][], [GAP-PLAT-53][], [GAP-VIS-105][]
+
+<a id="shutdown-operation-41"></a>
+**[Tracked cards](target-state-architecture.md#ret-41):** Marketing Operations Manager: tracked-card publishing or retirement; Security and Access Owner: consent and retention; Integration Owner: old route closure if applicable.
+
+- [GAP-PLAT-52][]
+
+<a id="shutdown-operation-42"></a>
+**[CRM lifecycle controls](target-state-architecture.md#dec-03):** Sales Operations Manager: lifecycle and optional batch operation; Security and Access Owner: source-operation grant only.
+
+- [GAP-VIS-110][], [GAP-VIS-111][]
+
+<a id="shutdown-operation-43"></a>
+**[Workforce and facilities](target-state-architecture.md#dec-28):** Enterprise Architect with each HR, expense, recruiting (and web), fleet, maintenance or meal-service owner for its own operation; Finance Process Owner: expense settlement only; Security and Access Owner: data access and retention, not adoption.
+
+- [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][]
+
+<a id="shutdown-operation-44"></a>
+**[Learning](target-state-architecture.md#dec-29):** Enterprise Architect with learning process owner: learning replacement or retirement; Customer Data Steward: only Contact survivor/merge policy; Security and Access Owner: learning-data grants and history.
+
+- [GAP-CUST-35][], [GAP-PLAT-54][]
+
+<a id="shutdown-operation-45"></a>
+**[Estate and discovery](target-state-architecture.md#r11):** Enterprise Architect: routing, estate completeness and sequence; each affected process owner: disposition and acceptance of own operation; Security and Access Owner: data disposition and readiness controls, not each replacement choice.
+
+- [GAP-PLAT-11][], [GAP-PLAT-55][], [GAP-PLAT-57][]
+
+<a id="shutdown-operation-46"></a>
+**[Data disposition and rights](target-state-architecture.md#dec-21):** Security and Access Owner: per-copy or rights policy; Legal and Records Management: lawful exceptions or retention/hold decisions only; Finance Process Owner: financial records only; domain owners: reconciliation and disposition for their data; processors and supplier attestations: execution evidence, not approval.
+
+- [GAP-PLAT-40][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-61][], [GAP-PLAT-79][], [GAP-QUOTE-24][]
+
+<a id="shutdown-operation-47"></a>
+**[Contractual and physical exit](target-state-architecture.md#r10):** Enterprise Architect with Procurement and Vendor Management: terms and contract closure under R10; Security and Access Owner: data disposition; Integration Owner: endpoint/job evidence; verifying supplier attestations does not make Procurement and Vendor Management the data approver.
+
+- [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-57][], [GAP-PLAT-60][]
+
+The following groups index IDs explicitly referenced on flagged rows. **Shutdown** means the ID appears in the `Blocks decommissioning:` segment. **Related only** means the ID appears elsewhere in the row’s risk text; it is useful for routing, but is not a further shutdown condition or an additional implementation hold. The [architecture closure register](target-state-architecture.md#transition-and-closure-evidence) also applies BLK-01, BLK-02 and BLK-13 to every RET whether or not the row repeats them. Use it for evidence and any inherited route.
+
+<a id="shutdown-decisions"></a>
+#### Decision groups
+
+Use the [owning architecture register](target-state-architecture.md#replacement-decisions) for the decision, closure evidence and named scope.
+
+<a id="shutdown-dec-01"></a>
+##### [DEC-01](target-state-architecture.md#dec-01) — Enterprise Architect
+
+Org-boundary decision; evidence for an affected company scope does not approve the org.
+
+- **Related only:** [GAP-SCORE-44][]
+
+<a id="shutdown-dec-02"></a>
+##### [DEC-02](target-state-architecture.md#dec-02) — Enterprise Architect
+
+Edition and entitlement decision only.
+
+- **Shutdown:** [GAP-PLAT-11][]
+
+- **Related only:** [GAP-SCORE-44][]
+
+<a id="shutdown-dec-03"></a>
+##### [DEC-03](target-state-architecture.md#dec-03) — Sales Operations Manager
+
+Lead/Opportunity lifecycle and conversion eligibility, not identity matching or grant approval.
+
+- **Shutdown:** [GAP-CONV-02][], [GAP-CONV-08][], [GAP-VIS-105][], [GAP-VIS-110][], [GAP-VIS-111][]
+
+- **Related only:** [GAP-ASGN-30][], [GAP-ASGN-36][], [GAP-CONV-05][], [GAP-CONV-07][], [GAP-CONV-09][], [GAP-CONV-11][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-079][], [GAP-LEAD-102][]
+- [GAP-OUTC-08][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-14][], [GAP-SCORE-45][], [GAP-STAGE-08][]
+
+<a id="shutdown-dec-04"></a>
+##### [DEC-04](target-state-architecture.md#dec-04) — Sales Order Process Owner with Enterprise Architect for edition and product fit
+
+Seller-led quotation, pricing and Order fit; Enterprise Architect only for edition and product fit.
+
+- **Shutdown:** [GAP-ASGN-30][], [GAP-CUST-16][], [GAP-LEAD-033][], [GAP-OUTC-08][], [GAP-PLAT-10][], [GAP-PLAT-102][], [GAP-PLAT-104][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][], [GAP-PLAT-120][], [GAP-PLAT-121][]
+- [GAP-PLAT-122][], [GAP-PLAT-16][], [GAP-PLAT-18][], [GAP-QUOTE-01][], [GAP-QUOTE-04][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][]
+- [GAP-QUOTE-18][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-29][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-VIS-070][], [GAP-VIS-081][]
+- [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-091][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-128][]
+
+- **Related only:** [GAP-PLAT-100][], [GAP-PLAT-112][], [GAP-PLAT-20][], [GAP-QUOTE-05][], [GAP-QUOTE-19][], [GAP-QUOTE-25][], [GAP-VIS-080][]
+
+<a id="shutdown-dec-05"></a>
+##### [DEC-05](target-state-architecture.md#dec-05) — Customer Data Steward
+
+Identity, buyer matching and binding; Finance owns billing profile policy under DEC-17.
+
+- **Shutdown:** [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-16][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-52][], [GAP-CUST-70][], [GAP-CUST-71][]
+- [GAP-CUST-75][], [GAP-CUST-77][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-122][], [GAP-PLAT-18][], [GAP-PLAT-70][], [GAP-QUOTE-02][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-20][]
+- [GAP-QUOTE-25][], [GAP-QUOTE-27][], [GAP-VIS-051][], [GAP-VIS-080][], [GAP-PLAT-127][]
+
+- **Related only:** [GAP-CUST-06][], [GAP-CUST-17][], [GAP-DUPE-38][], [GAP-LEAD-089][], [GAP-LEAD-105][], [GAP-LEAD-127][], [GAP-LEAD-136][], [GAP-PLAT-10][], [GAP-QUOTE-01][], [GAP-QUOTE-28][]
+
+<a id="shutdown-dec-06"></a>
+##### [DEC-06](target-state-architecture.md#dec-06) — Integration Owner
+
+Selected final contracts; Odoo extension only if a bounded DEC-22 wave needs it.
+
+- **Shutdown:** [GAP-PLAT-100][], [GAP-PLAT-102][]
+
+- **Related only:** [GAP-ACT-96][], [GAP-ACT-97][], [GAP-CUST-02][], [GAP-CUST-16][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-LEAD-033][], [GAP-LEAD-089][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][]
+- [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-PLAT-09][], [GAP-PLAT-10][]
+- [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-113][], [GAP-PLAT-114][]
+- [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+- [GAP-PLAT-15][], [GAP-PLAT-18][], [GAP-PLAT-20][], [GAP-PLAT-22][], [GAP-PLAT-25][], [GAP-PLAT-26][]
+- [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-32][], [GAP-PLAT-43][], [GAP-PLAT-56][], [GAP-PLAT-59][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-11][], [GAP-QUOTE-12][]
+- [GAP-QUOTE-17][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][]
+- [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-090][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][]
+
+<a id="shutdown-dec-07"></a>
+##### [DEC-07](target-state-architecture.md#dec-07) — Sales Operations Manager
+
+Lead routing, ownership and assignment policy; not access grants.
+
+- **Related only:** [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-58][], [GAP-ASGN-59][], [GAP-ASGN-64][], [GAP-CONV-11][]
+- [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-LEAD-006][], [GAP-LEAD-037][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-VIS-094][]
+
+<a id="shutdown-dec-08"></a>
+##### [DEC-08](target-state-architecture.md#dec-08) — Sales Operations Manager
+
+Scoring, stage probability and diagnostics scope; not report/diagnostic access.
+
+- **Shutdown:** [GAP-VIS-106][], [GAP-VIS-115][]
+
+- **Related only:** [GAP-OUTC-08][], [GAP-OUTC-19][], [GAP-SCORE-20][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][]
+
+<a id="shutdown-dec-09"></a>
+##### [DEC-09](target-state-architecture.md#dec-09) — Customer Data Steward
+
+Duplicate detection, match and merge policy; not related Order/project or access policy.
+
+- **Shutdown:** [GAP-DUPE-03][], [GAP-DUPE-25][], [GAP-DUPE-31][], [GAP-DUPE-33][], [GAP-VIS-112][]
+
+- **Related only:** [GAP-CUST-08][], [GAP-CUST-35][], [GAP-DUPE-08][], [GAP-DUPE-09][], [GAP-DUPE-19][], [GAP-DUPE-27][], [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-38][], [GAP-DUPE-39][]
+
+<a id="shutdown-dec-10"></a>
+##### [DEC-10](target-state-architecture.md#dec-10) — Security and Access Owner
+
+Company isolation and the applicable operation grant; not process adoption.
+
+- **Shutdown:** [GAP-ACT-98][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-CONV-07][], [GAP-CUST-05][], [GAP-CUST-16][], [GAP-CUST-75][], [GAP-DUPE-07][], [GAP-DUPE-33][], [GAP-DUPE-36][], [GAP-LEAD-033][], [GAP-LEAD-070][]
+- [GAP-LEAD-088][], [GAP-LEAD-100][], [GAP-LEAD-128][], [GAP-OUTC-08][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-27][], [GAP-PLAT-34][], [GAP-PLAT-36][]
+- [GAP-PLAT-38][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][]
+- [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-18][]
+- [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][]
+- [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-SCORE-45][], [GAP-VIS-012][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-056][], [GAP-VIS-057][]
+- [GAP-VIS-070][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][]
+- [GAP-VIS-094][], [GAP-VIS-105][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][]
+- [GAP-VIS-191][], [GAP-VIS-192][]
+
+- **Related only:** [GAP-ACT-02][], [GAP-ACT-08][], [GAP-ACT-09][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-42][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-71][]
+- [GAP-ACT-72][], [GAP-ACT-74][], [GAP-ACT-87][], [GAP-ACT-89][], [GAP-ACT-96][], [GAP-ASGN-07][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-33][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-51][]
+- [GAP-ASGN-52][], [GAP-ASGN-53][], [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-59][], [GAP-ASGN-66][], [GAP-CONV-09][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-04][]
+- [GAP-CUST-06][], [GAP-CUST-07][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-10][], [GAP-CUST-14][], [GAP-CUST-17][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-31][], [GAP-CUST-46][], [GAP-CUST-51][]
+- [GAP-CUST-52][], [GAP-CUST-53][], [GAP-CUST-70][], [GAP-CUST-71][], [GAP-CUST-73][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-08][], [GAP-DUPE-25][], [GAP-DUPE-27][], [GAP-DUPE-31][], [GAP-LEAD-006][]
+- [GAP-LEAD-007][], [GAP-LEAD-008][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-019][], [GAP-LEAD-024][], [GAP-LEAD-025][]
+- [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-039][]
+- [GAP-LEAD-067][], [GAP-LEAD-079][], [GAP-LEAD-089][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-104][], [GAP-LEAD-120][]
+- [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][]
+- [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-PLAT-01][], [GAP-PLAT-09][], [GAP-PLAT-117][], [GAP-PLAT-118][]
+- [GAP-PLAT-127][], [GAP-PLAT-26][], [GAP-PLAT-31][], [GAP-PLAT-56][]
+- [GAP-SCORE-19][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-SCORE-44][], [GAP-STAGE-07][], [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-VIS-004][], [GAP-VIS-005][]
+- [GAP-VIS-006][], [GAP-VIS-010][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-022][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-039][]
+- [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-051][], [GAP-VIS-055][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][]
+- [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][]
+- [GAP-VIS-146][], [GAP-VIS-147][], [GAP-VIS-154][], [GAP-VIS-167][]
+
+<a id="shutdown-dec-11"></a>
+##### [DEC-11](target-state-architecture.md#dec-11) — Sales Operations Manager
+
+Partner portal, routing and grade policy separately, with Order owner for the order-driven grade trigger.
+
+- **Shutdown:** [GAP-ACT-08][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][]
+- [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-66][], [GAP-CONV-07][], [GAP-CONV-09][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-05][], [GAP-CUST-14][], [GAP-CUST-53][]
+- [GAP-CUST-72][], [GAP-DUPE-36][], [GAP-LEAD-019][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-LEAD-104][], [GAP-LEAD-132][], [GAP-PLAT-34][], [GAP-PLAT-38][], [GAP-QUOTE-28][], [GAP-STAGE-07][]
+- [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-022][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][]
+
+- **Related only:** [GAP-CUST-52][]
+
+<a id="shutdown-dec-12"></a>
+##### [DEC-12](target-state-architecture.md#dec-12) — Marketing Operations Manager
+
+Independent channel and campaign choices; CRM seller and Website-only operations keep their scoped owners.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][]
+- [GAP-ACT-96][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-77][], [GAP-DUPE-31][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][]
+- [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][]
+- [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-089][], [GAP-LEAD-096][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-126][], [GAP-LEAD-127][]
+- [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][]
+- [GAP-PLAT-118][], [GAP-PLAT-15][], [GAP-PLAT-24][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-35][], [GAP-PLAT-52][], [GAP-PLAT-59][], [GAP-PLAT-73][]
+- [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-QUOTE-08][], [GAP-VIS-012][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][]
+- [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][]
+- [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-076][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][]
+- [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-PLAT-127][]
+
+- **Related only:** [GAP-ACT-10][], [GAP-CUST-07][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-73][], [GAP-CUST-76][], [GAP-DUPE-08][], [GAP-DUPE-09][], [GAP-DUPE-10][]
+- [GAP-DUPE-35][], [GAP-LEAD-008][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][]
+- [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-065][], [GAP-LEAD-067][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-134][], [GAP-PLAT-25][], [GAP-PLAT-43][]
+- [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-078][]
+
+<a id="shutdown-dec-13"></a>
+##### [DEC-13](target-state-architecture.md#dec-13) — Sales Order Process Owner; Sales Operations Manager for conversion and forecast basis; Security and Access Owner for derived-data access
+
+Confirmation policy and amount effect; Sales Operations Manager for conversion/forecast and Security and Access Owner for derived-data access, not commercial approval.
+
+- **Shutdown:** [GAP-LEAD-070][], [GAP-PLAT-17][], [GAP-QUOTE-05][], [GAP-QUOTE-22][], [GAP-QUOTE-28][], [GAP-QUOTE-35][], [GAP-SCORE-45][]
+
+- **Related only:** [GAP-LEAD-104][]
+
+<a id="shutdown-dec-14"></a>
+##### [DEC-14](target-state-architecture.md#dec-14) — Security and Access Owner
+
+Commercial, channel and service identity/grant scope and derived-data access; temporary rights only where selected.
+
+- **Shutdown:** [GAP-ACT-97][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-75][], [GAP-DUPE-07][], [GAP-DUPE-33][], [GAP-LEAD-033][], [GAP-LEAD-070][], [GAP-LEAD-088][], [GAP-LEAD-100][]
+- [GAP-LEAD-128][], [GAP-OUTC-08][], [GAP-OUTC-09][], [GAP-PLAT-01][], [GAP-PLAT-08][], [GAP-PLAT-09][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-111][]
+- [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][]
+- [GAP-PLAT-31][], [GAP-PLAT-34][], [GAP-PLAT-38][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-56][], [GAP-PLAT-58][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-01][]
+- [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][]
+- [GAP-QUOTE-16][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][]
+- [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-SCORE-45][], [GAP-VIS-070][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][]
+- [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+- **Related only:** [GAP-ACT-96][], [GAP-CUST-02][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][]
+- [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-110][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+- [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][], [GAP-QUOTE-35][]
+- [GAP-SCORE-44][], [GAP-VIS-010][], [GAP-VIS-012][], [GAP-VIS-024][], [GAP-VIS-026][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-080][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][]
+- [GAP-VIS-189][]
+
+<a id="shutdown-dec-15"></a>
+##### [DEC-15](target-state-architecture.md#dec-15) — Integration Owner
+
+Key, replay, mapping, retry and reconciliation contract for each selected exchange; evidence supply alone is not approval.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-28][], [GAP-ACT-89][], [GAP-ACT-97][], [GAP-ASGN-07][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-096][], [GAP-LEAD-126][], [GAP-LEAD-133][]
+- [GAP-PLAT-02][], [GAP-PLAT-08][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-117][], [GAP-PLAT-18][], [GAP-PLAT-20][], [GAP-PLAT-22][], [GAP-PLAT-27][]
+- [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-32][], [GAP-PLAT-37][], [GAP-PLAT-56][], [GAP-PLAT-60][], [GAP-PLAT-75][], [GAP-QUOTE-19][], [GAP-QUOTE-25][], [GAP-QUOTE-30][]
+
+- **Related only:** [GAP-ACT-11][], [GAP-ACT-96][], [GAP-ASGN-31][], [GAP-ASGN-58][], [GAP-CUST-02][], [GAP-CUST-16][], [GAP-CUST-46][], [GAP-CUST-51][], [GAP-CUST-64][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][]
+- [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-LEAD-008][], [GAP-LEAD-009][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-022][], [GAP-LEAD-024][], [GAP-LEAD-025][]
+- [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][]
+- [GAP-LEAD-039][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-LEAD-067][], [GAP-LEAD-089][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-127][]
+- [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][]
+- [GAP-LEAD-142][], [GAP-PLAT-09][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-113][], [GAP-PLAT-114][]
+- [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+- [GAP-PLAT-15][], [GAP-PLAT-24][], [GAP-PLAT-25][], [GAP-PLAT-26][], [GAP-PLAT-43][], [GAP-PLAT-59][], [GAP-QUOTE-06][]
+- [GAP-QUOTE-07][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-17][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+- [GAP-QUOTE-35][], [GAP-SCORE-19][], [GAP-SCORE-44][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-027][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-086][], [GAP-VIS-087][]
+- [GAP-VIS-090][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][]
+
+<a id="shutdown-dec-16"></a>
+##### [DEC-16](target-state-architecture.md#dec-16) — Sales Order Process Owner
+
+Order linkage and individual sales-side project choices, with Project Delivery Owner on project scope as assigned.
+
+- **Shutdown:** [GAP-DUPE-07][], [GAP-LEAD-100][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-QUOTE-03][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+
+- **Related only:** [GAP-DUPE-03][]
+
+<a id="shutdown-dec-17"></a>
+##### [DEC-17](target-state-architecture.md#dec-17) — Finance Process Owner
+
+Finance authority and per-operation billing, settlement, ledger and fiscal decisions; not checkout, fulfilment or event policy.
+
+- **Shutdown:** [GAP-CUST-08][], [GAP-CUST-29][], [GAP-CUST-77][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-107][], [GAP-PLAT-111][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-115][], [GAP-PLAT-116][]
+- [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-22][], [GAP-PLAT-32][], [GAP-PLAT-56][], [GAP-PLAT-61][], [GAP-PLAT-70][]
+- [GAP-PLAT-72][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-PLAT-127][]
+
+- **Related only:** [GAP-PLAT-20][], [GAP-QUOTE-08][], [GAP-QUOTE-22][]
+
+<a id="shutdown-dec-18"></a>
+##### [DEC-18](target-state-architecture.md#dec-18) — Project Delivery Owner
+
+Project authority and delivery-side fit or approved inputs by operation; Order and Finance owners retain their own decisions.
+
+- **Shutdown:** [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-PLAT-19][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-112][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][], [GAP-QUOTE-31][], [GAP-QUOTE-32][]
+- [GAP-QUOTE-33][]
+
+<a id="shutdown-dec-19"></a>
+##### [DEC-19](target-state-architecture.md#dec-19) — Marketing Operations Manager
+
+Site, form, visit and directory disposition by operation; not authority for access grants.
+
+- **Shutdown:** [GAP-ACT-10][], [GAP-ACT-20][], [GAP-ACT-75][], [GAP-ACT-88][], [GAP-ACT-98][], [GAP-ASGN-59][], [GAP-CUST-07][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][]
+- [GAP-CUST-51][], [GAP-CUST-73][], [GAP-CUST-76][], [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-LEAD-008][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-067][], [GAP-LEAD-124][]
+- [GAP-LEAD-125][], [GAP-LEAD-126][], [GAP-LEAD-134][], [GAP-PLAT-15][], [GAP-PLAT-24][], [GAP-PLAT-25][], [GAP-PLAT-35][], [GAP-PLAT-52][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][]
+- [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][]
+
+<a id="shutdown-dec-20"></a>
+##### [DEC-20](target-state-architecture.md#dec-20) — Enterprise Architect with Finance Process Owner for rate policy
+
+Reference and mapping authority; Finance Process Owner for ledger/rate policy and Marketing Operations Manager for attributed campaign scope where assigned.
+
+- **Shutdown:** [GAP-ACT-81][], [GAP-ACT-97][], [GAP-ASGN-31][], [GAP-ASGN-58][], [GAP-DUPE-19][], [GAP-LEAD-022][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-PLAT-08][], [GAP-PLAT-18][], [GAP-PLAT-31][], [GAP-PLAT-32][]
+- [GAP-PLAT-33][], [GAP-PLAT-103][], [GAP-PLAT-111][], [GAP-QUOTE-01][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-19][], [GAP-QUOTE-34][], [GAP-SCORE-19][], [GAP-SCORE-44][], [GAP-VIS-017][], [GAP-VIS-018][]
+- [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-094][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][]
+
+- **Related only:** [GAP-LEAD-067][]
+
+<a id="shutdown-dec-21"></a>
+##### [DEC-21](target-state-architecture.md#dec-21) — Security and Access Owner owns the cross-system decision, with Legal and Records Management for lawful exceptions and Finance Process Owner for financial records
+
+Cross-system data disposition and privacy; Legal and Records Management only for lawful exceptions/holds, Finance Process Owner only for financial records, and domain owners only for their own records and reconciliation. This decision does not select or retire business operations.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][]
+- [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-80][], [GAP-ACT-81][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-30][]
+- [GAP-ASGN-33][], [GAP-ASGN-59][], [GAP-CONV-07][], [GAP-CONV-08][], [GAP-CONV-10][], [GAP-CUST-05][], [GAP-CUST-08][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][]
+- [GAP-CUST-31][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][]
+- [GAP-DUPE-07][], [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-DUPE-25][], [GAP-DUPE-31][], [GAP-DUPE-33][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][]
+- [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][]
+- [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-035][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-087][], [GAP-LEAD-088][], [GAP-LEAD-089][], [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][]
+- [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-128][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][]
+- [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][]
+- [GAP-PLAT-02][], [GAP-PLAT-102][], [GAP-PLAT-104][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-115][]
+- [GAP-PLAT-116][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-14][], [GAP-PLAT-15][], [GAP-PLAT-19][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][]
+- [GAP-PLAT-25][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-34][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-37][], [GAP-PLAT-40][], [GAP-PLAT-41][]
+- [GAP-PLAT-45][], [GAP-PLAT-46][], [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-53][], [GAP-PLAT-54][], [GAP-PLAT-56][], [GAP-PLAT-59][], [GAP-PLAT-61][]
+- [GAP-PLAT-62][], [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][]
+- [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-08][], [GAP-QUOTE-13][], [GAP-QUOTE-17][], [GAP-QUOTE-24][], [GAP-QUOTE-25][]
+- [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-VIS-004][], [GAP-VIS-010][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-023][]
+- [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][]
+- [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-058][]
+- [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-070][], [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-090][]
+- [GAP-VIS-094][], [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-124][], [GAP-VIS-167][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][]
+- [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][]
+- [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+
+- **Related only:** [GAP-VIS-085][]
+
+<a id="shutdown-dec-22"></a>
+##### [DEC-22](target-state-architecture.md#dec-22) — Enterprise Architect
+
+Direct cutover versus a justified bounded wave and estate shutdown sequencing. Approve a temporary operation only if the wave needs it; a final replacement with a predecessor reference does not require a bridge or a separate wave decision.
+
+- **Shutdown:** [GAP-ACT-16][], [GAP-ACT-96][], [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-30][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-46][], [GAP-CUST-51][], [GAP-CUST-75][], [GAP-CUST-76][]
+- [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-DUPE-31][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-024][], [GAP-LEAD-033][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-120][]
+- [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][]
+- [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-PLAT-08][], [GAP-PLAT-09][], [GAP-PLAT-10][], [GAP-PLAT-15][], [GAP-PLAT-22][], [GAP-PLAT-26][], [GAP-PLAT-28][], [GAP-PLAT-57][]
+- [GAP-PLAT-59][], [GAP-PLAT-72][], [GAP-PLAT-74][], [GAP-PLAT-78][], [GAP-PLAT-100][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+- [GAP-SCORE-44][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][]
+- [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][]
+- [GAP-VIS-046][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-175][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][]
+- [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][]
+
+- **Related only:** [GAP-ASGN-31][], [GAP-ASGN-58][], [GAP-CUST-08][], [GAP-CUST-49][], [GAP-CUST-73][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-018][], [GAP-LEAD-022][], [GAP-LEAD-035][], [GAP-LEAD-040][], [GAP-LEAD-041][]
+- [GAP-LEAD-067][], [GAP-LEAD-104][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][]
+- [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][]
+- [GAP-QUOTE-26][], [GAP-QUOTE-35][], [GAP-VIS-080][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-091][], [GAP-VIS-124][]
+
+<a id="shutdown-dec-23"></a>
+##### [DEC-23](target-state-architecture.md#dec-23) — Enterprise Architect with accountable process owner per app
+
+Inventory and assignment of the estate; each accountable process owner approves only the use or retirement of their app.
+
+- **Shutdown:** [GAP-PLAT-11][], [GAP-PLAT-19][], [GAP-PLAT-21][], [GAP-PLAT-23][], [GAP-PLAT-46][], [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-52][], [GAP-PLAT-53][]
+- [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-62][], [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][]
+- [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-VIS-070][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+<a id="shutdown-dec-24"></a>
+##### [DEC-24](target-state-architecture.md#dec-24) — Enterprise Architect with fulfilment and procurement process owners identified in INP-13
+
+Fulfilment and procurement adoption by affected domain; route the delivered-quantity rule and the Order-to-purchase trigger separately.
+
+- **Shutdown:** [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-46][], [GAP-PLAT-62][], [GAP-PLAT-71][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-QUOTE-35][]
+
+<a id="shutdown-dec-25"></a>
+##### [DEC-25](target-state-architecture.md#dec-25) — Sales Order Process Owner with retail/eCommerce process owner identified in INP-13
+
+Commerce by affected function with the retail/eCommerce or retail process owner; Finance owns settlement, Security owns grants and Integration owns each selected contract.
+
+- **Shutdown:** [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-CUST-77][], [GAP-PLAT-110][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-18][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-47][], [GAP-PLAT-63][], [GAP-PLAT-72][]
+- [GAP-VIS-004][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-090][], [GAP-PLAT-127][]
+
+- **Related only:** [GAP-PLAT-20][]
+
+<a id="shutdown-dec-26"></a>
+##### [DEC-26](target-state-architecture.md#dec-26) — Enterprise Architect; Security and Access Owner for access; Integration Owner for endpoints and jobs
+
+Shared-service replacement and contractual exit; Security and Access Owner for access; Integration Owner only for endpoints, jobs and affected contracts.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-28][], [GAP-ACT-42][], [GAP-ACT-52][], [GAP-ACT-89][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-DUPE-10][], [GAP-DUPE-27][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-012][]
+- [GAP-LEAD-024][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-096][], [GAP-LEAD-120][], [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-OUTC-09][], [GAP-PLAT-01][], [GAP-PLAT-02][], [GAP-PLAT-09][]
+- [GAP-PLAT-15][], [GAP-PLAT-28][], [GAP-PLAT-37][], [GAP-PLAT-38][], [GAP-PLAT-39][], [GAP-PLAT-40][], [GAP-PLAT-42][], [GAP-PLAT-43][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-60][], [GAP-PLAT-74][]
+- [GAP-PLAT-75][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-VIS-023][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-146][], [GAP-VIS-147][], [GAP-VIS-175][]
+
+<a id="shutdown-dec-27"></a>
+##### [DEC-27](target-state-architecture.md#dec-27) — Sales Operations Manager for CRM effects; Marketing Operations Manager for channels; Customer Data Steward for enrichment
+
+Operation-specific retirement or successor choice; see split routes below. Citation alone does not require all three approvers.
+
+**Customer Data Steward — enrichment behavior.**
+
+- **Shutdown:** [GAP-ACT-21][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-54][], [GAP-CUST-55][], [GAP-CUST-56][], [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][], [GAP-CUST-61][], [GAP-CUST-62][]
+- [GAP-CUST-63][], [GAP-CUST-64][], [GAP-DUPE-38][], [GAP-LEAD-105][]
+
+**Marketing Operations Manager — channel, prospect and reveal choices; Sales Operations Manager separately for CRM-recipient or reporting policy where named.**
+
+- **Shutdown:** [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-50][], [GAP-CUST-51][]
+- [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-31][], [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][]
+- [GAP-LEAD-046][], [GAP-LEAD-047][], [GAP-LEAD-048][], [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][]
+- [GAP-LEAD-058][], [GAP-LEAD-065][], [GAP-LEAD-096][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-43][], [GAP-PLAT-75][], [GAP-VIS-023][], [GAP-VIS-036][], [GAP-VIS-037][]
+- [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-078][], [GAP-VIS-175][], [GAP-VIS-176][]
+- [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][]
+
+- **Related only:** [GAP-VIS-030][], [GAP-VIS-031][]
+
+**Related operation only — preserve the separate duplicate, Order/project or Integration Owner contract decision; DEC-27 does not approve it.**
+
+- **Shutdown:** [GAP-DUPE-03][], [GAP-PLAT-02][], [GAP-VIS-154][]
+
+**Sales Operations Manager — CRM effects, reporting, seller texting, signed actions and shortage notices only; specialist access and contract decisions remain separate.**
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-80][], [GAP-ACT-87][], [GAP-ACT-98][], [GAP-ASGN-08][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-64][]
+- [GAP-CONV-05][], [GAP-CONV-08][], [GAP-CONV-10][], [GAP-CONV-11][], [GAP-CUST-06][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-31][], [GAP-DUPE-32][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-066][]
+- [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-LEAD-102][], [GAP-LEAD-103][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-OUTC-13][]
+- [GAP-OUTC-19][], [GAP-PLAT-38][], [GAP-SCORE-20][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-STAGE-21][], [GAP-VIS-010][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][]
+- [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-190][]
+
+- **Related only:** [GAP-PLAT-42][]
+
+<a id="shutdown-dec-28"></a>
+##### [DEC-28](target-state-architecture.md#dec-28) — Enterprise Architect with HR and facilities process owners identified in INP-13
+
+Workforce and facilities by affected function with its identified HR, expense, recruiting or facilities owner.
+
+- **Shutdown:** [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][]
+
+<a id="shutdown-dec-29"></a>
+##### [DEC-29](target-state-architecture.md#dec-29) — Enterprise Architect with learning and workplace service owners identified in INP-13
+
+Learning/personal work/collaboration by affected service with its learning or workplace service owner.
+
+- **Shutdown:** [GAP-CUST-35][], [GAP-PLAT-14][], [GAP-PLAT-36][], [GAP-PLAT-53][], [GAP-PLAT-54][]
+
+<a id="shutdown-dependencies"></a>
+#### Dependency groups
+
+Use the [owning architecture register](target-state-architecture.md#dependency-register) for the decision, closure evidence and named scope.
+
+<a id="shutdown-ret-01"></a>
+##### [RET-01](target-state-architecture.md#ret-01) — Sales Operations Manager
+
+CRM lifecycle and activities.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-87][], [GAP-ASGN-08][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-64][], [GAP-CONV-02][], [GAP-CONV-05][], [GAP-CONV-08][], [GAP-CONV-11][], [GAP-CUST-31][], [GAP-DUPE-03][]
+- [GAP-DUPE-25][], [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-102][], [GAP-OUTC-09][]
+- [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-57][], [GAP-SCORE-20][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][]
+- [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-190][]
+
+<a id="shutdown-ret-02"></a>
+##### [RET-02](target-state-architecture.md#ret-02) — Customer Data Steward
+
+Customer identity and Contacts.
+
+- **Shutdown:** [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-06][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-48][], [GAP-CUST-52][]
+- [GAP-CUST-70][], [GAP-CUST-71][], [GAP-CUST-75][], [GAP-PLAT-18][], [GAP-PLAT-103][], [GAP-QUOTE-02][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-20][], [GAP-QUOTE-25][], [GAP-VIS-051][]
+- [GAP-VIS-080][]
+
+<a id="shutdown-ret-03"></a>
+##### [RET-03](target-state-architecture.md#ret-03) — Sales Order Process Owner
+
+Quotations and Orders.
+
+- **Shutdown:** [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-CUST-16][], [GAP-DUPE-07][], [GAP-DUPE-33][], [GAP-LEAD-033][], [GAP-LEAD-070][], [GAP-LEAD-100][], [GAP-OUTC-08][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][]
+- [GAP-PLAT-104][], [GAP-PLAT-111][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-56][], [GAP-PLAT-58][], [GAP-QUOTE-01][], [GAP-QUOTE-02][]
+- [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][]
+- [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][]
+- [GAP-QUOTE-30][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-45][], [GAP-VIS-070][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][]
+- [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-191][], [GAP-PLAT-128][]
+
+<a id="shutdown-ret-04"></a>
+##### [RET-04](target-state-architecture.md#ret-04) — Sales Order Process Owner
+
+Product catalog and pricing.
+
+- **Shutdown:** [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-122][], [GAP-PLAT-16][], [GAP-PLAT-58][], [GAP-QUOTE-01][], [GAP-QUOTE-27][], [GAP-VIS-192][]
+
+<a id="shutdown-ret-05"></a>
+##### [RET-05](target-state-architecture.md#ret-05) — Finance Process Owner
+
+Finance, invoices and payments.
+
+- **Shutdown:** [GAP-CUST-04][], [GAP-CUST-08][], [GAP-CUST-29][], [GAP-CUST-71][], [GAP-CUST-75][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-111][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-117][]
+- [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-18][], [GAP-PLAT-56][], [GAP-PLAT-61][], [GAP-PLAT-70][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-VIS-088][], [GAP-VIS-089][]
+
+<a id="shutdown-ret-06"></a>
+##### [RET-06](target-state-architecture.md#ret-06) — Project Delivery Owner; Sales Order Process Owner for quotation link policy
+
+Project work and rebilling. Sales Order Process Owner only for quotation/link and separately assigned Order-trigger policy.
+
+- **Shutdown:** [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-PLAT-19][], [GAP-PLAT-100][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-112][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][], [GAP-QUOTE-31][]
+- [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+
+<a id="shutdown-ret-07"></a>
+##### [RET-07](target-state-architecture.md#ret-07) — Enterprise Architect with fulfilment process owner
+
+Fulfilment, stock and carriers.
+
+- **Shutdown:** [GAP-PLAT-20][], [GAP-PLAT-71][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-116][], [GAP-QUOTE-35][]
+
+<a id="shutdown-ret-08"></a>
+##### [RET-08](target-state-architecture.md#ret-08) — Enterprise Architect with procurement process owner
+
+Procurement and commitments.
+
+- **Shutdown:** [GAP-PLAT-21][], [GAP-PLAT-115][]
+
+<a id="shutdown-ret-09"></a>
+##### [RET-09](target-state-architecture.md#ret-09) — Sales Order Process Owner
+
+Storefront, tender and dispatch.
+
+- **Shutdown:** [GAP-CUST-77][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-22][], [GAP-PLAT-72][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-PLAT-127][]
+
+- **Related only:** [GAP-PLAT-20][], [GAP-PLAT-71][]
+
+<a id="shutdown-ret-10"></a>
+##### [RET-10](target-state-architecture.md#ret-10) — Sales Order Process Owner
+
+Loyalty obligations.
+
+- **Shutdown:** [GAP-PLAT-23][], [GAP-PLAT-110][]
+
+<a id="shutdown-ret-11"></a>
+##### [RET-11](target-state-architecture.md#ret-11) — Marketing Operations Manager
+
+Website forms and files.
+
+- **Shutdown:** [GAP-ASGN-59][], [GAP-CUST-07][], [GAP-CUST-76][], [GAP-LEAD-008][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-067][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-126][]
+- [GAP-PLAT-24][]
+
+<a id="shutdown-ret-12"></a>
+##### [RET-12](target-state-architecture.md#ret-12) — Marketing Operations Manager
+
+Website visits.
+
+- **Shutdown:** [GAP-ACT-10][], [GAP-ACT-20][], [GAP-ACT-75][], [GAP-ACT-88][], [GAP-ACT-98][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-73][]
+- [GAP-CUST-76][], [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-LEAD-035][], [GAP-LEAD-126][], [GAP-LEAD-134][], [GAP-PLAT-15][], [GAP-PLAT-25][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][]
+- [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][]
+
+<a id="shutdown-ret-13"></a>
+##### [RET-13](target-state-architecture.md#ret-13) — Marketing Operations Manager; Security and Access Owner for participant access
+
+Chat and participants. Security and Access Owner only for the affected access/participant operation, not channel adoption.
+
+- **Shutdown:** [GAP-ACT-16][], [GAP-ASGN-07][], [GAP-CUST-17][], [GAP-DUPE-31][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-135][]
+- [GAP-LEAD-136][], [GAP-PLAT-15][], [GAP-PLAT-26][], [GAP-PLAT-59][], [GAP-VIS-012][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-180][]
+- [GAP-VIS-181][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][]
+
+<a id="shutdown-ret-14"></a>
+##### [RET-14](target-state-architecture.md#ret-14) — Marketing Operations Manager
+
+Events and registrations.
+
+- **Shutdown:** [GAP-CUST-16][], [GAP-CUST-77][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][]
+- [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-089][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-130][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][]
+- [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-PLAT-118][], [GAP-PLAT-15][], [GAP-PLAT-27][], [GAP-PLAT-73][], [GAP-PLAT-77][], [GAP-QUOTE-08][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][]
+- [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-PLAT-127][]
+
+<a id="shutdown-ret-15"></a>
+##### [RET-15](target-state-architecture.md#ret-15) — Marketing Operations Manager
+
+Surveys.
+
+- **Shutdown:** [GAP-LEAD-012][], [GAP-LEAD-024][], [GAP-LEAD-120][], [GAP-LEAD-131][], [GAP-PLAT-15][], [GAP-PLAT-28][], [GAP-PLAT-74][], [GAP-PLAT-78][], [GAP-VIS-023][], [GAP-VIS-175][]
+
+<a id="shutdown-ret-16"></a>
+##### [RET-16](target-state-architecture.md#ret-16) — Marketing Operations Manager
+
+Campaign email and replies.
+
+- **Shutdown:** [GAP-ACT-11][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-76][], [GAP-ACT-96][], [GAP-LEAD-096][], [GAP-LEAD-133][], [GAP-PLAT-15][], [GAP-PLAT-29][], [GAP-PLAT-75][], [GAP-VIS-076][], [GAP-VIS-182][]
+- [GAP-VIS-183][]
+
+<a id="shutdown-ret-17"></a>
+##### [RET-17](target-state-architecture.md#ret-17) — Marketing Operations Manager
+
+SMS and Website messaging. Marketing leads marketing and Website-only sends; Sales Operations Manager decides CRM sends and CRM recipient policy; Security owns consent/access approvals.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-20][], [GAP-ACT-70][], [GAP-ACT-75][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-PLAT-15][], [GAP-PLAT-30][], [GAP-VIS-056][], [GAP-VIS-057][]
+- [GAP-VIS-190][]
+
+<a id="shutdown-ret-18"></a>
+##### [RET-18](target-state-architecture.md#ret-18) — Sales Operations Manager
+
+Digests and goals.
+
+- **Shutdown:** [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-80][], [GAP-CONV-10][], [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-OUTC-10][], [GAP-OUTC-11][]
+- [GAP-VIS-072][], [GAP-VIS-073][]
+
+<a id="shutdown-ret-19"></a>
+##### [RET-19](target-state-architecture.md#ret-19) — Enterprise Architect with Security and Access Owner for access
+
+Company, seller, team and currency codes. Security and Access Owner approves access, not reference authority.
+
+- **Shutdown:** [GAP-ACT-97][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-58][], [GAP-PLAT-08][], [GAP-PLAT-15][], [GAP-PLAT-31][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-SCORE-19][], [GAP-SCORE-44][], [GAP-VIS-094][]
+
+<a id="shutdown-ret-20"></a>
+##### [RET-20](target-state-architecture.md#ret-20) — Finance Process Owner with Enterprise Architect
+
+Financial exchange rates.
+
+- **Shutdown:** [GAP-ACT-97][], [GAP-PLAT-08][], [GAP-PLAT-15][], [GAP-PLAT-32][], [GAP-PLAT-111][], [GAP-QUOTE-34][], [GAP-SCORE-19][], [GAP-SCORE-44][]
+
+<a id="shutdown-ret-21"></a>
+##### [RET-21](target-state-architecture.md#ret-21) — Enterprise Architect with Marketing Operations Manager
+
+Tags and attribution.
+
+- **Shutdown:** [GAP-ACT-81][], [GAP-ACT-97][], [GAP-DUPE-19][], [GAP-LEAD-022][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-PLAT-08][], [GAP-PLAT-15][], [GAP-PLAT-33][], [GAP-QUOTE-19][], [GAP-VIS-017][], [GAP-VIS-018][]
+- [GAP-VIS-076][], [GAP-VIS-078][]
+
+<a id="shutdown-ret-22"></a>
+##### [RET-22](target-state-architecture.md#ret-22) — Sales Operations Manager
+
+Partner CRM access and grade.
+
+- **Shutdown:** [GAP-ACT-08][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][]
+- [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-66][], [GAP-CONV-07][], [GAP-CONV-09][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-05][], [GAP-CUST-14][], [GAP-CUST-53][]
+- [GAP-CUST-72][], [GAP-DUPE-36][], [GAP-LEAD-019][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-LEAD-104][], [GAP-LEAD-132][], [GAP-PLAT-34][], [GAP-PLAT-38][], [GAP-QUOTE-28][], [GAP-STAGE-07][]
+- [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-022][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][]
+
+<a id="shutdown-ret-23"></a>
+##### [RET-23](target-state-architecture.md#ret-23) — Marketing Operations Manager
+
+Public directories.
+
+- **Shutdown:** [GAP-PLAT-35][]
+
+<a id="shutdown-ret-24"></a>
+##### [RET-24](target-state-architecture.md#ret-24) — Security and Access Owner with Sales Operations Manager
+
+Calendars and connectors. Calendar owners and Sales Operations Manager decide scheduling behavior; Security owns privacy and revocation.
+
+- **Shutdown:** [GAP-ACT-42][], [GAP-ACT-52][], [GAP-DUPE-27][], [GAP-PLAT-01][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-146][], [GAP-VIS-147][]
+
+<a id="shutdown-ret-25"></a>
+##### [RET-25](target-state-architecture.md#ret-25) — Enterprise Architect with workplace service owner
+
+Collaboration and Mail activity types.
+
+- **Shutdown:** [GAP-CUST-31][], [GAP-LEAD-087][], [GAP-PLAT-14][], [GAP-PLAT-36][]
+
+<a id="shutdown-ret-26"></a>
+##### [RET-26](target-state-architecture.md#ret-26) — Integration Owner
+
+Mail gateway and aliases.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-28][], [GAP-ACT-89][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-096][], [GAP-LEAD-133][], [GAP-PLAT-37][]
+- [GAP-PLAT-60][], [GAP-PLAT-75][]
+
+<a id="shutdown-ret-27"></a>
+##### [RET-27](target-state-architecture.md#ret-27) — Security and Access Owner
+
+Accounts, portal and service grants.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-87][], [GAP-CUST-75][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-102][], [GAP-OUTC-09][], [GAP-PLAT-02][], [GAP-PLAT-09][], [GAP-PLAT-15][], [GAP-PLAT-38][], [GAP-PLAT-59][]
+- [GAP-PLAT-100][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-QUOTE-29][], [GAP-VIS-012][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-056][]
+- [GAP-VIS-057][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][]
+
+<a id="shutdown-ret-28"></a>
+##### [RET-28](target-state-architecture.md#ret-28) — Integration Owner with Security and Access Owner
+
+Jobs, actions and webhooks.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-87][], [GAP-ACT-98][], [GAP-ASGN-08][], [GAP-ASGN-45][], [GAP-ASGN-64][], [GAP-CONV-08][], [GAP-LEAD-103][], [GAP-LEAD-134][], [GAP-OUTC-09][], [GAP-PLAT-02][], [GAP-PLAT-38][]
+- [GAP-PLAT-39][], [GAP-PLAT-60][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-STAGE-21][], [GAP-VIS-010][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-106][], [GAP-VIS-115][]
+- [GAP-VIS-154][]
+
+<a id="shutdown-ret-29"></a>
+##### [RET-29](target-state-architecture.md#ret-29) — Security and Access Owner
+
+Recycle, retention and purge.
+
+- **Shutdown:** [GAP-PLAT-40][], [GAP-PLAT-45][], [GAP-PLAT-79][], [GAP-VIS-167][]
+
+<a id="shutdown-ret-30"></a>
+##### [RET-30](target-state-architecture.md#ret-30) — Security and Access Owner with domain owners
+
+Files, documents and links.
+
+- **Shutdown:** [GAP-LEAD-088][], [GAP-LEAD-128][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-79][]
+
+<a id="shutdown-ret-31"></a>
+##### [RET-31](target-state-architecture.md#ret-31) — Enterprise Architect with report owners
+
+Reports, schedules and exports.
+
+- **Shutdown:** [GAP-ACT-74][], [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-PLAT-42][]
+
+<a id="shutdown-ret-32"></a>
+##### [RET-32](target-state-architecture.md#ret-32) — Marketing Operations Manager for prospect/reveal; Customer Data Steward for enrichment; Sales Operations Manager for geocoding
+
+Providers and credits. Apply the owner by provider operation; Integration exit and credits/usage evidence are not business approval.
+
+- **Shutdown:** [GAP-ACT-21][], [GAP-ACT-98][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-14][], [GAP-CUST-54][], [GAP-CUST-55][], [GAP-CUST-56][]
+- [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][], [GAP-CUST-61][], [GAP-CUST-62][], [GAP-CUST-63][], [GAP-CUST-64][], [GAP-CUST-72][], [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-34][]
+- [GAP-DUPE-35][], [GAP-DUPE-38][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][], [GAP-LEAD-047][], [GAP-LEAD-048][]
+- [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-105][], [GAP-LEAD-134][]
+- [GAP-PLAT-43][], [GAP-VIS-036][], [GAP-VIS-037][], [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][]
+
+<a id="shutdown-ret-33"></a>
+##### [RET-33](target-state-architecture.md#ret-33) — Enterprise Architect
+
+Hosting, backups and supplier exit.
+
+- **Shutdown:** [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-57][], [GAP-PLAT-79][]
+
+<a id="shutdown-ret-34"></a>
+##### [RET-34](target-state-architecture.md#ret-34) — Security and Access Owner with Finance Process Owner
+
+Records and copies. Finance scope is limited to financial records.
+
+- **Shutdown:** [GAP-LEAD-087][], [GAP-PLAT-45][], [GAP-PLAT-61][], [GAP-PLAT-79][], [GAP-QUOTE-24][], [GAP-QUOTE-25][]
+
+<a id="shutdown-ret-35"></a>
+##### [RET-35](target-state-architecture.md#ret-35) — Enterprise Architect with manufacturing and repair process owners
+
+Manufacturing and repair.
+
+- **Shutdown:** [GAP-PLAT-46][], [GAP-PLAT-62][]
+
+<a id="shutdown-ret-36"></a>
+##### [RET-36](target-state-architecture.md#ret-36) — Sales Order Process Owner with retail process owner
+
+Retail/restaurant POS and kiosk.
+
+- **Shutdown:** [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-PLAT-47][], [GAP-PLAT-63][], [GAP-VIS-004][], [GAP-VIS-090][]
+
+<a id="shutdown-ret-37"></a>
+##### [RET-37](target-state-architecture.md#ret-37) — Enterprise Architect with HR process owner
+
+Workforce data.
+
+- **Shutdown:** [GAP-PLAT-48][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][]
+
+<a id="shutdown-ret-38"></a>
+##### [RET-38](target-state-architecture.md#ret-38) — Enterprise Architect with expense process owner
+
+Expenses.
+
+- **Shutdown:** [GAP-PLAT-49][]
+
+<a id="shutdown-ret-39"></a>
+##### [RET-39](target-state-architecture.md#ret-39) — Enterprise Architect with recruiting process owner
+
+Recruiting.
+
+- **Shutdown:** [GAP-PLAT-50][], [GAP-PLAT-67][]
+
+<a id="shutdown-ret-40"></a>
+##### [RET-40](target-state-architecture.md#ret-40) — Enterprise Architect with facilities process owner
+
+Facilities and services.
+
+- **Shutdown:** [GAP-PLAT-51][], [GAP-PLAT-68][], [GAP-PLAT-69][]
+
+<a id="shutdown-ret-41"></a>
+##### [RET-41](target-state-architecture.md#ret-41) — Marketing Operations Manager
+
+Tracked cards.
+
+- **Shutdown:** [GAP-PLAT-52][]
+
+<a id="shutdown-ret-42"></a>
+##### [RET-42](target-state-architecture.md#ret-42) — Enterprise Architect with workplace service owner
+
+Personal work.
+
+- **Shutdown:** [GAP-PLAT-53][]
+
+<a id="shutdown-ret-43"></a>
+##### [RET-43](target-state-architecture.md#ret-43) — Enterprise Architect with learning process owner
+
+Learning.
+
+- **Shutdown:** [GAP-CUST-35][], [GAP-PLAT-54][]
+
+<a id="shutdown-ret-44"></a>
+##### [RET-44](target-state-architecture.md#ret-44) — Enterprise Architect routes each to accountable process owner
+
+Unconfirmed deployments and extensions.
+
+- **Shutdown:** [GAP-PLAT-11][], [GAP-PLAT-55][], [GAP-PLAT-57][]
+
+<a id="shutdown-blockers"></a>
+#### Blocker groups
+
+Use the [owning architecture register](target-state-architecture.md#blocker-register) for the decision, closure evidence and named scope.
+
+<a id="shutdown-blk-01"></a>
+##### [BLK-01](target-state-architecture.md#blk-01) — Enterprise Architect with domain owners
+
+Estate inventory and ownership.
+
+- **Shutdown:** [GAP-PLAT-11][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-24][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][]
+- [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-34][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-37][], [GAP-PLAT-38][], [GAP-PLAT-40][], [GAP-PLAT-45][], [GAP-PLAT-46][], [GAP-PLAT-47][]
+- [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-52][], [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-61][], [GAP-PLAT-62][], [GAP-PLAT-63][]
+- [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-75][]
+- [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][]
+
+<a id="shutdown-blk-02"></a>
+##### [BLK-02](target-state-architecture.md#blk-02) — Enterprise Architect with each accountable process owner
+
+Acceptance per successor or evidenced retirement.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-20][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-96][], [GAP-CUST-16][], [GAP-CUST-76][], [GAP-LEAD-033][], [GAP-LEAD-096][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][]
+- [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-PLAT-102][]
+- [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-11][], [GAP-PLAT-110][], [GAP-PLAT-112][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-PLAT-120][]
+- [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-24][], [GAP-PLAT-27][], [GAP-PLAT-28][]
+- [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-34][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-37][], [GAP-PLAT-38][], [GAP-PLAT-40][], [GAP-PLAT-45][], [GAP-PLAT-46][]
+- [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-52][], [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-61][], [GAP-PLAT-62][]
+- [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][]
+- [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-35][], [GAP-VIS-070][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+
+<a id="shutdown-blk-03"></a>
+##### [BLK-03](target-state-architecture.md#blk-03) — Integration Owner
+
+Transitional routes, queues and replay. Reconcile and stop the selected legacy routes; assess an unused route with evidence, not by assuming a bridge was built.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-08][], [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-21][], [GAP-ACT-28][], [GAP-ACT-42][], [GAP-ACT-49][], [GAP-ACT-50][]
+- [GAP-ACT-52][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-81][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-89][], [GAP-ACT-95][], [GAP-ACT-96][]
+- [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-47][], [GAP-ASGN-48][]
+- [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][], [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-58][], [GAP-ASGN-59][], [GAP-ASGN-64][], [GAP-ASGN-66][]
+- [GAP-CONV-02][], [GAP-CONV-05][], [GAP-CONV-07][], [GAP-CONV-08][], [GAP-CONV-09][], [GAP-CONV-11][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-05][]
+- [GAP-CUST-06][], [GAP-CUST-07][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-14][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][]
+- [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-52][], [GAP-CUST-53][], [GAP-CUST-54][], [GAP-CUST-55][]
+- [GAP-CUST-56][], [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][], [GAP-CUST-61][], [GAP-CUST-62][], [GAP-CUST-63][], [GAP-CUST-64][], [GAP-CUST-70][], [GAP-CUST-71][], [GAP-CUST-72][]
+- [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-DUPE-08][], [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-19][], [GAP-DUPE-25][], [GAP-DUPE-27][]
+- [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-38][], [GAP-DUPE-39][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-008][]
+- [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-019][], [GAP-LEAD-021][], [GAP-LEAD-022][]
+- [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-034][], [GAP-LEAD-035][]
+- [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][], [GAP-LEAD-047][]
+- [GAP-LEAD-048][], [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-061][]
+- [GAP-LEAD-062][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-067][], [GAP-LEAD-070][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-089][], [GAP-LEAD-091][], [GAP-LEAD-092][]
+- [GAP-LEAD-093][], [GAP-LEAD-096][], [GAP-LEAD-100][], [GAP-LEAD-102][], [GAP-LEAD-103][], [GAP-LEAD-104][], [GAP-LEAD-105][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][]
+- [GAP-LEAD-125][], [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][]
+- [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-08][], [GAP-OUTC-09][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-01][], [GAP-PLAT-02][], [GAP-PLAT-08][]
+- [GAP-PLAT-09][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-113][]
+- [GAP-PLAT-114][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-22][], [GAP-PLAT-24][]
+- [GAP-PLAT-25][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-33][], [GAP-PLAT-34][], [GAP-PLAT-37][], [GAP-PLAT-38][]
+- [GAP-PLAT-39][], [GAP-PLAT-43][], [GAP-PLAT-56][], [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-60][], [GAP-PLAT-61][], [GAP-PLAT-70][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][]
+- [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-08][], [GAP-QUOTE-09][]
+- [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-17][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][]
+- [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][]
+- [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-19][], [GAP-SCORE-20][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-SCORE-44][], [GAP-SCORE-45][], [GAP-STAGE-07][], [GAP-STAGE-08][]
+- [GAP-STAGE-20][], [GAP-STAGE-21][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-010][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-022][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][]
+- [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-036][], [GAP-VIS-037][]
+- [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-051][], [GAP-VIS-055][], [GAP-VIS-056][]
+- [GAP-VIS-057][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-070][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-080][], [GAP-VIS-081][], [GAP-VIS-082][]
+- [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-094][], [GAP-VIS-101][], [GAP-VIS-102][]
+- [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][], [GAP-VIS-146][], [GAP-VIS-147][]
+- [GAP-VIS-154][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][]
+- [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+
+<a id="shutdown-blk-04"></a>
+##### [BLK-04](target-state-architecture.md#blk-04) — Enterprise Architect with each affected process approver
+
+Capability fit and release dependencies.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-74][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-81][]
+- [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-ASGN-58][]
+- [GAP-ASGN-59][], [GAP-CUST-04][], [GAP-CUST-07][], [GAP-CUST-08][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][]
+- [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-71][], [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-DUPE-08][], [GAP-DUPE-10][]
+- [GAP-DUPE-19][], [GAP-DUPE-31][], [GAP-DUPE-33][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-008][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][]
+- [GAP-LEAD-015][], [GAP-LEAD-022][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][]
+- [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-LEAD-067][], [GAP-LEAD-070][], [GAP-LEAD-087][], [GAP-LEAD-089][]
+- [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-100][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][], [GAP-LEAD-125][], [GAP-LEAD-126][]
+- [GAP-LEAD-127][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][]
+- [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-08][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-PLAT-08][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-105][], [GAP-PLAT-106][]
+- [GAP-PLAT-107][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-11][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-122][]
+- [GAP-PLAT-14][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-24][], [GAP-PLAT-25][]
+- [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-33][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-42][], [GAP-PLAT-46][]
+- [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-52][], [GAP-PLAT-53][], [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-56][], [GAP-PLAT-57][], [GAP-PLAT-58][]
+- [GAP-PLAT-59][], [GAP-PLAT-61][], [GAP-PLAT-62][], [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][]
+- [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-06][]
+- [GAP-QUOTE-07][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-17][], [GAP-QUOTE-18][]
+- [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][]
+- [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-SCORE-19][], [GAP-SCORE-44][], [GAP-SCORE-45][], [GAP-VIS-004][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-023][]
+- [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][]
+- [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-058][], [GAP-VIS-059][]
+- [GAP-VIS-060][], [GAP-VIS-070][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][]
+- [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-094][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][]
+- [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+<a id="shutdown-blk-05"></a>
+##### [BLK-05](target-state-architecture.md#blk-05) — Sales Order Process Owner with Finance, Project Delivery, Marketing and other affected process owners
+
+Open work and reconciliation. Sales Order Process Owner coordinates; Finance, Project Delivery, Marketing and other owners sign only open work in their own domain.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-09][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-28][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][]
+- [GAP-ACT-74][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-80][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-89][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][]
+- [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-64][], [GAP-CONV-02][], [GAP-CONV-05][], [GAP-CONV-08][], [GAP-CONV-10][], [GAP-CONV-11][]
+- [GAP-CUST-04][], [GAP-CUST-08][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-71][], [GAP-CUST-75][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-DUPE-25][]
+- [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][]
+- [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][]
+- [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-070][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-089][]
+- [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-LEAD-100][], [GAP-LEAD-102][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-127][]
+- [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][]
+- [GAP-OUTC-08][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-105][]
+- [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-114][], [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-PLAT-117][], [GAP-PLAT-118][]
+- [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][]
+- [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-37][], [GAP-PLAT-45][], [GAP-PLAT-46][], [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][]
+- [GAP-PLAT-51][], [GAP-PLAT-53][], [GAP-PLAT-56][], [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-60][], [GAP-PLAT-61][], [GAP-PLAT-62][], [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][]
+- [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][]
+- [GAP-PLAT-79][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][]
+- [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-17][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][]
+- [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-QUOTE-35][]
+- [GAP-SCORE-20][], [GAP-SCORE-45][], [GAP-VIS-004][], [GAP-VIS-012][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][]
+- [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-070][], [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][]
+- [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][]
+- [GAP-VIS-091][], [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][]
+- [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][]
+- [GAP-VIS-192][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+
+<a id="shutdown-blk-06"></a>
+##### [BLK-06](target-state-architecture.md#blk-06) — Security and Access Owner with Finance Process Owner and domain owners
+
+History, records, files and balances. Security and domain owners sign reconciliation; Finance signs financial balances and records only.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-70][], [GAP-ACT-74][], [GAP-ACT-75][], [GAP-ACT-81][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-ACT-96][]
+- [GAP-ACT-97][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-32][], [GAP-ASGN-33][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-58][], [GAP-ASGN-64][]
+- [GAP-CONV-02][], [GAP-CONV-05][], [GAP-CONV-08][], [GAP-CONV-11][], [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-06][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-26][]
+- [GAP-CUST-27][], [GAP-CUST-29][], [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-52][], [GAP-CUST-70][]
+- [GAP-CUST-71][], [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-07][], [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-DUPE-19][], [GAP-DUPE-25][], [GAP-DUPE-31][]
+- [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-022][]
+- [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-035][], [GAP-LEAD-038][]
+- [GAP-LEAD-039][], [GAP-LEAD-040][], [GAP-LEAD-041][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-070][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-088][], [GAP-LEAD-089][]
+- [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-100][], [GAP-LEAD-102][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-126][], [GAP-LEAD-127][], [GAP-LEAD-128][]
+- [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][]
+- [GAP-OUTC-08][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-08][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][]
+- [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-108][], [GAP-PLAT-109][], [GAP-PLAT-110][], [GAP-PLAT-111][], [GAP-PLAT-112][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-115][], [GAP-PLAT-116][]
+- [GAP-PLAT-117][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-14][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][]
+- [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-25][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-33][], [GAP-PLAT-36][]
+- [GAP-PLAT-40][], [GAP-PLAT-41][], [GAP-PLAT-42][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-46][], [GAP-PLAT-47][], [GAP-PLAT-49][], [GAP-PLAT-51][], [GAP-PLAT-53][], [GAP-PLAT-54][], [GAP-PLAT-56][]
+- [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-61][], [GAP-PLAT-62][], [GAP-PLAT-63][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][]
+- [GAP-PLAT-74][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-08][]
+- [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][], [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-17][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][]
+- [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][], [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-31][], [GAP-QUOTE-32][]
+- [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-19][], [GAP-SCORE-20][], [GAP-SCORE-44][], [GAP-SCORE-45][], [GAP-VIS-004][], [GAP-VIS-012][], [GAP-VIS-017][], [GAP-VIS-018][], [GAP-VIS-023][]
+- [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][]
+- [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-051][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][]
+- [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-070][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-078][], [GAP-VIS-080][], [GAP-VIS-081][], [GAP-VIS-082][], [GAP-VIS-083][]
+- [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-094][], [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][]
+- [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-167][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-184][]
+- [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-127][]
+
+<a id="shutdown-blk-07"></a>
+##### [BLK-07](target-state-architecture.md#blk-07) — Security and Access Owner with Finance Process Owner for financial records
+
+Copy disposition, archive and legal holds. Security owns authorized copy treatment and archive scope; Finance covers financial copies only and Legal and Records Management only lawful exceptions.
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-16][], [GAP-ACT-20][], [GAP-ACT-42][], [GAP-ACT-52][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-75][], [GAP-ACT-76][]
+- [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-36][], [GAP-ASGN-45][], [GAP-ASGN-64][], [GAP-CONV-02][], [GAP-CONV-05][]
+- [GAP-CONV-08][], [GAP-CONV-11][], [GAP-CUST-02][], [GAP-CUST-04][], [GAP-CUST-06][], [GAP-CUST-08][], [GAP-CUST-09][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-26][], [GAP-CUST-27][], [GAP-CUST-29][]
+- [GAP-CUST-31][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][], [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-52][], [GAP-CUST-70][], [GAP-CUST-71][], [GAP-CUST-73][]
+- [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-03][], [GAP-DUPE-08][], [GAP-DUPE-10][], [GAP-DUPE-25][], [GAP-DUPE-27][], [GAP-DUPE-31][], [GAP-DUPE-32][], [GAP-DUPE-33][], [GAP-DUPE-37][]
+- [GAP-DUPE-39][], [GAP-LEAD-009][], [GAP-LEAD-010][], [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][]
+- [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-035][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-061][], [GAP-LEAD-062][], [GAP-LEAD-065][]
+- [GAP-LEAD-066][], [GAP-LEAD-079][], [GAP-LEAD-087][], [GAP-LEAD-088][], [GAP-LEAD-089][], [GAP-LEAD-096][], [GAP-LEAD-102][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-126][]
+- [GAP-LEAD-127][], [GAP-LEAD-128][], [GAP-LEAD-129][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][]
+- [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-09][], [GAP-OUTC-13][], [GAP-OUTC-19][], [GAP-PLAT-01][], [GAP-PLAT-102][], [GAP-PLAT-103][], [GAP-PLAT-104][], [GAP-PLAT-110][], [GAP-PLAT-111][]
+- [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-14][], [GAP-PLAT-15][], [GAP-PLAT-18][], [GAP-PLAT-23][], [GAP-PLAT-25][], [GAP-PLAT-26][]
+- [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-40][], [GAP-PLAT-41][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-48][], [GAP-PLAT-49][]
+- [GAP-PLAT-50][], [GAP-PLAT-52][], [GAP-PLAT-53][], [GAP-PLAT-54][], [GAP-PLAT-56][], [GAP-PLAT-57][], [GAP-PLAT-59][], [GAP-PLAT-61][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][]
+- [GAP-PLAT-70][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-02][], [GAP-QUOTE-08][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][]
+- [GAP-QUOTE-20][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-34][], [GAP-SCORE-20][], [GAP-VIS-012][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][]
+- [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][]
+- [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][], [GAP-VIS-051][], [GAP-VIS-055][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-074][], [GAP-VIS-075][]
+- [GAP-VIS-076][], [GAP-VIS-080][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-101][], [GAP-VIS-102][], [GAP-VIS-105][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][]
+- [GAP-VIS-146][], [GAP-VIS-147][], [GAP-VIS-167][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][]
+- [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-PLAT-127][]
+
+<a id="shutdown-blk-08"></a>
+##### [BLK-08](target-state-architecture.md#blk-08) — Security and Access Owner
+
+Access, grants and revocation.
+
+- **Shutdown:** [GAP-ACT-08][], [GAP-ACT-09][], [GAP-ACT-16][], [GAP-ACT-42][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ACT-52][], [GAP-ACT-87][], [GAP-ACT-97][], [GAP-ASGN-07][], [GAP-ASGN-13][], [GAP-ASGN-14][]
+- [GAP-ASGN-30][], [GAP-ASGN-31][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][], [GAP-ASGN-52][], [GAP-ASGN-53][], [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][]
+- [GAP-ASGN-58][], [GAP-ASGN-66][], [GAP-CONV-07][], [GAP-CONV-09][], [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-05][], [GAP-CUST-14][], [GAP-CUST-16][], [GAP-CUST-17][], [GAP-CUST-53][]
+- [GAP-CUST-72][], [GAP-CUST-75][], [GAP-CUST-77][], [GAP-DUPE-07][], [GAP-DUPE-27][], [GAP-DUPE-31][], [GAP-DUPE-33][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-39][], [GAP-LEAD-009][], [GAP-LEAD-010][]
+- [GAP-LEAD-011][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][], [GAP-LEAD-015][], [GAP-LEAD-019][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][]
+- [GAP-LEAD-030][], [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-038][], [GAP-LEAD-039][], [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-070][], [GAP-LEAD-088][], [GAP-LEAD-089][], [GAP-LEAD-091][]
+- [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-LEAD-100][], [GAP-LEAD-102][], [GAP-LEAD-104][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-127][], [GAP-LEAD-128][], [GAP-LEAD-129][]
+- [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-135][], [GAP-LEAD-136][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][], [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-08][]
+- [GAP-OUTC-09][], [GAP-PLAT-01][], [GAP-PLAT-02][], [GAP-PLAT-08][], [GAP-PLAT-09][], [GAP-PLAT-10][], [GAP-PLAT-100][], [GAP-PLAT-102][], [GAP-PLAT-104][], [GAP-PLAT-111][], [GAP-PLAT-113][], [GAP-PLAT-114][]
+- [GAP-PLAT-118][], [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-122][], [GAP-PLAT-15][], [GAP-PLAT-16][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-26][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-31][]
+- [GAP-PLAT-34][], [GAP-PLAT-38][], [GAP-PLAT-41][], [GAP-PLAT-45][], [GAP-PLAT-56][], [GAP-PLAT-58][], [GAP-PLAT-59][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][]
+- [GAP-QUOTE-01][], [GAP-QUOTE-02][], [GAP-QUOTE-03][], [GAP-QUOTE-04][], [GAP-QUOTE-05][], [GAP-QUOTE-08][], [GAP-QUOTE-09][], [GAP-QUOTE-10][], [GAP-QUOTE-11][], [GAP-QUOTE-12][], [GAP-QUOTE-13][], [GAP-QUOTE-14][]
+- [GAP-QUOTE-15][], [GAP-QUOTE-16][], [GAP-QUOTE-18][], [GAP-QUOTE-19][], [GAP-QUOTE-20][], [GAP-QUOTE-21][], [GAP-QUOTE-22][], [GAP-QUOTE-23][], [GAP-QUOTE-24][], [GAP-QUOTE-25][], [GAP-QUOTE-26][], [GAP-QUOTE-27][]
+- [GAP-QUOTE-28][], [GAP-QUOTE-29][], [GAP-QUOTE-30][], [GAP-QUOTE-32][], [GAP-QUOTE-33][], [GAP-QUOTE-34][], [GAP-QUOTE-35][], [GAP-SCORE-19][], [GAP-SCORE-44][], [GAP-SCORE-45][], [GAP-STAGE-07][], [GAP-STAGE-08][]
+- [GAP-STAGE-20][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-012][], [GAP-VIS-022][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][]
+- [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][], [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-070][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-081][]
+- [GAP-VIS-082][], [GAP-VIS-083][], [GAP-VIS-084][], [GAP-VIS-085][], [GAP-VIS-086][], [GAP-VIS-087][], [GAP-VIS-088][], [GAP-VIS-089][], [GAP-VIS-090][], [GAP-VIS-091][], [GAP-VIS-094][], [GAP-VIS-101][]
+- [GAP-VIS-102][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][], [GAP-VIS-146][], [GAP-VIS-147][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][]
+- [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-VIS-191][], [GAP-VIS-192][], [GAP-PLAT-127][]
+
+<a id="shutdown-blk-09"></a>
+##### [BLK-09](target-state-architecture.md#blk-09) — Integration Owner with Marketing Operations Manager for public channels; Security and Access Owner for denial proof and Sales Operations Manager for signed-action retirement
+
+Public endpoints, aliases and callers. Integration owns route and caller closure; Marketing only public channels, Security only scoped denial and Sales Operations only signed CRM actions; Finance retains approval for affected invoice/payment obligations.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-08][], [GAP-ACT-09][], [GAP-ACT-10][], [GAP-ACT-11][], [GAP-ACT-20][], [GAP-ACT-21][], [GAP-ACT-28][], [GAP-ACT-49][], [GAP-ACT-50][], [GAP-ACT-67][], [GAP-ACT-69][]
+- [GAP-ACT-70][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-80][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-89][], [GAP-ACT-95][]
+- [GAP-ACT-96][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-13][], [GAP-ASGN-14][], [GAP-ASGN-45][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-ASGN-51][]
+- [GAP-ASGN-52][], [GAP-ASGN-53][], [GAP-ASGN-54][], [GAP-ASGN-55][], [GAP-ASGN-56][], [GAP-ASGN-59][], [GAP-ASGN-64][], [GAP-ASGN-66][], [GAP-CONV-07][], [GAP-CONV-08][], [GAP-CONV-09][], [GAP-CONV-10][]
+- [GAP-CONV-13][], [GAP-CONV-14][], [GAP-CONV-24][], [GAP-CUST-05][], [GAP-CUST-07][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-14][], [GAP-CUST-16][], [GAP-CUST-35][], [GAP-CUST-46][], [GAP-CUST-47][]
+- [GAP-CUST-48][], [GAP-CUST-49][], [GAP-CUST-50][], [GAP-CUST-51][], [GAP-CUST-53][], [GAP-CUST-54][], [GAP-CUST-55][], [GAP-CUST-56][], [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][]
+- [GAP-CUST-61][], [GAP-CUST-62][], [GAP-CUST-63][], [GAP-CUST-64][], [GAP-CUST-72][], [GAP-CUST-73][], [GAP-CUST-75][], [GAP-CUST-76][], [GAP-CUST-77][], [GAP-DUPE-08][], [GAP-DUPE-09][], [GAP-DUPE-10][]
+- [GAP-DUPE-34][], [GAP-DUPE-35][], [GAP-DUPE-36][], [GAP-DUPE-37][], [GAP-DUPE-38][], [GAP-DUPE-39][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-008][], [GAP-LEAD-012][], [GAP-LEAD-013][], [GAP-LEAD-014][]
+- [GAP-LEAD-015][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-019][], [GAP-LEAD-021][], [GAP-LEAD-024][], [GAP-LEAD-025][], [GAP-LEAD-026][], [GAP-LEAD-027][], [GAP-LEAD-028][], [GAP-LEAD-029][], [GAP-LEAD-030][]
+- [GAP-LEAD-031][], [GAP-LEAD-032][], [GAP-LEAD-033][], [GAP-LEAD-034][], [GAP-LEAD-035][], [GAP-LEAD-036][], [GAP-LEAD-037][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][]
+- [GAP-LEAD-047][], [GAP-LEAD-048][], [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][]
+- [GAP-LEAD-065][], [GAP-LEAD-066][], [GAP-LEAD-067][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-088][], [GAP-LEAD-089][], [GAP-LEAD-091][], [GAP-LEAD-092][], [GAP-LEAD-093][], [GAP-LEAD-095][], [GAP-LEAD-096][]
+- [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][], [GAP-LEAD-102][], [GAP-LEAD-103][], [GAP-LEAD-104][], [GAP-LEAD-105][], [GAP-LEAD-120][], [GAP-LEAD-121][], [GAP-LEAD-122][], [GAP-LEAD-123][], [GAP-LEAD-124][]
+- [GAP-LEAD-125][], [GAP-LEAD-126][], [GAP-LEAD-128][], [GAP-LEAD-130][], [GAP-LEAD-131][], [GAP-LEAD-132][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-137][], [GAP-LEAD-138][], [GAP-LEAD-139][], [GAP-LEAD-140][]
+- [GAP-LEAD-141][], [GAP-LEAD-142][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-PLAT-02][], [GAP-PLAT-09][], [GAP-PLAT-100][], [GAP-PLAT-113][], [GAP-PLAT-114][], [GAP-PLAT-117][], [GAP-PLAT-118][]
+- [GAP-PLAT-120][], [GAP-PLAT-121][], [GAP-PLAT-15][], [GAP-PLAT-22][], [GAP-PLAT-24][], [GAP-PLAT-25][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-34][], [GAP-PLAT-35][]
+- [GAP-PLAT-37][], [GAP-PLAT-38][], [GAP-PLAT-39][], [GAP-PLAT-41][], [GAP-PLAT-42][], [GAP-PLAT-43][], [GAP-PLAT-45][], [GAP-PLAT-50][], [GAP-PLAT-52][], [GAP-PLAT-54][], [GAP-PLAT-59][], [GAP-PLAT-60][]
+- [GAP-PLAT-67][], [GAP-PLAT-70][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][], [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-QUOTE-08][], [GAP-QUOTE-28][], [GAP-QUOTE-29][]
+- [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-STAGE-07][], [GAP-STAGE-08][], [GAP-STAGE-20][], [GAP-STAGE-21][], [GAP-VIS-005][], [GAP-VIS-006][], [GAP-VIS-010][], [GAP-VIS-012][]
+- [GAP-VIS-022][], [GAP-VIS-023][], [GAP-VIS-024][], [GAP-VIS-025][], [GAP-VIS-026][], [GAP-VIS-027][], [GAP-VIS-028][], [GAP-VIS-029][], [GAP-VIS-030][], [GAP-VIS-031][], [GAP-VIS-032][], [GAP-VIS-033][]
+- [GAP-VIS-034][], [GAP-VIS-035][], [GAP-VIS-036][], [GAP-VIS-037][], [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][]
+- [GAP-VIS-046][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-058][], [GAP-VIS-059][], [GAP-VIS-060][], [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-086][]
+- [GAP-VIS-087][], [GAP-VIS-106][], [GAP-VIS-115][], [GAP-VIS-121][], [GAP-VIS-124][], [GAP-VIS-125][], [GAP-VIS-126][], [GAP-VIS-154][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][]
+- [GAP-VIS-179][], [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-184][], [GAP-VIS-185][], [GAP-VIS-186][], [GAP-VIS-187][], [GAP-VIS-188][], [GAP-VIS-189][], [GAP-VIS-190][], [GAP-PLAT-127][], [GAP-PLAT-128][]
+
+<a id="shutdown-blk-10"></a>
+##### [BLK-10](target-state-architecture.md#blk-10) — Integration Owner
+
+Jobs, sends and schedules.
+
+- **Shutdown:** [GAP-ACT-02][], [GAP-ACT-09][], [GAP-ACT-11][], [GAP-ACT-20][], [GAP-ACT-28][], [GAP-ACT-67][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][]
+- [GAP-ACT-75][], [GAP-ACT-76][], [GAP-ACT-80][], [GAP-ACT-87][], [GAP-ACT-88][], [GAP-ACT-89][], [GAP-ACT-95][], [GAP-ACT-96][], [GAP-ACT-98][], [GAP-ASGN-07][], [GAP-ASGN-08][], [GAP-ASGN-45][]
+- [GAP-ASGN-64][], [GAP-CONV-08][], [GAP-CONV-10][], [GAP-LEAD-006][], [GAP-LEAD-007][], [GAP-LEAD-077][], [GAP-LEAD-078][], [GAP-LEAD-095][], [GAP-LEAD-096][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-LEAD-099][]
+- [GAP-LEAD-103][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-OUTC-09][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-PLAT-02][], [GAP-PLAT-15][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-PLAT-37][], [GAP-PLAT-38][]
+- [GAP-PLAT-39][], [GAP-PLAT-40][], [GAP-PLAT-42][], [GAP-PLAT-45][], [GAP-PLAT-60][], [GAP-PLAT-75][], [GAP-PLAT-79][], [GAP-SCORE-21][], [GAP-SCORE-22][], [GAP-SCORE-27][], [GAP-SCORE-29][], [GAP-STAGE-21][]
+- [GAP-VIS-010][], [GAP-VIS-056][], [GAP-VIS-057][], [GAP-VIS-072][], [GAP-VIS-073][], [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-076][], [GAP-VIS-106][], [GAP-VIS-115][], [GAP-VIS-154][], [GAP-VIS-167][]
+- [GAP-VIS-182][], [GAP-VIS-183][], [GAP-VIS-190][]
+
+<a id="shutdown-blk-11"></a>
+##### [BLK-11](target-state-architecture.md#blk-11) — Enterprise Architect with Procurement and Vendor Management
+
+Supplier obligations and exit readiness. Procurement and Vendor Management and Enterprise Architect cover terms and exit readiness. Actual termination and final settlement are R10 completion evidence.
+
+- **Shutdown:** [GAP-ACT-21][], [GAP-ACT-98][], [GAP-ASGN-47][], [GAP-ASGN-48][], [GAP-ASGN-49][], [GAP-ASGN-50][], [GAP-CUST-10][], [GAP-CUST-12][], [GAP-CUST-14][], [GAP-CUST-54][], [GAP-CUST-55][], [GAP-CUST-56][]
+- [GAP-CUST-57][], [GAP-CUST-58][], [GAP-CUST-59][], [GAP-CUST-60][], [GAP-CUST-61][], [GAP-CUST-62][], [GAP-CUST-63][], [GAP-CUST-64][], [GAP-CUST-72][], [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-34][]
+- [GAP-DUPE-35][], [GAP-DUPE-38][], [GAP-LEAD-017][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-042][], [GAP-LEAD-043][], [GAP-LEAD-044][], [GAP-LEAD-045][], [GAP-LEAD-046][], [GAP-LEAD-047][], [GAP-LEAD-048][]
+- [GAP-LEAD-049][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-105][], [GAP-LEAD-134][]
+- [GAP-PLAT-43][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-57][], [GAP-PLAT-79][], [GAP-VIS-036][], [GAP-VIS-037][], [GAP-VIS-038][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][]
+- [GAP-VIS-043][], [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][]
+
+<a id="shutdown-blk-12"></a>
+##### [BLK-12](target-state-architecture.md#blk-12) — Enterprise Architect with affected process owners
+
+Late discoveries.
+
+- **Shutdown:** [GAP-PLAT-11][], [GAP-PLAT-55][], [GAP-PLAT-57][]
+
+<a id="shutdown-blk-13"></a>
+##### [BLK-13](target-state-architecture.md#blk-13) — Enterprise Architect with Security and Access Owner and all affected process approvers
+
+Readiness and shutdown plan. Enterprise Architect assembles readiness with Security and affected process owners, each for their scope. This is not authorization or completion.
+
+- **Shutdown:** [GAP-PLAT-11][], [GAP-PLAT-17][], [GAP-PLAT-18][], [GAP-PLAT-19][], [GAP-PLAT-20][], [GAP-PLAT-21][], [GAP-PLAT-22][], [GAP-PLAT-23][], [GAP-PLAT-24][], [GAP-PLAT-27][], [GAP-PLAT-28][], [GAP-PLAT-29][]
+- [GAP-PLAT-30][], [GAP-PLAT-31][], [GAP-PLAT-32][], [GAP-PLAT-34][], [GAP-PLAT-35][], [GAP-PLAT-36][], [GAP-PLAT-37][], [GAP-PLAT-38][], [GAP-PLAT-40][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-46][]
+- [GAP-PLAT-47][], [GAP-PLAT-48][], [GAP-PLAT-49][], [GAP-PLAT-50][], [GAP-PLAT-51][], [GAP-PLAT-52][], [GAP-PLAT-54][], [GAP-PLAT-55][], [GAP-PLAT-57][], [GAP-PLAT-58][], [GAP-PLAT-61][], [GAP-PLAT-62][]
+- [GAP-PLAT-63][], [GAP-PLAT-64][], [GAP-PLAT-65][], [GAP-PLAT-66][], [GAP-PLAT-67][], [GAP-PLAT-68][], [GAP-PLAT-69][], [GAP-PLAT-70][], [GAP-PLAT-71][], [GAP-PLAT-72][], [GAP-PLAT-73][], [GAP-PLAT-74][]
+- [GAP-PLAT-75][], [GAP-PLAT-77][], [GAP-PLAT-78][], [GAP-PLAT-79][], [GAP-PLAT-112][], [GAP-PLAT-115][], [GAP-PLAT-116][]
+
+<a id="shutdown-retirements"></a>
+#### Retirement records
+
+Use the [owning architecture register](target-state-architecture.md#proposed-retirement-records) for the decision, closure evidence and named scope.
+
+<a id="shutdown-r1"></a>
+##### [R1](target-state-architecture.md#r1) — Customer Data Steward for Contacts; Marketing Operations Manager for channels; Sales Operations Manager for CRM recipient policy
+
+- **Shutdown:** [GAP-ACT-11][], [GAP-ACT-76][], [GAP-ACT-95][], [GAP-VIS-175][], [GAP-VIS-176][], [GAP-VIS-177][], [GAP-VIS-178][], [GAP-VIS-179][], [GAP-VIS-180][], [GAP-VIS-181][], [GAP-VIS-182][], [GAP-VIS-183][]
+
+- **Related only:** [GAP-CUST-48][]
+
+<a id="shutdown-r2"></a>
+##### [R2](target-state-architecture.md#r2) — Sales Order Process Owner for order-side creation; Sales Operations Manager for signed URLs
+
+- **Related only:** [GAP-CONV-08][], [GAP-PLAT-38][]
+
+<a id="shutdown-r3"></a>
+##### [R3](target-state-architecture.md#r3) — Sales Order Process Owner with Project Delivery Owner
+
+- **Shutdown:** [GAP-QUOTE-06][], [GAP-QUOTE-07][], [GAP-QUOTE-17][]
+
+<a id="shutdown-r5"></a>
+##### [R5](target-state-architecture.md#r5) — Marketing Operations Manager for channels/mining/reveal; Customer Data Steward for enrichment; Sales Operations Manager for geocoding and shortage notice; Security and Access Owner for privacy
+
+- **Shutdown:** [GAP-ACT-11][], [GAP-ACT-69][], [GAP-ACT-70][], [GAP-ACT-76][], [GAP-ACT-95][], [GAP-ACT-98][], [GAP-CUST-76][], [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-35][], [GAP-LEAD-018][], [GAP-LEAD-021][]
+- [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][], [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-096][], [GAP-LEAD-129][], [GAP-LEAD-130][]
+- [GAP-LEAD-131][], [GAP-LEAD-133][], [GAP-LEAD-134][], [GAP-LEAD-135][], [GAP-PLAT-26][], [GAP-PLAT-29][], [GAP-PLAT-30][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][]
+- [GAP-VIS-044][], [GAP-VIS-045][], [GAP-VIS-046][]
+
+- **Related only:** [GAP-PLAT-74][]
+
+<a id="shutdown-r6"></a>
+##### [R6](target-state-architecture.md#r6) — Sales Operations Manager
+
+- **Shutdown:** [GAP-ACT-71][], [GAP-ACT-72][], [GAP-ACT-73][], [GAP-ACT-74][], [GAP-ACT-80][], [GAP-LEAD-095][], [GAP-LEAD-097][], [GAP-LEAD-098][], [GAP-OUTC-10][], [GAP-OUTC-11][], [GAP-VIS-072][], [GAP-VIS-073][]
+
+- **Related only:** [GAP-CONV-10][]
+
+<a id="shutdown-r7"></a>
+##### [R7](target-state-architecture.md#r7) — Sales Operations Manager for partner portal/grades; Marketing Operations Manager for directories
+
+- **Shutdown:** [GAP-CONV-07][], [GAP-CUST-05][], [GAP-DUPE-36][], [GAP-LEAD-132][], [GAP-PLAT-34][], [GAP-VIS-124][]
+
+<a id="shutdown-r8"></a>
+##### [R8](target-state-architecture.md#r8) — Security and Access Owner with Sales Operations Manager and affected calendar owners
+
+- **Shutdown:** [GAP-PLAT-01][], [GAP-VIS-147][]
+
+<a id="shutdown-r9"></a>
+##### [R9](target-state-architecture.md#r9) — Security and Access Owner for access and purge; Integration Owner for jobs and endpoints
+
+- **Shutdown:** [GAP-VIS-010][]
+
+- **Related only:** [GAP-PLAT-38][]
+
+<a id="shutdown-r10"></a>
+##### [R10](target-state-architecture.md#r10) — Enterprise Architect with Procurement and Vendor Management
+
+- **Shutdown:** [GAP-DUPE-09][], [GAP-DUPE-10][], [GAP-DUPE-35][], [GAP-LEAD-018][], [GAP-LEAD-021][], [GAP-LEAD-050][], [GAP-LEAD-051][], [GAP-LEAD-052][], [GAP-LEAD-053][], [GAP-LEAD-054][], [GAP-LEAD-055][], [GAP-LEAD-056][]
+- [GAP-LEAD-057][], [GAP-LEAD-058][], [GAP-LEAD-134][], [GAP-PLAT-44][], [GAP-PLAT-45][], [GAP-PLAT-57][], [GAP-VIS-039][], [GAP-VIS-040][], [GAP-VIS-041][], [GAP-VIS-042][], [GAP-VIS-043][], [GAP-VIS-044][]
+- [GAP-VIS-045][], [GAP-VIS-046][]
+
+<a id="shutdown-r11"></a>
+##### [R11](target-state-architecture.md#r11) — Enterprise Architect routes final sign-off to each accountable process owner; Security and Access Owner approves disposition with Finance Process Owner where financial
+
+- **Shutdown:** [GAP-ACT-09][], [GAP-ACT-87][], [GAP-ASGN-59][], [GAP-PLAT-105][], [GAP-PLAT-106][], [GAP-PLAT-107][], [GAP-PLAT-112][], [GAP-PLAT-115][], [GAP-PLAT-116][], [GAP-VIS-004][], [GAP-VIS-055][], [GAP-VIS-070][]
+- [GAP-VIS-074][], [GAP-VIS-075][], [GAP-VIS-078][], [GAP-VIS-106][], [GAP-VIS-110][], [GAP-VIS-111][], [GAP-VIS-112][], [GAP-VIS-115][], [GAP-VIS-191][], [GAP-VIS-192][]
+
+[GAP-ACT-02]: #gap-act-02
+[GAP-ACT-08]: #gap-act-08
+[GAP-ACT-09]: #gap-act-09
+[GAP-ACT-10]: #gap-act-10
+[GAP-ACT-11]: #gap-act-11
+[GAP-ACT-16]: #gap-act-16
+[GAP-ACT-20]: #gap-act-20
+[GAP-ACT-21]: #gap-act-21
+[GAP-ACT-28]: #gap-act-28
+[GAP-ACT-42]: #gap-act-42
+[GAP-ACT-49]: #gap-act-49
+[GAP-ACT-50]: #gap-act-50
+[GAP-ACT-52]: #gap-act-52
+[GAP-ACT-67]: #gap-act-67
+[GAP-ACT-69]: #gap-act-69
+[GAP-ACT-70]: #gap-act-70
+[GAP-ACT-71]: #gap-act-71
+[GAP-ACT-72]: #gap-act-72
+[GAP-ACT-73]: #gap-act-73
+[GAP-ACT-74]: #gap-act-74
+[GAP-ACT-75]: #gap-act-75
+[GAP-ACT-76]: #gap-act-76
+[GAP-ACT-80]: #gap-act-80
+[GAP-ACT-81]: #gap-act-81
+[GAP-ACT-87]: #gap-act-87
+[GAP-ACT-88]: #gap-act-88
+[GAP-ACT-89]: #gap-act-89
+[GAP-ACT-95]: #gap-act-95
+[GAP-ACT-96]: #gap-act-96
+[GAP-ACT-97]: #gap-act-97
+[GAP-ACT-98]: #gap-act-98
+[GAP-ASGN-07]: #gap-asgn-07
+[GAP-ASGN-08]: #gap-asgn-08
+[GAP-ASGN-13]: #gap-asgn-13
+[GAP-ASGN-14]: #gap-asgn-14
+[GAP-ASGN-30]: #gap-asgn-30
+[GAP-ASGN-31]: #gap-asgn-31
+[GAP-ASGN-32]: #gap-asgn-32
+[GAP-ASGN-33]: #gap-asgn-33
+[GAP-ASGN-36]: #gap-asgn-36
+[GAP-ASGN-45]: #gap-asgn-45
+[GAP-ASGN-47]: #gap-asgn-47
+[GAP-ASGN-48]: #gap-asgn-48
+[GAP-ASGN-49]: #gap-asgn-49
+[GAP-ASGN-50]: #gap-asgn-50
+[GAP-ASGN-51]: #gap-asgn-51
+[GAP-ASGN-52]: #gap-asgn-52
+[GAP-ASGN-53]: #gap-asgn-53
+[GAP-ASGN-54]: #gap-asgn-54
+[GAP-ASGN-55]: #gap-asgn-55
+[GAP-ASGN-56]: #gap-asgn-56
+[GAP-ASGN-58]: #gap-asgn-58
+[GAP-ASGN-59]: #gap-asgn-59
+[GAP-ASGN-64]: #gap-asgn-64
+[GAP-ASGN-66]: #gap-asgn-66
+[GAP-CONV-02]: #gap-conv-02
+[GAP-CONV-05]: #gap-conv-05
+[GAP-CONV-07]: #gap-conv-07
+[GAP-CONV-08]: #gap-conv-08
+[GAP-CONV-09]: #gap-conv-09
+[GAP-CONV-10]: #gap-conv-10
+[GAP-CONV-11]: #gap-conv-11
+[GAP-CONV-13]: #gap-conv-13
+[GAP-CONV-14]: #gap-conv-14
+[GAP-CONV-24]: #gap-conv-24
+[GAP-CUST-02]: #gap-cust-02
+[GAP-CUST-04]: #gap-cust-04
+[GAP-CUST-05]: #gap-cust-05
+[GAP-CUST-06]: #gap-cust-06
+[GAP-CUST-07]: #gap-cust-07
+[GAP-CUST-08]: #gap-cust-08
+[GAP-CUST-09]: #gap-cust-09
+[GAP-CUST-10]: #gap-cust-10
+[GAP-CUST-12]: #gap-cust-12
+[GAP-CUST-14]: #gap-cust-14
+[GAP-CUST-16]: #gap-cust-16
+[GAP-CUST-17]: #gap-cust-17
+[GAP-CUST-26]: #gap-cust-26
+[GAP-CUST-27]: #gap-cust-27
+[GAP-CUST-29]: #gap-cust-29
+[GAP-CUST-31]: #gap-cust-31
+[GAP-CUST-35]: #gap-cust-35
+[GAP-CUST-46]: #gap-cust-46
+[GAP-CUST-47]: #gap-cust-47
+[GAP-CUST-48]: #gap-cust-48
+[GAP-CUST-49]: #gap-cust-49
+[GAP-CUST-50]: #gap-cust-50
+[GAP-CUST-51]: #gap-cust-51
+[GAP-CUST-52]: #gap-cust-52
+[GAP-CUST-53]: #gap-cust-53
+[GAP-CUST-54]: #gap-cust-54
+[GAP-CUST-55]: #gap-cust-55
+[GAP-CUST-56]: #gap-cust-56
+[GAP-CUST-57]: #gap-cust-57
+[GAP-CUST-58]: #gap-cust-58
+[GAP-CUST-59]: #gap-cust-59
+[GAP-CUST-60]: #gap-cust-60
+[GAP-CUST-61]: #gap-cust-61
+[GAP-CUST-62]: #gap-cust-62
+[GAP-CUST-63]: #gap-cust-63
+[GAP-CUST-64]: #gap-cust-64
+[GAP-CUST-70]: #gap-cust-70
+[GAP-CUST-71]: #gap-cust-71
+[GAP-CUST-72]: #gap-cust-72
+[GAP-CUST-73]: #gap-cust-73
+[GAP-CUST-75]: #gap-cust-75
+[GAP-CUST-76]: #gap-cust-76
+[GAP-CUST-77]: #gap-cust-77
+[GAP-DUPE-03]: #gap-dupe-03
+[GAP-DUPE-07]: #gap-dupe-07
+[GAP-DUPE-08]: #gap-dupe-08
+[GAP-DUPE-09]: #gap-dupe-09
+[GAP-DUPE-10]: #gap-dupe-10
+[GAP-DUPE-19]: #gap-dupe-19
+[GAP-DUPE-25]: #gap-dupe-25
+[GAP-DUPE-27]: #gap-dupe-27
+[GAP-DUPE-31]: #gap-dupe-31
+[GAP-DUPE-32]: #gap-dupe-32
+[GAP-DUPE-33]: #gap-dupe-33
+[GAP-DUPE-34]: #gap-dupe-34
+[GAP-DUPE-35]: #gap-dupe-35
+[GAP-DUPE-36]: #gap-dupe-36
+[GAP-DUPE-37]: #gap-dupe-37
+[GAP-DUPE-38]: #gap-dupe-38
+[GAP-DUPE-39]: #gap-dupe-39
+[GAP-LEAD-006]: #gap-lead-006
+[GAP-LEAD-007]: #gap-lead-007
+[GAP-LEAD-008]: #gap-lead-008
+[GAP-LEAD-009]: #gap-lead-009
+[GAP-LEAD-010]: #gap-lead-010
+[GAP-LEAD-011]: #gap-lead-011
+[GAP-LEAD-012]: #gap-lead-012
+[GAP-LEAD-013]: #gap-lead-013
+[GAP-LEAD-014]: #gap-lead-014
+[GAP-LEAD-015]: #gap-lead-015
+[GAP-LEAD-017]: #gap-lead-017
+[GAP-LEAD-018]: #gap-lead-018
+[GAP-LEAD-019]: #gap-lead-019
+[GAP-LEAD-021]: #gap-lead-021
+[GAP-LEAD-022]: #gap-lead-022
+[GAP-LEAD-024]: #gap-lead-024
+[GAP-LEAD-025]: #gap-lead-025
+[GAP-LEAD-026]: #gap-lead-026
+[GAP-LEAD-027]: #gap-lead-027
+[GAP-LEAD-028]: #gap-lead-028
+[GAP-LEAD-029]: #gap-lead-029
+[GAP-LEAD-030]: #gap-lead-030
+[GAP-LEAD-031]: #gap-lead-031
+[GAP-LEAD-032]: #gap-lead-032
+[GAP-LEAD-033]: #gap-lead-033
+[GAP-LEAD-034]: #gap-lead-034
+[GAP-LEAD-035]: #gap-lead-035
+[GAP-LEAD-036]: #gap-lead-036
+[GAP-LEAD-037]: #gap-lead-037
+[GAP-LEAD-038]: #gap-lead-038
+[GAP-LEAD-039]: #gap-lead-039
+[GAP-LEAD-040]: #gap-lead-040
+[GAP-LEAD-041]: #gap-lead-041
+[GAP-LEAD-042]: #gap-lead-042
+[GAP-LEAD-043]: #gap-lead-043
+[GAP-LEAD-044]: #gap-lead-044
+[GAP-LEAD-045]: #gap-lead-045
+[GAP-LEAD-046]: #gap-lead-046
+[GAP-LEAD-047]: #gap-lead-047
+[GAP-LEAD-048]: #gap-lead-048
+[GAP-LEAD-049]: #gap-lead-049
+[GAP-LEAD-050]: #gap-lead-050
+[GAP-LEAD-051]: #gap-lead-051
+[GAP-LEAD-052]: #gap-lead-052
+[GAP-LEAD-053]: #gap-lead-053
+[GAP-LEAD-054]: #gap-lead-054
+[GAP-LEAD-055]: #gap-lead-055
+[GAP-LEAD-056]: #gap-lead-056
+[GAP-LEAD-057]: #gap-lead-057
+[GAP-LEAD-058]: #gap-lead-058
+[GAP-LEAD-061]: #gap-lead-061
+[GAP-LEAD-062]: #gap-lead-062
+[GAP-LEAD-065]: #gap-lead-065
+[GAP-LEAD-066]: #gap-lead-066
+[GAP-LEAD-067]: #gap-lead-067
+[GAP-LEAD-070]: #gap-lead-070
+[GAP-LEAD-077]: #gap-lead-077
+[GAP-LEAD-078]: #gap-lead-078
+[GAP-LEAD-079]: #gap-lead-079
+[GAP-LEAD-087]: #gap-lead-087
+[GAP-LEAD-088]: #gap-lead-088
+[GAP-LEAD-089]: #gap-lead-089
+[GAP-LEAD-091]: #gap-lead-091
+[GAP-LEAD-092]: #gap-lead-092
+[GAP-LEAD-093]: #gap-lead-093
+[GAP-LEAD-095]: #gap-lead-095
+[GAP-LEAD-096]: #gap-lead-096
+[GAP-LEAD-097]: #gap-lead-097
+[GAP-LEAD-098]: #gap-lead-098
+[GAP-LEAD-099]: #gap-lead-099
+[GAP-LEAD-100]: #gap-lead-100
+[GAP-LEAD-102]: #gap-lead-102
+[GAP-LEAD-103]: #gap-lead-103
+[GAP-LEAD-104]: #gap-lead-104
+[GAP-LEAD-105]: #gap-lead-105
+[GAP-LEAD-120]: #gap-lead-120
+[GAP-LEAD-121]: #gap-lead-121
+[GAP-LEAD-122]: #gap-lead-122
+[GAP-LEAD-123]: #gap-lead-123
+[GAP-LEAD-124]: #gap-lead-124
+[GAP-LEAD-125]: #gap-lead-125
+[GAP-LEAD-126]: #gap-lead-126
+[GAP-LEAD-127]: #gap-lead-127
+[GAP-LEAD-128]: #gap-lead-128
+[GAP-LEAD-129]: #gap-lead-129
+[GAP-LEAD-130]: #gap-lead-130
+[GAP-LEAD-131]: #gap-lead-131
+[GAP-LEAD-132]: #gap-lead-132
+[GAP-LEAD-133]: #gap-lead-133
+[GAP-LEAD-134]: #gap-lead-134
+[GAP-LEAD-135]: #gap-lead-135
+[GAP-LEAD-136]: #gap-lead-136
+[GAP-LEAD-137]: #gap-lead-137
+[GAP-LEAD-138]: #gap-lead-138
+[GAP-LEAD-139]: #gap-lead-139
+[GAP-LEAD-140]: #gap-lead-140
+[GAP-LEAD-141]: #gap-lead-141
+[GAP-LEAD-142]: #gap-lead-142
+[GAP-OUTC-08]: #gap-outc-08
+[GAP-OUTC-09]: #gap-outc-09
+[GAP-OUTC-10]: #gap-outc-10
+[GAP-OUTC-11]: #gap-outc-11
+[GAP-OUTC-13]: #gap-outc-13
+[GAP-OUTC-19]: #gap-outc-19
+[GAP-PLAT-01]: #gap-plat-01
+[GAP-PLAT-02]: #gap-plat-02
+[GAP-PLAT-08]: #gap-plat-08
+[GAP-PLAT-09]: #gap-plat-09
+[GAP-PLAT-10]: #gap-plat-10
+[GAP-PLAT-100]: #gap-plat-100
+[GAP-PLAT-102]: #gap-plat-102
+[GAP-PLAT-103]: #gap-plat-103
+[GAP-PLAT-104]: #gap-plat-104
+[GAP-PLAT-105]: #gap-plat-105
+[GAP-PLAT-106]: #gap-plat-106
+[GAP-PLAT-107]: #gap-plat-107
+[GAP-PLAT-108]: #gap-plat-108
+[GAP-PLAT-109]: #gap-plat-109
+[GAP-PLAT-11]: #gap-plat-11
+[GAP-PLAT-110]: #gap-plat-110
+[GAP-PLAT-111]: #gap-plat-111
+[GAP-PLAT-112]: #gap-plat-112
+[GAP-PLAT-113]: #gap-plat-113
+[GAP-PLAT-114]: #gap-plat-114
+[GAP-PLAT-115]: #gap-plat-115
+[GAP-PLAT-116]: #gap-plat-116
+[GAP-PLAT-117]: #gap-plat-117
+[GAP-PLAT-118]: #gap-plat-118
+[GAP-PLAT-120]: #gap-plat-120
+[GAP-PLAT-121]: #gap-plat-121
+[GAP-PLAT-122]: #gap-plat-122
+[GAP-PLAT-127]: #gap-plat-127
+[GAP-PLAT-128]: #gap-plat-128
+[GAP-PLAT-14]: #gap-plat-14
+[GAP-PLAT-15]: #gap-plat-15
+[GAP-PLAT-16]: #gap-plat-16
+[GAP-PLAT-17]: #gap-plat-17
+[GAP-PLAT-18]: #gap-plat-18
+[GAP-PLAT-19]: #gap-plat-19
+[GAP-PLAT-20]: #gap-plat-20
+[GAP-PLAT-21]: #gap-plat-21
+[GAP-PLAT-22]: #gap-plat-22
+[GAP-PLAT-23]: #gap-plat-23
+[GAP-PLAT-24]: #gap-plat-24
+[GAP-PLAT-25]: #gap-plat-25
+[GAP-PLAT-26]: #gap-plat-26
+[GAP-PLAT-27]: #gap-plat-27
+[GAP-PLAT-28]: #gap-plat-28
+[GAP-PLAT-29]: #gap-plat-29
+[GAP-PLAT-30]: #gap-plat-30
+[GAP-PLAT-31]: #gap-plat-31
+[GAP-PLAT-32]: #gap-plat-32
+[GAP-PLAT-33]: #gap-plat-33
+[GAP-PLAT-34]: #gap-plat-34
+[GAP-PLAT-35]: #gap-plat-35
+[GAP-PLAT-36]: #gap-plat-36
+[GAP-PLAT-37]: #gap-plat-37
+[GAP-PLAT-38]: #gap-plat-38
+[GAP-PLAT-39]: #gap-plat-39
+[GAP-PLAT-40]: #gap-plat-40
+[GAP-PLAT-41]: #gap-plat-41
+[GAP-PLAT-42]: #gap-plat-42
+[GAP-PLAT-43]: #gap-plat-43
+[GAP-PLAT-44]: #gap-plat-44
+[GAP-PLAT-45]: #gap-plat-45
+[GAP-PLAT-46]: #gap-plat-46
+[GAP-PLAT-47]: #gap-plat-47
+[GAP-PLAT-48]: #gap-plat-48
+[GAP-PLAT-49]: #gap-plat-49
+[GAP-PLAT-50]: #gap-plat-50
+[GAP-PLAT-51]: #gap-plat-51
+[GAP-PLAT-52]: #gap-plat-52
+[GAP-PLAT-53]: #gap-plat-53
+[GAP-PLAT-54]: #gap-plat-54
+[GAP-PLAT-55]: #gap-plat-55
+[GAP-PLAT-56]: #gap-plat-56
+[GAP-PLAT-57]: #gap-plat-57
+[GAP-PLAT-58]: #gap-plat-58
+[GAP-PLAT-59]: #gap-plat-59
+[GAP-PLAT-60]: #gap-plat-60
+[GAP-PLAT-61]: #gap-plat-61
+[GAP-PLAT-62]: #gap-plat-62
+[GAP-PLAT-63]: #gap-plat-63
+[GAP-PLAT-64]: #gap-plat-64
+[GAP-PLAT-65]: #gap-plat-65
+[GAP-PLAT-66]: #gap-plat-66
+[GAP-PLAT-67]: #gap-plat-67
+[GAP-PLAT-68]: #gap-plat-68
+[GAP-PLAT-69]: #gap-plat-69
+[GAP-PLAT-70]: #gap-plat-70
+[GAP-PLAT-71]: #gap-plat-71
+[GAP-PLAT-72]: #gap-plat-72
+[GAP-PLAT-73]: #gap-plat-73
+[GAP-PLAT-74]: #gap-plat-74
+[GAP-PLAT-75]: #gap-plat-75
+[GAP-PLAT-77]: #gap-plat-77
+[GAP-PLAT-78]: #gap-plat-78
+[GAP-PLAT-79]: #gap-plat-79
+[GAP-QUOTE-01]: #gap-quote-01
+[GAP-QUOTE-02]: #gap-quote-02
+[GAP-QUOTE-03]: #gap-quote-03
+[GAP-QUOTE-04]: #gap-quote-04
+[GAP-QUOTE-05]: #gap-quote-05
+[GAP-QUOTE-06]: #gap-quote-06
+[GAP-QUOTE-07]: #gap-quote-07
+[GAP-QUOTE-08]: #gap-quote-08
+[GAP-QUOTE-09]: #gap-quote-09
+[GAP-QUOTE-10]: #gap-quote-10
+[GAP-QUOTE-11]: #gap-quote-11
+[GAP-QUOTE-12]: #gap-quote-12
+[GAP-QUOTE-13]: #gap-quote-13
+[GAP-QUOTE-14]: #gap-quote-14
+[GAP-QUOTE-15]: #gap-quote-15
+[GAP-QUOTE-16]: #gap-quote-16
+[GAP-QUOTE-17]: #gap-quote-17
+[GAP-QUOTE-18]: #gap-quote-18
+[GAP-QUOTE-19]: #gap-quote-19
+[GAP-QUOTE-20]: #gap-quote-20
+[GAP-QUOTE-21]: #gap-quote-21
+[GAP-QUOTE-22]: #gap-quote-22
+[GAP-QUOTE-23]: #gap-quote-23
+[GAP-QUOTE-24]: #gap-quote-24
+[GAP-QUOTE-25]: #gap-quote-25
+[GAP-QUOTE-26]: #gap-quote-26
+[GAP-QUOTE-27]: #gap-quote-27
+[GAP-QUOTE-28]: #gap-quote-28
+[GAP-QUOTE-29]: #gap-quote-29
+[GAP-QUOTE-30]: #gap-quote-30
+[GAP-QUOTE-31]: #gap-quote-31
+[GAP-QUOTE-32]: #gap-quote-32
+[GAP-QUOTE-33]: #gap-quote-33
+[GAP-QUOTE-34]: #gap-quote-34
+[GAP-QUOTE-35]: #gap-quote-35
+[GAP-SCORE-19]: #gap-score-19
+[GAP-SCORE-20]: #gap-score-20
+[GAP-SCORE-21]: #gap-score-21
+[GAP-SCORE-22]: #gap-score-22
+[GAP-SCORE-27]: #gap-score-27
+[GAP-SCORE-29]: #gap-score-29
+[GAP-SCORE-44]: #gap-score-44
+[GAP-SCORE-45]: #gap-score-45
+[GAP-STAGE-07]: #gap-stage-07
+[GAP-STAGE-08]: #gap-stage-08
+[GAP-STAGE-20]: #gap-stage-20
+[GAP-STAGE-21]: #gap-stage-21
+[GAP-VIS-004]: #gap-vis-004
+[GAP-VIS-005]: #gap-vis-005
+[GAP-VIS-006]: #gap-vis-006
+[GAP-VIS-010]: #gap-vis-010
+[GAP-VIS-012]: #gap-vis-012
+[GAP-VIS-017]: #gap-vis-017
+[GAP-VIS-018]: #gap-vis-018
+[GAP-VIS-022]: #gap-vis-022
+[GAP-VIS-023]: #gap-vis-023
+[GAP-VIS-024]: #gap-vis-024
+[GAP-VIS-025]: #gap-vis-025
+[GAP-VIS-026]: #gap-vis-026
+[GAP-VIS-027]: #gap-vis-027
+[GAP-VIS-028]: #gap-vis-028
+[GAP-VIS-029]: #gap-vis-029
+[GAP-VIS-030]: #gap-vis-030
+[GAP-VIS-031]: #gap-vis-031
+[GAP-VIS-032]: #gap-vis-032
+[GAP-VIS-033]: #gap-vis-033
+[GAP-VIS-034]: #gap-vis-034
+[GAP-VIS-035]: #gap-vis-035
+[GAP-VIS-036]: #gap-vis-036
+[GAP-VIS-037]: #gap-vis-037
+[GAP-VIS-038]: #gap-vis-038
+[GAP-VIS-039]: #gap-vis-039
+[GAP-VIS-040]: #gap-vis-040
+[GAP-VIS-041]: #gap-vis-041
+[GAP-VIS-042]: #gap-vis-042
+[GAP-VIS-043]: #gap-vis-043
+[GAP-VIS-044]: #gap-vis-044
+[GAP-VIS-045]: #gap-vis-045
+[GAP-VIS-046]: #gap-vis-046
+[GAP-VIS-051]: #gap-vis-051
+[GAP-VIS-055]: #gap-vis-055
+[GAP-VIS-056]: #gap-vis-056
+[GAP-VIS-057]: #gap-vis-057
+[GAP-VIS-058]: #gap-vis-058
+[GAP-VIS-059]: #gap-vis-059
+[GAP-VIS-060]: #gap-vis-060
+[GAP-VIS-070]: #gap-vis-070
+[GAP-VIS-072]: #gap-vis-072
+[GAP-VIS-073]: #gap-vis-073
+[GAP-VIS-074]: #gap-vis-074
+[GAP-VIS-075]: #gap-vis-075
+[GAP-VIS-076]: #gap-vis-076
+[GAP-VIS-078]: #gap-vis-078
+[GAP-VIS-080]: #gap-vis-080
+[GAP-VIS-081]: #gap-vis-081
+[GAP-VIS-082]: #gap-vis-082
+[GAP-VIS-083]: #gap-vis-083
+[GAP-VIS-084]: #gap-vis-084
+[GAP-VIS-085]: #gap-vis-085
+[GAP-VIS-086]: #gap-vis-086
+[GAP-VIS-087]: #gap-vis-087
+[GAP-VIS-088]: #gap-vis-088
+[GAP-VIS-089]: #gap-vis-089
+[GAP-VIS-090]: #gap-vis-090
+[GAP-VIS-091]: #gap-vis-091
+[GAP-VIS-094]: #gap-vis-094
+[GAP-VIS-101]: #gap-vis-101
+[GAP-VIS-102]: #gap-vis-102
+[GAP-VIS-105]: #gap-vis-105
+[GAP-VIS-106]: #gap-vis-106
+[GAP-VIS-110]: #gap-vis-110
+[GAP-VIS-111]: #gap-vis-111
+[GAP-VIS-112]: #gap-vis-112
+[GAP-VIS-115]: #gap-vis-115
+[GAP-VIS-121]: #gap-vis-121
+[GAP-VIS-124]: #gap-vis-124
+[GAP-VIS-125]: #gap-vis-125
+[GAP-VIS-126]: #gap-vis-126
+[GAP-VIS-146]: #gap-vis-146
+[GAP-VIS-147]: #gap-vis-147
+[GAP-VIS-154]: #gap-vis-154
+[GAP-VIS-167]: #gap-vis-167
+[GAP-VIS-175]: #gap-vis-175
+[GAP-VIS-176]: #gap-vis-176
+[GAP-VIS-177]: #gap-vis-177
+[GAP-VIS-178]: #gap-vis-178
+[GAP-VIS-179]: #gap-vis-179
+[GAP-VIS-180]: #gap-vis-180
+[GAP-VIS-181]: #gap-vis-181
+[GAP-VIS-182]: #gap-vis-182
+[GAP-VIS-183]: #gap-vis-183
+[GAP-VIS-184]: #gap-vis-184
+[GAP-VIS-185]: #gap-vis-185
+[GAP-VIS-186]: #gap-vis-186
+[GAP-VIS-187]: #gap-vis-187
+[GAP-VIS-188]: #gap-vis-188
+[GAP-VIS-189]: #gap-vis-189
+[GAP-VIS-190]: #gap-vis-190
+[GAP-VIS-191]: #gap-vis-191
+[GAP-VIS-192]: #gap-vis-192
 
 ### Full assessment by capability
 
@@ -601,6 +2535,7 @@ Part 2
 | <a id="gap-cust-74"></a>[GAP-CUST-74](#trace-gap-cust-74) | Require confirmation before mailbox customer creation | Change | Pending review | Pending |
 | <a id="gap-cust-75"></a>[GAP-CUST-75](#trace-gap-cust-75) | Temporary customer identity copy | Pending review | Pending review | Pending |
 | <a id="gap-cust-76"></a>[GAP-CUST-76](#trace-gap-cust-76) | Transitional visit count and separate drill-down | Pending review | Pending review | Pending |
+| <a id="gap-cust-77"></a>[GAP-CUST-77](#trace-gap-cust-77) | Buyer linkage for settled storefront corrections | Pending review | Pending review | Pending |
 
 <a id="assessment-vis"></a>
 #### Record visibility
@@ -685,7 +2620,7 @@ Part 2
 | <a id="gap-vis-067"></a>[GAP-VIS-067](#trace-gap-vis-067) | Activity delete access | Change | Configure | Proposed |
 | <a id="gap-vis-068"></a>[GAP-VIS-068](#trace-gap-vis-068) | CRM activity plan setup | Change | Configure | Proposed |
 | <a id="gap-vis-069"></a>[GAP-VIS-069](#trace-gap-vis-069) | Core activity type setup | Change | Configure | Proposed |
-| <a id="gap-vis-070"></a>[GAP-VIS-070](#trace-gap-vis-070) | Commercial activity-type setup fit | Change | Pending review | Pending |
+| <a id="gap-vis-070"></a>[GAP-VIS-070](#trace-gap-vis-070) | Quote activity-type setup | Pending review | Pending review | Pending |
 | <a id="gap-vis-071"></a>[GAP-VIS-071](#trace-gap-vis-071) | Email unblock authority | Pending review | Pending review | Pending |
 | <a id="gap-vis-072"></a>[GAP-VIS-072](#trace-gap-vis-072) | Digest report destination | Retire | Pending review | Pending |
 | <a id="gap-vis-073"></a>[GAP-VIS-073](#trace-gap-vis-073) | Digest switch and recipient permissions | Retire | Pending review | Pending |
@@ -812,6 +2747,8 @@ Part 4
 | <a id="gap-vis-188"></a>[GAP-VIS-188](#trace-gap-vis-188) | Final chat member add | Pending review | Pending review | Pending |
 | <a id="gap-vis-189"></a>[GAP-VIS-189](#trace-gap-vis-189) | Temporary chat member add | Pending review | Pending review | Pending |
 | <a id="gap-vis-190"></a>[GAP-VIS-190](#trace-gap-vis-190) | Authority for CRM SMS phone suppression | Pending review | Pending review | Pending |
+| <a id="gap-vis-191"></a>[GAP-VIS-191](#trace-gap-vis-191) | Order activity-type setup | Pending review | Pending review | Pending |
+| <a id="gap-vis-192"></a>[GAP-VIS-192](#trace-gap-vis-192) | Product activity-type setup | Pending review | Pending review | Pending |
 
 <a id="assessment-quote"></a>
 #### Quotation handoff
@@ -854,6 +2791,7 @@ Compare the choices for requesting a draft, linking orders and projects, and ref
 | <a id="gap-quote-32"></a>[GAP-QUOTE-32](#trace-gap-quote-32) | Temporary project default on drafting | Pending review | Pending review | Pending |
 | <a id="gap-quote-33"></a>[GAP-QUOTE-33](#trace-gap-quote-33) | Temporary automatic rebilling reference | Pending review | Pending review | Pending |
 | <a id="gap-quote-34"></a>[GAP-QUOTE-34](#trace-gap-quote-34) | Viewer-scoped tax-inclusive Order gross report; [counts are separate](#gap-quote-21) | Change | Pending review | Pending |
+| <a id="gap-quote-35"></a>[GAP-QUOTE-35](#trace-gap-quote-35) | Same-Order reconfirmation retirement | Pending review | Pending review | Pending |
 
 <a id="assessment-act"></a>
 #### Mail, activities and meetings
@@ -993,7 +2931,7 @@ Part 1
 | <a id="gap-plat-19"></a>[GAP-PLAT-19](#trace-gap-plat-19) | Project delivery system adoption and exit | Pending review | Pending review | Pending |
 | <a id="gap-plat-20"></a>[GAP-PLAT-20](#trace-gap-plat-20) | Salesforce Order release and fulfilment status | Pending review | Pending review | Pending |
 | <a id="gap-plat-21"></a>[GAP-PLAT-21](#trace-gap-plat-21) | Procurement and open commitments | Pending review | Pending review | Pending |
-| <a id="gap-plat-22"></a>[GAP-PLAT-22](#trace-gap-plat-22) | Optional storefront Order publication; commerce-only paid checkout release | Pending review | Pending review | Pending |
+| <a id="gap-plat-22"></a>[GAP-PLAT-22](#trace-gap-plat-22) | Optional storefront Order publication; paid checkout release by commerce only, with [separate original settlement proof](#gap-plat-117) | Pending review | Pending review | Pending |
 | <a id="gap-plat-23"></a>[GAP-PLAT-23](#trace-gap-plat-23) | Loyalty, coupons and discount obligations | Pending review | Pending review | Pending |
 | <a id="gap-plat-24"></a>[GAP-PLAT-24](#trace-gap-plat-24) | Website routes, submissions and intake files | Pending review | Pending review | Pending |
 | <a id="gap-plat-25"></a>[GAP-PLAT-25](#trace-gap-plat-25) | Known visitor attribution | Pending review | Pending review | Pending |
@@ -1032,7 +2970,7 @@ Part 2
 | <a id="gap-plat-53"></a>[GAP-PLAT-53](#trace-gap-plat-53) | Personal task tracking disposition | Pending review | Pending review | Pending |
 | <a id="gap-plat-54"></a>[GAP-PLAT-54](#trace-gap-plat-54) | Learning and completions disposition | Pending review | Pending review | Pending |
 | <a id="gap-plat-55"></a>[GAP-PLAT-55](#trace-gap-plat-55) | Estate inventory and late discoveries | Pending review | Pending review | Pending |
-| <a id="gap-plat-56"></a>[GAP-PLAT-56](#trace-gap-plat-56) | Invoice, credit and payment status return | Pending review | Pending review | Pending |
+| <a id="gap-plat-56"></a>[GAP-PLAT-56](#trace-gap-plat-56) | Seller invoice, credit and payment status | Pending review | Pending review | Pending |
 | <a id="gap-plat-57"></a>[GAP-PLAT-57](#trace-gap-plat-57) | Direct cutover or bounded coexistence | Pending review | Pending review | Pending |
 | <a id="gap-plat-58"></a>[GAP-PLAT-58](#trace-gap-plat-58) | Final commercial access | Pending review | Pending review | Pending |
 | <a id="gap-plat-59"></a>[GAP-PLAT-59](#trace-gap-plat-59) | Optional chat access contract readiness | Pending review | Pending review | Pending |
@@ -1046,7 +2984,7 @@ Part 2
 | <a id="gap-plat-67"></a>[GAP-PLAT-67](#trace-gap-plat-67) | Public vacancy routes | Pending review | Pending review | Pending |
 | <a id="gap-plat-68"></a>[GAP-PLAT-68](#trace-gap-plat-68) | Equipment maintenance and commitments | Pending review | Pending review | Pending |
 | <a id="gap-plat-69"></a>[GAP-PLAT-69](#trace-gap-plat-69) | Meal orders and commitments | Pending review | Pending review | Pending |
-| <a id="gap-plat-70"></a>[GAP-PLAT-70](#trace-gap-plat-70) | Finance authority and legacy ledger exit | Pending review | Pending review | Pending |
+| <a id="gap-plat-70"></a>[GAP-PLAT-70](#trace-gap-plat-70) | Finance ledger adoption and exit | Pending review | Pending review | Pending |
 | <a id="gap-plat-71"></a>[GAP-PLAT-71](#trace-gap-plat-71) | Fulfilment domain adoption and shipment exit | Pending review | Pending review | Pending |
 | <a id="gap-plat-72"></a>[GAP-PLAT-72](#trace-gap-plat-72) | Storefront, checkout and tender exit | Pending review | Pending review | Pending |
 | <a id="gap-plat-73"></a>[GAP-PLAT-73](#trace-gap-plat-73) | Events platform and source booking continuity | Pending review | Pending review | Pending |
@@ -1057,7 +2995,7 @@ Part 2
 | <a id="gap-plat-79"></a>[GAP-PLAT-79](#trace-gap-plat-79) | Ongoing data rights across systems and restores | Pending review | Pending review | Pending |
 | <a id="gap-plat-100"></a>[GAP-PLAT-100](#trace-gap-plat-100) | Temporary quotation extension and durable replay | Pending review | Pending review | Pending |
 | <a id="gap-plat-101"></a>[GAP-PLAT-101](#trace-gap-plat-101) | Scoped final read identities | Pending review | Pending review | Pending |
-| <a id="gap-plat-102"></a>[GAP-PLAT-102](#trace-gap-plat-102) | Quote-time fiscal policy and verification | Pending review | Pending review | Pending |
+| <a id="gap-plat-102"></a>[GAP-PLAT-102](#trace-gap-plat-102) | Controlled manual Finance result | Pending review | Pending review | Pending |
 | <a id="gap-plat-103"></a>[GAP-PLAT-103](#trace-gap-plat-103) | Finance billing-key setup and repair | Pending review | Pending review | Pending |
 | <a id="gap-plat-104"></a>[GAP-PLAT-104](#trace-gap-plat-104) | Committed billing amendment and cancellation with terminal Finance proof | Pending review | Pending review | Pending |
 | <a id="gap-plat-105"></a>[GAP-PLAT-105](#trace-gap-plat-105) | Order–Project link | Pending review | Pending review | Pending |
@@ -1068,6 +3006,22 @@ Part 2
 | <a id="gap-plat-110"></a>[GAP-PLAT-110](#trace-gap-plat-110) | Optional seller loyalty redemption | Pending review | Pending review | Pending |
 | <a id="gap-plat-111"></a>[GAP-PLAT-111](#trace-gap-plat-111) | Controlled Finance source for the [Order gross report](#gap-quote-34) | Pending review | Pending review | Pending |
 | <a id="gap-plat-112"></a>[GAP-PLAT-112](#trace-gap-plat-112) | Order-triggered project and task generation | Pending review | Pending review | Pending |
+| <a id="gap-plat-113"></a>[GAP-PLAT-113](#trace-gap-plat-113) | Customer invoice access | Pending review | Pending review | Pending |
+| <a id="gap-plat-114"></a>[GAP-PLAT-114](#trace-gap-plat-114) | Online invoice payment and [callback exit](target-integration-architecture.md#legacy-invoice-callbacks-exit) | Pending review | Pending review | Pending |
+| <a id="gap-plat-115"></a>[GAP-PLAT-115](#trace-gap-plat-115) | Outsourced-service Order-to-purchase handoff | Pending review | Pending review | Pending |
+| <a id="gap-plat-116"></a>[GAP-PLAT-116](#trace-gap-plat-116) | Delivered-quantity invoice control | Pending review | Pending review | Pending |
+| <a id="gap-plat-117"></a>[GAP-PLAT-117](#trace-gap-plat-117) | Original storefront settlement projection or manual proof | Pending review | Pending review | Pending |
+| <a id="gap-plat-118"></a>[GAP-PLAT-118](#trace-gap-plat-118) | Settled storefront booking provisioning | Pending review | Pending review | Pending |
+| <a id="gap-plat-120"></a>[GAP-PLAT-120](#trace-gap-plat-120) | Seller quote customer signature ([exit](target-integration-architecture.md#legacy-quote-signature-exit)) | Pending review | Pending review | Pending |
+| <a id="gap-plat-121"></a>[GAP-PLAT-121](#trace-gap-plat-121) | Seller quote prepayment ([exit](target-integration-architecture.md#legacy-quote-prepayment-exit)) | Pending review | Pending review | Pending |
+| <a id="gap-plat-122"></a>[GAP-PLAT-122](#trace-gap-plat-122) | Quote-time fiscal policy by entity and type | Pending review | Pending review | Pending |
+
+Part 3
+
+| Gap ID | Topic | Business disposition | Delivery fit | Decision status |
+| --- | --- | --- | --- | --- |
+| <a id="gap-plat-127"></a>[GAP-PLAT-127](#trace-gap-plat-127) | Settled storefront buyer or registration correction exchange | Pending review | Pending review | Pending |
+| <a id="gap-plat-128"></a>[GAP-PLAT-128](#trace-gap-plat-128) | Seller quotation [issued links, views and actions](target-integration-architecture.md#legacy-quote-links-exit) | Pending review | Pending review | Pending |
 
 ### Direct fits
 
@@ -1596,6 +3550,7 @@ Part 2
 | <a id="trace-gap-cust-74"></a>[GAP-CUST-74](#gap-cust-74) | [INT-03](target-integration-architecture.md#int-03); [HLD-08](high-level-design.md#hld-08) | [CRM-BR-464](current-state/business-rules-catalog.md#crm-br-464) |
 | <a id="trace-gap-cust-75"></a>[GAP-CUST-75](#gap-cust-75) | [INT-15](target-integration-architecture.md#int-15); [HLD-08](high-level-design.md#hld-08) | See [GAP-CUST-02](#gap-cust-02) |
 | <a id="trace-gap-cust-76"></a>[GAP-CUST-76](#gap-cust-76) | [INT-21](target-integration-architecture.md#int-21); [INT-44](target-integration-architecture.md#int-44) | See [GAP-CUST-51](#gap-cust-51) |
+| <a id="trace-gap-cust-77"></a>[GAP-CUST-77](#gap-cust-77) | [HLD-08](high-level-design.md#hld-08); [INT-65](target-integration-architecture.md#int-65) | See [GAP-CUST-16](#gap-cust-16) |
 
 <a id="trace-vis"></a>
 #### Record visibility trace
@@ -1680,7 +3635,7 @@ Part 2
 | <a id="trace-gap-vis-067"></a>[GAP-VIS-067](#gap-vis-067) | [HLD-11](high-level-design.md#hld-11); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-528](current-state/business-rules-catalog.md#crm-br-528) |
 | <a id="trace-gap-vis-068"></a>[GAP-VIS-068](#gap-vis-068) | [HLD-11](high-level-design.md#hld-11); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-529](current-state/business-rules-catalog.md#crm-br-529) |
 | <a id="trace-gap-vis-069"></a>[GAP-VIS-069](#gap-vis-069) | [HLD-11](high-level-design.md#hld-11); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-530](current-state/business-rules-catalog.md#crm-br-530) |
-| <a id="trace-gap-vis-070"></a>[GAP-VIS-070](#gap-vis-070) | [HLD-11](high-level-design.md#hld-11); [HLD-10](high-level-design.md#hld-10) | [CRM-BR-531](current-state/business-rules-catalog.md#crm-br-531) |
+| <a id="trace-gap-vis-070"></a>[GAP-VIS-070](#gap-vis-070) | [HLD-11](high-level-design.md#hld-11); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-531](current-state/business-rules-catalog.md#crm-br-531) |
 | <a id="trace-gap-vis-071"></a>[GAP-VIS-071](#gap-vis-071) | [HLD-11](high-level-design.md#hld-11); [HLD-09](high-level-design.md#hld-09); [HLD-13](high-level-design.md#hld-13) | [CRM-BR-532](current-state/business-rules-catalog.md#crm-br-532) |
 | <a id="trace-gap-vis-072"></a>[GAP-VIS-072](#gap-vis-072) | [INT-29](target-integration-architecture.md#int-29); [HLD-12](high-level-design.md#hld-12); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-533](current-state/business-rules-catalog.md#crm-br-533) |
 | <a id="trace-gap-vis-073"></a>[GAP-VIS-073](#gap-vis-073) | [INT-29](target-integration-architecture.md#int-29); [HLD-12](high-level-design.md#hld-12); [HLD-09](high-level-design.md#hld-09) | [CRM-BR-534](current-state/business-rules-catalog.md#crm-br-534) |
@@ -1806,7 +3761,9 @@ Part 4
 | <a id="trace-gap-vis-187"></a>[GAP-VIS-187](#gap-vis-187) | [INT-35](target-integration-architecture.md#int-35); [INT-41](target-integration-architecture.md#int-41) | See [GAP-VIS-035](#gap-vis-035) |
 | <a id="trace-gap-vis-188"></a>[GAP-VIS-188](#gap-vis-188) | [INT-41](target-integration-architecture.md#int-41); [HLD-09](high-level-design.md#hld-09); [HLD-13](high-level-design.md#hld-13) | See [GAP-VIS-033](#gap-vis-033) |
 | <a id="trace-gap-vis-189"></a>[GAP-VIS-189](#gap-vis-189) | [INT-35](target-integration-architecture.md#int-35); [INT-41](target-integration-architecture.md#int-41) | See [GAP-VIS-033](#gap-vis-033) |
-| <a id="trace-gap-vis-190"></a>[GAP-VIS-190](#gap-vis-190) | [INT-23](target-integration-architecture.md#int-23); [HLD-09](high-level-design.md#hld-09); [HLD-11](high-level-design.md#hld-11) | Not applicable |
+| <a id="trace-gap-vis-190"></a>[GAP-VIS-190](#gap-vis-190) | [INT-23](target-integration-architecture.md#int-23); [ARC-03](target-state-architecture.md#sender-authority); [HLD-09](high-level-design.md#hld-09); [HLD-11](high-level-design.md#hld-11) | Not applicable |
+| <a id="trace-gap-vis-191"></a>[GAP-VIS-191](#gap-vis-191) | [HLD-11](high-level-design.md#hld-11); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | See [GAP-VIS-070](#gap-vis-070) |
+| <a id="trace-gap-vis-192"></a>[GAP-VIS-192](#gap-vis-192) | [HLD-11](high-level-design.md#hld-11); [HLD-10](high-level-design.md#hld-10); [HLD-09](high-level-design.md#hld-09) | See [GAP-VIS-070](#gap-vis-070) |
 
 <a id="trace-quote"></a>
 #### Quotation handoff trace
@@ -1849,6 +3806,7 @@ Trace the legacy buyer, draft, confirmation, order, and project rules to the pro
 | <a id="trace-gap-quote-32"></a>[GAP-QUOTE-32](#gap-quote-32) | [INT-16](target-integration-architecture.md#int-16); [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-06](#gap-quote-06) |
 | <a id="trace-gap-quote-33"></a>[GAP-QUOTE-33](#gap-quote-33) | [INT-16](target-integration-architecture.md#int-16); [HLD-10](high-level-design.md#hld-10) | See [GAP-QUOTE-07](#gap-quote-07) |
 | <a id="trace-gap-quote-34"></a>[GAP-QUOTE-34](#gap-quote-34) | [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12); [INT-63](target-integration-architecture.md#int-63); [INT-46](target-integration-architecture.md#int-46) | See [GAP-QUOTE-21](#gap-quote-21) |
+| <a id="trace-gap-quote-35"></a>[GAP-QUOTE-35](#gap-quote-35) | [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 
 <a id="trace-act"></a>
 #### Mail, activities and meetings trace
@@ -1867,7 +3825,7 @@ Part 1
 | <a id="trace-gap-act-06"></a>[GAP-ACT-06](#gap-act-06) | [HLD-11](high-level-design.md#hld-11) | [CRM-BR-124](current-state/business-rules-catalog.md#crm-br-124) |
 | <a id="trace-gap-act-07"></a>[GAP-ACT-07](#gap-act-07) | [HLD-11](high-level-design.md#hld-11) | [CRM-BR-125](current-state/business-rules-catalog.md#crm-br-125) |
 | <a id="trace-gap-act-08"></a>[GAP-ACT-08](#gap-act-08) | [INT-10](target-integration-architecture.md#int-10); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-126](current-state/business-rules-catalog.md#crm-br-126) |
-| <a id="trace-gap-act-09"></a>[GAP-ACT-09](#gap-act-09) | [INT-23](target-integration-architecture.md#int-23); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-127](current-state/business-rules-catalog.md#crm-br-127) |
+| <a id="trace-gap-act-09"></a>[GAP-ACT-09](#gap-act-09) | [INT-23](target-integration-architecture.md#int-23); [ARC-03](target-state-architecture.md#sender-authority); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-127](current-state/business-rules-catalog.md#crm-br-127) |
 | <a id="trace-gap-act-10"></a>[GAP-ACT-10](#gap-act-10) | [INT-27](target-integration-architecture.md#int-27); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-128](current-state/business-rules-catalog.md#crm-br-128) |
 | <a id="trace-gap-act-11"></a>[GAP-ACT-11](#gap-act-11) | [INT-22](target-integration-architecture.md#int-22); [INT-45](target-integration-architecture.md#int-45); [HLD-12](high-level-design.md#hld-12) | [CRM-BR-129](current-state/business-rules-catalog.md#crm-br-129) |
 | <a id="trace-gap-act-12"></a>[GAP-ACT-12](#gap-act-12) | [HLD-11](high-level-design.md#hld-11) | [CRM-BR-130](current-state/business-rules-catalog.md#crm-br-130) |
@@ -1878,7 +3836,7 @@ Part 1
 | <a id="trace-gap-act-17"></a>[GAP-ACT-17](#gap-act-17) | [INT-47](target-integration-architecture.md#int-47); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-656](current-state/business-rules-catalog.md#crm-br-656) |
 | <a id="trace-gap-act-18"></a>[GAP-ACT-18](#gap-act-18) | [HLD-11](high-level-design.md#hld-11) | [CRM-BR-657](current-state/business-rules-catalog.md#crm-br-657) |
 | <a id="trace-gap-act-19"></a>[GAP-ACT-19](#gap-act-19) | [HLD-11](high-level-design.md#hld-11) | [CRM-BR-658](current-state/business-rules-catalog.md#crm-br-658) |
-| <a id="trace-gap-act-20"></a>[GAP-ACT-20](#gap-act-20) | [INT-27](target-integration-architecture.md#int-27); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-659](current-state/business-rules-catalog.md#crm-br-659); [CRM-BR-660](current-state/business-rules-catalog.md#crm-br-660) |
+| <a id="trace-gap-act-20"></a>[GAP-ACT-20](#gap-act-20) | [INT-27](target-integration-architecture.md#int-27); [ARC-03](target-state-architecture.md#sender-authority); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-659](current-state/business-rules-catalog.md#crm-br-659); [CRM-BR-660](current-state/business-rules-catalog.md#crm-br-660) |
 | <a id="trace-gap-act-21"></a>[GAP-ACT-21](#gap-act-21) | [INT-09](target-integration-architecture.md#int-09); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-661](current-state/business-rules-catalog.md#crm-br-661) |
 | <a id="trace-gap-act-22"></a>[GAP-ACT-22](#gap-act-22) | [INT-02](target-integration-architecture.md#int-02); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-662](current-state/business-rules-catalog.md#crm-br-662) |
 | <a id="trace-gap-act-23"></a>[GAP-ACT-23](#gap-act-23) | [INT-02](target-integration-architecture.md#int-02); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-663](current-state/business-rules-catalog.md#crm-br-663) |
@@ -1950,8 +3908,8 @@ Part 2
 | <a id="trace-gap-act-84"></a>[GAP-ACT-84](#gap-act-84) | [HLD-13](high-level-design.md#hld-13); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-733](current-state/business-rules-catalog.md#crm-br-733) |
 | <a id="trace-gap-act-85"></a>[GAP-ACT-85](#gap-act-85) | [HLD-13](high-level-design.md#hld-13); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-734](current-state/business-rules-catalog.md#crm-br-734) |
 | <a id="trace-gap-act-86"></a>[GAP-ACT-86](#gap-act-86) | [HLD-13](high-level-design.md#hld-13); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-735](current-state/business-rules-catalog.md#crm-br-735) |
-| <a id="trace-gap-act-87"></a>[GAP-ACT-87](#gap-act-87) | [INT-23](target-integration-architecture.md#int-23); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-716](current-state/business-rules-catalog.md#crm-br-716) |
-| <a id="trace-gap-act-88"></a>[GAP-ACT-88](#gap-act-88) | [INT-27](target-integration-architecture.md#int-27); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-717](current-state/business-rules-catalog.md#crm-br-717) |
+| <a id="trace-gap-act-87"></a>[GAP-ACT-87](#gap-act-87) | [INT-23](target-integration-architecture.md#int-23); [ARC-03](target-state-architecture.md#sender-authority); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-716](current-state/business-rules-catalog.md#crm-br-716) |
+| <a id="trace-gap-act-88"></a>[GAP-ACT-88](#gap-act-88) | [INT-27](target-integration-architecture.md#int-27); [ARC-03](target-state-architecture.md#sender-authority); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-717](current-state/business-rules-catalog.md#crm-br-717) |
 | <a id="trace-gap-act-89"></a>[GAP-ACT-89](#gap-act-89) | [INT-02](target-integration-architecture.md#int-02); [HLD-11](high-level-design.md#hld-11) | [CRM-BR-669](current-state/business-rules-catalog.md#crm-br-669) |
 | <a id="trace-gap-act-90"></a>[GAP-ACT-90](#gap-act-90) | [INT-02](target-integration-architecture.md#int-02); [HLD-11](high-level-design.md#hld-11) | See [GAP-ACT-02](#gap-act-02) |
 | <a id="trace-gap-act-95"></a>[GAP-ACT-95](#gap-act-95) | [INT-22](target-integration-architecture.md#int-22); [INT-45](target-integration-architecture.md#int-45); [HLD-12](high-level-design.md#hld-12) | [CRM-BR-720](current-state/business-rules-catalog.md#crm-br-720) |
@@ -1989,15 +3947,15 @@ Part 1
 | <a id="trace-gap-plat-19"></a>[GAP-PLAT-19](#gap-plat-19) | [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06); [INT-39](target-integration-architecture.md#int-39) | Uncataloged |
 | <a id="trace-gap-plat-20"></a>[GAP-PLAT-20](#gap-plat-20) | [INT-40](target-integration-architecture.md#int-40); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-21"></a>[GAP-PLAT-21](#gap-plat-21) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
-| <a id="trace-gap-plat-22"></a>[GAP-PLAT-22](#gap-plat-22) | [INT-48](target-integration-architecture.md#int-48); [ARC-02](target-state-architecture.md#arc-02); [INT-38](target-integration-architecture.md#int-38) | Not applicable |
+| <a id="trace-gap-plat-22"></a>[GAP-PLAT-22](#gap-plat-22) | [INT-48](target-integration-architecture.md#int-48); [HLD-10](high-level-design.md#hld-10); [ARC-02](target-state-architecture.md#arc-02); [INT-38](target-integration-architecture.md#int-38) | Not applicable |
 | <a id="trace-gap-plat-23"></a>[GAP-PLAT-23](#gap-plat-23) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-24"></a>[GAP-PLAT-24](#gap-plat-24) | [INT-01](target-integration-architecture.md#int-01); [ARC-02](target-state-architecture.md#arc-02) | Uncataloged |
 | <a id="trace-gap-plat-25"></a>[GAP-PLAT-25](#gap-plat-25) | [INT-44](target-integration-architecture.md#int-44); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-26"></a>[GAP-PLAT-26](#gap-plat-26) | [INT-41](target-integration-architecture.md#int-41); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-27"></a>[GAP-PLAT-27](#gap-plat-27) | [INT-42](target-integration-architecture.md#int-42); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-28"></a>[GAP-PLAT-28](#gap-plat-28) | [INT-43](target-integration-architecture.md#int-43); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
-| <a id="trace-gap-plat-29"></a>[GAP-PLAT-29](#gap-plat-29) | [INT-45](target-integration-architecture.md#int-45); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
-| <a id="trace-gap-plat-30"></a>[GAP-PLAT-30](#gap-plat-30) | [INT-45](target-integration-architecture.md#int-45); [ARC-02](target-state-architecture.md#arc-02) | Uncataloged |
+| <a id="trace-gap-plat-29"></a>[GAP-PLAT-29](#gap-plat-29) | [INT-45](target-integration-architecture.md#int-45); [ARC-03](target-state-architecture.md#sender-authority); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
+| <a id="trace-gap-plat-30"></a>[GAP-PLAT-30](#gap-plat-30) | [INT-45](target-integration-architecture.md#int-45); [ARC-03](target-state-architecture.md#sender-authority); [ARC-02](target-state-architecture.md#arc-02) | Uncataloged |
 | <a id="trace-gap-plat-31"></a>[GAP-PLAT-31](#gap-plat-31) | [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-32"></a>[GAP-PLAT-32](#gap-plat-32) | [INT-46](target-integration-architecture.md#int-46); [ARC-03](target-state-architecture.md#arc-03) | Uncataloged |
 | <a id="trace-gap-plat-33"></a>[GAP-PLAT-33](#gap-plat-33) | [ARC-03](target-state-architecture.md#arc-03); [HLD-12](high-level-design.md#hld-12) | Not applicable |
@@ -2028,7 +3986,7 @@ Part 2
 | <a id="trace-gap-plat-53"></a>[GAP-PLAT-53](#gap-plat-53) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-54"></a>[GAP-PLAT-54](#gap-plat-54) | [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
 | <a id="trace-gap-plat-55"></a>[GAP-PLAT-55](#gap-plat-55) | [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
-| <a id="trace-gap-plat-56"></a>[GAP-PLAT-56](#gap-plat-56) | [INT-38](target-integration-architecture.md#int-38); [ARC-03](target-state-architecture.md#arc-03); [INT-48](target-integration-architecture.md#int-48) | Not applicable |
+| <a id="trace-gap-plat-56"></a>[GAP-PLAT-56](#gap-plat-56) | [INT-38](target-integration-architecture.md#int-38); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-57"></a>[GAP-PLAT-57](#gap-plat-57) | [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
 | <a id="trace-gap-plat-58"></a>[GAP-PLAT-58](#gap-plat-58) | [HLD-09](high-level-design.md#hld-09); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-59"></a>[GAP-PLAT-59](#gap-plat-59) | [INT-41](target-integration-architecture.md#int-41); [HLD-09](high-level-design.md#hld-09) | Not applicable |
@@ -2053,7 +4011,7 @@ Part 2
 | <a id="trace-gap-plat-79"></a>[GAP-PLAT-79](#gap-plat-79) | [ARC-06](target-state-architecture.md#arc-06); [ARC-05](target-state-architecture.md#arc-05) | Not applicable |
 | <a id="trace-gap-plat-100"></a>[GAP-PLAT-100](#gap-plat-100) | [INT-16](target-integration-architecture.md#int-16); [INT-15](target-integration-architecture.md#int-15); [INT-17](target-integration-architecture.md#int-17); [INT-18](target-integration-architecture.md#int-18); [INT-19](target-integration-architecture.md#int-19); [INT-20](target-integration-architecture.md#int-20); [ARC-04](target-state-architecture.md#arc-04) | Not applicable |
 | <a id="trace-gap-plat-101"></a>[GAP-PLAT-101](#gap-plat-101) | [ARC-04](target-state-architecture.md#arc-04); [HLD-09](high-level-design.md#hld-09); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
-| <a id="trace-gap-plat-102"></a>[GAP-PLAT-102](#gap-plat-102) | [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-102"></a>[GAP-PLAT-102](#gap-plat-102) | [INT-64](target-integration-architecture.md#int-64); [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-103"></a>[GAP-PLAT-103](#gap-plat-103) | [INT-37](target-integration-architecture.md#int-37); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
 | <a id="trace-gap-plat-104"></a>[GAP-PLAT-104](#gap-plat-104) | [INT-37](target-integration-architecture.md#int-37); [HLD-10](high-level-design.md#hld-10); [INT-38](target-integration-architecture.md#int-38) | Not applicable |
 | <a id="trace-gap-plat-105"></a>[GAP-PLAT-105](#gap-plat-105) | [INT-39](target-integration-architecture.md#int-39); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
@@ -2063,7 +4021,23 @@ Part 2
 | <a id="trace-gap-plat-109"></a>[GAP-PLAT-109](#gap-plat-109) | [INT-40](target-integration-architecture.md#int-40); [ARC-02](target-state-architecture.md#arc-02) | Not applicable |
 | <a id="trace-gap-plat-110"></a>[GAP-PLAT-110](#gap-plat-110) | [INT-62](target-integration-architecture.md#int-62); [ARC-02](target-state-architecture.md#arc-02); [ARC-06](target-state-architecture.md#arc-06) | Not applicable |
 | <a id="trace-gap-plat-111"></a>[GAP-PLAT-111](#gap-plat-111) | [INT-63](target-integration-architecture.md#int-63); [HLD-10](high-level-design.md#hld-10); [HLD-12](high-level-design.md#hld-12) | Not applicable |
-| <a id="trace-gap-plat-112"></a>[GAP-PLAT-112](#gap-plat-112) | [ARC-06](target-state-architecture.md#arc-06); [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-112"></a>[GAP-PLAT-112](#gap-plat-112) | [ARC-06](target-state-architecture.md#arc-06); [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03); [HLD-10](high-level-design.md#hld-10) | Uncataloged |
+| <a id="trace-gap-plat-113"></a>[GAP-PLAT-113](#gap-plat-113) | [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
+| <a id="trace-gap-plat-114"></a>[GAP-PLAT-114](#gap-plat-114) | [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
+| <a id="trace-gap-plat-115"></a>[GAP-PLAT-115](#gap-plat-115) | [ARC-06](target-state-architecture.md#arc-06); [ARC-02](target-state-architecture.md#arc-02); [ARC-03](target-state-architecture.md#arc-03) | Uncataloged |
+| <a id="trace-gap-plat-116"></a>[GAP-PLAT-116](#gap-plat-116) | [ARC-06](target-state-architecture.md#arc-06); [ARC-03](target-state-architecture.md#arc-03); [ARC-02](target-state-architecture.md#arc-02) | Uncataloged |
+| <a id="trace-gap-plat-117"></a>[GAP-PLAT-117](#gap-plat-117) | [INT-38](target-integration-architecture.md#int-38); [INT-48](target-integration-architecture.md#int-48); [ARC-03](target-state-architecture.md#arc-03) | Not applicable |
+| <a id="trace-gap-plat-118"></a>[GAP-PLAT-118](#gap-plat-118) | [INT-65](target-integration-architecture.md#int-65); [ARC-03](target-state-architecture.md#arc-03) | Uncataloged |
+| <a id="trace-gap-plat-120"></a>[GAP-PLAT-120](#gap-plat-120) | [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
+| <a id="trace-gap-plat-121"></a>[GAP-PLAT-121](#gap-plat-121) | [HLD-10](high-level-design.md#hld-10); [ARC-03](target-state-architecture.md#arc-03); [ARC-06](target-state-architecture.md#arc-06) | Uncataloged |
+| <a id="trace-gap-plat-122"></a>[GAP-PLAT-122](#gap-plat-122) | [ARC-03](target-state-architecture.md#arc-03); [HLD-10](high-level-design.md#hld-10) | Not applicable |
+
+Part 3
+
+| Gap ID | Target design references | Legacy rule IDs |
+| --- | --- | --- |
+| <a id="trace-gap-plat-127"></a>[GAP-PLAT-127](#gap-plat-127) | [INT-65](target-integration-architecture.md#int-65) | Uncataloged |
+| <a id="trace-gap-plat-128"></a>[GAP-PLAT-128](#gap-plat-128) | [ARC-06](target-state-architecture.md#dec-04-quote-links) | Uncataloged |
 
 ### Baseline and evidence limits
 
@@ -2084,7 +4058,7 @@ Part 2
 
 ### How the counts were derived
 
-Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 47 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 41 rows are `Uncataloged` and 52 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order. The 448 decommissioning rows are counted once each by the literal `Blocks decommissioning:` segment; a row can qualify without blocking implementation.
+Each CSV row contributes once to disposition, fit and status. A direct fit is both Keep and Standard; all other rows count as material. Active-rule counts use the 730 IDs in the catalog CSV, not the number of gap rows. Primary rows assign real rule IDs once. 50 cross-reference rows (`See`) reuse primary assignments without recounting their IDs; 52 rows are `Uncataloged` and 53 are `Not applicable` to the legacy inventory. The appendix shows primary design references first and preserves companion references in CSV order. The 463 decommissioning rows are counted once each by the literal `Blocks decommissioning:` segment; a row can qualify without blocking implementation.
 
 ### Assumptions and open decisions
 
