@@ -343,7 +343,7 @@ Selected criteria follow gate order (Implementation plan, Blitzy transformation 
 | Term | Meaning or reference |
 | --- | --- |
 | Parity | First use in [Functional parity matrix](#functional-parity-matrix). |
-| Case | First use in [Functional parity matrix](#functional-parity-matrix). |
+| Case | Defined in [Functional parity matrix](#functional-parity-matrix). |
 | Check | One comparison of a specific expected outcome. |
 | Expectation basis | The source or test assertion that supports a planned Odoo outcome, not a result. |
 | Disposition | Business rules and security, Business rules catalog. |

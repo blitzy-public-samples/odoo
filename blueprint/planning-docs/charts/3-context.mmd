@@ -36,7 +36,7 @@ flowchart TB
     end
 
     Users -->|"Role-based access"| Target
-    Quoting <-->|"To Salesforce:<br/>quotation link and<br/>linked sales information<br/>To Odoo: quotation handoff"| Quotations
+    Quoting <-->|"To Odoo: quotation handoff<br/>To Salesforce: linked sales<br/>information (INT-17)"| Quotations
     Integrations <-->|"CRM exchanges"| Channels
     Mail -->|"Inbound mail"| Integrations
     Integrations <--> PaidData

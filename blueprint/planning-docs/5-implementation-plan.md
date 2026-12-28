@@ -626,7 +626,7 @@ P1 and P2 deliver the full 47-rule sample and reusable runtime in `crm`, `websit
 
 ### Whitebox building block view
 
-Nine proposed building blocks replace the sample's Odoo behavior and work with modules not yet moved. See Target design, High-level design.
+Nine proposed building blocks replace the sample's Odoo behavior and work with modules not yet moved. Target design, High-level design, covers the full estate.
 
 | Building block (Salesforce capability component) | Responsibility in target codebase | Dependencies |
 | --- | --- | --- |
