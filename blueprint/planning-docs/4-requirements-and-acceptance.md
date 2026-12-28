@@ -358,7 +358,7 @@ Selected criteria follow gate order, then criterion ID.
 | --- | --- | --- |
 | SRC-01 | `docs/current-state/business-rules-catalog.csv` at `8fb12c99bfa`: L1 to L731; selectors `owner_role`, `characterization_scenario`, CRM-BR-097, CRM-BR-098, CRM-BR-099, CRM-BR-388, CRM-BR-418. | VERIFIED |
 | SRC-02 | `docs/current-state/business-rules-catalog.md` at `8fb12c99bfa`: L1005 to L1043 and L1107. | VERIFIED |
-| SRC-03 | `addons/crm/models/crm_lead.py`: L286 to L300, L388 to L478, L658 to L678, L777 to L784, L1320 to L1326, L1814 to L1858, L1860 to L1882 and L1950 to L1963. | VERIFIED |
+| SRC-03 | `addons/crm/models/crm_lead.py`: L286 to L300, L339 to L349, L388 to L478, L658 to L678, L777 to L784, L1320 to L1326, L1814 to L1858, L1860 to L1882 and L1950 to L1963. | VERIFIED |
 | SRC-04 | `addons/crm/security/ir.access.csv`: L3 to L5 and L27. | VERIFIED |
 | SRC-05 | `addons/crm/tests/test_crm_lead_convert.py`: L102 to L150, L175 to L192, L249 to L260 and L518 to L560. | VERIFIED |
 | SRC-06 | `addons/crm/tests/test_crm_lead_convert_mass.py`: L11 to L16, L25 to L58, L60 to L110, L133 to L157 and L187 to L209. | VERIFIED |
