@@ -1,0 +1,16 @@
+milestone_id,step,workstream,with_blitzy_finish,without_blitzy_finish,exit_criterion
+M-01,1,Proof slice,to be verified,to be verified,The sandbox record compares all seven PC-001 checks; every difference has a classification. No check can move. Unassigned-record and cross-company access remain outside this gate.
+M-02,2,"Sample, first pass",to be verified,to be verified,"All 12 checks in BL-002 to BL-004 are accepted; BL-021 and BL-022 are ready. Of the other 18 first-pass checks, only those in these items may move to step 3: BL-006 to BL-009; BL-013; BL-014; BL-016. A move requires an undecided rule or a missing Odoo outcome. Every other first-pass check is recorded; each move is listed at closure."
+M-03,3,"Sample, remainder",to be verified,to be verified,First project complete: Every sample check has a recorded comparison or an approved rule retirement. Sample data and the bridge reconcile; sample sign-off at SM-06 closes M-03.
+M-04,4,"Wave 1, Lead and opportunity management",to be verified,to be verified,Wave requirements are accepted; leads and opportunities reconcile.
+M-05,5,"Wave 2, Accounts and contacts",to be verified,to be verified,Customer and partner records reconcile; partner access reconciles to the approved model.
+M-06,6,"Wave 3, Quoting and connected workflows",to be verified,to be verified,The quotation handoff meets the approved acceptance criteria.
+M-07,7,"Wave 4, Integrations",to be verified,to be verified,Each confirmed channel meets its acceptance criteria.
+M-08,8,Cross-cutting,to be verified,to be verified,"M-07 closes. Acceptance covers reference data, access and automation across domains; the full sandbox data rehearsal reconciles."
+M-09,9,Acceptance and handoff,to be verified,to be verified,Every in-scope capability has an approved disposition; the business accepts the sandbox evidence and signs off.
+SM-01,1,Proof slice,to be verified,to be verified,All seven sandbox checks are recorded and compared with the Odoo form outcomes.
+SM-02,2,"Sample, first pass",to be verified,to be verified,All 12 checks in BL-002 to BL-004 are accepted.
+SM-03,2,"Sample, first pass",to be verified,to be verified,Each of the other 18 first-pass checks is recorded or listed for step 3 under the M-02 deferral rule.
+SM-04,3,"Sample, remainder",to be verified,to be verified,Exception and partner checks are recorded or covered by approved rule retirements. Route checks are recorded if the route is retained; otherwise its retirement requires approval.
+SM-05,3,"Sample, remainder",to be verified,to be verified,Sample records and relationships reconcile; bridge exchanges reconcile under the interim data authority.
+SM-06,3,"Sample, remainder",to be verified,to be verified,The full sample evidence is accepted under BL-024. This sign-off closes M-03.

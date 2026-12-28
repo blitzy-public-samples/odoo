@@ -1,0 +1,18 @@
+name,value,unit,source
+codebase and data estate,"26 estate modules with 29 declared links; 730 catalog rules across 11 capabilities, all pending review; 34 CRM access rows. Source lines, source files, models, fields and relationships: to be verified.",scope,"AAP §§0.3.1–0.3.2; estate add-on manifests (depends), including addons/crm/__manifest__.py:L11–L23; addons/crm/security/ir.access.csv:L2–L35; docs/current-state/business-rules-catalog.csv at 8fb12c99bfa28269ac9834db3125e66a7496007e; blueprint/planning-docs/data/5-module-inventory.csv. No measured code size or complete schema inventory supplied."
+benchmark slice,to be verified,source lines,No benchmark slice definition or measured slice size supplied.
+benchmark total duration,to be verified,calendar days,No benchmark run record or total elapsed duration supplied.
+source behavior and dependency analysis duration,to be verified,calendar days,No elapsed duration supplied for the benchmark analysis stage.
+target configuration and custom implementation duration,to be verified,calendar days,No elapsed duration supplied for the benchmark implementation stage.
+data reconciliation and parity verification duration,to be verified,calendar days,No elapsed duration supplied for the benchmark verification stage.
+benchmark hours Without Blitzy,to be verified,person-hours,No integrator engineering hours supplied for the same benchmark slice.
+benchmark hours With Blitzy,to be verified,person-hours,No engineering review hours supplied for the autonomous benchmark slice.
+first project,"P1 plus P2 through M-03: the whole lead-to-opportunity conversion sample, including reusable runtime; 47 selected rules and 24 proposed backlog items. Source lines and source files: to be verified.",scope,"AAP §§0.3.3, 0.4.2 and 0.5.1; docs/current-state/business-rules-catalog.md:L1107 and docs/current-state/business-rules-catalog.csv at 8fb12c99bfa28269ac9834db3125e66a7496007e; blueprint/planning-docs/data/5-backlog.csv. No source size supplied for the sample."
+target stack,Salesforce Lightning with approved retained-system boundaries; standard features and declarative configuration first; custom components and integrations only where justified.,platform,AAP §§0.4.4 and 0.5.2; Implementation plan: Codebase boundary and benchmark.
+target branch,to be verified,branch,"No target branch supplied. sfdc-blueprint is the documentation branch, not the target."
+phase basis,none,phase inputs,No phase spans or fixed engineering hours supplied for either approach.
+parallel pipelines,to be verified,pipelines,No parallel-pipeline count supplied for autonomous execution.
+staffing,not given,staffing inputs,No staffing inputs supplied for either approach.
+hours per FTE-month,to be verified,person-hours per FTE-month,No hours per full-time-equivalent month supplied.
+sequence step length,to be verified,elapsed time per step,No sequence step duration supplied.
+boundary exclusions,"Production deployment, live cutover and hypercare are excluded from both approaches. Both cover the same codebase and schema work through sandbox acceptance: source behavior and dependency analysis, target fit-gap, configuration and custom implementation, migration tooling, interface adaptation and parity verification.",scope,"AAP §§0.4.2 and 0.5.1; Implementation plan: Codebase boundary and benchmark. Cross-cutting starts in step 2 and closes at M-08 under the same gates for both approaches."
