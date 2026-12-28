@@ -56,12 +56,12 @@
               "field": "column",
               "type": "ordinal",
               "scale": {"domain": [1, 2, 3], "paddingInner": 0, "paddingOuter": 0},
-              "axis": {"orient": "top", "title": null, "domain": false, "ticks": false, "labelPadding": 8}
+              "axis": {"orient": "top", "title": null, "domain": false, "ticks": false, "labelAngle": 0, "labelPadding": 8}
             }
           }
         },
         {
-          "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 220, "color": "#E69F00"},
+          "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 220, "color": "#E69F00", "opacity": 1},
           "encoding": {
             "x": {"field": "step", "type": "ordinal"},
             "tooltip": [
