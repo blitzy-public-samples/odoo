@@ -32,15 +32,15 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 1,M-01,interface,INT-14,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 1,M-01,interface,INT-15,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 1,M-01,interface,INT-16,,current,Wave 2 interim enrichment not yet started,M-07 closes
-1,M-01,interface,INT-17,,current,not stated in the plan,Current form until M-06 closes
-1,M-01,interface,INT-18,,current,not stated in the plan,Current form until M-06 closes
-1,M-01,interface,INT-19,,current,not stated in the plan,Current form until M-05 closes
-1,M-01,interface,INT-20,,current,not stated in the plan,Current form until M-07 closes
-1,M-01,interface,INT-21,,current,not stated in the plan,Current form until M-07 closes
+1,M-01,interface,INT-17,,current,No separate interim provision,Current form until M-06 closes
+1,M-01,interface,INT-18,,current,No separate interim provision,Current form until M-06 closes
+1,M-01,interface,INT-19,,current,No separate interim provision,Current form until M-05 closes
+1,M-01,interface,INT-20,,current,No separate interim provision,Current form until M-07 closes
+1,M-01,interface,INT-21,,current,No separate interim provision,Current form until M-07 closes
 1,M-01,interface,INT-22,,current,Interim provision not yet started,M-06 closes
-1,M-01,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
-1,M-01,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
-1,M-01,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
+1,M-01,interface,INT-23,,current,No separate interim provision,Current form until M-08 closes
+1,M-01,interface,INT-24,,current,No separate interim provision,Current form until M-08 closes
+1,M-01,interface,INT-25,,current,No separate interim provision,Current form until M-08 closes
 2,M-02,capability,Lead and opportunity creation,Odoo,,Odoo retains authority,M-04 closes
 2,M-02,capability,Stage transitions,Odoo,,Odoo retains authority,M-04 closes
 2,M-02,capability,Won and lost outcomes,Odoo,,Odoo retains authority,M-04 closes
@@ -74,15 +74,15 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 2,M-02,interface,INT-14,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 2,M-02,interface,INT-15,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 2,M-02,interface,INT-16,,current,Wave 2 interim enrichment not yet started,M-07 closes
-2,M-02,interface,INT-17,,current,not stated in the plan,Current form until M-06 closes
-2,M-02,interface,INT-18,,current,not stated in the plan,Current form until M-06 closes
-2,M-02,interface,INT-19,,current,not stated in the plan,Current form until M-05 closes
-2,M-02,interface,INT-20,,current,not stated in the plan,Current form until M-07 closes
-2,M-02,interface,INT-21,,current,not stated in the plan,Current form until M-07 closes
+2,M-02,interface,INT-17,,current,No separate interim provision,Current form until M-06 closes
+2,M-02,interface,INT-18,,current,No separate interim provision,Current form until M-06 closes
+2,M-02,interface,INT-19,,current,No separate interim provision,Current form until M-05 closes
+2,M-02,interface,INT-20,,current,No separate interim provision,Current form until M-07 closes
+2,M-02,interface,INT-21,,current,No separate interim provision,Current form until M-07 closes
 2,M-02,interface,INT-22,,current,Interim provision not yet started,M-06 closes
-2,M-02,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
-2,M-02,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
-2,M-02,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
+2,M-02,interface,INT-23,,current,No separate interim provision,Current form until M-08 closes
+2,M-02,interface,INT-24,,current,No separate interim provision,Current form until M-08 closes
+2,M-02,interface,INT-25,,current,No separate interim provision,Current form until M-08 closes
 3,M-03,capability,Lead and opportunity creation,Odoo,,Odoo retains authority,M-04 closes
 3,M-03,capability,Stage transitions,Odoo,,Odoo retains authority,M-04 closes
 3,M-03,capability,Won and lost outcomes,Odoo,,Odoo retains authority,M-04 closes
@@ -116,27 +116,27 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 3,M-03,interface,INT-14,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 3,M-03,interface,INT-15,,current,Bridge forwarding not yet started; Odoo channels remain current,M-07 closes
 3,M-03,interface,INT-16,,current,Wave 2 interim enrichment not yet started,M-07 closes
-3,M-03,interface,INT-17,,current,not stated in the plan,Current form until M-06 closes
-3,M-03,interface,INT-18,,current,not stated in the plan,Current form until M-06 closes
-3,M-03,interface,INT-19,,current,not stated in the plan,Current form until M-05 closes
-3,M-03,interface,INT-20,,current,not stated in the plan,Current form until M-07 closes
-3,M-03,interface,INT-21,,current,not stated in the plan,Current form until M-07 closes
+3,M-03,interface,INT-17,,current,No separate interim provision,Current form until M-06 closes
+3,M-03,interface,INT-18,,current,No separate interim provision,Current form until M-06 closes
+3,M-03,interface,INT-19,,current,No separate interim provision,Current form until M-05 closes
+3,M-03,interface,INT-20,,current,No separate interim provision,Current form until M-07 closes
+3,M-03,interface,INT-21,,current,No separate interim provision,Current form until M-07 closes
 3,M-03,interface,INT-22,,current,Interim provision not yet started,M-06 closes
-3,M-03,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
-3,M-03,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
-3,M-03,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
-4,M-04,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-4,M-04,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
+3,M-03,interface,INT-23,,current,No separate interim provision,Current form until M-08 closes
+3,M-03,interface,INT-24,,current,No separate interim provision,Current form until M-08 closes
+3,M-03,interface,INT-25,,current,No separate interim provision,Current form until M-08 closes
+4,M-04,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+4,M-04,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
 4,M-04,capability,Customer linkage,Odoo,,Odoo retains authority,M-05 closes
 4,M-04,capability,Quotation handoff,Odoo,,Odoo retains authority,M-06 closes
 4,M-04,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
-4,M-04,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
+4,M-04,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
 4,M-04,data,Customers and contacts,Odoo,,Odoo retains authority,M-05 closes
 4,M-04,data,"CRM teams, users, companies, tags and campaigns",Odoo,,Odoo retains authority,M-08 closes
 4,M-04,data,CRM role membership and company assignments,Odoo,,Odoo retains authority,M-08 closes
@@ -146,10 +146,10 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 4,M-04,interface,INT-02,,target,Odoo retains customer authority; Salesforce sends new customers and email and phone changes to Odoo through the bridge,M-05 closes
 4,M-04,interface,INT-03,,current,Odoo quotations through the bridge,M-06 closes
 4,M-04,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
-4,M-04,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
+4,M-04,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
 4,M-04,interface,INT-06,,target,Odoo portal for partner records; loaded records only in the Salesforce sandbox,M-05 closes
-4,M-04,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-4,M-04,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
+4,M-04,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+4,M-04,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
 4,M-04,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
 4,M-04,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
 4,M-04,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
@@ -167,31 +167,31 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 4,M-04,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
 4,M-04,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
 4,M-04,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
-5,M-05,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,capability,Customer linkage,Salesforce,,No separate interim provision,Authority transferred at M-05
+5,M-05,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,capability,Customer linkage,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
 5,M-05,capability,Quotation handoff,Odoo,,Odoo retains authority,M-06 closes
 5,M-05,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
-5,M-05,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
-5,M-05,data,Customers and contacts,Salesforce,,No separate interim provision,Authority transferred at M-05
+5,M-05,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+5,M-05,data,Customers and contacts,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
 5,M-05,data,"CRM teams, users, companies, tags and campaigns",Odoo,,Odoo retains authority,M-08 closes
 5,M-05,data,CRM role membership and company assignments,Odoo,,Odoo retains authority,M-08 closes
 5,M-05,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 5,M-05,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
-5,M-05,interface,INT-01,,target,Interim provision ended,Ended at M-05; target form continues
-5,M-05,interface,INT-02,,target,Interim provision ended,Ended at M-05; target form continues
+5,M-05,interface,INT-01,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+5,M-05,interface,INT-02,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
 5,M-05,interface,INT-03,,current,Odoo quotations through the bridge,M-06 closes
 5,M-05,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
-5,M-05,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
-5,M-05,interface,INT-06,,target,Interim provision ended,Ended at M-05; target form continues
-5,M-05,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-5,M-05,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
+5,M-05,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
+5,M-05,interface,INT-06,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+5,M-05,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+5,M-05,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
 5,M-05,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
 5,M-05,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
 5,M-05,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
@@ -209,31 +209,31 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 5,M-05,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
 5,M-05,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
 5,M-05,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
-6,M-06,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,capability,Customer linkage,Salesforce,,No separate interim provision,Authority transferred at M-05
-6,M-06,capability,Quotation handoff,Salesforce,,No separate interim provision,Authority transferred at M-06
+6,M-06,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,capability,Customer linkage,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+6,M-06,capability,Quotation handoff,Salesforce,,No separate interim provision,Salesforce takes authority when M-06 closes
 6,M-06,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
-6,M-06,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
-6,M-06,data,Customers and contacts,Salesforce,,No separate interim provision,Authority transferred at M-05
+6,M-06,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+6,M-06,data,Customers and contacts,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
 6,M-06,data,"CRM teams, users, companies, tags and campaigns",Odoo,,Odoo retains authority,M-08 closes
 6,M-06,data,CRM role membership and company assignments,Odoo,,Odoo retains authority,M-08 closes
 6,M-06,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 6,M-06,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
-6,M-06,interface,INT-01,,target,Interim provision ended,Ended at M-05; target form continues
-6,M-06,interface,INT-02,,target,Interim provision ended,Ended at M-05; target form continues
-6,M-06,interface,INT-03,,target,Interim provision ended,Ended at M-06; target form continues
+6,M-06,interface,INT-01,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+6,M-06,interface,INT-02,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+6,M-06,interface,INT-03,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 6,M-06,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
-6,M-06,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
-6,M-06,interface,INT-06,,target,Interim provision ended,Ended at M-05; target form continues
-6,M-06,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-6,M-06,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
+6,M-06,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
+6,M-06,interface,INT-06,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+6,M-06,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+6,M-06,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
 6,M-06,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
 6,M-06,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
 6,M-06,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
@@ -247,133 +247,133 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 6,M-06,interface,INT-19,,target,No separate interim provision,Not applicable
 6,M-06,interface,INT-20,,current,not stated in the plan,Current form until M-07 closes
 6,M-06,interface,INT-21,,current,not stated in the plan,Current form until M-07 closes
-6,M-06,interface,INT-22,,target,Interim provision ended,Ended at M-06; target form continues
+6,M-06,interface,INT-22,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 6,M-06,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
 6,M-06,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
 6,M-06,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
-7,M-07,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,capability,Customer linkage,Salesforce,,No separate interim provision,Authority transferred at M-05
-7,M-07,capability,Quotation handoff,Salesforce,,No separate interim provision,Authority transferred at M-06
+7,M-07,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,capability,Customer linkage,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+7,M-07,capability,Quotation handoff,Salesforce,,No separate interim provision,Salesforce takes authority when M-06 closes
 7,M-07,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
-7,M-07,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
-7,M-07,data,Customers and contacts,Salesforce,,No separate interim provision,Authority transferred at M-05
+7,M-07,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+7,M-07,data,Customers and contacts,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
 7,M-07,data,"CRM teams, users, companies, tags and campaigns",Odoo,,Odoo retains authority,M-08 closes
 7,M-07,data,CRM role membership and company assignments,Odoo,,Odoo retains authority,M-08 closes
 7,M-07,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 7,M-07,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
-7,M-07,interface,INT-01,,target,Interim provision ended,Ended at M-05; target form continues
-7,M-07,interface,INT-02,,target,Interim provision ended,Ended at M-05; target form continues
-7,M-07,interface,INT-03,,target,Interim provision ended,Ended at M-06; target form continues
+7,M-07,interface,INT-01,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+7,M-07,interface,INT-02,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+7,M-07,interface,INT-03,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 7,M-07,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
-7,M-07,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
-7,M-07,interface,INT-06,,target,Interim provision ended,Ended at M-05; target form continues
-7,M-07,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-7,M-07,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
-7,M-07,interface,INT-09,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-10,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-11,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-12,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-13,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-14,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-15,,target,Interim provision ended,Ended at M-07; target form continues
-7,M-07,interface,INT-16,,target,Interim provision ended,Ended at M-07; target form continues
+7,M-07,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
+7,M-07,interface,INT-06,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+7,M-07,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+7,M-07,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
+7,M-07,interface,INT-09,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-10,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-11,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-12,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-13,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-14,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-15,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+7,M-07,interface,INT-16,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
 7,M-07,interface,INT-17,,target,No separate interim provision,Not applicable
 7,M-07,interface,INT-18,,target,No separate interim provision,Not applicable
 7,M-07,interface,INT-19,,target,No separate interim provision,Not applicable
 7,M-07,interface,INT-20,,target,No separate interim provision,Not applicable
 7,M-07,interface,INT-21,,target,No separate interim provision,Not applicable
-7,M-07,interface,INT-22,,target,Interim provision ended,Ended at M-06; target form continues
+7,M-07,interface,INT-22,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 7,M-07,interface,INT-23,,current,not stated in the plan,Current form until M-08 closes
 7,M-07,interface,INT-24,,current,not stated in the plan,Current form until M-08 closes
 7,M-07,interface,INT-25,,current,not stated in the plan,Current form until M-08 closes
-8,M-08,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,capability,Customer linkage,Salesforce,,No separate interim provision,Authority transferred at M-05
-8,M-08,capability,Quotation handoff,Salesforce,,No separate interim provision,Authority transferred at M-06
-8,M-08,capability,Record visibility,Salesforce,,Interim provision ended,Ended at M-08; Salesforce supplies role membership and company assignments
-8,M-08,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
-8,M-08,data,Customers and contacts,Salesforce,,No separate interim provision,Authority transferred at M-05
-8,M-08,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,No separate interim provision,Authority transferred at M-08
-8,M-08,data,CRM role membership and company assignments,Salesforce,,No separate interim provision,Authority transferred at M-08
+8,M-08,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,capability,Customer linkage,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+8,M-08,capability,Quotation handoff,Salesforce,,No separate interim provision,Salesforce takes authority when M-06 closes
+8,M-08,capability,Record visibility,Salesforce,,No interim provision after the exit gate closes,"When M-08 closes, interim provision ends and Salesforce supplies role membership and company assignments"
+8,M-08,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+8,M-08,data,Customers and contacts,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+8,M-08,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,No separate interim provision,Salesforce takes authority when M-08 closes
+8,M-08,data,CRM role membership and company assignments,Salesforce,,No separate interim provision,Salesforce takes authority when M-08 closes
 8,M-08,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 8,M-08,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
-8,M-08,interface,INT-01,,target,Interim provision ended,Ended at M-05; target form continues
-8,M-08,interface,INT-02,,target,Interim provision ended,Ended at M-05; target form continues
-8,M-08,interface,INT-03,,target,Interim provision ended,Ended at M-06; target form continues
-8,M-08,interface,INT-04,,target,Interim provision ended,Ended at M-08; target form continues
-8,M-08,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
-8,M-08,interface,INT-06,,target,Interim provision ended,Ended at M-05; target form continues
-8,M-08,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-8,M-08,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
-8,M-08,interface,INT-09,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-10,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-11,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-12,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-13,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-14,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-15,,target,Interim provision ended,Ended at M-07; target form continues
-8,M-08,interface,INT-16,,target,Interim provision ended,Ended at M-07; target form continues
+8,M-08,interface,INT-01,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+8,M-08,interface,INT-02,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+8,M-08,interface,INT-03,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
+8,M-08,interface,INT-04,,target,No interim provision after the exit gate closes,Interim provision ends when M-08 closes; target form continues
+8,M-08,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
+8,M-08,interface,INT-06,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+8,M-08,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+8,M-08,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
+8,M-08,interface,INT-09,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-10,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-11,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-12,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-13,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-14,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-15,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+8,M-08,interface,INT-16,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
 8,M-08,interface,INT-17,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-18,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-19,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-20,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-21,,target,No separate interim provision,Not applicable
-8,M-08,interface,INT-22,,target,Interim provision ended,Ended at M-06; target form continues
+8,M-08,interface,INT-22,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 8,M-08,interface,INT-23,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-24,,target,No separate interim provision,Not applicable
 8,M-08,interface,INT-25,,target,No separate interim provision,Not applicable
-9,M-09,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Stage transitions,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Scoring and probability,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Conversion,Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,capability,Customer linkage,Salesforce,,No separate interim provision,Authority transferred at M-05
-9,M-09,capability,Quotation handoff,Salesforce,,No separate interim provision,Authority transferred at M-06
-9,M-09,capability,Record visibility,Salesforce,,Interim provision ended,Ended at M-08; Salesforce supplies role membership and company assignments
-9,M-09,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Authority transferred at M-04
-9,M-09,data,Customers and contacts,Salesforce,,No separate interim provision,Authority transferred at M-05
-9,M-09,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,No separate interim provision,Authority transferred at M-08
-9,M-09,data,CRM role membership and company assignments,Salesforce,,No separate interim provision,Authority transferred at M-08
+9,M-09,capability,Lead and opportunity creation,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Stage transitions,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Won and lost outcomes,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Assignment and reassignment,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Scoring and probability,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Duplicate detection and merge,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Conversion,Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,"Mail, activities and meetings",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,capability,Customer linkage,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+9,M-09,capability,Quotation handoff,Salesforce,,No separate interim provision,Salesforce takes authority when M-06 closes
+9,M-09,capability,Record visibility,Salesforce,,No interim provision after the exit gate closes,"When M-08 closes, interim provision ends and Salesforce supplies role membership and company assignments"
+9,M-09,data,"Leads, opportunities and their activities",Salesforce,,No separate interim provision,Salesforce takes authority when M-04 closes
+9,M-09,data,Customers and contacts,Salesforce,,No separate interim provision,Salesforce takes authority when M-05 closes
+9,M-09,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,No separate interim provision,Salesforce takes authority when M-08 closes
+9,M-09,data,CRM role membership and company assignments,Salesforce,,No separate interim provision,Salesforce takes authority when M-08 closes
 9,M-09,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 9,M-09,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
-9,M-09,interface,INT-01,,target,Interim provision ended,Ended at M-05; target form continues
-9,M-09,interface,INT-02,,target,Interim provision ended,Ended at M-05; target form continues
-9,M-09,interface,INT-03,,target,Interim provision ended,Ended at M-06; target form continues
-9,M-09,interface,INT-04,,target,Interim provision ended,Ended at M-08; target form continues
-9,M-09,interface,INT-05,,target,Interim provision ended,Ended at M-04; target form continues
-9,M-09,interface,INT-06,,target,Interim provision ended,Ended at M-05; target form continues
-9,M-09,interface,INT-07,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-19 decides target form
-9,M-09,interface,INT-08,,undecided,No continuing interim provision,Ended at M-04 if kept; FSR-20 decides target form
-9,M-09,interface,INT-09,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-10,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-11,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-12,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-13,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-14,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-15,,target,Interim provision ended,Ended at M-07; target form continues
-9,M-09,interface,INT-16,,target,Interim provision ended,Ended at M-07; target form continues
+9,M-09,interface,INT-01,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+9,M-09,interface,INT-02,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+9,M-09,interface,INT-03,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
+9,M-09,interface,INT-04,,target,No interim provision after the exit gate closes,Interim provision ends when M-08 closes; target form continues
+9,M-09,interface,INT-05,,target,No interim provision after the exit gate closes,Interim provision ends when M-04 closes; target form continues
+9,M-09,interface,INT-06,,target,No interim provision after the exit gate closes,Interim provision ends when M-05 closes; target form continues
+9,M-09,interface,INT-07,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-19 decides target form"
+9,M-09,interface,INT-08,,undecided,No continuing interim provision,"If the interface is kept, interim provision ends when M-04 closes; FSR-20 decides target form"
+9,M-09,interface,INT-09,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-10,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-11,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-12,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-13,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-14,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-15,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
+9,M-09,interface,INT-16,,target,No interim provision after the exit gate closes,Interim provision ends when M-07 closes; target form continues
 9,M-09,interface,INT-17,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-18,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-19,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-20,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-21,,target,No separate interim provision,Not applicable
-9,M-09,interface,INT-22,,target,Interim provision ended,Ended at M-06; target form continues
+9,M-09,interface,INT-22,,target,No interim provision after the exit gate closes,Interim provision ends when M-06 closes; target form continues
 9,M-09,interface,INT-23,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-24,,target,No separate interim provision,Not applicable
 9,M-09,interface,INT-25,,target,No separate interim provision,Not applicable
