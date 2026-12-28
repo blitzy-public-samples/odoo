@@ -12,6 +12,16 @@ from functools import wraps
 from ipaddress import ip_address
 from pathlib import Path
 
+if __name__ == '__main__':
+    import sys
+
+    guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
+    if sys.argv[1:] in (['-h'], ['--help']):
+        sys.stdout.write(f'usage: python pg_observer.py (-h | --help)\n{guidance}')
+        raise SystemExit(0)
+    sys.stderr.write(f'pg_observer.py does not run the gate directly.\n{guidance}')
+    raise SystemExit(2)
+
 import psycopg2
 from psycopg2 import sql
 from psycopg2.extensions import TRANSACTION_STATUS_INTRANS

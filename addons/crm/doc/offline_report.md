@@ -313,7 +313,7 @@ Web's only failure was `WebSuite.test_unit_desktop`. The same two [unchanged sto
 
 The inherited lint failure is `TestIndex.test_index_on_dependency` on `resource.resource.calendar_id`. The same three inherited failures recurred among the dependents. `TestWebsiteAllPerformance.test_perf_sql_queries_shop` ran 45 queries against a limit of 44. `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` ran 50 against 47. The mobile main-flow tour stopped at step 221 of 315, as on the pin and the assigned base.
 
-Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S2 server update, S4 and F2–F11 live results predate that change. The focused reruns below do not replace them.
+Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S4 and F2–F11 live results predate that change. The focused reruns below do not replace them.
 
 **Focused autocomplete rerun.** The exact pinned case `@web/core/autocomplete/select option while a search is pending` passed in both native Hoot presets, with six assertions each (`autocomplete-exact-case.log`). The focused pass does not satisfy P3.
 
@@ -408,12 +408,12 @@ These earlier reruns cover pending-preview eligibility and the P3 exclusions. Th
 
 ### Secondary evidence and further checks
 
-F1, S2 send restart and client migration, S3 and the menu cost probe ran once each on the current source. They used the harness scenarios directly, not the full gate. Chrome for Testing 152.0.7977.82 ran these checks except for the installed app, which used Chrome 159.0.8154.58. The other live results come from `ea5d47cf4a9` or earlier revisions, as noted. No other live case was rerun.
+F1, all three S2 checks (send restart, client migration and server update), S3 and the menu cost probe ran once each on the current source. They used the harness scenarios directly, not the full gate. Chrome for Testing 152.0.7977.82 ran these checks except for the installed app, which used Chrome 159.0.8154.58. The other live results come from `ea5d47cf4a9` or earlier revisions, as noted. No other live case was rerun.
 
 | Check | Final verdict | Evidence and limit | Earlier record |
 | --- | --- | --- | --- |
 | S1 · Concurrent edit from a second session | **passed** | On `ea5d47cf4a9`, edits before and during replay preserved each rep's changes, untouched values and tracking authors without a prompt. | **not run** in the initial record. |
-| S2 · Interrupt send and upgrade | **passed** | The stricter send restart check passed on the current source: 25 keys retired in 4.56 s, then all 50 in 5.67 s. Client migration passed at journal creation and legacy database deletion. | The weaker send restart result no longer counts. The pending server update keeps its [earlier pass](#s2-and-s4-focused-measurements). It was not rerun. |
+| S2 · Interrupt send and upgrade | **passed** | The stricter send restart check passed on the current source: 25 keys retired in 4.56 s, then all 50 in 5.67 s. Client migration passed at journal creation and legacy database deletion. The pending server update passed: all 20 original changes applied once in order. The queue settled in 2.84 s against a 336.8 s limit. | The weaker send restart result no longer counts. The pending server update [also passed in the earlier run](#s2-and-s4-focused-measurements). |
 | S3 · Shared-device isolation and attribution | **passed** | On the current source, all seven cases passed: three session endings, three revocations and a late reply (`s3.json`). The harness waits for the third tab's access check before fetching. | All seven also passed on `faec2fb05bd`. |
 | S4 · Large-pipeline responsiveness | **failed** | Not rerun. All profiles missed the first-card, lead and label targets. Cut and weak exceeded the long-task ceiling. Only weak missed its drain window. | **not run** in the initial record. |
 | F1 · Cold launch and saved pipeline | **passed** | On the current source, desktop Chrome and the installed app both passed cold launch and all five fallbacks. See `F1-desktop.json` and `F1-installed.json`. Neither run used a physical phone. | On `faec2fb05bd`, both also restored saved List and Kanban pages and three lead histories. An earlier root boot showed only the header. |
@@ -477,7 +477,9 @@ Ledger order and counts matched. So did the tracking, message and notification c
 
 The client did not list, promote or send either row. This does not test a legacy row that remains in the store. The control with an open pinned tab did send legacy writes (`S2-client-migration.json`).
 
-**S2 pending server update: earlier pass, not rerun.** The run recorded in `23308584f89` saw PostgreSQL doing CRM update work with the module in `to upgrade`. The updater exited on SIGKILL. The recovery update exited 0, and all 20 original keys applied in order after readiness returned with the new hash. Recovery took 12.23 s, with 20 tracking values and an empty journal.
+**S2 pending server update: passed on the current source.** The run used Odoo, PostgreSQL and Chrome for Testing 152.0.7977.82 with a real connection cut. PostgreSQL showed CRM update work while the module was in `to upgrade`. The updater was killed with SIGKILL. The recovery update exited 0 (`interrupted-update.command.json`, `recovery-update.command.json`).
+
+All 20 original changes stayed pending through the interruption (`interrupted-state.json`). After readiness returned with a new registry hash, each applied once in order, with ledger sequences 1–20. The replay produced 20 tracking values and 20 messages (`upgrade-replay.json`). The queue was empty 2.84 s after the link came back, within the 336.8 s limit (`upgrade-settlement.json`, `upgrade-plan.json`). The earlier pass took 12.23 s.
 
 S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The cut lasted 10 s; the flapping profile ran for 36 s at 2–10 s intervals. The weak link used a 400 ms round trip, 1% loss and 256 kbit/s. Peak resident memory had no pass target.
 

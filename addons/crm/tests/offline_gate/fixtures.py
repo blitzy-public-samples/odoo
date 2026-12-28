@@ -23,6 +23,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
+if __name__ == '__main__':
+    guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
+    if sys.argv[1:] in (['-h'], ['--help']):
+        sys.stdout.write(f'usage: python fixtures.py (-h | --help)\n{guidance}')
+        raise SystemExit(0)
+    sys.stderr.write(f'fixtures.py does not run the gate directly.\n{guidance}')
+    raise SystemExit(2)
+
 PIN = 'a240a91eb01223f59190f4853f748d675f68eaf2'
 ENRICHMENT_MODULES = ('crm_iap_enrich', 'crm_livechat')
 GATE_MODULES = ('base_automation', *ENRICHMENT_MODULES)

@@ -37,6 +37,14 @@ from pathlib import Path
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
+if __name__ == '__main__':
+    guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
+    if sys.argv[1:] in (['-h'], ['--help']):
+        sys.stdout.write(f'usage: python cdp_client.py (-h | --help)\n{guidance}')
+        raise SystemExit(0)
+    sys.stderr.write(f'cdp_client.py does not run the gate directly.\n{guidance}')
+    raise SystemExit(2)
+
 from tcp_proxy import _reset
 from werkzeug.wsgi import get_current_url, get_host
 

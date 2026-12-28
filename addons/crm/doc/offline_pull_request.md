@@ -95,7 +95,7 @@ Focused passes do not clear failed or unrun cells on another revision. S2 needs 
 
 ## Release evidence
 
-The [release report](offline_report.md#verification-evidence) gives each run's setup and counts. The fresh suite runs used the current source. So did F1, S2 send restart and client migration, S3 and the menu cost probe. Those live checks ran once each, outside the full gate. The other live results come from `ea5d47cf4a9` or earlier, before the CRM shell and menu service changed.
+The [release report](offline_report.md#verification-evidence) gives each run's setup and counts. The fresh suite runs used the current source. So did F1, all three S2 checks (send restart, client migration and server update), S3 and the menu cost probe. Those live checks ran once each, outside the full gate. The other live results come from `ea5d47cf4a9` or earlier, before the CRM shell and menu service changed.
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ The [release report](offline_report.md#verification-evidence) gives each run's s
 | Checkpoints A–D | **passed** | Guard and schema, keyed writes, installed Chrome cold launch, and local dashboard and signals. |
 | Primary reconnect matrix | **failed** | All 52 [selected executions](offline_report.md#checkpoints-and-primary-gate) passed on `ea5d47cf4a9`. V7 and I9 were not rerun. The earlier I9 batch used a positional model call, not the required gesture. |
 | V7: multi-card stage moves | **failed** | Stock kanban supplies one stage per drop, so all eight V7 cells lack the required gesture. The earlier positional `web_save_multi` and common-stage drag diagnostics passed separately. |
-| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | S1 passed on `ea5d47cf4a9`. On the current source, S2 send restart passed the stricter check. The old check could count a key lost on the device as retired, so that pass no longer counts. Both client migration cases and all seven S3 cases passed on the current source. The pending server update keeps its [earlier S2 pass](offline_report.md#s2-and-s4-focused-measurements). |
+| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | S1 passed on `ea5d47cf4a9`. On the current source, S2 send restart passed the stricter check. The old check could count a key lost on the device as retired, so that pass no longer counts. Both client migration cases and all seven S3 cases passed on the current source. The [pending server update](offline_report.md#s2-and-s4-focused-measurements) also passed on the current source: all 20 queued changes applied once in order. |
 | S4: large-pipeline responsiveness | **failed** | First card, lead and waiting label missed their targets on every profile. Only the weak link missed its drain window. See the [measurements](offline_report.md#s2-and-s4-focused-measurements). |
 | F1–F5, F7–F8 and F11 | **passed** | On the current source, F1 passed cold launch and all fallbacks on desktop and in the installed app. Both native F5 tours passed in `/crm`. F2, F3, F4 (6/6), F7 (5/5) and F8 keep their passes on `ea5d47cf4a9`. F11 keeps its earlier pass. See the [further checks](offline_report.md#secondary-evidence-and-further-checks). |
 | F6: physical installation | **unverified** | Not rerun. Desktop Chrome does not replace physical Android Chrome and iPhone Safari. |
@@ -497,8 +497,8 @@ Each added file has one hunk against the assigned base. Its range covers the who
 | `addons/crm/controllers/offline.py` | 1–1849 | REQ-3/4/5/7, INV-3/4 · CRM server: guarded routes, readiness, metrics and scoped worker endpoint. |
 | `addons/crm/doc/offline_dashboard.json` | 1–216 | REQ-7/8 · Documents: Grafana template for the required local signals. |
 | `addons/crm/doc/offline_decision_log.md` | 1–497 | REQ-8 · Documents: alternatives, reasons, risks and deviations. |
-| `addons/crm/doc/offline_pull_request.md` | 1–2276 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
-| `addons/crm/doc/offline_report.md` | 1–611 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
+| `addons/crm/doc/offline_pull_request.md` | 1–2292 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
+| `addons/crm/doc/offline_report.md` | 1–613 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
 | `addons/crm/doc/offline_traceability.md` | 1–225 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
 | `addons/crm/models/crm_offline_journal.py` | 1–17 | REQ-3/6, INV-3/6 · CRM server: journal sequence fence. |
 | `addons/crm/models/crm_offline_operation.py` | 1–150 | REQ-3/6/7, INV-3 · CRM server: unique operation ledger, retention and metric queries. |
@@ -544,15 +544,15 @@ Each added file has one hunk against the assigned base. Its range covers the who
 | `addons/crm/static/tests/crm_offline_status.test.js` | 1–5720 | REQ-1/2/3/4/5/7, INV-2/4/7 · Tests: freshness, visibility, review actions, scoped labels and direction/theme classes. Wait for the mounted form and the current saved data after a scope change. |
 | `addons/crm/static/tests/crm_offline_worker.test.js` | 1–204 | REQ-1/5/7, INV-7, D15 · Outside §0.2.6 and §0.7.1: simulated registrations and activation, asset inventory, and a separate mounted insecure pipeline switch check. |
 | `addons/crm/static/tests/tours/crm_offline_mobile_tour.js` | 1–784 | REQ-2/5/7, INV-5 · Tests: mobile status, install link, pending controls and refusal behavior. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1–2618 | REQ-7 · Gate harness: drive Chrome, restart the profile and read client evidence. Let timing arms skip unused response bodies without changing capture. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 1–1234 | REQ-7 · Gate harness: build isolated baseline and candidate fixtures. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1–2626 | REQ-7 · Gate harness: drive Chrome, restart the profile and read client evidence. Let timing arms skip unused response bodies without changing capture. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 1–1242 | REQ-7 · Gate harness: build isolated baseline and candidate fixtures. |
 | `addons/crm/tests/offline_gate/observability_check.py` | 1–1585 | REQ-7 · Gate harness: exercise local logs, traces, metrics, readiness and the dashboard. |
 | `addons/crm/tests/offline_gate/parity.py` | 1–3300 | REQ-5/7, INV-7 · Compare desktop rendering, traffic, SQL and timing. Wait for login readiness in each arm and collect only expected JSON in timing arms. Repeat incomplete pinned timing rounds within fixed limits. Credit exact lead-reference deletes only with proof of both pipeline saves. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 1–643 | REQ-7, INV-3 · Gate harness: observe committed state, locks and replay effects. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 1–653 | REQ-7, INV-3 · Gate harness: observe committed state, locks and replay effects. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 1–2595 | REQ-7/8 · Gate harness: run the checks and record independent verdicts. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 1–9044 | REQ-7 · Run the reconnection matrix and other offline checks. Read chatter after it renders, and wait for Review controls to stop moving before tapping. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1–3958 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 1–996 | REQ-7 · Gate harness: control real connectivity and delivery of requests and replies. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1–3962 | REQ-7/8 · Gate harness: compare suites, file scope, hunks, comments and prose. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 1–1006 | REQ-7 · Gate harness: control real connectivity and delivery of requests and replies. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 1–789 | REQ-6/7 · Gate harness: compare data, relationships, metadata and schema after upgrade (P2). |
 | `addons/crm/tests/test_crm_offline_guard.py` | 1–1872 | REQ-3/4/7, INV-3/4 · Tests: guard steps, business effects, rejection rollback, receipts and unchanged unkeyed routes. |
 | `addons/crm/tests/test_crm_offline_ledger.py` | 1–1171 | REQ-3/4/6/7, INV-3 · Tests: ledger constraints, access, fence and retention. |
@@ -698,36 +698,36 @@ Line numbers and ranges locate the current blocks. “Pin” marks an original l
 | `addons/crm/static/tests/crm_offline_chatter.test.js` | 3667 | Comment | Kept | REQ-1/3/4/7 | A successful reconnect read could send the pending note early. |
 | `addons/crm/static/tests/crm_offline_quick_create.test.js` | 1162 | Comment | Kept | REQ-1/2/3/4/7, INV-1/4/5 | A late read can wake a sender after the fixture considers it stalled. |
 | `addons/crm/static/tests/crm_offline_search.test.js` | 5859 | Comment | Kept | REQ-1/4/5/7, INV-4/7 | The Hoot history mock cannot set the URL used by the boot check. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 222 | Docstring | Kept | REQ-7 | Equality tokens are local to one run and omit the input. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 290 | Docstring | Kept | REQ-7 | Separates fixture startup failure from failures after Chrome starts. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 294 | Docstring | Kept | REQ-7 | A native gesture failure can leave its initial events delivered. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 426 | Docstring | Kept | REQ-7 | The recorded bodies fill gaps when DevTools cannot return them. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 476 | Docstring | Kept | REQ-7 | Bundle inputs are reported in resolved order for each version. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 488 | Comment | Kept | REQ-7 | Archive extraction can change times without changing bytes. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 857 | Comment | Kept | REQ-7 | Passing a socket does not change the namespace it belongs to. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 929 | Comment | Kept | REQ-7 | A detached-target error can omit the session ID. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1060 | Docstring | Kept | REQ-7 | Storage notifications do not prove transaction commits. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1072 | Docstring | Kept | REQ-7 | The pause is at a native request in an owned tab. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1138 | Docstring | Kept | REQ-7 | Boundary evidence is valid only while the browser is paused. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1222 | Comment | Kept | REQ-7 | Chrome splits one worker script request across two targets. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1327 | Docstring | Kept | REQ-7 | Transport observations are sanitized and do not prove server outcomes. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1696 | Docstring | Kept | REQ-7 | The accessibility tree is private evidence, not a report artifact. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1701 | Docstring | Kept | REQ-7 | Optional PNG output cannot overwrite evidence or escape the run directory. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1745 | Docstring | Kept | REQ-7 | Separates current-document and next-navigation workloads. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1846 | Docstring | Kept | REQ-7 | Peak memory sums a simultaneous sample across the owned process tree. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1965 | Docstring | Kept | REQ-7 | Killing Chrome keeps the profile lock for relaunch. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1989 | Docstring | Kept | REQ-7 | Returns live visibility for fixture markers, not an inventory of stored data. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2081 | Docstring | Kept | REQ-7 | Observations target the deployed journal transaction, not a probe write. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2089 | Docstring | Kept | REQ-7 | A refused strict probe write is the proof that quota enforcement took effect. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 2110 | Comment | Kept | REQ-7 | Chromium can temporarily reuse a previous quota grant. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 303 | Docstring | Kept | REQ-7 | Classifies missing database evidence rather than a failed product assertion. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 307 | Docstring | Kept | REQ-7 | Fixture databases, profiles and evidence remain outside the checkout. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 542 | Docstring | Kept | REQ-7 | Wrapper commands must run from the chosen source tree. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 643 | Docstring | Kept | REQ-7 | Sequence alignment changes future allocations without modifying fixture rows. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 668 | Docstring | Kept | REQ-7 | Clears only the current stage interval, leaving other timing data. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 975 | Comment | Kept | REQ-7 | An unassigned card exposes the native Assign control. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 1215 | Comment | Kept | REQ-7 | Preseeding avoids depending on asynchronous bus presence. |
-| `addons/crm/tests/offline_gate/fixtures.py` | 1219 | Comment | Kept | REQ-7 | Both arms need the same Discuss read state despite focus timing. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 230 | Docstring | Kept | REQ-7 | Equality tokens are local to one run and omit the input. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 298 | Docstring | Kept | REQ-7 | Separates fixture startup failure from failures after Chrome starts. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 302 | Docstring | Kept | REQ-7 | A native gesture failure can leave its initial events delivered. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 434 | Docstring | Kept | REQ-7 | The recorded bodies fill gaps when DevTools cannot return them. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 484 | Docstring | Kept | REQ-7 | Bundle inputs are reported in resolved order for each version. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 496 | Comment | Kept | REQ-7 | Archive extraction can change times without changing bytes. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 865 | Comment | Kept | REQ-7 | Passing a socket does not change the namespace it belongs to. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 937 | Comment | Kept | REQ-7 | A detached-target error can omit the session ID. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1068 | Docstring | Kept | REQ-7 | Storage notifications do not prove transaction commits. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1080 | Docstring | Kept | REQ-7 | The pause is at a native request in an owned tab. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1146 | Docstring | Kept | REQ-7 | Boundary evidence is valid only while the browser is paused. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1230 | Comment | Kept | REQ-7 | Chrome splits one worker script request across two targets. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1335 | Docstring | Kept | REQ-7 | Transport observations are sanitized and do not prove server outcomes. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1704 | Docstring | Kept | REQ-7 | The accessibility tree is private evidence, not a report artifact. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1709 | Docstring | Kept | REQ-7 | Optional PNG output cannot overwrite evidence or escape the run directory. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1753 | Docstring | Kept | REQ-7 | Separates current-document and next-navigation workloads. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1854 | Docstring | Kept | REQ-7 | Peak memory sums a simultaneous sample across the owned process tree. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1973 | Docstring | Kept | REQ-7 | Killing Chrome keeps the profile lock for relaunch. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1997 | Docstring | Kept | REQ-7 | Returns live visibility for fixture markers, not an inventory of stored data. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2089 | Docstring | Kept | REQ-7 | Observations target the deployed journal transaction, not a probe write. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2097 | Docstring | Kept | REQ-7 | A refused strict probe write is the proof that quota enforcement took effect. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 2118 | Comment | Kept | REQ-7 | Chromium can temporarily reuse a previous quota grant. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 311 | Docstring | Kept | REQ-7 | Classifies missing database evidence rather than a failed product assertion. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 315 | Docstring | Kept | REQ-7 | Fixture databases, profiles and evidence remain outside the checkout. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 550 | Docstring | Kept | REQ-7 | Wrapper commands must run from the chosen source tree. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 651 | Docstring | Kept | REQ-7 | Sequence alignment changes future allocations without modifying fixture rows. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 676 | Docstring | Kept | REQ-7 | Clears only the current stage interval, leaving other timing data. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 983 | Comment | Kept | REQ-7 | An unassigned card exposes the native Assign control. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 1223 | Comment | Kept | REQ-7 | Preseeding avoids depending on asynchronous bus presence. |
+| `addons/crm/tests/offline_gate/fixtures.py` | 1227 | Comment | Kept | REQ-7 | Both arms need the same Discuss read state despite focus timing. |
 | `addons/crm/tests/offline_gate/observability_check.py` | 72 | Docstring | Kept | REQ-7 | Observability failures must not expose request data. |
 | `addons/crm/tests/offline_gate/observability_check.py` | 886 | Comment | Kept | REQ-7 | Chrome must persist the sign-in cookie before it can be interrupted. |
 | `addons/crm/tests/offline_gate/observability_check.py` | 1478–1483 | Docstring | Kept | REQ-7 | Independent observer options stay out of evidence; results are per signal. |
@@ -747,26 +747,26 @@ Line numbers and ranges locate the current blocks. “Pin” marks an original l
 | `addons/crm/tests/offline_gate/parity.py` | 2973 | Docstring | Kept | REQ-5/7, INV-7 | Phone overhead uses a disposable upgraded fixture. |
 | `addons/crm/tests/offline_gate/parity.py` | 3140 | Comment | Kept | REQ-5/7, INV-7 | Debouncing can leave a green icon after presence changes. |
 | `addons/crm/tests/offline_gate/parity.py` | 3249–3255 | Docstring | Kept | REQ-5/7, INV-7 | All three arms use one dump; desktop and rendering verdicts stay independent. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 39 | Docstring | Kept | REQ-7, INV-3 | Schema progress is witnessed in the loader's transaction. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 50 | Comment | Kept | REQ-7, INV-3 | Only the loader can observe its uncommitted module state. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 117 | Docstring | Kept | REQ-7, INV-3 | Identifies missing, unreadable or inconsistent attachment evidence. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 179–182 | Docstring | Kept | REQ-7, INV-3 | Reads use an independent connection to a known fixture database. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 211 | Docstring | Kept | REQ-7, INV-3 | Committed table presence does not prove registry readiness. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 217 | Docstring | Kept | REQ-7, INV-3 | Ledger results include rejections and use ledger ID order. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 237 | Docstring | Kept | REQ-7, INV-3 | A missing watermark is distinct from a returned fence row. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 245 | Docstring | Kept | REQ-7, INV-3 | Lead allocation boundary is independent of operation receipts. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 253–259 | Docstring | Kept | REQ-7, INV-3 | Business evidence does not use receipts to select rows and can include detached meetings. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 361 | Docstring | Kept | REQ-7, INV-3 | Exact decimals survive private checksum diagnosis. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 378 | Docstring | Kept | REQ-7, INV-3 | The snapshot preserves duplicate rows and covers every public table. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 389 | Docstring | Kept | REQ-7, INV-3 | Counts and hashes cover every stored column without returning values. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 409 | Docstring | Kept | REQ-7, INV-3 | Catalog comparison omits database-local object IDs and table data. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 451 | Docstring | Kept | REQ-7, INV-3 | Orphans are counted even for unvalidated foreign keys. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 499 | Docstring | Kept | REQ-7, INV-3 | The yielded lock identity lasts until context exit. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 511 | Docstring | Kept | REQ-7, INV-3 | The observer identifies the guard waiting directly on the held row. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 569 | Docstring | Kept | REQ-7, INV-3 | Observation identifies the blocked Odoo backend, not merely a locked row. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 594 | Docstring | Kept | REQ-7, INV-3 | A reused process ID does not keep the original backend alive. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 614 | Docstring | Kept | REQ-7, INV-3 | The visible state is CRM's state from an independent transaction. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 619 | Docstring | Kept | REQ-7, INV-3 | The state witness belongs to the observed backend's transaction. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 49 | Docstring | Kept | REQ-7, INV-3 | Schema progress is witnessed in the loader's transaction. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 60 | Comment | Kept | REQ-7, INV-3 | Only the loader can observe its uncommitted module state. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 127 | Docstring | Kept | REQ-7, INV-3 | Identifies missing, unreadable or inconsistent attachment evidence. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 189–192 | Docstring | Kept | REQ-7, INV-3 | Reads use an independent connection to a known fixture database. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 221 | Docstring | Kept | REQ-7, INV-3 | Committed table presence does not prove registry readiness. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 227 | Docstring | Kept | REQ-7, INV-3 | Ledger results include rejections and use ledger ID order. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 247 | Docstring | Kept | REQ-7, INV-3 | A missing watermark is distinct from a returned fence row. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 255 | Docstring | Kept | REQ-7, INV-3 | Lead allocation boundary is independent of operation receipts. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 263–269 | Docstring | Kept | REQ-7, INV-3 | Business evidence does not use receipts to select rows and can include detached meetings. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 371 | Docstring | Kept | REQ-7, INV-3 | Exact decimals survive private checksum diagnosis. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 388 | Docstring | Kept | REQ-7, INV-3 | The snapshot preserves duplicate rows and covers every public table. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 399 | Docstring | Kept | REQ-7, INV-3 | Counts and hashes cover every stored column without returning values. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 419 | Docstring | Kept | REQ-7, INV-3 | Catalog comparison omits database-local object IDs and table data. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 461 | Docstring | Kept | REQ-7, INV-3 | Orphans are counted even for unvalidated foreign keys. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 509 | Docstring | Kept | REQ-7, INV-3 | The yielded lock identity lasts until context exit. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 521 | Docstring | Kept | REQ-7, INV-3 | The observer identifies the guard waiting directly on the held row. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 579 | Docstring | Kept | REQ-7, INV-3 | Observation identifies the blocked Odoo backend, not merely a locked row. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 604 | Docstring | Kept | REQ-7, INV-3 | A reused process ID does not keep the original backend alive. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 624 | Docstring | Kept | REQ-7, INV-3 | The visible state is CRM's state from an independent transaction. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 629 | Docstring | Kept | REQ-7, INV-3 | The state witness belongs to the observed backend's transaction. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 443 | Comment | Kept | REQ-7/8 | Chrome's Unix socket path has a fixed length limit. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 978 | Comment | Kept | REQ-7/8 | Module set iteration affects translation fallbacks. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 1014 | Comment | Kept | REQ-7, INV-7 | A restored tab can consume the stale menu cache before the probe reads it. |
@@ -785,23 +785,23 @@ Line numbers and ranges locate the current blocks. “Pin” marks an original l
 | `addons/crm/tests/offline_gate/scenarios.py` | 5624 | Comment | Kept | REQ-7 | The history gap can appear before the thread reports that it is busy. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 5843 | Comment | Kept | REQ-7 | The previous fault can invalidate the saved boot generation. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 6513 | Comment | Kept | REQ-7 | The form's reconnect read could replace the snapshot being inspected. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 1440–1448 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
-| `addons/crm/tests/offline_gate/suite_report.py` | 3882–3889 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 62 | Docstring | Kept | REQ-7 | Event correlation does not retain request or response bodies. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 126 | Docstring | Kept | REQ-7 | Framing errors omit wire data. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 205 | Docstring | Kept | REQ-7 | An idle keep-alive differs from a partial header without reading private stream buffers. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 403 | Docstring | Kept | REQ-7 | One browser and loopback target share the caller's event loop. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 480 | Docstring | Kept | REQ-7 | The exact guarded POST receives one fault; unrelated traffic proceeds. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 487 | Docstring | Kept | REQ-7 | Read holds can apply before forwarding or before reply delivery. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 502 | Docstring | Kept | REQ-7 | Disarming affects only an unmatched fault. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 509 | Docstring | Kept | REQ-7 | A new replay hold does not release or cancel existing holds. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 525 | Docstring | Kept | REQ-7 | Guarded attempts and explicitly matched reads bypass the ordinary reply pause. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 549 | Docstring | Kept | REQ-7 | A cut resets existing sockets and also refuses new connections. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 561 | Docstring | Kept | REQ-7 | Both directions share one rate; seeded loss acts on virtual segments. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 573 | Docstring | Kept | REQ-7 | Statistics count attempts, losses and bytes separately per direction. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 583 | Docstring | Kept | REQ-7 | The intake fence keeps guarded traffic off the upstream. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 594 | Docstring | Kept | REQ-7 | An open-ended flap schedule stops on cancellation. |
-| `addons/crm/tests/offline_gate/tcp_proxy.py` | 625 | Docstring | Kept | REQ-7 | The first match must come after the specified event index. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 1448–1456 | Docstring | Kept | REQ-7/8 | Native comparisons use fresh databases and a cancellable process group. |
+| `addons/crm/tests/offline_gate/suite_report.py` | 3890–3897 | Docstring | Kept | REQ-7/8 | Review records bind to an index digest and rejection returns ancestry evidence. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 72 | Docstring | Kept | REQ-7 | Event correlation does not retain request or response bodies. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 136 | Docstring | Kept | REQ-7 | Framing errors omit wire data. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 215 | Docstring | Kept | REQ-7 | An idle keep-alive differs from a partial header without reading private stream buffers. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 413 | Docstring | Kept | REQ-7 | One browser and loopback target share the caller's event loop. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 490 | Docstring | Kept | REQ-7 | The exact guarded POST receives one fault; unrelated traffic proceeds. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 497 | Docstring | Kept | REQ-7 | Read holds can apply before forwarding or before reply delivery. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 512 | Docstring | Kept | REQ-7 | Disarming affects only an unmatched fault. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 519 | Docstring | Kept | REQ-7 | A new replay hold does not release or cancel existing holds. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 535 | Docstring | Kept | REQ-7 | Guarded attempts and explicitly matched reads bypass the ordinary reply pause. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 559 | Docstring | Kept | REQ-7 | A cut resets existing sockets and also refuses new connections. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 571 | Docstring | Kept | REQ-7 | Both directions share one rate; seeded loss acts on virtual segments. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 583 | Docstring | Kept | REQ-7 | Statistics count attempts, losses and bytes separately per direction. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 593 | Docstring | Kept | REQ-7 | The intake fence keeps guarded traffic off the upstream. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 604 | Docstring | Kept | REQ-7 | An open-ended flap schedule stops on cancellation. |
+| `addons/crm/tests/offline_gate/tcp_proxy.py` | 635 | Docstring | Kept | REQ-7 | The first match must come after the specified event index. |
 | `addons/crm/tests/offline_gate/upgrade_check.py` | 756–764 | Docstring | Kept | REQ-6/7 | Two pinned controls are the upgrade comparison; evidence stays private. |
 | `addons/crm/tests/test_crm_offline_guard.py` | 69 | Comment | Kept | REQ-3/4/7, INV-3/4 | The outer savepoint undoes writes from the separate test cursor. |
 | `addons/crm/tests/test_crm_offline_guard.py` | 73 | Comment | Kept | REQ-3/4/7, INV-3/4 | Fixture tracking must finish before the effects baseline is read. |
@@ -860,18 +860,18 @@ Line numbers and ranges locate the current blocks. “Pin” marks an original l
 | `addons/crm/static/src/offline/crm_offline_service.js` | 2780 | Comment | Trimmed | REQ-1/2/3/4/5, INV-4/5/7 | Names localStorage as the independent failure point. |
 | `addons/crm/static/src/offline/crm_offline_store.js` | 383 | Docstring | Trimmed | REQ-1/4, INV-4/6 | Keeps live company ordering and the null result; drops per-load call instructions. |
 | `addons/crm/static/src/views/crm_form/crm_form.js` | 574 | Comment | Trimmed | REQ-1/2/3/4/5, INV-1/4/5/7, D14/D17/D18 | Rejection or pause can release a deferred read. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 695 | Docstring | Trimmed | REQ-7 | Keeps the persistent fixture scope and the limit on browser evidence. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1455 | Docstring | Trimmed | REQ-7 | Warns that the returned value is not redacted; drops the method description. |
-| `addons/crm/tests/offline_gate/cdp_client.py` | 1977 | Docstring | Trimmed | REQ-7 | Separates stored inventory from what the selected tab can read. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 703 | Docstring | Trimmed | REQ-7 | Keeps the persistent fixture scope and the limit on browser evidence. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1463 | Docstring | Trimmed | REQ-7 | Warns that the returned value is not redacted; drops the method description. |
+| `addons/crm/tests/offline_gate/cdp_client.py` | 1985 | Docstring | Trimmed | REQ-7 | Separates stored inventory from what the selected tab can read. |
 | `addons/crm/tests/offline_gate/parity.py` | 638 | Docstring | Trimmed | REQ-5/7, INV-7 | Distinguishes a contradicted setup assertion from missing evidence. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 560 | Docstring | Trimmed | REQ-7, INV-3 | Keeps the lock lifetime; drops the caller's optional rollback sampling. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 570 | Docstring | Trimmed | REQ-7, INV-3 | Keeps the lock lifetime; drops the caller's optional rollback sampling. |
 | `addons/crm/tests/offline_gate/run_gate.py` | 2575 | Docstring | Trimmed | REQ-7/8 | Keeps the nonzero exit contract; drops the CLI command summary. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 558 | Comment | Trimmed | REQ-7 | Explains why the phone sheet is not ready for a tap during its animation. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 3678 | Comment | Trimmed | REQ-7 | Explains why the offline card menu may need to be reopened. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 5149 | Docstring | Trimmed | REQ-7 | Names the primary-run prerequisite instead of listing checks. |
 | `addons/crm/tests/offline_gate/scenarios.py` | 5885 | Docstring | Trimmed | REQ-7 | Keeps the per-check verdicts and distinguishes missing prerequisites. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 404 (site) | Docstring | Removed | REQ-7, INV-3 | The method name and one snapshot query already explain the contract. |
-| `addons/crm/tests/offline_gate/pg_observer.py` | 488 (site) | Docstring | Removed | REQ-7, INV-3 | The observer contract and method name already identify the committed lookup. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 414 (site) | Docstring | Removed | REQ-7, INV-3 | The method name and one snapshot query already explain the contract. |
+| `addons/crm/tests/offline_gate/pg_observer.py` | 498 (site) | Docstring | Removed | REQ-7, INV-3 | The observer contract and method name already identify the committed lookup. |
 | `addons/web/static/src/core/offline/offline_plugin.js` | 134 (site) | Comment | Removed | REQ-1/3/4, INV-1/4/6, D2/D3/D13 | The exact pinned delete-and-reinsert explanation replaces this paraphrase. |
 | `addons/web/static/src/service_worker.js` | 910 (site) | Comment | Removed | REQ-1/4/5, INV-4/7, D15/D16 | The exact pinned browser fallback note replaces this paraphrase. |
 | `addons/crm/static/src/views/crm_kanban/crm_kanban_model.js` | 1760 (pin 28) | Comment | Restored from pin | REQ-2/3, INV-1/2/5, D13 | A successful online multi-card move still selects one lead for the reward check. |
@@ -1780,11 +1780,22 @@ A7 (Functional Dialogue) does not apply to any piece below. There is no dialogue
 
 ### Final gate prose: short-form scorecards
 
-For each message below, V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean) pass: **CLEAN**, no rewrites. `{0}` is the run label supplied at runtime. The direct rejection prints both lines on stderr and exits 1.
+For each message below, V2 (Do not ramble), V3 (Keep it simple) and V6 (Say what you mean) pass: **CLEAN**, no rewrites. `{0}` is the run label supplied at runtime.
+
+For each companion, `-h` or `--help` alone exits 0 and prints both lines to stdout; stderr is empty. Unsupported invocations exit 2 and print both lines to stderr; stdout is empty.
+
+Both outputs end with `For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help`.
+
+| Companion         | Help: exact first line                         | Rejection: exact first line                       |
+| ----------------- | ---------------------------------------------- | ------------------------------------------------- |
+| `suite_report.py` | `usage: python suite_report.py (-h \| --help)` | `suite_report.py does not run the gate directly.` |
+| `cdp_client.py`   | `usage: python cdp_client.py (-h \| --help)`   | `cdp_client.py does not run the gate directly.`   |
+| `fixtures.py`     | `usage: python fixtures.py (-h \| --help)`     | `fixtures.py does not run the gate directly.`     |
+| `pg_observer.py`  | `usage: python pg_observer.py (-h \| --help)`  | `pg_observer.py does not run the gate directly.`  |
+| `tcp_proxy.py`    | `usage: python tcp_proxy.py (-h \| --help)`    | `tcp_proxy.py does not run the gate directly.`    |
 
 | Source | Exact operator text or template |
 | --- | --- |
-| `suite_report.py`, direct invocation | “Use the gate launcher from the checkout root:” then `python addons/crm/tests/offline_gate/run_gate.py --help`. |
 | `run_gate.py`, `_arguments` description | “Test CRM offline on owned Odoo fixtures.” |
 | `run_gate.py`, `_Runtime._database_options` | “Set db_port to a number from 1 to 65535 in the Odoo configuration.” |
 | `cdp_client.py`, `_namespace_fds` | “Chrome could not set up its private PID and network namespaces.” |
@@ -2268,9 +2279,14 @@ The Asimov review covers the revised evidence in the report and these notes. V2,
 | --- | --- | --- |
 | Release verdicts, suite counts, cold launch, client migration and shared-device results | CLEAN | Dates and revisions separate new runs from earlier evidence. The text keeps the saved pin results and states what did not run again. |
 | Menu cost probe | CLEAN → CLEAN | V6 was soft in the draft. The revision names the browser's check and keeps the measured time separate from parity. |
-| S2 send restart and server update | NEEDS WORK → CLEAN | A1 was hard in the send-restart draft. The revision distinguishes the trace from the transaction and keeps the server update's earlier result separate. |
+| Live-run summaries in the report and pull request | CLEAN | The historical list excludes the server update. Both current-source lists include it without claiming a full-gate run. |
+| S2 send restart and server update in the report | NEEDS WORK → CLEAN | A1 was hard in the send-restart draft. The revision distinguishes the trace from the transaction. V6 was hard in the stale server-update wording. The revised row and measurements separate the 2.84 s pass from the earlier 12.23 s pass. |
+| S1–S3 release evidence row | NEEDS WORK → CLEAN | V6 was hard in the old server-update sentence. The rewrite states what passed on the current source and leaves the S1 and S3 results intact. |
 
 | Exact passage | Principle | Applied rewrite | Why |
 | --- | --- | --- | --- |
 | “The new menu saved only after the reply proved its owner.” | V6 Say what you mean (soft) | “The browser saved the new menu only after checking the owner proof.” | Names what checks proof before saving. |
 | “The stricter check needs a trace that confirms the reply arrived and ended, plus the browser's trusted completion event for each key's strict retirement transaction.” | A1 Plate Glass Clarity (hard) | “For each key, the stricter check needs two things: an ended trace that records the acknowledgement and the browser's trusted completion event for the strict retirement transaction.” | Makes clear that the trace ends and that the browser supplies separate proof of the commit. |
+| “It was not rerun.” | V6 Say what you mean (hard) | “The pending server update passed: all 20 original changes applied once in order. The queue settled in 2.84 s against a 336.8 s limit.” | Gives the new result and timing in the evidence column. |
+| “earlier pass, not rerun” | V6 Say what you mean (hard) | “passed on the current source” | Puts the new verdict in the heading and keeps the earlier time in the body. |
+| “keeps its [earlier S2 pass](offline_report.md#s2-and-s4-focused-measurements)” | V6 Say what you mean (hard) | “The [pending server update](offline_report.md#s2-and-s4-focused-measurements) also passed on the current source: all 20 queued changes applied once in order.” | Links the current result to the focused measurements. |

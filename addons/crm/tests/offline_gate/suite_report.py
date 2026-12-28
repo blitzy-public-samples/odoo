@@ -32,6 +32,14 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import ProxyHandler, build_opener
 from xml.parsers import expat
 
+if __name__ == '__main__':
+    guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
+    if sys.argv[1:] in (['-h'], ['--help']):
+        sys.stdout.write(f'usage: python suite_report.py (-h | --help)\n{guidance}')
+        raise SystemExit(0)
+    sys.stderr.write(f'suite_report.py does not run the gate directly.\n{guidance}')
+    raise SystemExit(2)
+
 from fixtures import PIN, FixtureSpec, _filestore_checksum, module_inventory
 
 _MARKER = 'CRM_SUITE_EVIDENCE '
@@ -3952,7 +3960,3 @@ def run_staged_audit(repository, run_dir, *, review=None, eslint=None):
               'review_input_errors': review_errors}
     _write(directory, 'staged-audit.json', result)
     return result
-
-
-if __name__ == '__main__':
-    sys.exit('Use the gate launcher from the checkout root:\n  python addons/crm/tests/offline_gate/run_gate.py --help')
