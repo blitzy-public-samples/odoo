@@ -25,9 +25,9 @@ sequenceDiagram
         Note over Convert,Records: wrap: Both carry the lead source ID
         Convert-->>Flow: Opportunity ID
         Evidence->>Access: Check assigned opportunity
-        Note over Access,Evidence: wrap: FR-005 reads for owner, all-records reader and own-records peer
+        Note over Access,Evidence: wrap: Check reads as the owner, all-records reader and own-records peer
         Access-->>Evidence: Read results by role
-        Note over Access,Evidence: wrap: Expect reads for the owner and all-records reader only
+        Note over Access,Evidence: wrap: PC-001 and FR-005 define the expected reads
         Evidence->>Records: Check linkage and lead trace
         Note over Records,Evidence: wrap: Look for extra accounts, contacts or opportunities
         Records-->>Evidence: Links, IDs and counts

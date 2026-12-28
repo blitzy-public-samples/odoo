@@ -152,7 +152,7 @@ Across CRM, parity compares business outcomes and approved intentional differenc
 | Partner access | 0 | 5 | 4 | 9 |
 | Route, measure and data | 0 | 0 | 6 | 6 |
 
-Each comparison requires a decided disposition, an approved expectation and a recorded Odoo outcome. A test can support the expectation but cannot replace the recorded outcome.
+Comparison requires a decided disposition, approved expectation and recorded Odoo outcome. A test assertion cannot replace the recorded outcome.
 
 For wave evidence, see [Capability trace by wave](#capability-trace-by-wave). For M-03, see Implementation plan, Implementation sequencing, and AC-008.
 
@@ -171,6 +171,8 @@ The scenario class follows the primary outcome under check:
 - **Route, measure and data:** What the signed route does, how the conversion measure is calculated, or how team-specific values change.
 
 The [parity case register](data/4-parity-cases.csv) has 85 check rows across 76 cases. Steps 1 to 3 carry 7, 30 and 48 checks respectively.
+
+**Evidence IDs.** The unsuffixed ID counts and its basis sets the tier. Suffixes add no count or weight. Each ID needs its own result or approved rule retirement reference, even when fixtures share a run.
 
 | Tier | Basis for the Odoo expectation | Checks |
 | --- | --- | ---: |
@@ -227,11 +229,13 @@ PC-001 requires FSR-01 approval and recorded Odoo form outcomes. Its access chec
 
 **PC-003, step 2.** A second company tests read denial on a converted opportunity for an otherwise eligible reader. The related assertion covers a saved, unconverted lead.
 
-**Skipped records.** PC-004 calls the Odoo model directly for an archived lead because its form hides Convert. The active Won variant uses the form action. Neither lead changes type or conversion date, but Odoo can create and link a customer for either writable, unlinked lead without a match. The proposed Salesforce action refuses both inputs without creating an opportunity or changing the customer link.
+**Skipped records.** CHK-010 uses the model for an archived lead; CHK-010-B uses the form for an active Won lead. In PC-004, Odoo can link either without converting; the sandbox refuses both without changing links.
 
-PC-038 expects Odoo to link the active Won lead to its match without converting it. The archived lead stays unconverted and unlinked; the surviving opportunity stays unlinked.
+PC-038 expects Odoo to link the Won lead without converting it and skip customer handling for archived leads and opportunity survivors.
 
 PC-054 expects the archived lead to gain a salesperson without converting and the owned lead to keep its salesperson. PC-055 expects a team or salesperson change without conversion. PC-061 expects the job to assign, not convert, the Won record. FSR-13 and FSR-15 remain open. Target design, High-level design, owns the caller rules.
+
+**Partner acceptance.** PC-072 requires Odoo browser evidence and separate validation rejections from an authorized sandbox service test.
 
 **Deferred fields.** The sample checks address, names and language. Each check that can change the customer link records title, job title, website, email and phone before and after the action. These fields get no verdict. FSR-27 owns their disposition in wave 2.
 
@@ -275,12 +279,12 @@ The [trace register](data/4-traceability.csv) has 111 links: 88 sample and 23 ca
 
 ### Sample trace
 
-The evidence listed for a sample rule supplements the comparison prerequisites in Functional parity matrix. Sign-off follows the roles on the linked criteria.
+The trace register names required evidence IDs for each link where applicable. The linked criterion names the sign-off role.
 
 | Rule | Requirements | Delivery | Cases | Criteria | Evidence | Accountable; consulted |
 | --- | --- | --- | --- | --- | --- | --- |
 | FSR-01 | FR-001 to FR-003, FR-007 | BL-001; WP-02 | PC-001 to PC-002, PC-004 | AC-001 to AC-002, AC-016 to AC-018 | Customer IDs and record counts | Sales Operations Manager; Customer Data Steward |
-| FSR-02 | FR-004, FR-008 to FR-012 | BL-002; WP-01 | PC-003, PC-005 to PC-008 | AC-027 | Company context and denied reads or saves | Security and Access Owner; Sales Operations Manager |
+| FSR-02 | FR-004, FR-008 to FR-012 | BL-002; WP-01 | PC-003, PC-005 to PC-008 | AC-027 | Company context, denied reads and authorized saves | Security and Access Owner; Sales Operations Manager |
 | FSR-03 | FR-005 to FR-006, FR-013 to FR-015 | BL-003; WP-01 | PC-001, PC-009 to PC-011 | AC-026, AC-028 to AC-029 | Role, owner and access attempts | Security and Access Owner |
 | FSR-04 | FR-016 to FR-018 | BL-004; WP-01 | PC-012 to PC-014 | AC-030 | Contact permissions and batch access | Security and Access Owner |
 | FSR-05 | FR-019 to FR-020 | BL-005; WP-02 | PC-015 to PC-016 | AC-002 | Form action availability | Sales Operations Manager |
@@ -296,7 +300,7 @@ The evidence listed for a sample rule supplements the comparison prerequisites i
 | FSR-15 | FR-063 to FR-064 | BL-015; WP-06 | PC-060 to PC-061 | AC-033 | Job eligibility and customer linkage | Sales Operations Manager |
 | FSR-16 | FR-065 to FR-067 | BL-016; WP-07 | PC-062 to PC-064 | AC-022 | Team and field values | Sales Operations Manager |
 | FSR-17 | FR-068 to FR-070 | BL-017; WP-08 | PC-065 to PC-068 | AC-031 | Partner hierarchy and access attempts | Security and Access Owner |
-| FSR-18 | FR-071 to FR-075 | BL-018; WP-08 | PC-069 to PC-073 | AC-034 | Accepted selection, note and refusal evidence | Sales Operations Manager |
+| FSR-18 | FR-071 to FR-075 | BL-018; WP-08 | PC-069 to PC-073 | AC-034 | Accepted selections and notes; CHK-081 fixture evidence | Sales Operations Manager |
 | FSR-19 | FR-076 to FR-077 | BL-019; WP-09 | PC-074 to PC-075 | AC-035 | Retained route outcome or retirement | Sales Operations Manager |
 | FSR-20 | FR-078 | BL-020; WP-09 | PC-076 | AC-007 | Measure inputs and total or retirement | Sales Operations Manager |
 
@@ -361,15 +365,15 @@ Selected criteria follow gate order (Implementation plan, Blitzy transformation 
 
 | Source key | Repository evidence | Evidence tag |
 | --- | --- | --- |
-| SRC-01 | `docs/current-state/business-rules-catalog.csv` at `8fb12c99bfa`: L1 to L731; selectors `owner_role`, `characterization_scenario`, CRM-BR-097, CRM-BR-098, CRM-BR-099, CRM-BR-388, CRM-BR-418. | VERIFIED |
+| SRC-01 | `docs/current-state/business-rules-catalog.csv` at `8fb12c99bfa`: L1 to L731; selectors `owner_role`, `characterization_scenario`, CRM-BR-044, CRM-BR-079 to CRM-BR-084, CRM-BR-097 to CRM-BR-099, CRM-BR-388, CRM-BR-393, CRM-BR-412, CRM-BR-418, CRM-BR-736. | VERIFIED |
 | SRC-02 | `docs/current-state/business-rules-catalog.md` at `8fb12c99bfa`: L1005 to L1043 and L1107. | VERIFIED |
-| SRC-03 | `addons/crm/models/crm_lead.py`: L286 to L300, L339 to L349, L388 to L478, L658 to L678, L777 to L784, L1320 to L1326, L1814 to L1858, L1860 to L1882 and L1950 to L1963. | VERIFIED |
+| SRC-03 | `addons/crm/models/crm_lead.py`: L286 to L349, L388 to L478, L658 to L678, L777 to L784, L1320 to L1326, L1814 to L1858, L1860 to L1882 and L1950 to L1963. | VERIFIED |
 | SRC-04 | `addons/crm/security/ir.access.csv`: L3 to L5 and L27. | VERIFIED |
 | SRC-05 | `addons/crm/tests/test_crm_lead_convert.py`: L102 to L150, L175 to L192, L249 to L260 and L518 to L560. | VERIFIED |
 | SRC-06 | `addons/crm/tests/test_crm_lead_convert_mass.py`: L11 to L16, L25 to L58, L60 to L110, L133 to L157 and L187 to L209. | VERIFIED |
 | SRC-07 | `addons/crm/tests/test_crm_lead_multicompany.py`: L183 to L251. | VERIFIED |
 | SRC-08 | `addons/crm/tests/test_crm_pls.py`: L1001 to L1009. | VERIFIED |
-| SRC-09 | `addons/crm/wizard/crm_lead_to_opportunity_mass.py`: L130 to L151. | VERIFIED |
+| SRC-09 | `addons/crm/wizard/crm_lead_to_opportunity_mass.py`: L95 to L151. | VERIFIED |
 | SRC-10 | `addons/crm/models/crm_team.py`: L606 to L611, L646 to L652 and L667 to L679. | VERIFIED |
 | SRC-11 | Business rules and security, Business rules catalog: future-state classes and ownership. | INFERRED |
 | SRC-12 | Target design, Current-to-future-state gap analysis: gap classifications. | INFERRED |
@@ -379,6 +383,7 @@ Selected criteria follow gate order (Implementation plan, Blitzy transformation 
 | SRC-16 | `odoo/addons/base/models/res_partner.py`: L300 to L305, L343 to L349, L417 to L420, L487 to L495, L597 to L603, L936 to L955, L964 to L985 and L1037 to L1039. | VERIFIED |
 | SRC-17 | `odoo/addons/base/models/res_lang.py`: L49 to L63, L314 to L329, L354 to L371 and L393 to L405. | VERIFIED |
 | SRC-18 | `odoo/orm/models.py`: L3351 to L3439, L3889 to L3911 and L3989 to L3990. | VERIFIED |
+| SRC-19 | `addons/website_crm_partner_assign/static/src/interactions/crm_partner_assign.js`: L131 to L138. | VERIFIED |
 
 ### How each figure was measured
 

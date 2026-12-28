@@ -16,8 +16,15 @@ INT-18 Project link within Odoo: Quotation defaults to the last linked project, 
     int22["INT-22 Goals: CRM data to goals reporting."]
 
     subgraph api["API · Platform type"]
-        int25["INT-25 External model API: External client"]
-        odooJson2["Odoo JSON-2 endpoint: Boundary for new Odoo exchanges"]:::odoo
+        direction LR
+        int25["INT-25 External model API: Client use and routing open"]
+        odooJson2["Current Odoo JSON-2 endpoint: Boundary for new Odoo exchanges"]:::odoo
+        sfShared["Salesforce Shared data and access
+Proposed after M-08 for confirmed CRM clients"]:::target
+        int25 -->|Method call| odooJson2
+        odooJson2 -->|Method result| int25
+        int25 -.->|CRM request| sfShared
+        sfShared -.->|CRM response| int25
     end
 
     int17 <-->|INT-17| crm
@@ -27,8 +34,6 @@ INT-18 Project link within Odoo: Quotation defaults to the last linked project, 
     crm -->|INT-20| int20
     crm -->|INT-21| int21
     crm -->|INT-22| int22
-    int25 -->|Method call| odooJson2
-    odooJson2 -->|Method result| int25
 
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF;
     classDef odoo fill:#FFFFFF,stroke:#E69F00,color:#111111;

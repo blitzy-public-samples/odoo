@@ -193,7 +193,7 @@ Estate waves assign work at entry; sample items are proposed.
 | BL-007 | WP-03 | 2 | Create a customer when none matches | BL-002; BL-003; BL-004; BL-006; BL-022 | Customer/parent IDs; named contact under linked customer; no-name link retention |
 | BL-008 | WP-03 | 2 | Show the linked customer's address, names and language, for any link change | BL-002; BL-003; BL-004; BL-007 | Linked display values |
 | BL-009 | WP-04 | 2 | Batch conversion, with or without customer matching | BL-002; BL-003; BL-004 | Batch options and conversion state |
-| BL-010 | WP-04 | 3 | Batch result notice | BL-009 | Won-only success 1/0; archived-only warning 0/0 (displayed/actual) |
+| BL-010 | WP-04 | 3 | Batch result notice | BL-009 | Odoo expectations (displayed/actual): active Won-only success 1/0; archived-only warning 0/0. Target: actual conversions (FSR-10). |
 | BL-011 | WP-05 | 3 | Merge duplicates during conversion | BL-006 | Candidate and survivor IDs |
 | BL-012 | WP-05 | 3 | Guards on the merge choice | None | Picker scope and mode |
 | BL-013 | WP-06 | 2 | Distribute records across salespeople | BL-002; BL-003; BL-004; BL-009 | Order, team and owner records |
@@ -211,7 +211,7 @@ Estate waves assign work at entry; sample items are proposed.
 
 BL-001 provision: M-01.
 
-**Check allocation.** Steps 1 to 3: 1/12/11 item starts; 7/30/48 checks before deferrals. BL-001 alone: 20/170 points. First-5% allocation: (BL-001 points + advance provision points) / sample points. The customer narrows or accepts an oversized proof (OQ-25).
+**By step.** 1/12/11 starts; 7/30/48 checks before deferrals. Proof share: (20 BL-001 points + provision points)/170 (OQ-25).
 
 ## Effort estimation
 
@@ -402,7 +402,7 @@ Later links: wave 1 (3), wave 2 (1). Call counts: not stated in the plan.
 
 ## Implementation sequencing
 
-Nine phases take the estate from sample proof to sandbox handoff.
+Nine phases span proof through sandbox handoff.
 
 ![Implementation phases and closing milestones][chart-5-phase-flow]
 
@@ -415,7 +415,7 @@ Nine phases take the estate from sample proof to sandbox handoff.
 | 3 / M-03 | Sample, remainder | M-02; decided rules, approved expectations, recorded Odoo outcomes per check | Each check recorded or rule retired with approval; sample data and bridge reconciled; SM-06 | Cases, retirements, reconciliation, sign-off |
 | 4 / M-04 | Wave 1, Lead and opportunity management | M-03; wave dispositions approved | Wave requirements accepted; leads and opportunities reconciled | Sign-off and reconciliation |
 | 5 / M-05 | Wave 2, Accounts and contacts | M-04; decisions on customer authority and three DEC-01 candidates | Customers and partner access reconciled | Customer and partner access reconciliation |
-| 6 / M-06 | Wave 3, Quoting and connected workflows | M-05; retained quoting boundary approved | Quotation handoff accepted | Linked-customer prefilled form; unchanged stage and outcome; unlinked path pending (AC-037) |
+| 6 / M-06 | Wave 3, Quoting and connected workflows | M-05; retained quoting boundary approved | Quotation handoff accepted | Linked: direct form with opportunity and customer prefilled; no quotation created or saved. Unlinked: recorded Odoo customer choice dialog and approved, recorded sandbox outcome. Both: unchanged stage and outcome (AC-037). |
 | 7 / M-07 | Wave 4, Integrations | M-06; channels in use confirmed | Each confirmed channel accepted | Channel inventory and acceptance records |
 | 8 / M-08 | Cross-cutting | SM-02 starts work; M-07 required for closure | Reference data, access and automation accepted across domains; full sandbox data rehearsal reconciled | Domain sign-offs; full reconciliation |
 | 9 / M-09 | Acceptance and handoff | M-08 closed; every exception resolved or formally accepted by its owner | Business acceptance on sandbox evidence; every in-scope capability has an approved disposition | Dispositions, exceptions, sandbox sign-off |
@@ -463,7 +463,7 @@ Nine phases take the estate from sample proof to sandbox handoff.
 | Evidence | Manual case: inputs, role, before/after records | BL-021 (step 2) |
 | Bridge | None; hand-loaded customer substitutes for INT-01 | BL-023 (step 3) |
 
-**Step 2 customer data.** Matching and creation use only BL-022’s source-ID sandbox copy of Odoo customers. New customers stay sandbox-only, marked sandbox-created. No live exchange occurs. Write-back to Odoo (new customers, email and phone changes) and its checks wait for step 3’s BL-023.
+**Step 2 customer data.** Matching and creation use only BL-022’s source-ID sandbox copy of Odoo customers. New customers stay sandbox-only, marked sandbox-created. No live exchange occurs. Odoo write-back (new customers and email/phone changes) and its checks await step 3’s BL-023.
 
 Step 3 decisions: open FSR-06, FSR-07, FSR-09, FSR-13 and FSR-16 first; then FSR-15, FSR-17, FSR-19 and FSR-20.
 
@@ -670,7 +670,7 @@ Cross-module interactions use typed data, automation, access or interface contra
 
 **INT-03.** Users start handoff from the opportunity, outside the internal contracts. With a linked customer, `OdooCoexistenceBridge` sends opportunity, customer, company, team, salesperson, tags and campaign. Odoo opens a new prefilled quotation form (SRC-17); the proposed bridge returns a form link. Without a linked customer, Odoo opens customer selection first; the target path awaits FSR-29.
 
-**INT-07 and INT-08.** The route and the read-only measure are outside the internal contracts and await disposition. Route use is unconfirmed.
+**INT-07 and INT-08.** The route and the read-only measure are outside the internal contracts and await disposition. Route: OQ-15 (Target design, Assumptions and open questions).
 
 ### First project verification pod sizing (Weeks 1 to W)
 
