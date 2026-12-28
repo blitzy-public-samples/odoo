@@ -29,11 +29,19 @@ flowchart TB
         Quotations --- Products & Projects
     end
 
+    subgraph External["External systems"]
+        PaidData["Paid data services<br/>If use is confirmed"]:::conditional
+        ApiClients["External API clients<br/>If use is confirmed"]:::conditional
+    end
+
     Users -->|"Role-based access"| Target
     Quoting -->|"Quotation handoff"| Quotations
     Integrations <-->|"CRM exchanges"| Channels
     Integrations <--> Mail
+    Integrations <--> PaidData
+    ApiClients --> Shared
 
     classDef actor fill:#FFFFFF,stroke:#BBBBBB,color:#111111
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF
     classDef retained fill:#F0E442,stroke:#E69F00,color:#111111
+    classDef conditional fill:#F0E442,stroke:#BBBBBB,color:#111111
