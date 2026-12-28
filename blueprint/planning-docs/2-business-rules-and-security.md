@@ -289,7 +289,7 @@ A wave closes only with approved dispositions for its affected rules. Deployed C
 | OQ-15 | Do any clients use the signed conversion route? Does it need a target equivalent (FSR-19)? | Sales Operations Manager |
 | OQ-16 | Does the customer use and want to keep Time to Qualify (FSR-20)? | Sales Operations Manager |
 | OQ-17 | Which installed features and configured branches must be kept, changed or retired? Scope: FSR-21 to FSR-25 and FSR-30, apart from the channels in OQ-28. | Sales Operations Manager |
-| OQ-28 | Which web, chat, survey, event and visitor identification entry points are used, and how must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
+| OQ-28 | Which web, chat, survey, event, visitor identification and lead mining entry points are used, and how must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
 | OQ-29 | Which duplicate, merge and customer link behaviors must be kept, changed or retired (FSR-26, FSR-27)? | Customer Data Steward |
 | OQ-30 | Which record visibility rules and changed access records must be kept, changed or retired (FSR-28)? | Security and Access Owner |
 | OQ-31 | Which quotation handoff behaviors must be kept, changed or retired (FSR-29)? | Sales Order Process Owner |

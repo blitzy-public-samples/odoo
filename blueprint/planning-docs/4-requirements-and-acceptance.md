@@ -135,7 +135,7 @@ In the conversion sample, a case groups checks with the same caller, inputs and 
 | Batch and assignment | 🟦🟦🟦🟦🟦🟦🟦⬜⬜⬜⬜🟨🟨🟨🟨🟨🟨🟨 | 7 + 4 + 7 = **18** |
 | Access by role and company | ⬜🟨🟨🟨🟨🟨🟨🟨🟨🟨🟨 | 0 + 1 + 10 = **11** |
 | Partner access | ⬜⬜⬜⬜⬜🟨🟨🟨🟨 | 0 + 5 + 4 = **9** |
-| Route, measure and data | 🟨🟨🟨🟨🟨🟨 | 0 + 0 + 6 = **6** |
+| Route, measure and data | 🟨🟨🟨🟨🟨🟨 | **6** |
 
 *Planned parity cases by scenario and verification status*
 
