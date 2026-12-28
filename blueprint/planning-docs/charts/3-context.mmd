@@ -1,0 +1,39 @@
+---
+title: Proposed CRM system context
+---
+flowchart TB
+    subgraph Users["CRM users"]
+        Sales["Sales users"]:::actor
+        Operations["Operations users"]:::actor
+        Partners["Partners<br/>If approved"]:::actor
+    end
+
+    subgraph Target["Salesforce Lightning"]
+        Org["One org through<br/>sandbox handoff"]:::target
+        Leads["Lead and opportunity<br/>management<br/>Proposed data authority"]:::target
+        Accounts["Accounts and contacts<br/>Proposed data authority"]:::target
+        Shared["Shared data and access<br/>Proposed CRM authority"]:::target
+        Quoting["Quoting and connected<br/>workflows"]:::target
+        Integrations["Integrations"]:::target
+
+        Org --- Leads & Accounts & Shared & Quoting & Integrations
+    end
+
+    subgraph Odoo["Odoo systems proposed to stay (DEC-02 open)"]
+        Quotations["Quotations and orders"]:::retained
+        Products["Product and pricing<br/>records"]:::retained
+        Projects["Projects"]:::retained
+        Channels["Website, live chat, events,<br/>surveys and mailing"]:::retained
+        Mail["Mail platform"]:::retained
+
+        Quotations --- Products & Projects
+    end
+
+    Users -->|"Role-based access"| Target
+    Quoting -->|"Quotation handoff"| Quotations
+    Integrations <-->|"CRM exchanges"| Channels
+    Integrations <--> Mail
+
+    classDef actor fill:#FFFFFF,stroke:#BBBBBB,color:#111111
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef retained fill:#F0E442,stroke:#E69F00,color:#111111

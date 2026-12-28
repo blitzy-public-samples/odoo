@@ -1,0 +1,18 @@
+---
+title: How a CRM behavior difference is classified
+---
+flowchart TD
+    proposal["Proposed classification<br/>Preserved, intentional difference or pending"] --> approval_record["Record approval separately from parity"]
+    approval_record --> approval["Required disposition and<br/>expectation approved?"]
+    approval -->|No| open["Leave parity open"]
+    approval -->|Yes| evidence["Odoo outcome and Salesforce<br/>sandbox case recorded?"]
+    evidence -->|No| open
+    evidence -->|Yes| comparison["How do recorded outcomes compare<br/>with the approved expectation?"]
+    comparison -->|Preserved as approved| preserved["Record preserved outcome"]
+    comparison -->|Matches approved difference| intentional["Record intentional difference"]
+    comparison -->|Unapproved divergence| defect["Classify as defect"]
+
+    classDef conditional fill:#F0E442,stroke:#333333,color:#111111
+    classDef exception fill:#BBBBBB,stroke:#333333,color:#111111
+    class approval,evidence,open conditional
+    class defect exception

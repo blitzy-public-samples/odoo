@@ -1,0 +1,96 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.21.0.json",
+  "title": {
+    "text": "Repository modules by domain and phase",
+    "anchor": "start",
+    "fontSize": 21,
+    "offset": 16
+  },
+  "description": "Module counts by domain and assigned phase, from Wave 1 through the cross-cutting phase.",
+  "background": "#FFFFFF",
+  "width": 520,
+  "height": {"step": 36},
+  "padding": 12,
+  "data": {
+    "values": [
+      {"domain": "Lead and opportunity management", "phase": "Wave 1", "count": 2},
+      {"domain": "Accounts and contacts", "phase": "Wave 2", "count": 6},
+      {"domain": "Quoting and connected workflows", "phase": "Wave 3", "count": 2},
+      {"domain": "Integrations", "phase": "Wave 4", "count": 15},
+      {"domain": "Shared data and access", "phase": "Cross-cutting", "count": 1}
+    ]
+  },
+  "transform": [
+    {"calculate": "datum.phase === 'Cross-cutting' ? 'Cross-cutting phase' : 'Domain wave'", "as": "phase_type"},
+    {"calculate": "datum.phase + ': ' + format(datum.count, 'd')", "as": "label"},
+    {
+      "stack": "count",
+      "groupby": ["domain"],
+      "sort": [{"field": "phase", "order": "ascending"}],
+      "as": ["start", "end"]
+    }
+  ],
+  "encoding": {
+    "y": {
+      "field": "domain",
+      "type": "nominal",
+      "sort": [
+        "Lead and opportunity management",
+        "Accounts and contacts",
+        "Quoting and connected workflows",
+        "Integrations",
+        "Shared data and access"
+      ],
+      "axis": {"title": null, "domain": false, "ticks": false, "labelPadding": 10, "labelLimit": 240}
+    }
+  },
+  "layer": [
+    {
+      "mark": {"type": "bar", "size": 26},
+      "encoding": {
+        "x": {
+          "field": "end",
+          "type": "quantitative",
+          "scale": {"nice": false},
+          "axis": {"title": "Module count", "tickMinStep": 1, "values": [0, 3, 6, 9, 12, 15], "format": "d"}
+        },
+        "x2": {"field": "start"},
+        "color": {
+          "field": "phase_type",
+          "type": "nominal",
+          "scale": {"domain": ["Domain wave", "Cross-cutting phase"], "range": ["#0072B2", "#BBBBBB"]},
+          "legend": {"title": null, "orient": "bottom", "columns": 2, "columnPadding": 24, "labelFontSize": 14}
+        },
+        "tooltip": [
+          {"field": "domain", "type": "nominal", "title": "Domain"},
+          {"field": "phase", "type": "nominal", "title": "Assigned phase"},
+          {"field": "count", "type": "quantitative", "title": "Modules", "format": "d"}
+        ]
+      }
+    },
+    {
+      "transform": [
+        {"filter": "datum.phase_type === 'Domain wave'"},
+        {"calculate": "(datum.start + datum.end) / 2", "as": "midpoint"}
+      ],
+      "mark": {"type": "text", "fontSize": 14, "fontWeight": "bold", "color": "#FFFFFF", "aria": false},
+      "encoding": {
+        "x": {"field": "midpoint", "type": "quantitative"},
+        "text": {"field": "label", "type": "nominal"}
+      }
+    },
+    {
+      "transform": [{"filter": "datum.phase_type === 'Cross-cutting phase'"}],
+      "mark": {"type": "text", "align": "left", "dx": 6, "fontSize": 14, "fontWeight": "bold", "color": "#111111", "aria": false},
+      "encoding": {
+        "x": {"field": "end", "type": "quantitative"},
+        "text": {"field": "label", "type": "nominal"}
+      }
+    }
+  ],
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "view": {"stroke": null},
+    "axis": {"labelFontSize": 14, "titleFontSize": 14, "titlePadding": 8, "gridColor": "#E5E5E5"}
+  }
+}

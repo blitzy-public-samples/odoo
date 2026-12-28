@@ -1,0 +1,36 @@
+---
+title: Proposed proof sequence for lead conversion
+---
+sequenceDiagram
+    actor User as Sales user
+    participant Flow as LeadConversionFlow
+    participant Match as CustomerMatchService
+    participant Convert as LeadConversionAction
+    participant Records as Lead and opportunity records
+    participant Access as CrmAccessModel
+    participant Evidence as ConversionEvidenceHarness
+
+    Note over User,Match: Load one lead and its matching customer by hand in one sandbox company
+    User->>Flow: Convert one unlinked lead
+    Flow->>Match: Find reachable contacts by exact email
+    alt Exactly one reachable match
+        Match-->>Flow: Existing account and contact IDs
+        Flow->>Convert: Convert for the matched customer
+        Convert->>Records: Close the lead and create one opportunity
+        Note over Convert,Records: Link to the existing account and contact
+        Note over Convert,Records: The lead points to the opportunity
+        Note over Convert,Records: Both carry the lead source ID
+        Records-->>Convert: Lead and opportunity IDs
+        Convert-->>Flow: Opportunity ID
+        Evidence->>Access: Check reads on the assigned opportunity
+        Note over Access,Evidence: Expected access: owner and all-records reader
+        Note over Access,Evidence: Expected denial: own-records peer
+        Access-->>Evidence: Read result for each role
+        Note over Records,Evidence: Record PC-001 by hand: inputs, roles, links, IDs and counts before and after
+        Note over Records,Evidence: Expect no new account or contact and exactly one opportunity
+        Note over Records,Evidence: Compare with the recorded Odoo form outcome
+        Note over Records,Evidence: Odoo expectation: same record ID and a conversion date
+    else No reachable match or multiple matches
+        Match-->>Flow: No single reachable customer
+        Flow-->>User: Stop without conversion
+    end

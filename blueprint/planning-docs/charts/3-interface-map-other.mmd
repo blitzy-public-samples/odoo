@@ -1,0 +1,45 @@
+---
+title: Connected CRM workflow interfaces
+---
+flowchart LR
+    crm["Salesforce CRM<br/>Proposed interface coverage"]
+
+    subgraph sales["Sales and projects"]
+        int17["INT-17 Quotation and order<br/>Quotation context to Odoo<br/>Linked sales information to CRM"]
+        int18["INT-18 Project link<br/>Odoo project references to CRM quotation handoff"]
+    end
+
+    subgraph partners["Partner and directory"]
+        int19["INT-19 Partner portal and directories<br/>Partner portal exchanges records with CRM<br/>Exclusion not approved: website_partnership and website_customer"]
+    end
+
+    subgraph engagement["Engagement and measures"]
+        int20["INT-20 Mailing statistics<br/>CRM matches to mailing statistics and variant selection"]
+        int21["INT-21 SMS<br/>CRM and website visitor context to SMS composer"]
+        int22["INT-22 Goals<br/>CRM data to goals reporting"]
+        int23["INT-23 Calendar · Platform type<br/>CRM activity to calendar<br/>Calendar meeting links to CRM"]
+    end
+
+    subgraph automation["Automation and API · Platform types"]
+        int24["INT-24 Automation rules and webhooks<br/>Configured events to CRM actions"]
+        int25["INT-25 External model API<br/>External client to CRM<br/>JSON-2 proposed for new Odoo exchanges"]
+    end
+
+    crm <--> int17
+    int18 --> crm
+    int19 <--> crm
+    crm --> int20
+    crm --> int21
+    crm --> int22
+    crm <--> int23
+    int24 --> crm
+    int25 --> crm
+
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF;
+    classDef odoo fill:#FFFFFF,stroke:#E69F00,color:#111111;
+    classDef connected fill:#FFFFFF,stroke:#BBBBBB,color:#111111;
+    classDef pending fill:#F0E442,stroke:#BBBBBB,color:#111111;
+    class crm target;
+    class int17,int18 odoo;
+    class int19 pending;
+    class int20,int21,int22,int23,int24,int25 connected;

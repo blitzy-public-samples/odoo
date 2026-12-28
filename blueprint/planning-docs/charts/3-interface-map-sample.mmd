@@ -1,0 +1,25 @@
+---
+title: Lead conversion interfaces
+---
+flowchart LR
+    customers["Odoo customers<br/>Authority until M-05"]:::current
+    reference["Odoo salespeople, teams and companies<br/>Authority until M-08"]:::current
+    crm["Salesforce CRM sandbox<br/>Proposed interfaces"]:::target
+    quotations["Odoo quotations"]:::current
+    assignment["Sandbox assignment job<br/>Odoo job serves Odoo leads until M-04"]:::target
+    partner["Sandbox partner portal<br/>Odoo portal serves its records until M-05"]:::target
+    caller["Authorized caller<br/>Use unconfirmed"]:::conditional
+    goals["Goals reporting<br/>Use unconfirmed"]:::conditional
+
+    customers -->|"INT-01 Customer match and link<br/>Hand load for proof; sandbox copy at step 2<br/>Bridge at step 3"| crm
+    crm -->|"INT-02 Customer creation and write-back<br/>Proof uses hand-loaded data; no creation or write-back<br/>Step 2: creation in sandbox only<br/>Step 3: new customers and email and phone<br/>changes go to Odoo via the bridge"| customers
+    crm <-->|"INT-03 Quotation handoff<br/>Opportunity context out; quotation link back<br/>Bridge at step 3; target form at M-06"| quotations
+    reference -->|"INT-04 Reference data<br/>Hand load for proof; sandbox copy at step 2<br/>Bridge at step 3; target form at M-08"| crm
+    assignment -->|"INT-05 Assignment conversion<br/>Loaded sandbox leads at step 3"| crm
+    partner -->|"INT-06 Partner acceptance and<br/>partner-created opportunities<br/>Loaded sandbox data at step 3"| crm
+    caller -.->|"INT-07 Signed conversion route<br/>Step 3 if kept; form undecided<br/>If kept, Odoo serves its leads until M-04"| crm
+    crm -.->|"INT-08 Time-to-qualify measure<br/>Read only; step 3 if kept; form undecided<br/>If kept, Odoo supplies its goal until M-04"| goals
+
+    classDef current fill:#E69F00,stroke:#333333,color:#111111
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef conditional fill:#F0E442,stroke:#333333,color:#111111
