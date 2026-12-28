@@ -6,7 +6,7 @@ flowchart LR
 
     subgraph sales["Sales and projects"]
         int17["INT-17 Quotation and order<br/>Quotation context to Odoo<br/>Linked sales information to CRM"]
-        int18["INT-18 Project link<br/>Odoo project references to CRM quotation handoff"]
+        int18["INT-18 Project link<br/>Odoo project default to CRM quotation handoff<br/>Within Odoo: order creation writes the new<br/>order reference to eligible projects linked<br/>to the opportunity"]
     end
 
     subgraph partners["Partner and directory"]
@@ -22,7 +22,8 @@ flowchart LR
 
     subgraph automation["Automation and API · Platform types"]
         int24["INT-24 Automation rules and webhooks<br/>Configured events to CRM actions"]
-        int25["INT-25 External model API<br/>External client to CRM<br/>JSON-2 proposed for new Odoo exchanges"]
+        int25["INT-25 External model API<br/>External client"]
+        odooJson2["Odoo JSON-2 endpoint<br/>Boundary for new Odoo exchanges"]:::odoo
     end
 
     crm <--> int17
@@ -33,7 +34,8 @@ flowchart LR
     crm --> int22
     crm <--> int23
     int24 --> crm
-    int25 --> crm
+    int25 -->|Method call| odooJson2
+    odooJson2 -->|Method result| int25
 
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF;
     classDef odoo fill:#FFFFFF,stroke:#E69F00,color:#111111;
