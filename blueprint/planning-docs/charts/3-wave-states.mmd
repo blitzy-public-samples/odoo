@@ -1,0 +1,33 @@
+---
+title: Sandbox wave states and return path
+---
+stateDiagram-v2
+    direction TB
+
+    state "Loaded with source and batch IDs" as Loaded
+    state "Load reconciled" as Reconciled
+    state "Salesforce authority in rehearsal" as Rehearsal
+    state "Accepted at the wave gate" as Accepted
+    state "Odoo authority restored" as Returned
+    state "Batch records and links removed, or sandbox reset" as Cleaned
+    state "Open leads reloaded from Odoo" as Reloaded
+    state "Return reconciled" as ReturnReconciled
+
+    Loaded --> Reconciled
+    Reconciled --> Rehearsal
+    Rehearsal --> Accepted: Exit criteria met
+    Rehearsal --> Returned: Return before the gate closes
+    Returned --> Cleaned
+    Cleaned --> Reloaded
+    Reloaded --> ReturnReconciled
+    ReturnReconciled --> Loaded: Retry wave
+
+    classDef target fill:#0072B2,color:#FFFFFF,stroke:#005480
+    classDef source fill:#E69F00,color:#111111,stroke:#865C00
+    classDef cleanup fill:#BBBBBB,color:#111111,stroke:#676767
+    classDef conditional fill:#F0E442,color:#111111,stroke:#726A00
+
+    class Loaded,Reconciled,Rehearsal,Accepted target
+    class Returned,Reloaded source
+    class Cleaned cleanup
+    class ReturnReconciled conditional
