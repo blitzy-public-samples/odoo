@@ -7,14 +7,16 @@ flowchart LR
 
     subgraph collection["Prepare and record"]
         direction TB
-        approval{"Disposition decided and<br/>expectation approved?"}:::conditional
-        approval -->|Yes| inputs["Use equivalent inputs, starting states and roles"]
-        approval -->|No| proof{"M-01 PC-001 assigned-record<br/>access with FR-005 and<br/>expectation approved?"}:::conditional
-        proof -->|No| open["Keep the case open"]:::remainder
-        proof -->|Yes, even if FSR-03 unassigned<br/>access is undecided| inputs
-        inputs --> odoo["Record the Odoo outcome, not a source or test assertion"]:::source
-        odoo --> sandbox["Record the Salesforce sandbox outcome"]:::target
-        sandbox --> evidence["Capture before-and-after evidence<br/>on both platforms: record IDs,<br/>relevant field values, counts, relationships,<br/>permission effects and interface effects"]
+        route{"PC-001 assigned-record<br/>access check?"}:::conditional
+        route -->|Yes| proof{"FR-005 and expectation<br/>approved?"}:::conditional
+        route -->|No| approval{"Disposition decided and<br/>expectation approved?"}:::conditional
+        proof -->|Yes| inputs["Use equivalent inputs,<br/>starting states and roles"]
+        approval -->|Yes| inputs
+        proof -->|No| hold["Hold the case"]:::remainder
+        approval -->|No| hold
+        inputs --> evidence["Evidence on both platforms:<br/>record IDs, relevant field values,<br/>counts, relationships, permission<br/>and interface effects"]
+        evidence --> odoo["Odoo<br/>1. Capture before the action<br/>2. Run the planned action<br/>3. Capture after and record outcome"]:::source
+        odoo --> sandbox["Salesforce sandbox<br/>1. Capture before the action<br/>2. Run the planned action<br/>3. Capture after and record outcome"]:::target
     end
 
     subgraph comparison["Compare and reconcile"]

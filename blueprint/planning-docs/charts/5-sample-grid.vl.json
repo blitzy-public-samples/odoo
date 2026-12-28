@@ -1,7 +1,7 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
   "title": "Lead conversion phases by sequence step",
-  "description": "A diamond marks each phase's milestone step. The last column lists the milestone IDs for that step.",
+  "description": "Each milestone has a labeled diamond in its step cell. The last column lists the milestone IDs for that step.",
   "background": "#FFFFFF",
   "padding": 12,
   "spacing": 18,
@@ -33,7 +33,7 @@
   ],
   "hconcat": [
     {
-      "width": 186,
+      "width": 252,
       "height": 132,
       "encoding": {
         "y": {
@@ -61,15 +61,28 @@
           }
         },
         {
-          "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 220, "color": "#E69F00", "opacity": 1},
-          "encoding": {
-            "x": {"field": "step", "type": "ordinal"},
-            "tooltip": [
-              {"field": "phase", "type": "nominal", "title": "Phase"},
-              {"field": "milestone_label", "type": "nominal", "title": "Milestones"},
-              {"field": "package_label", "type": "nominal", "title": "Work packages"}
-            ]
-          }
+          "transform": [
+            {"flatten": ["milestones"], "as": ["milestone_id"]},
+            {"calculate": "(indexof(datum.milestones, datum.milestone_id) - (length(datum.milestones) - 1) / 2) * 14", "as": "milestone_offset"}
+          ],
+          "encoding": {"x": {"field": "step", "type": "ordinal"}},
+          "layer": [
+            {
+              "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 100, "color": "#E69F00", "opacity": 1, "yOffset": {"expr": "datum.milestone_offset"}},
+              "encoding": {
+                "description": {"field": "milestone_id", "type": "nominal"},
+                "tooltip": [
+                  {"field": "phase", "type": "nominal", "title": "Phase"},
+                  {"field": "milestone_id", "type": "nominal", "title": "Milestone"},
+                  {"field": "package_label", "type": "nominal", "title": "Work packages"}
+                ]
+              }
+            },
+            {
+              "mark": {"type": "text", "align": "left", "baseline": "middle", "dx": 8, "fontSize": 11, "fontWeight": "bold", "color": "#111111", "aria": false, "yOffset": {"expr": "datum.milestone_offset"}},
+              "encoding": {"text": {"field": "milestone_id", "type": "nominal"}}
+            }
+          ]
         }
       ]
     },

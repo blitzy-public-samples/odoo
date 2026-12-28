@@ -2,34 +2,24 @@
 title: Sandbox migration and return path
 ---
 flowchart TB
-    subgraph forward["Sandbox wave"]
-        direction LR
-        load["Load with source IDs<br/>and a batch ID"]:::target
-        reconcile{"Do counts and<br/>links reconcile?"}:::conditional
-        correct["Resolve load<br/>mismatches"]:::cleanup
-        switchAuthority["Switch data authority<br/>in the sandbox"]:::target
-        accept["Accept the wave<br/>at its milestone"]:::target
+    load["Load with source and batch IDs"]:::target
+    reconcile{"Counts and links reconcile?"}:::conditional
+    correct["Correct load mismatches"]:::cleanup
+    switchAuthority["Switch sandbox authority"]:::target
+    accept["Accept at the milestone"]:::target
+    restore["Restore Odoo authority"]:::source
+    clean["Delete all batch-created targets (including conversion accounts, contacts and opportunities), affected converted leads and dependent links by batch ID, or reset the sandbox."]:::cleanup
+    reload["Reload leads as open from Odoo. Do not reopen."]:::source
+    review["Match prior counts by type. No dangling links or opportunities on reloaded leads. Record the cause."]:::target
+    resume{"Checks pass and cause recorded?"}:::conditional
 
-        load --> reconcile
-        reconcile -->|Yes| switchAuthority -->|Exit criteria met| accept
-        reconcile -->|No| correct --> load
-    end
-
-    subgraph returnPath["Return path"]
-        direction LR
-        restore["Restore Odoo<br/>data authority"]:::source
-        clean["By batch ID, delete affected<br/>converted leads, batch-created<br/>records and dependent links.<br/>Include accounts, contacts and<br/>opportunities created by conversion.<br/>Or reset the sandbox."]:::cleanup
-        reload["Reload affected leads<br/>from Odoo as open.<br/>Do not reopen converted leads."]:::source
-        review["Reconcile source IDs.<br/>Match counts by type to<br/>the last reconciliation.<br/>No links to removed records.<br/>No opportunities on reloaded leads.<br/>Record the return cause."]:::target
-        resume{"Do return checks pass<br/>and is the cause recorded?"}:::conditional
-        retry["Retry at the<br/>wave load step"]:::target
-
-        restore --> clean --> reload --> review --> resume
-        resume -->|No: hold wave| review
-        resume -->|Yes| retry
-    end
-
-    forward -->|Return before the milestone closes| returnPath
+    load --> reconcile
+    reconcile -->|Yes| switchAuthority -->|Exit criteria met| accept
+    reconcile -->|No| correct --> load
+    switchAuthority -->|Return before the milestone closes| restore
+    restore --> clean --> reload --> review --> resume
+    resume -->|No: hold wave| review
+    resume -->|Yes: retry wave| load
 
     classDef target fill:#0072B2,color:#FFFFFF,stroke:#005480
     classDef source fill:#E69F00,color:#111111,stroke:#865C00

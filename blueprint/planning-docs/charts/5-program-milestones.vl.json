@@ -1,11 +1,10 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
   "title": "Program milestones by sequence step (each step ≈ to be verified of autonomous codebase execution; steps 1 to 9 = to be verified months)",
-  "description": "Diamonds label program milestones at their closing steps. Blue squares mark cross-cutting work from step 2 until its milestone at step 8.",
+  "description": "Diamonds label program milestones at their closing steps. Blue squares mark cross-cutting work from step 2 until its milestone at step 8. The last column lists each milestone and its closing step.",
   "background": "#FFFFFF",
-  "width": 486,
-  "height": {"step": 44},
   "padding": 12,
+  "spacing": 14,
   "data": {
     "values": [
       {"phase": "Proof slice", "step": 1, "milestone_id": "M-01"},
@@ -25,46 +24,74 @@
       {"phase": "Acceptance and handoff", "step": 9, "milestone_id": "M-09"}
     ]
   },
-  "transform": [
-    {"calculate": "isValid(datum.milestone_id) ? datum.milestone_id : 'Active'", "as": "cell_label"}
-  ],
-  "encoding": {
-    "x": {
-      "field": "step",
-      "type": "ordinal",
-      "scale": {"type": "band", "domain": [1, 2, 3, 4, 5, 6, 7, 8, 9], "padding": 0},
-      "axis": {"orient": "top", "title": null, "labelAngle": 0, "grid": true, "tickBand": "extent"}
-    },
-    "y": {
-      "field": "phase",
-      "type": "nominal",
-      "sort": {"field": "step", "op": "max", "order": "ascending"},
-      "scale": {"type": "band", "padding": 0},
-      "axis": {"title": null, "labelLimit": 290, "grid": true, "tickBand": "extent"}
-    }
-  },
-  "layer": [
+  "hconcat": [
     {
-      "mark": {"type": "point", "filled": true, "opacity": 1},
+      "width": 396,
+      "height": {"step": 44},
+      "transform": [
+        {"calculate": "isValid(datum.milestone_id) ? datum.milestone_id : 'Active'", "as": "cell_label"}
+      ],
       "encoding": {
-        "shape": {"condition": {"test": "isValid(datum.milestone_id)", "value": "diamond"}, "value": "square"},
-        "size": {"condition": {"test": "isValid(datum.milestone_id)", "value": 1600}, "value": 1225},
-        "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#E69F00"}, "value": "#0072B2"},
-        "tooltip": [
-          {"field": "phase", "type": "nominal", "title": "Phase"},
-          {"field": "step", "type": "ordinal", "title": "Step"},
-          {"field": "cell_label", "type": "nominal", "title": "Program milestone or activity"}
-        ]
-      }
+        "x": {
+          "field": "step",
+          "type": "ordinal",
+          "scale": {"type": "band", "domain": [1, 2, 3, 4, 5, 6, 7, 8, 9], "padding": 0},
+          "axis": {"orient": "top", "title": null, "labelAngle": 0, "grid": true, "tickBand": "extent"}
+        },
+        "y": {
+          "field": "phase",
+          "type": "nominal",
+          "sort": {"field": "step", "op": "max", "order": "ascending"},
+          "scale": {"type": "band", "padding": 0},
+          "axis": {"title": null, "labelLimit": 290, "grid": true, "tickBand": "extent"}
+        }
+      },
+      "layer": [
+        {
+          "mark": {"type": "point", "filled": true, "opacity": 1},
+          "encoding": {
+            "shape": {"condition": {"test": "isValid(datum.milestone_id)", "value": "diamond"}, "value": "square"},
+            "size": {"condition": {"test": "isValid(datum.milestone_id)", "value": 1600}, "value": 1225},
+            "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#E69F00"}, "value": "#0072B2"},
+            "tooltip": [
+              {"field": "phase", "type": "nominal", "title": "Phase"},
+              {"field": "step", "type": "ordinal", "title": "Step"},
+              {"field": "cell_label", "type": "nominal", "title": "Program milestone or activity"}
+            ]
+          }
+        },
+        {
+          "mark": {"type": "text", "fontSize": 11, "fontWeight": "bold", "aria": false},
+          "encoding": {
+            "text": {"field": "cell_label", "type": "nominal"},
+            "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#111111"}, "value": "#FFFFFF"}
+          }
+        }
+      ]
     },
     {
-      "mark": {"type": "text", "fontSize": 11, "fontWeight": "bold", "aria": false},
+      "width": 96,
+      "height": {"step": 44},
+      "title": {"text": "Milestones", "anchor": "start", "fontSize": 13, "fontWeight": "bold", "offset": 10},
+      "transform": [
+        {"filter": "isValid(datum.milestone_id)"},
+        {"calculate": "datum.milestone_id + ' (step ' + datum.step + ')'", "as": "milestone_label"}
+      ],
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "fontSize": 13, "color": "#111111"},
       "encoding": {
-        "text": {"field": "cell_label", "type": "nominal"},
-        "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#111111"}, "value": "#FFFFFF"}
+        "x": {"value": 0},
+        "y": {
+          "field": "phase",
+          "type": "nominal",
+          "sort": {"field": "step", "op": "max", "order": "ascending"},
+          "scale": {"type": "band", "padding": 0},
+          "axis": null
+        },
+        "text": {"field": "milestone_label", "type": "nominal"}
       }
     }
   ],
+  "resolve": {"scale": {"y": "shared"}},
   "config": {
     "font": "Liberation Sans, Arial, sans-serif",
     "title": {"anchor": "start", "frame": "bounds", "fontSize": 12, "fontWeight": "normal", "offset": 12, "color": "#111111"},

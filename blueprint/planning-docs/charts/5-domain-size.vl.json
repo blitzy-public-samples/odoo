@@ -156,6 +156,23 @@
         "y": {"field": "label_y", "type": "quantitative", "axis": null},
         "text": {"field": "module_label"}
       }
+    },
+    {
+      "transform": [
+        {"filter": "datum.domain === 'Accounts and contacts' && datum.order === 1"},
+        {"calculate": "['contacts', 'website_partnership', 'website_customer']", "as": "candidate_modules"},
+        {"flatten": ["candidate_modules"], "as": ["candidate_module"]},
+        {"calculate": "datum.label_x + indexof(datum.candidate_modules, datum.candidate_module) * 134", "as": "candidate_x"},
+        {"calculate": "datum.domain_end - 0.88", "as": "candidate_y"},
+        {"calculate": "datum.candidate_module + ': not assessed'", "as": "candidate_label"}
+      ],
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "dx": 10, "fontSize": 14},
+      "encoding": {
+        "x": {"field": "candidate_x", "type": "quantitative", "axis": null},
+        "y": {"field": "candidate_y", "type": "quantitative", "axis": null},
+        "text": {"field": "candidate_label"},
+        "description": {"field": "candidate_label", "type": "nominal"}
+      }
     }
   ],
   "resolve": {"axis": {"x": "independent"}},
