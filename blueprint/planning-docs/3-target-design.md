@@ -531,11 +531,11 @@ Target structures and planned states are design intent (`INFERRED`). Customer de
 | OQ-18 | Does DEC-01 exclude `contacts`, `website_partnership` and `website_customer` without excluding customer data? | Customer Data Steward |
 | OQ-19 | Which of the five Odoo context systems does DEC-02 retain, with which ownership boundaries? | Sales Order Process Owner and Integration Owner |
 | OQ-20 | Which customer field mappings and reference data need reconciliation under DEC-04? Scope: FSR-27, INT-04, `partnership` grades and `crm_iap_enrich` enrichment. | Customer Data Steward |
-| OQ-21 | Which estate exchanges and external providers or clients are used and need readiness decisions under DEC-05? Scope: INT-09 to INT-25 in Estate interface types. | Integration Owner |
-| OQ-22 | What are the customer call counts? Scope: INT-01 to INT-25 in the Interface register. | Integration Owner |
+| OQ-21 | Which estate exchanges and external providers or clients are used? Which need readiness decisions under DEC-05? Scope: INT-09 to INT-25. | Integration Owner |
+| OQ-22 | What are the customer call counts? Scope: INT-01 to INT-25. | Integration Owner |
 | OQ-23 | At which steps are the estate interface types first needed? Scope: INT-09 to INT-25 in Estate interface types. | Integration Owner |
 | OQ-24 | Which declarative partner site meets the approved FSR-17 and FSR-18 behavior? | Security and Access Owner |
-| OQ-25 | Does the proof allocation fit the approved package sizes, or must BL-001 narrow or receive customer acceptance at its larger size? Scope: FSR-01 and FR-005. | Sales Operations Manager |
+| OQ-25 | Does the proof allocation fit the approved package sizes? If not, must BL-001 narrow or receive customer acceptance at its larger size? Scope: FSR-01 and FR-005. | Sales Operations Manager |
 
 OQ-15 concerns INT-07.
 

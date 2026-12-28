@@ -795,16 +795,16 @@ The domain order, retained-system boundary and relative size classes are design 
 
 | ID | Question and affected scope | Decision owner |
 | --- | --- | --- |
-| OQ-17 | Which installed features and configured branches must stay, change or retire under FSR-21 to FSR-25 and FSR-30, apart from OQ-28? | Sales Operations Manager |
+| OQ-17 | Which installed features and configured branches must be kept, changed or retired? Scope: FSR-21 to FSR-25 and FSR-30, apart from the channels in OQ-28. | Sales Operations Manager |
 | OQ-18 | Does DEC-01 exclude `contacts`, `website_partnership` and `website_customer` without excluding customer data? | Customer Data Steward |
-| OQ-19 | Which Odoo systems does DEC-02 retain, and what does each own? | Sales Order Process Owner and Integration Owner |
-| OQ-20 | Which customer fields and reference data must reconcile under DEC-04, including FSR-27, INT-04, partnership grades and enrichment? | Customer Data Steward |
-| OQ-21 | Which CRM exchanges in INT-09 to INT-25 are in use and ready under DEC-05? | Integration Owner |
-| OQ-22 | What are the call counts for INT-01 to INT-25? | Integration Owner |
-| OQ-25 | Do approved package sizes support the proposed BL-001 allocation, or does the customer narrow or accept it? | Sales Operations Manager |
-| OQ-26 | Which PC-001 expectations and Odoo form outcomes satisfy M-01 for FSR-01 and FR-005? | Sales Operations Manager and Security and Access Owner |
-| OQ-28 | Which intake channels serve FSR-21, and how are leads routed and attributed? | Marketing Operations Manager |
-| OQ-33 | What CRM group membership and company assignment apply to PC-001 and FSR-02 to FSR-04, FSR-17 and FSR-28? | Security and Access Owner |
+| OQ-19 | Which of the five Odoo context systems does DEC-02 retain, with which ownership boundaries? | Sales Order Process Owner and Integration Owner |
+| OQ-20 | Which customer field mappings and reference data need reconciliation under DEC-04? Scope: FSR-27, INT-04, `partnership` grades and `crm_iap_enrich` enrichment. | Customer Data Steward |
+| OQ-21 | Which estate exchanges and external providers or clients are used? Which need readiness decisions under DEC-05? Scope: INT-09 to INT-25. | Integration Owner |
+| OQ-22 | What are the customer call counts? Scope: INT-01 to INT-25. | Integration Owner |
+| OQ-25 | Does the proof allocation fit the approved package sizes? If not, must BL-001 narrow or receive customer acceptance at its larger size? Scope: FSR-01 and FR-005. | Sales Operations Manager |
+| OQ-26 | Are the PC-001 conversion and access expectations approved? Which recorded Odoo form outcomes establish the baseline? Scope: FSR-01 and FR-005. | Sales Operations Manager and Security and Access Owner |
+| OQ-28 | Which web, chat, survey, event, visitor identification and lead mining entry points are used? How must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
+| OQ-33 | Which users hold each CRM group and company assignment today? Scope: PC-001 reads, FSR-02 to FSR-04, FSR-17 and FSR-28. | Security and Access Owner |
 | OQ-34 | Which installed custom and licensed add-ons extend CRM beyond the repository inventory under DEC-01? | CRM System Administrator |
 | OQ-35 | What source inventory of lines, files, models, fields and relationships establishes the estate and sample size? | CRM System Administrator |
 | OQ-36 | What volumes and data quality affect CRM load, reconciliation and the return path under DEC-04? | Customer Data Steward |

@@ -289,12 +289,12 @@ A wave closes only with approved dispositions for its affected rules. Deployed C
 | OQ-15 | Do any clients use the signed conversion route? Does it need a target equivalent (FSR-19)? | Sales Operations Manager |
 | OQ-16 | Does the customer use and want to keep Time to Qualify (FSR-20)? | Sales Operations Manager |
 | OQ-17 | Which installed features and configured branches must be kept, changed or retired? Scope: FSR-21 to FSR-25 and FSR-30, apart from the channels in OQ-28. | Sales Operations Manager |
-| OQ-28 | Which web, chat, survey, event, visitor identification and lead mining entry points are used, and how must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
+| OQ-28 | Which web, chat, survey, event, visitor identification and lead mining entry points are used? How must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
 | OQ-29 | Which duplicate, merge and customer link behaviors must be kept, changed or retired (FSR-26, FSR-27)? | Customer Data Steward |
 | OQ-30 | Which record visibility rules and changed access records must be kept, changed or retired (FSR-28)? | Security and Access Owner |
 | OQ-31 | Which quotation handoff behaviors must be kept, changed or retired (FSR-29)? | Sales Order Process Owner |
 | OQ-32 | Are the proposed dispositions of the sample rules approved under FSR-01, FSR-05, FSR-08, FSR-10 to FSR-12, FSR-14 and FSR-18? | Each catalog decision owner |
-| OQ-33 | Which users hold each CRM group and company assignment today (PC-001 reads, FSR-02 to FSR-04, FSR-17, FSR-28)? | Security and Access Owner |
+| OQ-33 | Which users hold each CRM group and company assignment today? Scope: PC-001 reads, FSR-02 to FSR-04, FSR-17 and FSR-28. | Security and Access Owner |
 
 **OQ-04 scope.** The add-ons are `base_automation` (SEC-01), `iap` (SEC-05), `website_crm_partner_assign` (SEC-06), `crm` (SEC-07, SEC-08) and `rpc` (SEC-11). The core `base` module covers outgoing mail and login (SEC-04, SEC-10). Other Odoo platform scope includes database administration (SEC-02), HTTP sessions (SEC-03) and security audit storage (SEC-09).
 

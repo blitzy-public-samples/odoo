@@ -406,7 +406,7 @@ The parity design assumes equivalent business inputs and approved role mappings.
 | OQ-15 | Do any clients use the signed conversion route? Does it need a target equivalent (FSR-19)? | | Sales Operations Manager |
 | OQ-16 | Does the customer use and want to keep Time to Qualify (FSR-20)? | | Sales Operations Manager |
 | OQ-17 | Which installed features and configured branches must be kept, changed or retired? Scope: FSR-21 to FSR-25 and FSR-30, apart from the channels in OQ-28. | | Sales Operations Manager |
-| OQ-26 | Are the PC-001 conversion and access expectations approved, and what recorded Odoo form outcomes establish the baseline? | FSR-01; FR-005 | Sales Operations Manager and Security and Access Owner |
+| OQ-26 | Are the PC-001 conversion and access expectations approved? Which recorded Odoo form outcomes establish the baseline? | FSR-01; FR-005 | Sales Operations Manager and Security and Access Owner |
 | OQ-27 | Which deployed languages and customer settings determine the expected outcome when the linked customer's language is inactive or absent? | CRM-BR-418; FR-038 | Customer Data Steward |
 
 ### Data files
