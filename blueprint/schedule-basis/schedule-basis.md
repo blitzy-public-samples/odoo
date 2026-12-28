@@ -49,15 +49,15 @@ Both approaches cover the full in-scope CRM and schema through sandbox acceptanc
 
 | ID | Step | Common gate evidence | With Blitzy | Without Blitzy |
 | --- | --- | --- | --- | --- |
-| M-01 | 1 | Compare and classify all seven PC-001 checks; none can move. | to be verified | to be verified |
+| M-01 | 1 | Record and compare all seven PC-001 checks in the sandbox. Classify every difference; no check may be deferred. | to be verified | to be verified |
 | M-02 | 2 | Accept the access foundation; BL-021 and BL-022 are ready; record or list permitted deferrals. | to be verified | to be verified |
 | M-03 | 3 | Record each sample comparison or approve retirement of its rule; reconcile data and bridge; close at SM-06. | to be verified | to be verified |
 | M-04 | 4 | Accept lead and opportunity requirements and reconcile their records. | to be verified | to be verified |
-| M-05 | 5 | Reconcile customer and partner records and approve the partner access evidence. | to be verified | to be verified |
+| M-05 | 5 | Reconcile customer records; reconcile partner access to the approved model. | to be verified | to be verified |
 | M-06 | 6 | Accept the quotation handoff. | to be verified | to be verified |
 | M-07 | 7 | Accept each confirmed channel. | to be verified | to be verified |
 | M-08 | 8 | After M-07, accept reference data, access and automation and reconcile the full sandbox rehearsal. | to be verified | to be verified |
-| M-09 | 9 | Resolve or formally accept exceptions; approve all in-scope dispositions and sign off on sandbox evidence. | to be verified | to be verified |
+| M-09 | 9 | Each exception is resolved or formally accepted by its owner. Every in-scope capability has an approved disposition. The business signs off on the handoff based on sandbox evidence. | to be verified | to be verified |
 | SM-01 | 1 | Record and compare the PC-001 sandbox outcomes against the Odoo form outcomes. | to be verified | to be verified |
 | SM-02 | 2 | Accept all 12 access checks in BL-002 to BL-004. | to be verified | to be verified |
 | SM-03 | 2 | Record each of the other 18 first-pass checks or list it for step 3 under the M-02 rule. | to be verified | to be verified |
@@ -73,7 +73,7 @@ Before comparing a check, decide its disposition, approve its expectation and re
 
 ## Workstream hours behind the person-hours table
 
-[Workstream hours](data/workstream-hours.csv) has 13 rows, all marked `sized=no`. Hours for both approaches remain to be verified in each row. The workstream total and its reconciliation to phase hours wait for sizing under both approaches.
+[Workstream hours](data/workstream-hours.csv) has 13 rows, all marked `sized=no`. Hours for both approaches remain to be verified in each row. The workstream total and its reconciliation to phase hours wait for sizing under both approaches. The three domain ranges also need the allocation under Questions for human judgment.
 
 | Workstream | Missing input |
 | --- | --- |
@@ -101,7 +101,19 @@ The verification pod totals the hours of Salesforce platform engineers, data and
 
 ## Arithmetic check results
 
-[Arithmetic check results](data/arithmetic-check.csv) records all nine checks. Staffing absence passes in full. Counts and milestone order pass their supported checks, but rows 1 and 9 are `FAIL` (`Partly run:`) because the source inventory and verified phase and finish inputs are missing. Rows 2 to 5 and 7 to 8 are `FAIL` (`Not run:`); each note names the inputs needed before arithmetic can run. No numeric mismatch was observed on the parts that could run.
+[Arithmetic check results](data/arithmetic-check.csv) records the nine checks below. No numeric mismatch was observed on the parts that could run.
+
+| Check | Recorded state | Evidence and missing inputs |
+| --- | --- | --- |
+| Size figures | `FAIL` (`Partly run:`) | Available counts match the pinned inputs or owning tables. Estate and sample line and source-file counts, complete model and field counts, and the relationship inventory are missing. |
+| Phase-hours formula | `FAIL` (`Not run:`) | Fixed hours from the phase basis, measured line counts, and benchmark hours per slice for both approaches are missing. |
+| Phase-basis match | `FAIL` (`Not run:`) | No phase basis supplies fixed hours for both approaches or integrator starts and finishes with overlaps. |
+| Phase and workstream totals | `FAIL` (`Not run:`) | The benchmark and phase basis needed to size the phase rows and all 13 workstreams under both approaches are missing. Unsized rows are not zero. |
+| Pod reconciliation | `FAIL` (`Not run:`) | Pod role-hour allocations and the benchmark and phase basis to size With Blitzy P1 and P2 are missing. |
+| FTE counts or absence | `PASS` | Staffing is not given. All eight internal `fte` cells are blank, and the four public schedule sections have no staffing figures or fields. |
+| Benchmark stage-day sum | `FAIL` (`Not run:`) | No benchmark run record supplies the total calendar days and the three stage durations. |
+| Savings and rounding | `FAIL` (`Not run:`) | Matched benchmark hours, verified phase and workstream hours, and verified milestone finishes are missing for both approaches. |
+| Milestone finish order, bounds and agreement | `FAIL` (`Partly run:`) | The ledgers and public schedule agree on IDs, steps and order. Verified milestone finishes and phase bounds are missing for both approaches. |
 
 ## Questions for human judgment
 
@@ -113,9 +125,11 @@ The verification pod totals the hours of Salesforce platform engineers, data and
 | Phase basis: fixed hours for both approaches, integrator start and finish spans with overlaps, and assisted closing-phase basis | Phase totals, elapsed spans, workstream reconciliation and finish bounds | Delivery planning lead with both engineering leads |
 | Parallel autonomous pipeline count and benchmark-backed sequence step length | Wave cycles and any elapsed-time labels for sequence steps | Transformation lead and Delivery planning lead |
 | Per-role pod hours and supporting workstream allocations for the same scope | Pod and workstream reconciliation to phase totals | Delivery planning lead and the responsible engineering leads |
+| Domain allocation of hours from the 13 workstreams for both approaches, including shared, interface and sample effort without double counting | Person-hour ranges for Lead and opportunity management, Integrations, and Shared data and access | Delivery planning lead |
 | Staffing inputs and hours per FTE-month, if staffing is to be shown | FTE and peak overlap checks | Engineering resource manager |
 | Target implementation branch | Repeatable target reference | Salesforce repository owner |
 | Approved retained-system boundaries | Comparable scope | Sales Order Process Owner and Integration Owner |
+| Which data do the migration and sandbox rehearsal include or exclude? | Migration and rehearsal scope, effort sizing, and reconciliation of record counts and relationships | Repository and migration owners |
 | Verified phase bounds and finish evidence for each approach | Elapsed finishes by milestone, phase containment checks and compression at M-03 and M-09 | Delivery planning lead and milestone sign-off owners |
 | Approved package sizes and provision effort for BL-001 | First-5% proof allocation; relative points alone do not verify it | Sales Operations Manager |
 

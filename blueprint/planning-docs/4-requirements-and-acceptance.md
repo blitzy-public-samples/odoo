@@ -6,13 +6,13 @@ Document 4 of 5; document 1 is the Technical Specification.
 
 The project replatforms the full in-scope Odoo CRM to Salesforce Lightning, with lead-to-opportunity conversion as the representative sample (see Implementation plan, Defined scope of delivery).
 
-Accountable business roles assess Salesforce outcomes against rules once approved, not against Odoo's record model. No rule is approved yet.
+Accountable business roles assess Salesforce outcomes against rules once approved, not against Odoo's record model. No rule is approved yet. Salesforce checks use a sandbox, a test environment separate from the live system.
 
 **Estate coverage.** Each future-state rule has a requirement, a delivery gate and an accountable role.
 
-**Representative sample.** The sample choice reflects consultation with the client. Its checks distinguish a shared business outcome from an intentional difference in behavior.
+**Representative sample.** The conversion checks distinguish shared business outcomes from intentional differences in behavior.
 
-**Proposed proof.** The planned sandbox comparison covers conversion with an existing-customer match, correct opportunity linkage and visibility for permitted and restricted roles.
+**Proposed proof.** PC-001 checks whether Salesforce converts a lead matched to an existing customer, links the opportunity correctly, and allows or denies sandbox reads by role. It also checks that conversion creates no duplicate customer or opportunity.
 
 **Handoff.** Business acceptance requires approved dispositions and reconciled sandbox evidence, including formally accepted exceptions.
 
@@ -119,11 +119,7 @@ The [requirements register](data/4-requirements.csv) has 100 requirements: 78 sa
 
 ## Functional parity matrix
 
-Parity compares business outcomes across in-scope CRM, including approved intentional differences, rather than code. Each comparison requires a decided disposition, an approved expectation and a recorded Odoo outcome. A test can support the expectation but cannot replace the recorded outcome.
-
-For each kept behavior, the domain's delivery gate needs Odoo and sandbox outcomes for the modules in Implementation plan, Defined scope of delivery. M-03 closes only when each sample check is recorded or its rule is retired with approval. A missing check does not pass.
-
-In the conversion sample, a case groups checks with the same caller, inputs and starting state. Each case has one scenario class and takes its most open check status. A pending decision outranks source or related-test evidence, which outranks a same-caller assertion.
+Parity compares business outcomes across in-scope CRM, including approved intentional differences, rather than code.
 
 🟦 Same-caller test assertion · ⬜ Source or related test · 🟨 Decision pending · each square = 1 case
 
@@ -148,6 +144,12 @@ In the conversion sample, a case groups checks with the same caller, inputs and 
 | Access by role and company | 0 | 1 | 10 | 11 |
 | Partner access | 0 | 5 | 4 | 9 |
 | Route, measure and data | 0 | 0 | 6 | 6 |
+
+Each comparison requires a decided disposition, an approved expectation and a recorded Odoo outcome. A test can support the expectation but cannot replace the recorded outcome.
+
+For each kept behavior, the domain's delivery gate needs Odoo and sandbox outcomes for the modules in Implementation plan, Defined scope of delivery. M-03 closes only when each sample check is recorded or its rule is retired with approval. A missing check does not pass.
+
+In the conversion sample, a case groups checks with the same caller, inputs and starting state. Each case has one scenario class and takes its most open check status. A pending decision outranks source or related-test evidence, which outranks a same-caller assertion.
 
 ### Sample cases
 
@@ -218,15 +220,11 @@ PC-001 requires FSR-01 approval and recorded Odoo form outcomes. Its access chec
 
 **PC-003, step 2.** A second company tests read denial on a converted opportunity for an otherwise eligible reader. The related assertion covers a saved, unconverted lead.
 
-**Skipped records.** In PC-004, Odoo hides Convert on an archived lead, so only a direct call to the model action reaches conversion logic for that input. An active Won lead can reach the customer step from the form. Neither input changes type or gets a conversion date. For a writable, unlinked lead with no match, the Odoo customer step can still create and link a customer. The proposed Salesforce action refuses both inputs and leaves the customer link unchanged.
+**Skipped records.** PC-004 calls the Odoo model directly for an archived lead because its form hides Convert. The active Won variant uses the form action. Neither lead changes type or conversion date, but Odoo can create and link a customer for either writable, unlinked lead without a match. The proposed Salesforce action refuses both inputs without creating an opportunity or changing the customer link.
 
-The batch skips archived records in conversion, but an active Won record can reach its customer step. An opportunity that survives a merge bypasses that step.
+PC-038 expects Odoo to link the active Won lead to its match without converting it. The archived lead stays unconverted and unlinked; the surviving opportunity stays unlinked.
 
-Batch assignment needs selected salespeople. It can reach skipped records without owners, or an owned record when overwrite is on.
-
-The assignment job considers active team records with no salesperson or assignment date. An accepting team member is also required, including for a Won record.
-
-A direct conversion call runs assignment only when salespeople or a team are supplied. FSR-13 and FSR-15 govern the target decisions for skipped records.
+PC-054 expects the archived lead to gain a salesperson without converting and the owned lead to keep its salesperson. PC-055 expects a team or salesperson change without conversion. PC-061 expects the job to assign, not convert, the Won record. FSR-13 and FSR-15 remain open. Target design, High-level design, owns the caller rules.
 
 **Deferred fields.** The sample checks address, names and language. Each check that can change the customer link records title, job title, website, email and phone before and after the action. These fields get no verdict. FSR-27 owns their disposition in wave 2.
 
@@ -237,8 +235,6 @@ The access foundation blocks M-02; eligible first-pass checks outside it may mov
 ## Requirements traceability matrix
 
 Each future-state rule maps to a delivery reference, evidence and sign-off. The [trace register](data/4-traceability.csv) has 111 links: 88 sample and 23 capability.
-
-AC-008, AC-015, AC-025 and AC-036 are reached from delivery gates, not requirements. The trace register has no links for them.
 
 ![Trace from the matched-customer requirement to sign-off][chart-4-trace]
 
@@ -252,6 +248,8 @@ AC-008, AC-015, AC-025 and AC-036 are reached from delivery gates, not requireme
 | PC-001 | Proposed parity case |
 | AC-016 (open) | Linkage criterion |
 | Sales Operations Manager | Sign-off role |
+
+AC-008, AC-015, AC-025 and AC-036 are reached from delivery gates, not requirements. The trace register has no links for them.
 
 ### Capability trace by wave
 
@@ -322,7 +320,7 @@ The [acceptance register](data/4-acceptance-criteria.csv) has 38 criteria. Every
 | Access | 7; AC-026 to AC-032 | Assigned and unassigned records, companies, contacts and partner access. |
 | Interface | 6; AC-033 to AC-038 | Jobs, partner workflow, retained route, bridge, quotation and intake. |
 
-Selected criteria follow gate order, then criterion ID.
+Selected criteria follow gate order (Implementation plan, Blitzy transformation roadmap), then criterion ID.
 
 | Gate | Criteria | What the sign-off role reviews | Sign-off role |
 | --- | --- | --- | --- |
@@ -374,6 +372,7 @@ Selected criteria follow gate order, then criterion ID.
 | SRC-15 | `addons/crm/tests/common.py`: L136 to L152, L207 to L218, L679 to L700 and L732 to L740. | VERIFIED |
 | SRC-16 | `odoo/addons/base/models/res_partner.py`: L300 to L305, L343 to L349, L417 to L420, L487 to L495, L597 to L603, L936 to L955, L964 to L985 and L1037 to L1039. | VERIFIED |
 | SRC-17 | `odoo/addons/base/models/res_lang.py`: L49 to L63, L314 to L329, L354 to L371 and L393 to L405. | VERIFIED |
+| SRC-18 | `odoo/orm/models.py`: L3351 to L3439, L3889 to L3911 and L3989 to L3990. | VERIFIED |
 
 ### How each figure was measured
 
@@ -388,7 +387,7 @@ The historical catalog contains proposed scenarios that were never run. It has n
 
 ### Assumptions and open questions
 
-The parity design assumes equivalent business inputs and approved role mappings. Odoo outcomes, deployed group memberships, company assignments and sandbox outcomes are not stated in the plan. The Security and Access Owner confirms memberships and company assignments for PC-001 separately from approving target access.
+The parity design assumes equivalent business inputs and approved role mappings. Odoo and sandbox outcomes are not stated in the plan. Deployed CRM group memberships and company assignments for PC-001 remain unconfirmed. The Security and Access Owner is accountable for this evidence under OQ-33 in Business rules and security, Evidence appendix / Assumptions and open questions.
 
 | ID | Open question | Additional scope | Accountable role |
 | --- | --- | --- | --- |

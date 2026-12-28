@@ -2,7 +2,7 @@
 title: Proposed proof sequence for lead conversion
 ---
 sequenceDiagram
-    actor User as Sales user
+    actor User as Lead owner
     participant Flow as Lead<br/>ConversionFlow
     participant Match as Customer<br/>MatchService
     participant Convert as Lead<br/>ConversionAction
@@ -10,26 +10,24 @@ sequenceDiagram
     participant Access as CrmAccessModel
     participant Evidence as Conversion<br/>EvidenceHarness
 
-    Note over User,Match: Hand-load one lead and its matching customer<br/>in one sandbox company
-    User->>Flow: Convert one<br/>unlinked lead
+    Note over User,Match: Load one lead and its matching customer<br/>by hand in one sandbox company
+    User->>Flow: Use the form to convert one<br/>active, non-Won, unlinked lead
     Flow->>Match: Search reachable<br/>contacts by exact email
     alt Exactly one reachable match
         Match-->>Flow: Existing account<br/>and contact IDs
         Flow->>Convert: LeadConvert with existing<br/>account and contact IDs
-        Convert->>Records: Close lead, create<br/>one opportunity
+        Convert->>Records: Close lead, create<br/>an opportunity
         Note over Convert,Records: Link opportunity to<br/>the existing account<br/>and contact
         Note over Convert,Records: Closed lead holds<br/>the opportunity ID
         Note over Convert,Records: Both carry the<br/>lead source ID
         Records-->>Convert: Lead and<br/>opportunity IDs
         Convert-->>Flow: Opportunity ID
         Evidence->>Access: Check reads on<br/>assigned opportunity
-        Note over Access,Evidence: Expected access: owner<br/>and all-records reader
-        Note over Access,Evidence: Expected denial:<br/>own-records peer
+        Note over Access,Evidence: PC-001 and FR-005<br/>specify expected reads
         Access-->>Evidence: Read result for each role
         Note over Records,Evidence: Record PC-001 by hand: inputs, roles,<br/>links, IDs and counts before and after
-        Note over Records,Evidence: Expect no new account or contact<br/>and exactly one opportunity
-        Note over Records,Evidence: Compare with the recorded Odoo form outcome
-        Note over Records,Evidence: Odoo expectation: same record ID<br/>and a conversion date
+        Note over Records,Evidence: Check for unintended duplicates<br/>per PC-001
+        Note over Records,Evidence: Compare with the recorded Odoo form outcome<br/>using the PC-001 expectations
     else No reachable match or multiple matches
         Match-->>Flow: No single<br/>reachable customer
         Flow-->>User: Standard error,<br/>no conversion

@@ -1,19 +1,61 @@
 ---
 title: Risks by proposed severity and likelihood
 ---
-quadrantChart
-    x-axis "Severity: Low, Medium, High (equal thirds)"
-    y-axis "Likelihood: Low, Medium, High (equal thirds)"
-    R-01:::risk: [0.73, 0.93]
-    R-02:::risk: [0.83, 0.93]
-    R-03:::risk: [0.73, 0.46]
-    R-04:::risk: [0.83, 0.46]
-    R-05:::risk: [0.93, 0.46]
-    R-06:::risk: [0.38, 0.46]
-    R-07:::risk: [0.46, 0.46]
-    R-08:::risk: [0.73, 0.39]
-    R-09:::risk: [0.38, 0.93]
-    R-10:::risk: [0.83, 0.39]
-    R-11:::risk: [0.38, 0.39]
-    R-12:::risk: [0.46, 0.39]
-    classDef risk color: #0072B2
+block-beta
+    columns auto
+    plot[("<div class='plotHeading'><div>Risks by proposed severity and likelihood</div></div>")]
+    R01(("R-01"))
+    R02(("R-02"))
+    R03(("R-03"))
+    R04(("R-04"))
+    R05(("R-05"))
+    R06(("R-06"))
+    R07(("R-07"))
+    R08(("R-08"))
+    R09(("R-09"))
+    R10(("R-10"))
+    R11(("R-11"))
+    R12(("R-12"))
+    severity["<div class='severityBands'><div>Low</div><div>Medium</div><div>High</div></div><strong>Severity</strong>"]
+    likelihood["<strong>Likelihood</strong><div class='likelihoodBands'><div>High</div><div>Medium</div><div>Low</div></div>"]
+
+    class plot frame
+    class R01,R02,R03,R04,R05,R06,R07,R08,R09,R10,R11,R12,severity,likelihood positioned
+    class R01,R02,R03,R04,R05,R06,R07,R08,R09,R10,R11,R12 risk
+    class severity,likelihood axisLabels
+    class R01 r01
+    class R02 r02
+    class R03 r03
+    class R04 r04
+    class R05 r05
+    class R06 r06
+    class R07 r07
+    class R08 r08
+    class R09 r09
+    class R10 r10
+    class R11 r11
+    class R12 r12
+    class severity severityAxis
+    class likelihood likelihoodAxis
+
+    classDef frame d:path("M 0 34 H 600 V 484 H 0 Z M 200 34 V 484 M 400 34 V 484 M 0 184 H 600 M 0 334 H 600"),transform:none,fill:none,stroke:#333333,stroke-width:1.5px
+    classDef positioned display:inline,translate:calc(600px * var(--x) - (600px + 8px) * var(--slot)) calc(34px + 450px * (1 - var(--y)) + var(--label-offset))
+    classDef risk r:4px,cy:-13px,fill:#0072B2,stroke:none,font-size:16px,--label-offset:13px
+    classDef axisLabels x:0px,y:0px,width:0px,height:0px,fill:none,stroke:none,font-size:17px,text-align:center
+    classDef plotHeading width:600px,font-size:19px,font-weight:bold,text-align:center
+    classDef severityBands display:inline-block,width:200px
+    classDef likelihoodBands display:grid,place-items:center,width:90px,height:150px
+    classDef r01 --slot:1,--x:0.73,--y:0.93
+    classDef r02 --slot:2,--x:0.83,--y:0.93
+    classDef r03 --slot:3,--x:0.73,--y:0.46
+    classDef r04 --slot:4,--x:0.83,--y:0.46
+    classDef r05 --slot:5,--x:0.93,--y:0.46
+    classDef r06 --slot:6,--x:0.38,--y:0.46
+    classDef r07 --slot:7,--x:0.46,--y:0.46
+    classDef r08 --slot:8,--x:0.73,--y:0.39
+    classDef r09 --slot:9,--x:0.38,--y:0.93
+    classDef r10 --slot:10,--x:0.83,--y:0.39
+    classDef r11 --slot:11,--x:0.38,--y:0.39
+    classDef r12 --slot:12,--x:0.46,--y:0.39
+    classDef severityAxis --slot:13,--x:0.5,--y:0,--label-offset:31.5px
+    classDef likelihoodAxis --slot:14,--x:-0.075,--y:0.5,--label-offset:-12.75px

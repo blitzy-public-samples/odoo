@@ -6,11 +6,13 @@ Document 2 of 5; document 1 is the Technical Specification.
 
 The project replatforms the full in-scope Odoo CRM to Salesforce Lightning, with lead-to-opportunity conversion as the representative sample (see Implementation plan, Defined scope of delivery).
 
-Salesforce uses distinct lead and opportunity records under the proposed design. The sample choice reflects consultation with the client.
+Salesforce's proposed design separates lead and opportunity records.
 
-**Disposition.** Each catalogued behavior needs an approved disposition to preserve, change or retire it. The proposed classes are preserved outcome, intentional difference and pending decision.
+A sandbox is a separate Salesforce environment for testing without affecting live operations.
 
-**Proposed proof.** The proposed proof converts a lead matched to an existing customer and checks correct opportunity linkage, no duplicates and role visibility in the sandbox.
+**Disposition.** Each catalogued behavior needs an approved decision: keep, change or retire.
+
+**Proposed proof.** The sandbox test checks whether Salesforce converts a lead matched to an existing customer, links the opportunity correctly, and enforces role-based visibility. The test also checks for unintended duplicates.
 
 **Access first.** Company boundaries and permissions govern which records the sample can compare.
 
@@ -168,6 +170,8 @@ Proposed ratings assume shipped settings and stated conditions apply. Customer e
 
 **High:** read or change CRM data or credentials without signing in. **Medium:** signed-in access or network position allows control bypass or extra disclosure. **Low:** other controls block misuse, or hygiene.
 
+Program gates appear in Implementation plan, Blitzy transformation roadmap.
+
 | Finding | Source observation | Exposure condition | Proposed severity and CWE | Handling |
 | ------------- | ---------------------------- | ------------------ | -------------------- | --------------------- |
 | SEC-01 | The automation webhook is public and its URL identifier is its only credential. | Webhook enabled; URL known | High; CWE-306 | Recheck CRM authentication at M-08; retained webhooks: Odoo owner |
@@ -234,7 +238,7 @@ Overlapping catalog counts do not measure customer exposure or use.
 | SRC-08 | `addons/website_crm_partner_assign/models/crm_lead.py`, L219 to L226, L321 to L326 | VERIFIED |
 | SRC-09 | `addons/crm/security/ir.access.csv`, L3 to L5 | VERIFIED |
 | SRC-10 | `requirements.txt`, L18; patched CVE not identified | VERIFIED |
-| SRC-11 | Technical Specification, 6.4.2.2; relationship between grants and restrictions | VERIFIED |
+| SRC-11 | Technical Specification, 6.4.2.2 (relationship between grants and restrictions); 6.4.2.5 (SEC-09 security audit storage) | VERIFIED |
 | SRC-20 | `addons/base_automation/controllers/main.py`, L6 to L18 | VERIFIED |
 | SRC-21 | `odoo/tools/config.py`, L230 | VERIFIED |
 | SRC-22 | `odoo/http/session.py`, L687 to L694; SEC-03 cookie creation, with defaults at SRC-31 | VERIFIED |
@@ -243,7 +247,6 @@ Overlapping catalog counts do not measure customer exposure or use.
 | SRC-25 | `addons/website_crm_partner_assign/static/src/interactions/crm_partner_assign.js`, L131 to L138; server method at SRC-08 | VERIFIED |
 | SRC-26 | `addons/crm/models/crm_lead.py`, L235 to L238, L572 to L627, L1320 to L1326, L1814 to L1858; SEC-07 count declaration and computation, with display at SRC-32; SEC-08 conversion guard | VERIFIED |
 | SRC-27 | `addons/crm/controllers/main.py`, L35 to L44; SEC-08 controller, with conversion guard at SRC-26 | VERIFIED |
-| SRC-28 | Technical Specification, 6.4.2.5; SEC-09 security audit storage | VERIFIED |
 | SRC-29 | `odoo/addons/base/models/res_users.py`, L1358 to L1365, L1385 to L1392, L1412 to L1418; SEC-10 counter storage, updates and cooldown policy | VERIFIED |
 | SRC-30 | `addons/rpc/controllers/__init__.py`, L6 to L11, L19 to L23; SEC-11 deprecation notice and controller registration, with handlers at SRC-33 and SRC-34 | VERIFIED |
 | SRC-31 | `odoo/http/response.py`, L103 to L115; SEC-03 Secure and SameSite defaults | VERIFIED |
@@ -258,7 +261,7 @@ Dispositions, proposed severity, CWE classifications and handling phases are des
 | Figure or measure | Basis |
 | ----------------------------------- | ----------------------------------------------------------------- |
 | Current catalog coverage | Count catalog rows by capability or applicability. Current disposition and evidence are separate fields. |
-| Domain and module totals | Attribute each rule to the first estate module cited outside tests, else the first cited add-on. Attribute CRM-BR-202 to the framework. Rule totals measure size, not code size. |
+| Domain and module totals | Attribute each rule to the first estate module cited outside tests, else the first cited add-on. Attribute CRM-BR-202 to the framework. See Implementation plan, Evidence appendix, How each figure was measured. |
 | Future-state rules by proposed class | Count each future-rule ID once under its proposed class. |
 | Sample rules by capability and proposed disposition | Select the 32 conversion workflow rules, eight additional customer rules and seven additional access rules. Count those rules by capability and disposition. |
 | Findings by proposed severity | Count each finding once under its conditional rating. |

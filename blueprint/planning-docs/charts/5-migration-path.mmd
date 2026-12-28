@@ -18,9 +18,9 @@ flowchart TB
     subgraph returnPath["Return path"]
         direction LR
         restore["Restore Odoo<br/>data authority"]:::source
-        clean["Remove target records<br/>and links by batch ID,<br/>or reset the sandbox"]:::cleanup
-        reload["Reload leads as open<br/>from Odoo, instead of<br/>reopening them"]:::source
-        review["Match counts by type<br/>to the last reconciliation<br/>Check for links to removed records<br/>Check reloaded leads have no opportunity<br/>Record the return cause"]:::target
+        clean["By batch ID, delete affected<br/>converted leads, batch-created<br/>records and dependent links.<br/>Include accounts, contacts and<br/>opportunities created by conversion.<br/>Or reset the sandbox."]:::cleanup
+        reload["Reload affected leads<br/>from Odoo as open.<br/>Do not reopen converted leads."]:::source
+        review["Reconcile source IDs.<br/>Match counts by type to<br/>the last reconciliation.<br/>No links to removed records.<br/>No opportunities on reloaded leads.<br/>Record the return cause."]:::target
         resume{"Do return checks pass<br/>and is the cause recorded?"}:::conditional
         retry["Retry at the<br/>wave load step"]:::target
 
