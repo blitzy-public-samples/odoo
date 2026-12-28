@@ -50,7 +50,7 @@ Both approaches cover the full in-scope CRM and schema through sandbox acceptanc
 | ID | Step | Common gate evidence | With Blitzy | Without Blitzy |
 | --- | --- | --- | --- | --- |
 | M-01 | 1 | Record and compare all seven PC-001 checks in the sandbox. Classify every difference; no check may be deferred. | to be verified | to be verified |
-| M-02 | 2 | Accept the access foundation; BL-021 and BL-022 are ready; record or list permitted deferrals. | to be verified | to be verified |
+| M-02 | 2 | Before M-02 closes, FSR-02, FSR-03 and FSR-04 must be decided and all 12 access checks in BL-002 to BL-004 must be accepted. BL-021 and BL-022 must also be ready. At closure, every other first-pass check is recorded or listed as a permitted move to step 3 under the [M-02 deferral rule](data/milestone-finishes.csv). | to be verified | to be verified |
 | M-03 | 3 | Record each sample comparison or approve retirement of its rule; reconcile data and bridge; close at SM-06. | to be verified | to be verified |
 | M-04 | 4 | Accept lead and opportunity requirements and reconcile their records. | to be verified | to be verified |
 | M-05 | 5 | Reconcile customer records; reconcile partner access to the approved model. | to be verified | to be verified |
