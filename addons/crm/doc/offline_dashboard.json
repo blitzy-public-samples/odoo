@@ -195,7 +195,7 @@
             "id": 8,
             "type": "timeseries",
             "title": "Client-reported delay on resend",
-            "description": "Nearest-rank percentiles of ledger creation time minus client-reported time for operations first applied on resend in the past 24 hours. A ready guard reports NaN for each percentile when no client times are available. A not-ready guard omits the samples. A negative delay can reflect client clock skew. Use server spans to measure server timing.",
+            "description": "For operations first applied on resend in the past 24 hours, subtract the reported client time from the ledger creation time. Show the nearest-rank percentiles of those delays. A ready guard reports NaN for each percentile when no client times are available. A not-ready guard omits the samples. A negative delay can reflect client clock skew. Use server spans to measure server timing.",
             "datasource": { "type": "prometheus", "uid": "${prometheus}" },
             "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
             "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },

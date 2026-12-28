@@ -1,6 +1,6 @@
 # CRM offline release report
 
-**Release blocked.** The earlier failures in desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still stand. Two unchanged stored-menu tests time out on the current source, so P3 fails even apart from ancestry. The reconnection matrix is incomplete. Some revisions cited here are working commits outside the delivery branch's history. For example, F9 failed the native no-read check on `ea5d47cf4a9` and F10 failed dark desktop rendering parity on `eee51baeffe`. Physical installation (F6) and native dark contrast remain unverified. See the [release preconditions](#release-preconditions).
+**Release blocked.** The earlier failures in desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still stand. Two unchanged stored-menu tests timed out in the later Web run, so P3 fails even apart from ancestry. The reconnection matrix is incomplete. Some revisions cited here are working commits outside the delivery branch's history. In [closing QA](#closing-qa-run-of-f1f11), F3 failed because offline paging did not reach the oldest note. F9 failed the native no-read check on `ea5d47cf4a9` and F10 failed dark desktop rendering parity on `eee51baeffe`; both failed again in closing QA. Physical installation (F6) and native dark contrast remain unverified. See the [release preconditions](#release-preconditions).
 
 The requested `20.0-crm-offline` branch starts at `a240a91eb01223f59190f4853f748d675f68eaf2`. The assigned branch and the pin share ancestor `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The pin is not an ancestor of the merged tree, and the [97-path comparison](offline_pull_request.md#current-feature-scope-and-index-history) exceeds the 86-path plan. Neither release condition is met.
 
@@ -101,7 +101,7 @@ A warm start can show verified saved menus while the eager request runs. A first
 
 Two [focused CRM HTTP tests](../tests/test_crm_offline_routes.py) cover this integration. One checks the rendered shell and compares ordinary and opted-in menu GET status, headers and body. It also checks the inherited bare `&lang` path returns 404. The other checks that a controller can still change the template and context after `super()` and have those changes appear at render time.
 
-The cost probe passed on the current source. It used the large CRM fixture from the pin, updated with `-u crm`. The first upgraded start sent one menu GET. The response returned HTTP 200 with owner proof. Decoding finished 38.7 ms after the request began.
+The later cost probe passed; the record does not identify its tested revision. It used the large CRM fixture from the pin, updated with `-u crm`. The first upgraded start sent one menu GET. The response returned HTTP 200 with owner proof. Decoding finished 38.7 ms after the request began.
 
 The probe saw one stale cache version read. The browser saved the new menu only after checking the owner proof. The warm start hit the cache and sent one proved GET (`menu-costs.json`). This probe does not establish full P1 parity.
 
@@ -158,17 +158,19 @@ The [stable-branch guideline](../../../skills/odoo-guidelines/guidelines/stable.
 
 ## Verification evidence
 
-Only **passed** satisfies a check. **Failed** means a condition did not hold. **Blocked** means a prerequisite prevented the check, **skipped** means a selected check did not execute, and **not run** means no qualifying run started. **Unverified** means the observations cannot answer the check. The tables distinguish final results from earlier runs and mark partial evidence by scope.
+A check has one verdict: **passed** (meets the condition), **failed** (does not meet it), **skipped** (selected but did not execute), **not run** (no qualifying run started), or **unverified** (observations lack the proof the check needs). Only **passed** counts as a pass, and only for the run and revision cited.
 
 ### Run setup
 
-| Evidence | Observed setup and scope |
+The linked run records below name the source revision when known. “Current source” alone does not identify a commit. Artifact names label private run outputs, not repository files.
+
+Unlisted run details are unavailable: exact command, database name, installed modules, tool versions, server options, seed or counts. The general environment note names Linux and PostgreSQL 16.16 but does not identify which runs used them. Examples and fixture defaults do not fill gaps in a run record.
+
+| Record | Observed setup and scope |
 | --- | --- |
-| Earlier integrated runner and controls | Gate runner revision `94d1b7df864a17627ffeba49f242f82e786217aa`; comparison pin above. Native Checkpoint B had errors and hit its 840 s cap. An independent Hoot run found a CRM desktop filter but stopped before any CRM case verdict. The runner records revisions, arguments, tool versions, selected/installed modules and per-case results in `plan.json`, `checkpoints.json`, `offline.json` and `P1.json`–`P3.json`. The checkout for the later focused runs was `a2cfe2298f5` with working-tree changes, not one clean delivery commit. |
-| Runtime | Final runs used Linux, PostgreSQL 16.16 and Chrome for Testing 152.0.7977.82. Installed-app checks used Chrome 159. Browser tests cut real connections and committed checks observed PostgreSQL from a separate connection. |
-| Pinned fixtures | The focused demo security restore had 50 installed modules. The separate committed large fixture had 10,000 leads, four linked attachments and 56 installed modules. The demo dependents fixture selected 16 direct and 12 indirect CRM dependents, installed 226 modules, had no exclusions or missing demos and restored all 1,464 filestore files. These are separate configurations, not identical installed sets. |
-| Selected modules | The fixture contract starts from `crm`; the reconnect preset adds `base_automation`, `crm_iap_enrich` and `crm_livechat`. Its local webhook fires on committed priority changes, not on rollback; an enrichment trigger persisted on create. The compatible dependents preset adds the two lists below. P3 also selects `web`, `mail` and `test_lint`. Resolved module and demo names belong to each run's private catalog; a complete installed list was not present in the supplied results. |
-| Test parameters | Desktop 1920×1080; touch 375×667 and 412×915. Seed 148. The reconnect windows specified by the harness are 38 s for a 10 s outage and about 51.78 s for 36 s of flapping; both include 30 s for sending. These are test budgets, not product timers. |
+| Earlier integrated runner | Runner revision `94d1b7df864a17627ffeba49f242f82e786217aa`; comparison pin named at the top of this report. Native Checkpoint B had errors and hit its 840 s cap. An independent Hoot run found a CRM desktop filter but stopped before any CRM case verdict. The runner records setup and results in `plan.json`, `checkpoints.json`, `offline.json` and `P1.json`–`P3.json`. These are not the records of the later focused runs. |
+| Pinned fixture inventory | The demo security restore had 50 installed modules. The separate committed large fixture had 10,000 leads, four linked attachments and 56 installed modules. The demo dependents fixture selected 16 direct and 12 indirect dependents, installed 226 modules and restored all 1,464 filestore files, with no exclusions or missing demos. These inventories are not defaults for every run. |
+| Harness defaults, not run results | The reconnect preset starts from `crm` and adds `base_automation`, `crm_iap_enrich` and `crm_livechat`. Its fixture checks observed a webhook only after commit, and an enrichment trigger on create. The harness defines 1920×1080 desktop and 375×667 and 412×915 touch viewports. Its seed-148 examples allow 38 s for recovery after a 10 s outage and about 51.78 s after 36 s of flapping, including 30 s for sending. P3 selects `crm`, `web`, `mail`, `test_lint` and the compatible dependents below. |
 
 Direct dependent selection: `crm_livechat`, `crm_mail_plugin`, `crm_sale_project`, `crm_sms`, `event_crm`, `iap_crm`, `mass_mailing_crm`, `partnership`, `sale_crm`, `survey_crm`, `test_crm_full`, `test_discuss_full`, `test_main_flows`, `website_crm`, `website_crm_partner_assign`, `website_crm_sms`.
 
@@ -248,15 +250,17 @@ The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Br
 
 ### Release preconditions
 
-P1 and P2 keep their earlier results. The suite runs below add evidence for P3 on the current source, but the full gate was not rerun.
+All three preconditions still block release. The full gate did not run after the shell and menu service changed to use one proved GET. The [menu cost probe](#scoped-menu-reply-evidence) does not repeat P1, and the newer suite selections do not repeat P3.
 
 | Check | Verdict | Evidence and limit |
 | --- | --- | --- |
-| P1 · Desktop online parity | **failed** | Healthy desktop was slower than the pin. The traffic and rendering comparison also failed in both configurations. |
-| P2 · Clean upgrade | **failed** | CRM-only and demo dependents both passed upgrade, data, relationships, filestore, schema and browser smoke. Only metadata failed: the order of `res.partner.tz` values differed, and two runs of the pin also ordered them differently. |
-| P3 · Existing suite | **failed** | The full gate stopped at the ancestry check: the assigned base `ee8c13ea` is 36 upstream commits behind the pin. Both [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) passed at the exact pin and timed out on the current source. Those failures also block P3. |
+| P1 · Desktop online parity | **failed** | Earlier [traffic and rendering](#p1-traffic-and-rendering) differed on 24/42 CRM steps and 23/42 dependent steps. [Desktop timing](#p1-desktop-timing) found regressions in 39/84 CRM and 36/84 dependent measures after repairs. |
+| P2 · Clean upgrade | **failed** | The [upgrade comparison](#p2-upgrade-comparison) passed upgrade, data, relationships, filestore, schema and browser smoke in both configurations. Metadata failed in both. |
+| P3 · Existing suite | **failed** | The [ancestry check and suite records](#p3-suite-records) show two independent blockers: the ancestry check stopped the gate, and two unchanged desktop menu cases passed at the pin but timed out in the later Web selection. |
 
-**P1 traffic and rendering: failed.** Each configuration ran one English, light-mode capture with the branch and two runs of the pin. CRM matched the pin on 18 of 42 steps; 24 differed. Dependents matched on 19 of 42; 23 differed. Neither configuration sent a forbidden page request or an unexpected worker request. The capture counted 1,368 exact lead-reference deletes per configuration as idle storage work, leaving 54 unexpected storage events in CRM and 57 in dependents.
+#### P1 traffic and rendering
+
+The `parity.py` capture record does not identify the candidate revision. Each configuration ran one English, light-mode capture with the branch and two with the pin. CRM matched the pin on 18 of 42 steps; 24 differed. Dependents matched on 19 of 42; 23 differed. Neither configuration sent a forbidden page request or an unexpected worker request. The capture counted 1,368 exact lead-reference deletes per configuration as idle storage work, leaving 54 unexpected storage events in CRM and 57 in dependents.
 
 An earlier merge-base comparison also found SQL differences for the two required administrator grants and generated asset rows, JSON-RPC IDs, and isolated pixels one color-channel level apart. Some observations remained unverified where the controls disagreed. Six upstream commits missing from the branch changed bundles or response bodies against the pin: `87a1773bda6`, `c7f7429776e`, `fa509aa8d90`, `7a9448a472f`, `9b1a92e38db` and `ee5e95bff65`.
 
@@ -295,9 +299,17 @@ A dash means the table does not list that measurement. The timing logs are `p1cr
 
 In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, writer and message count matched. The lead screen differed by 112 unmasked pixels. That run did not compare full traffic or timing.
 
-**P2 comparison.** The two pinned controls and the branch ran `-u crm --stop-after-init` from copies of the same dump for each configuration. The browser smoke opened the pipeline and a lead with history and verified guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. Only creation notices for the two new grants are suppressed during CRM loading. The metadata difference still counts as a failure.
+#### P2 upgrade comparison
 
-**Fresh-database suite runs.** The table reports the current source except for the saved Web run at the exact pin `a240a91eb01`. Each selection used a fresh database with demo data. The pinned Web run used the same host and options and was not repeated. Chrome for Testing 152.0.7977.82 ran the browser suites. Odoo totals count suite methods; Hoot counts individual cases. A dash means no Hoot count for that selection.
+The `upgrade_check.py` comparison used two configurations, CRM-only and the compatible demo dependents. Each ran `-u crm --stop-after-init` in three copies of its pinned dump: two controls at the exact pin and one candidate. The record does not identify the candidate revision.
+
+In both configurations, the browser smoke opened the pipeline and a lead with history and confirmed guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. CRM loading suppresses only creation notices for the two new grants. Metadata still failed: `res.partner.tz` selection order differed in both configurations, and the pinned controls differed from each other as well.
+
+#### P3 suite records
+
+The [recorded ancestry command](offline_pull_request.md#p3--existing-suite), `git merge-base --is-ancestor a240a91eb01223f59190f4853f748d675f68eaf2 ea5d47cf4a9`, exited 1. The assigned base `ee8c13ea` is 36 upstream commits behind the pin. No full suite comparison ran after that stop.
+
+The table records separate Odoo test selections on fresh databases with demo data. The Git record `0e764d051dc` calls the branch runs “current source” but does not identify the tested revision. The saved Web control ran at the exact pin `a240a91eb01` on the same host with the same options and was not repeated. Chrome for Testing 152.0.7977.82 ran the browser suites. Odoo totals count suite methods; Hoot counts individual cases. A dash means no Hoot count for that selection.
 
 | Selection | Odoo failed / errors / tests | Desktop Hoot | Mobile Hoot passed | Run log |
 | --- | ---: | ---: | ---: | --- |
@@ -307,13 +319,13 @@ In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, 
 | `/test_lint` | 1 / 0 / 42 | — | — | `lint.log` |
 | 29 dependent add-ons with `base_automation` | 3 / 0 / 598 | 1,573 (11,542 assertions) | 78 (308 assertions) | `reg.log` |
 
-Eight CRM checks skipped because `base_automation` was not installed. The separate database with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` ran 105 route, guard, ledger and deleted-activity tests (`auto.log`). None skipped, failed or raised an error. The Hoot suite check passed (`hootcheck.log`). Web's `HootSuite` passed 198 cases on the current source, as it did at the exact pin.
+Eight CRM checks skipped because `base_automation` was not installed. The separate database with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` ran 105 route, guard, ledger and deleted-activity tests (`auto.log`). None skipped, failed or raised an error. The Hoot suite check passed (`hootcheck.log`). Web's `HootSuite` passed 198 cases in the later run, as it did at the exact pin.
 
 Web's only failure was `WebSuite.test_unit_desktop`. The same two [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) each timed out after 15 s. Both passed at the exact pin. `TestCloc.test_cloc_user_space` passed this time. It fails intermittently: at the pin and earlier that day on `ea5d47cf4a9`, it reported “Cannot read properties of undefined (reading 'info')”. These runs do not replace the full P3 comparison of IDs, skips and assertions.
 
 The inherited lint failure is `TestIndex.test_index_on_dependency` on `resource.resource.calendar_id`. The same three inherited failures recurred among the dependents. `TestWebsiteAllPerformance.test_perf_sql_queries_shop` ran 45 queries against a limit of 44. `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` ran 50 against 47. The mobile main-flow tour stopped at step 221 of 315, as on the pin and the assigned base.
 
-Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S4 and F2–F11 live results predate that change. The focused reruns below do not replace them.
+Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S4 and F2–F11 live results predate that change. [Closing QA](#closing-qa-run-of-f1f11) then ran F1–F11 again on `0e764d051dc`. That run did not repeat the preconditions, reconnection matrix or secondary checks.
 
 **Focused autocomplete rerun.** The exact pinned case `@web/core/autocomplete/select option while a search is pending` passed in both native Hoot presets, with six assertions each (`autocomplete-exact-case.log`). The focused pass does not satisfy P3.
 
@@ -321,21 +333,25 @@ Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw onl
 
 | Check | Verdict | Evidence |
 | --- | --- | --- |
-| A · Guard and schema contract | **passed** | Native tests and authenticated HTTP checks distinguished pinned 404, pre-update `not_ready`, protocol and registry refusal, and a valid guarded commit. |
-| B · Keyed write end to end | **passed** | Mobile and desktop tests passed, including committed browser writes and SMS refusals. An earlier native run had UI errors and timed out. |
-| C · Install, service worker and cold bootstrap | **passed** | Installed Chrome 159 verified scoped control and cold launch under a real cut. Foreign-database and missing-menu fallbacks passed; the original root scope and cache remained intact. An earlier check did not establish cold launch. |
-| D · Dashboard and signals | **passed** | Verified local browser-to-guard traces, readiness, metrics and dashboard queries. |
-| Primary reconnection matrix | **failed** | `ea5d47cf4a9` passed 52 selected executions. V7 and I9 were not rerun. The earlier run reported 201 passes, but its V7 probes and I9 batch substituted a model call for the required gesture. |
+| A · Guard and schema contract | **passed** | The historical record does not identify the candidate revision or test total. Native tests and authenticated HTTP checks distinguished pinned 404, pre-update `not_ready`, protocol and registry refusal, and a valid guarded commit. |
+| B · Keyed write end to end | **passed** | The historical record does not identify the candidate revision or test total. Mobile and desktop tests covered committed browser writes and SMS refusals. An earlier native run had UI errors and timed out. |
+| C · Install, service worker and cold bootstrap | **passed** | The run in installed Chrome 159 does not identify the candidate revision. It verified scoped control and cold launch under a real cut, two fallbacks (foreign database and missing menus) and an intact root scope and cache. An earlier check did not establish cold launch. |
+| D · Dashboard and signals | **passed** | Historical local proof only. See the [D and F11 run record](#historical-full-d-and-f11-run) for revisions and signal counts. |
+| Primary reconnection matrix | **failed** | The [selected replay executions](#selected-replay-executions) passed 52/52; V7 and I9 did not run in that selection. The [earlier matrix](#earlier-reconnection-matrix) reports 201 passes but lacks the required V7 gesture, including in I9. Neither run clears the gate. |
 
-The merged run passed the executions below. Entries use a phone viewport unless noted. `×2` or `×3` counts separate I5 trials, not extra variants.
+#### Selected replay executions
+
+On `ea5d47cf4a9`, the recorded `scenarios.py` selection used real proxy cuts and separate PostgreSQL observation of committed effects. It passed 52 executions. Entries use a phone viewport unless noted. `×2` or `×3` counts separate I5 trials, not extra variants.
 
 - V1: I0 (phone and desktop), I2, I4, I5×2, I6, I8. V2: I0, I3, I5×2. V3: I0. V4: I2, I3. V5: I0. V6: I0 (phone and desktop).
 - V8: I0, I2. V9: I0, I2, I5×3. V10: I2, I3, I4, I5×2. V11: I0. V12: I0. V13: I3.
 - V14: I0 and I2 (phone and desktop), I3. V15: I0. V16: I0, I2, I3. V17: I2, I3. V18: I0 and I2 (phone and desktop), I5×2. V19: I0, I2.
 
-G5, G6 and G7 also passed on the merged tree. These runs do not replace the full matrix.
+The follow-up also reported passes for G5, G6 and G7. It did not identify their tested revision, fixture, command or counts. The 52 selected executions do not supply those counts or replace the full matrix.
 
-The table preserves the earlier run. `P` means it reported a pass. `T` means the positional `web_save_multi` probe and shared-stage drag passed separately; the required gesture failed. `×n` counts repeated trials, `—` marks an exclusion and `·` means not selected. Rows use phone viewports unless marked desktop.
+#### Earlier reconnection matrix
+
+The candidate revision for the 201 reported passes is not identified. This record describes real browser runs through the proxy with committed PostgreSQL checks. It does not give a per-invariant count. `P` marks a reported cell pass; `T` marks two passing probes (positional `web_save_multi` and shared-stage drag) without the required gesture. `×n` counts trials, `—` marks an exclusion and `·` means not selected. Rows use phone viewports unless marked desktop.
 
 I0 queues during a cut; I1 drops before arrival; I2 rolls back during a row-lock wait; I3 loses the committed reply; I4 sends concurrent copies. I5 kills Chrome before forwarding and after commit, with a third V9 kill during local retirement. I6 holds the request until a later read, I7 kills Chrome at the first received bytes, I8 refuses intake at quota and I9 tests flapping.
 
@@ -378,23 +394,27 @@ A rollback can consume IDs without leaving committed rows. In I2, the gate recor
 
 All 13 focused reruns passed, including both desktop cases, I2 cases with no sequence changes, and V8 without a rollback. In V8 I2, the branch lead sequence advanced from 48 to 49; both controls started at 49. A separate check still rejected a wrong follower link and an extra row.
 
-Earlier focused runs passed all seven V4 phone samples across I1–I6, all eight V6 samples on each device class, and all 19 phone I2 cells. V6 phone I0 and V9 phone I2 passed on rerun after the first attempts stopped before intake. Those runs used an extra rollback in one pinned I2 control. The G4 verdict below predates the equivalent controls.
+Earlier focused runs passed all seven V4 phone samples across I1–I6, all eight V6 samples on each device class, and all 19 phone I2 cells. V6 phone I0 and V9 phone I2 passed on rerun after the first attempts stopped before intake. Those runs used an extra rollback in one pinned I2 control. The historical G4 result predates the use of equivalent rollback controls.
 
-The mounted model and the online control sent two different stages through `web_save_multi`. The real shared-stage drag used `web_save`. The gate keeps those results as diagnostics. The eight V7 cells and the I9 batch cannot pass without the real multi-destination gesture.
+The eight V7 trials and the mixed I9 batch did not exercise the required gesture. The mounted model and online control sent two different stages through `web_save_multi`. The shared-stage drag used `web_save`; the I9 batch used the model call.
 
-The earlier table below used cell verdicts for several invariants. The gate now records progress, order, applies and effects, online equivalence, acknowledgements and dependent targets separately. V7 and I9 assertions not reached with the required gesture report `not run`. A cell failure does not change assertions already observed. G5 retains the verdict of every child it launches.
+The [earlier I9 diagnostic](offline_pull_request.md#earlier-browser-follow-up), marked `P` above, retired 20 entries from 19 variants in order. It took 2.73 s after the last restore (51.78 s limit). The dependent move used the new lead ID. The run recorded one priority webhook and three enrichment triggers.
 
-| Check | Earlier verdict | What the run checked |
+G1–G9 are `unverified`. The earlier matrix lacks the tested revision, exact setup, command, and per-check case and assertion counts. The 201 reported passes and 52 later selected executions count replays, not G checks.
+
+The earlier failures cited the missing V7 gesture, not failed assertions. Assertions that required the V7 or I9 gesture were `not run`. The gate still fails.
+
+| Check | Verdict | Historical result and evidence limit |
 | --- | --- | --- |
-| G1 · Automatic progress | **failed on V7 only** | Drain within the recovery window without another rep action. |
-| G2 · Order | **failed on V7 only** | Committed writes follow intake order; independent work can pass rejected or blocked items. |
-| G3 · Exactly once | **failed on V7 only** | Compare ledger rows and business effects separately, including tracking, mail, activities, Lost wizards, enrichment and webhook posts. |
-| G4 · Online equivalence | **failed on V7 only** | Compare replay to a committed online twin, masking only differences between the two pinned controls. |
-| G5 · Outcomes | **passed** | Observe refusals, no-ops, pauses, resume, withheld creates and stale copies. |
-| G6 · Rejection does not stop the rest | **passed** | Later work applies; Review offers discard and retry for eligible entries. |
-| G7 · The rep's change wins | **passed** | Explicit edits win, untouched values remain and stale forced contact values do not overwrite partner changes. |
-| G8 · Duplicate copies and acknowledgements | **failed on V7 only** | Reconcile forwarded copies, committed guard replies and browser acknowledgements. |
-| G9 · Create then use | **passed** | A dependent move uses the committed, authorized lead ID. |
+| G1 · Automatic progress | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a failure for V7 only. The check measures drain without another rep action. The I9 timing is diagnostic; there is no separate progress count. |
+| G2 · Order | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a failure for V7 only. The check compares committed order with intake order and lets independent work pass rejected or blocked entries. There is no separate order count. |
+| G3 · Exactly once | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a failure for V7 only. The check compares ledger rows with business effects, including tracking, mail, activities, Lost wizards, enrichment and webhooks. The record lacks separate apply and effect totals. |
+| G4 · Online equivalence | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a failure for V7 only, before equivalent rollback controls. The check compares committed replay with an online twin, masking only differences between the two pinned controls. There is no separate comparison count. |
+| G5 · Outcomes | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) and [later follow-up](#selected-replay-executions) reported a pass. The check covers refusals, no-ops, pauses, resume, withheld creates and stale copies. Neither record gives the result and count for each case. |
+| G6 · Rejection does not stop the rest | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) and [later follow-up](#selected-replay-executions) reported a pass. Later work applies; Review offers discard and retry for eligible entries. Neither record gives case or assertion counts. |
+| G7 · The rep's change wins | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) and [later follow-up](#selected-replay-executions) reported a pass. Explicit edits win, untouched values remain, and stale contact values do not overwrite partner changes. Neither record gives case or assertion counts. |
+| G8 · Duplicate copies and acknowledgements | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a failure for V7 only. The record lacks separate counts for forwarded copies, committed applies, committed duplicate replies and browser acknowledgements. |
+| G9 · Create then use | **unverified** | The [earlier matrix](#earlier-reconnection-matrix) reported a pass: the move used the committed, authorized lead ID. The [later selection](#selected-replay-executions) reports five V9 executions on `ea5d47cf4a9`, not a separate G9 assertion count. |
 
 #### Focused native results: pending preview and P3 exclusions
 
@@ -408,27 +428,98 @@ These earlier reruns cover pending-preview eligibility and the P3 exclusions. Th
 
 ### Secondary evidence and further checks
 
-F1, all three S2 checks (send restart, client migration and server update), S3 and the menu cost probe ran once each on the current source. They used the harness scenarios directly, not the full gate. Chrome for Testing 152.0.7977.82 ran these checks except for the installed app, which used Chrome 159.0.8154.58. The other live results come from `ea5d47cf4a9` or earlier revisions, as noted. No other live case was rerun.
+The S rows retain their cited runs. After the menu-fetch change, all three S2 checks, S3 and the menu cost probe ran outside the full gate. Closing QA also ran all three S2 checks together. The F verdicts come from the separate [closing QA run](#closing-qa-run-of-f1f11); the earlier F results remain as history.
 
-| Check | Final verdict | Evidence and limit | Earlier record |
-| --- | --- | --- | --- |
-| S1 · Concurrent edit from a second session | **passed** | On `ea5d47cf4a9`, edits before and during replay preserved each rep's changes, untouched values and tracking authors without a prompt. | **not run** in the initial record. |
-| S2 · Interrupt send and upgrade | **passed** | The stricter send restart check passed on the current source: 25 keys retired in 4.56 s, then all 50 in 5.67 s. Client migration passed at journal creation and legacy database deletion. The pending server update passed: all 20 original changes applied once in order. The queue settled in 2.84 s against a 336.8 s limit. | The weaker send restart result no longer counts. The pending server update [also passed in the earlier run](#s2-and-s4-focused-measurements). |
-| S3 · Shared-device isolation and attribution | **passed** | On the current source, all seven cases passed: three session endings, three revocations and a late reply (`s3.json`). The harness waits for the third tab's access check before fetching. | All seven also passed on `faec2fb05bd`. |
-| S4 · Large-pipeline responsiveness | **failed** | Not rerun. All profiles missed the first-card, lead and label targets. Cut and weak exceeded the long-task ceiling. Only weak missed its drain window. | **not run** in the initial record. |
-| F1 · Cold launch and saved pipeline | **passed** | On the current source, desktop Chrome and the installed app both passed cold launch and all five fallbacks. See `F1-desktop.json` and `F1-installed.json`. Neither run used a physical phone. | On `faec2fb05bd`, both also restored saved List and Kanban pages and three lead histories. An earlier root boot showed only the header. |
-| F2 · Missing data and pre-effect refusals | **passed** | The live scenario passed on `ea5d47cf4a9`. | The earlier phone and degraded desktop runs checked 12 controls, protected Won, an unsafe edit, pre-update refusal and a held lead read. The helper and Back appeared before forwarding. |
-| F3 · Full saved lead context | **passed** | The live scenario passed on `ea5d47cf4a9`. | `faec2fb05bd` matched details, notes and activities, including a 66-message history and a 30-message partial history. It verified gaps, refresh and eviction. |
-| F4 · Freshness and queue state | **passed** | All six cases passed: pending and sending, desktop Review, refused changes, paused changes, saved-on-phone age and no offline UI on healthy desktop. | All six also passed on `faec2fb05bd`. |
-| F5 · Touch layout | **passed** | Both native viewport tours passed in `/crm` on the current source (`crm.log`). No separate live F5 check ran. | Both tours also passed on `ea5d47cf4a9` and on a separate eligible `--skip-auto-install` registry. The earlier combined fixture with Accounting blocked the required actions. |
-| F6 · Install and relaunch on physical devices | **unverified** | Not rerun. Desktop Chrome does not establish installation or airplane-mode relaunch on Android Chrome or iPhone Safari. | **unverified**. No physical device recordings. |
-| F7 · Logout and session end | **passed** | All five cases passed: root and scoped menu logout, identity-dialog logout, uncontrolled-page logout and server expiry. F7 and S3 allow up to three revocation attempts if an in-flight request writes the session file back. | A narrower root test did not cover both scopes or all five endings. |
-| F8 · Guard compatibility and fail-closed dispatch | **passed** | The live scenario passed on `ea5d47cf4a9`. | The earlier pending-profile run saw pinned 404, pre-update `not_ready`, a changed registry and unknown protocol. It saw no unkeyed fallback or early effect (`focused-F8.json`). |
-| F9 · Legacy queue exclusion | **failed** | Only the native no-read check failed. IndexedDB returned the full raw `crm.lead` row. The queue decoded the model selector but did not parse the payload, list the row or send it. The partner row was retrieved, listed and synced. | The earlier native probe recorded the same read (`f9-legacy.json`). |
-| F10 · Dark mode, right-to-left and translations | **failed** | `eee51baeffe` passed eight light-mode and mirroring checks. Six dark-palette checks remain unverified. Arabic light matched the pin on both presets; four dark comparisons differed only in Discuss. | On `faec2fb05bd`, all six desktop comparisons differed. See the [Arabic, theme and desktop rendering results](#f10-arabic-and-theme-evidence). |
-| F11 · Observability | **passed** | Not rerun on the current source. | `5b599f38161d` exercised the local signals with Odoo, Prometheus, Grafana, PostgreSQL and Chrome. The ledger-restoration follow-up did not rerun browser traces or the upgrade transition. |
+| Check | Verdict | Run evidence and limit |
+| --- | --- | --- |
+| S1 · Concurrent edit from a second session | **passed** | The [two-session replay](#s1-two-session-replay) on `ea5d47cf4a9` covered edits before and during replay. The initial record had no run. |
+| S2 · Interrupt send and upgrade | **passed** | Closing QA passed all three parts in one run on `0e764d051dc`, as described below. The [later focused runs](#later-focused-live-runs) passed [two send interruptions and two client migration boundaries](#s2-and-s4-focused-measurements). The pending server update passed: all 20 original changes applied once in order. The queue settled in 2.84 s against a 336.8 s limit. The send restart pass on `ea5d47cf4a9` used a weaker check and no longer counts. |
+| S3 · Shared-device isolation and attribution | **passed** | The [later focused run](#later-focused-live-runs) passed all seven cases: three session endings, three revocations and a late reply (`s3.json`). All seven also passed on `faec2fb05bd`. |
+| S4 · Large-pipeline responsiveness | **failed** | In the [three profile results](#s2-and-s4-focused-measurements), all missed the first-card, lead and label targets. Cut and weak exceeded the long-task ceiling; only weak missed its drain window. The initial record had no run; the full benchmark was not rerun. |
+| F1 · Cold launch and saved pipeline | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The [earlier focused runs](#later-focused-live-runs) also passed five fallbacks each on desktop and installed Chrome; their revision is unknown. On `faec2fb05bd`, Chrome also restored saved List and Kanban pages and three lead histories. An [earlier root boot](#supporting-runs-not-replacements-for-acceptance) on `48956712002` showed only the header. |
+| F2 · Missing data and pre-effect refusals | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The [historical F2 pass](#f2-refusals) on `ea5d47cf4a9` lacks setup, command and counts. A run with no named revision checked 12 controls per device class. |
+| F3 · Full saved lead context | **failed** | [Closing QA](#closing-qa-run-of-f1f11). The [historical F3 pass](#f3-saved-history) on `ea5d47cf4a9` lacks setup, command and counts. The earlier 66- and 30-message matches were on `faec2fb05bd`. |
+| F4 · Freshness and queue state | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The [earlier F4 runs](#f4-freshness-and-queue-state) passed six cases each on `ea5d47cf4a9` and `faec2fb05bd`. |
+| F5 · Touch layout | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The 375×667 and 412×915 tours also passed on `ea5d47cf4a9`, in the earlier [`/crm` selection](#p3-suite-records) (`crm.log`, revision unknown), and on a separate eligible `--skip-auto-install` registry. The earlier combined fixture with Accounting blocked the required actions; see the [native fixture checks](#focused-native-results-pending-preview-and-p3-exclusions). |
+| F6 · Install and relaunch on physical devices | **unverified** | [Closing QA](#closing-qa-run-of-f1f11). No run has qualifying device recordings. Desktop Chrome cannot substitute for the [Android Chrome and iPhone Safari checks over HTTPS](#f6--install-and-launch-on-devices-protocol). |
+| F7 · Logout and session end | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The [earlier F7 run](#f7-session-end) on `ea5d47cf4a9` passed five session endings. A narrower root test did not cover all five. |
+| F8 · Guard compatibility and fail-closed dispatch | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The [historical F8 pass](#f8-guard-compatibility) on `ea5d47cf4a9` lacks setup, command and counts. A run with no named revision covered four pending-profile cases. |
+| F9 · Legacy queue exclusion | **failed** | [Closing QA](#closing-qa-run-of-f1f11). In the [earlier run](#f9-legacy-native-read) on `ea5d47cf4a9`, only the native no-read check failed: IndexedDB returned the raw CRM row. |
+| F10 · Dark mode, right-to-left and translations | **failed** | [Closing QA](#closing-qa-run-of-f1f11). On `eee51baeffe`, [eight light and mirroring checks passed](#f10-arabic-and-theme-evidence) and six palette checks lacked proof. Two Arabic light comparisons matched the pin; four dark comparisons differed only in Discuss. All six desktop comparisons on `faec2fb05bd` differed. |
+| F11 · Observability | **passed** | [Closing QA](#closing-qa-run-of-f1f11). The earlier [scoped scrape](#scoped-ledger-and-observability-checks) returned HTTP 200 in all four states but did not exercise all five signals. The [historical full run](#historical-full-d-and-f11-run) passed at `5b599f38161d309df6b7941f6c0699a0fb11d793`. |
 
-Earlier F1 and F3 checks read chatter before it finished rendering. The harness now waits for `aria-busy` to clear. The `gate-smoke11` run also passed the focused replay and shared-view checks listed [below](#supporting-runs-not-replacements-for-acceptance).
+The S2 verdict rests on one run, because the focused passes come from separate revisions. Closing QA ran all three S2 parts through the live gate on clean commit `0e764d051dc`, and all passed. After the link came back, the first 25 keys retired in 4.60 s, all 50 in 5.85 s and the 20 changes from the update run in 4.37 s. QA stopped the launcher once the secondary checks finished, so this was not a full gate run. The record is `qa/testing/o003_d35fd724307270d4.md:40,52–57,172–182` in the checkpoint's review and QA archive.
+
+#### Closing QA run of F1–F11
+
+[Closing QA evidence](offline_pull_request.md#release-evidence) covers clean commit `0e764d051dc69144ea687f2d5f4b1ceb7a33ddae` against the exact pin `a240a91eb01223f59190f4853f748d675f68eaf2`. QA used seed 148, committed PostgreSQL 16.16 fixtures and real TCP cuts. Browser runs used Chrome for Testing 152.0.7977.82 and installed-app Chrome 159.0.8154.58. F11 used Prometheus 3.5.5 and Grafana 12.4.17. The environment also recorded pg_dump 16.16, Python 3.14.4, websocket-client 1.9.2, Pylint 4.0.5 and ESLint 8.57.1.
+
+A private driver called `run_further` once to run the checks in order. This was not the release gate. The driver exited 1 after 4,597.184 s: seven checks passed, three failed and one remained unverified. The later `695aa9b6b67` changed command-line guards in five harness files, not product source.
+
+| Check | Verdict | Time (s) | Cases and observations |
+| --- | --- | ---: | --- |
+| F1 | **passed** | 161.298 | Desktop and installed Chrome both restored saved views and history; five fallbacks passed in each. |
+| F2 | **passed** | 398.203 | Ten phone and desktop cases. |
+| F3 | **failed** | 33.980 | One history scenario. The partial history (30 notes and one activity) matched the online JSON byte for byte. The run stopped before full-history equality and eviction. |
+| F4 | **passed** | 190.534 | Six freshness and queue states. |
+| F5 | **passed** | 68.901 | Two native viewport tours. |
+| F6 | **unverified** | 0.002 | Availability check only; no physical devices. |
+| F7 | **passed** | 204.059 | Five session endings. |
+| F8 | **passed** | 64.393 | Seven compatibility assertions. |
+| F9 | **failed** | 34.625 | Only `claimed_not_read` failed, out of six assertions. |
+| F10 | **failed** | 3,276.682 | Ten passed, five failed and five unverified. See [Arabic and theme evidence](#f10-arabic-and-theme-evidence). |
+| F11 | **passed** | 118.182 | Five signals; see the [local proof](offline_pull_request.md#f11-local-proof). |
+
+#### Later focused live runs
+
+The Git record `0e764d051dc` describes the focused F1, S2 send and client migration, S3 and menu-cost runs as using “current source” but does not identify the tested revision. It does not give database names, installed module lists or exact driver commands. The driver called each scenario once, outside the release gate. It used Chrome for Testing 152.0.7977.82 and Chrome 159.0.8154.58 for the installed F1 run. For checks of committed effects, the browser reached normal Odoo through the proxy and the observer read PostgreSQL separately.
+
+- F1: desktop root and installed CRM cold launch after a real cut, with five fallbacks each (`F1-desktop.json`, `F1-installed.json`). Neither was a physical phone run.
+- S2: [restart during a 50-entry batch and two client migration boundaries](#s2-and-s4-focused-measurements) (`S2-mid-send.json`, `S2-client-migration.json`). The control used the exact pin for legacy rows.
+- S2, afterward: [one interrupted server update with 20 pending changes](#s2-and-s4-focused-measurements) on the code of `d7d25766741`. That commit adds command-line guards to five harness files and changes no product source. The run's command records give the database name and server options.
+- S3: seven cases using a shared browser profile and two databases (`s3.json`). The third tab waits for the access check before it fetches. S3 and F7 allow up to three revocation attempts if an in-flight request restores the session file.
+
+#### S1 two-session replay
+
+The `run_s1` scenario on `ea5d47cf4a9` used two salesperson sessions and a real proxy cut. The two timings were before and during replay. Edits preserved both reps' changed fields and tracking authors, left untouched values alone and showed no prompt. The summary gives no independent request or assertion counts.
+
+#### F2 refusals
+
+[Closing QA](#closing-qa-run-of-f1f11) passed F2 on phone and desktop. The refused controls had no effect, and the held read showed an explanation before the proxy forwarded it.
+
+The historical summary reports that the live F2 scenario in `scenarios.py` passed on `ea5d47cf4a9`. It does not give the fixture manifest, browser build, exact command or case and assertion counts for that run.
+
+The [earlier F2 run](offline_pull_request.md#earlier-browser-follow-up) reported a pass on phone and degraded desktop. Each checked 12 controls, protected Won, an unsafe edit, pre-update refusal and a held lead read. The browser showed the helper and Back before the proxy forwarded the read. The requested form rendered after release. Two supplemental Hoot commands timed out before reporting any case verdict. The earlier candidate revision is not identified.
+
+#### F3 saved history
+
+[Closing QA](#closing-qa-run-of-f1f11) failed F3 when offline paging did not reach the oldest note in the 66-note thread. The run did not show whether the page was missing from storage or the pager did not display it.
+
+The historical summary reports that the live F3 scenario in `scenarios.py` passed on `ea5d47cf4a9`. It does not give the fixture manifest, browser build, exact command or case and assertion counts for that run.
+
+The [earlier `gate-smoke11` run](#supporting-runs-not-replacements-for-acceptance) on `faec2fb05bd` passed. It matched details, notes and activities and checked a 66-message history, a 30-message partial history, gaps, refresh and eviction. Earlier F1 and F3 checks read chatter before it finished rendering; the harness now waits for `aria-busy` to clear.
+
+#### F4 freshness and queue state
+
+The live F4 scenario in `scenarios.py` passed six cases on `ea5d47cf4a9`: pending and sending, desktop Review, refused changes, paused changes, saved-on-phone age and no offline UI on healthy desktop. The [earlier `gate-smoke11` run](#supporting-runs-not-replacements-for-acceptance) on `faec2fb05bd` passed the same six.
+
+#### F7 session end
+
+The live F7 scenario in `scenarios.py` passed five endings on `ea5d47cf4a9`: root logout, scoped logout, identity-dialog logout, uncontrolled-page logout and server expiry. The [earlier root two-tab check](#supporting-runs-not-replacements-for-acceptance) did not cover both scopes or all five endings.
+
+#### F8 guard compatibility
+
+[Closing QA](#closing-qa-run-of-f1f11) passed F8. The pending work had no early effect and never fell back to an unkeyed route; it later applied with the same key.
+
+The historical summary reports that the live F8 scenario in `scenarios.py` passed on `ea5d47cf4a9`. It does not give the fixture manifest, browser build, exact command or case and assertion counts for that run.
+
+The Git record `23308584f89` cites `focused-F8.json` for the earlier run with pending entries but does not identify the tested revision. That run covered four cases: pinned 404, pre-update `not_ready`, a changed registry and an unknown protocol. It saw no unkeyed fallback or early effect, then observed the same key apply.
+
+#### F9 legacy native read
+
+[Closing QA](#closing-qa-run-of-f1f11) failed F9 because IndexedDB returned the claimed CRM row. The queue did not list or send it; only the unclaimed partner write reached the server and committed.
+
+The earlier F9 legacy replay scenario on `ea5d47cf4a9` tested two seeded rows. IndexedDB returned the full raw `crm.lead` row, which failed the native no-read condition. The queue decoded the model selector but did not parse the payload, list the row or send it. The partner row was retrieved, listed and synced. An earlier native probe (`f9-legacy.json`, candidate revision unidentified) recorded the same read.
 
 ### F1 supporting run: Wave 1 cold boot
 
@@ -467,21 +558,23 @@ The final CRM Hoot rerun passed 66 desktop cases (886 assertions) and 55 mobile 
 
 ### S2 and S4 focused measurements
 
-**S2 send restart: passed on the current source.** The pass on `ea5d47cf4a9` no longer counts as evidence. The old check counted a committed ledger row and a missing queue row as retirement. A key lost on the device could pass. For each key, the stricter check needs two things: an ended trace that records the acknowledgement and the browser's trusted completion event for the strict retirement transaction.
+**S2 send restart: later focused pass.** The earlier pass on `ea5d47cf4a9` used a check that counted a committed ledger row and a missing queue row as retirement. A key lost on the device could pass. The earlier timing record reported 25 retirements in 4.78 s and all 50 in 6.66 s. Those timings do not prove retirement. The stricter check needs an ended trace with the acknowledgement and the browser's trusted completion event for each strict retirement transaction.
 
 The batch held 25 revenue edits and 25 notes. The link flapped with seeds 148 and 149. After the first kill, 25 keys retired with 25 matching commit records and 25 stayed pending, 4.56 s after the link came back. After the second kill, all 50 retired with 50 matching records and none stayed pending, 5.67 s after the link came back. Both recoveries fit the 51.78 s window.
 
 Ledger order and counts matched. So did the tracking, message and notification counts. The final form and pipeline settled (`S2-mid-send.json`).
 
-**S2 client migration: passed on the current source.** Separate profiles tested interruptions at the first `offline_queue` version change and at blocked deletion of the legacy database. Both reopened with a complete journal. The version change removed both baseline rows. Neither row appeared in IndexedDB read results after relaunch.
+**S2 client migration: later focused pass.** The harness started with profiles containing rows from the exact pin. It interrupted two separate profiles: one at the first `offline_queue` version change, the other at blocked deletion of the legacy database. Both reopened with a complete journal. The version change removed both baseline rows. Neither row appeared in IndexedDB read results after relaunch.
 
 The client did not list, promote or send either row. This does not test a legacy row that remains in the store. The control with an open pinned tab did send legacy writes (`S2-client-migration.json`).
 
-**S2 pending server update: passed on the current source.** The run used Odoo, PostgreSQL and Chrome for Testing 152.0.7977.82 with a real connection cut. PostgreSQL showed CRM update work while the module was in `to upgrade`. The updater was killed with SIGKILL. The recovery update exited 0 (`interrupted-update.command.json`, `recovery-update.command.json`).
+**S2 pending server update: later focused pass.** The run on the code of `d7d25766741` used Odoo, PostgreSQL and Chrome for Testing 152.0.7977.82 with a real connection cut. PostgreSQL showed CRM update work while the module was in `to upgrade`. The updater was killed with SIGKILL. The recovery update exited 0 (`interrupted-update.command.json`, `recovery-update.command.json`).
 
-All 20 original changes stayed pending through the interruption (`interrupted-state.json`). After readiness returned with a new registry hash, each applied once in order, with ledger sequences 1–20. The replay produced 20 tracking values and 20 messages (`upgrade-replay.json`). The queue was empty 2.84 s after the link came back, within the 336.8 s limit (`upgrade-settlement.json`, `upgrade-plan.json`). The earlier pass took 12.23 s.
+All 20 original changes stayed pending through the interruption (`interrupted-state.json`). After readiness returned with a new registry hash, each applied once in order, with ledger sequences 1–20. The replay produced 20 tracking values and 20 messages (`upgrade-replay.json`). The queue was empty 2.84 s after the link came back, within the 336.8 s limit (`upgrade-settlement.json`, `upgrade-plan.json`).
 
-S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The cut lasted 10 s; the flapping profile ran for 36 s at 2–10 s intervals. The weak link used a 400 ms round trip, 1% loss and 256 kbit/s. Peak resident memory had no pass target.
+An earlier run took 12.23 s. The report at `23308584f89` records it but does not identify the tested candidate. PostgreSQL again showed CRM update work with the module in `to upgrade`. The updater exited on SIGKILL and the recovery update exited 0. All 20 original keys applied in order after readiness returned with the new hash, leaving 20 tracking values and an empty journal.
+
+S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The profiles were a 10 s cut, 36 s of flapping at 2–10 s intervals, and a weak link with a 400 ms round trip, 1% loss and 256 kbit/s. Only the closing weak run identifies its tested revision; its artifacts are listed below. Peak resident memory had no pass target.
 
 | Profile | First card (<2 s) | Lead (<1 s) | Label (<200 ms) | Longest confirmed CRM task (≤200 ms) | Drain time / limit | Peak RSS |
 | --- | ---: | ---: | ---: | --- | --- | ---: |
@@ -508,9 +601,11 @@ After the first-load handoff stopped the repeated page reads, two runs of the un
 
 ### F10: Arabic and theme evidence
 
-**F10: failed.** The full run on `eee51baeffe` used the final harness. Eight light-mode and mirroring checks passed on phone and degraded desktop in Arabic and English. The lowest measured contrast was 5.28:1. Six palette checks remain unverified because neither Community revision ships native dark colors. They need a build with a native dark palette.
+[Closing QA](#closing-qa-run-of-f1f11) failed F10: degraded Arabic desktop in dark mode did not reach the pending card, form or note, and the bright background did not verify native dark contrast. All four dark comparisons differed only in Discuss, with the same pixel counts as the earlier run below.
 
-The healthy-desktop comparison with `a240a91eb01` captured 42 steps per mode. No pixel differed between the two pinned runs. The comparison masked no pixels. Disabling Chrome's partial raster removed the capture noise from the earlier run. The pixel counts below come from `f10-pixels.md`.
+The earlier Arabic and theme scenario in `scenarios.py` ran on `eee51baeffe`. Eight light-mode and mirroring checks passed on phone and degraded desktop in Arabic and English. The lowest measured contrast was 5.28:1. Six palette checks lacked proof because neither Community build used in that run shipped native dark colors.
+
+The earlier healthy-desktop comparison with `a240a91eb01` captured 42 steps per mode. No pixel differed between the two pinned runs. The comparison masked no pixels. Disabling Chrome's partial raster removed the capture noise from the earlier run. The pixel counts below come from `f10-pixels.md`.
 
 | Fixture | Language and theme | Steps with different pixels | Discuss pixels different | Verdict |
 | --- | --- | ---: | ---: | --- |
@@ -532,17 +627,21 @@ Discuss was the only step with differences. Upstream commit `7a9448a472f` change
 
 ### F11 · Observability: local proof
 
+Closing QA proved all five signals on `0e764d051dc`; none was undelivered (`not_delivered: []`). See the [pull request's F11 local proof](offline_pull_request.md#f11-local-proof) for counts and artifacts.
+
 The feature reuses Odoo's JSON logger and `/web/health?db_server_status=1`. It adds correlated browser/guard attempt spans, internal `/crm/offline/ready` and a system-admin bearer route at `/crm/offline/metrics`. Logs carry validated correlation fields, timings and outcomes, not CRM field values. Browser journal traces track acknowledgements and interrupted attempts independently of PostgreSQL effects. No global format change, hosted collector or production dashboard was deployed.
 
 #### Scoped ledger and observability checks
 
 After restoring the plain index, the ledger tests and two metrics HTTP tests passed (12/12) on a private CRM database. The PostgreSQL catalog matched both models' expected definitions, and all indexes were valid. On a 30,003-row fixture, PostgreSQL used `(create_date)` for the creation window and `(confirmed_date)` for the ordered cleanup limit. The duplicate window scanned the table and counted a recent duplicate of an old operation without rounding the cutoff. Autovacuum tests checked batch limits, the remaining-work flag, exact cutoffs and the surviving fence. HTTP tests checked empty and seeded samples, readiness-only output when not ready and separate web liveness.
 
-On the final schema, the scoped live run returned HTTP 200 in all four states (`final-live.log`). Prometheus 3.5.5 and Grafana 12.4.17 matched one readiness sample when not ready and ten samples across eight panels when ready-empty, seeded or after cleanup. The empty ledger returned two unlabeled zero counts and three `NaN` delay values. On the seeded ledger, all three resends counted, including one with no client time. The delay ranks were −2, 7 and 7 seconds. Cleanup returned `(1000, True)` then `(1, False)` and kept the abandoned row, journal fence and old operation with a recent duplicate. An expiry check removed that operation when its latest duplicate aged out; the duplicate count dropped from one to zero. These are not full P2, P3 or D/F11 runs.
+The scoped final-schema run returned HTTP 200 in all four states (`final-live.log`). The record identifies the schema, not the source revision or exact command. Prometheus 3.5.5 and Grafana 12.4.17 matched one readiness sample when not ready, and ten samples across eight panels in each ready state: empty, seeded and after cleanup. The empty ledger returned two unlabeled zero counts and three `NaN` delay values. On the seeded ledger, all three resends counted, including one with no client time. The delay ranks were −2, 7 and 7 seconds. Cleanup returned `(1000, True)` then `(1, False)` and kept the abandoned row, journal fence and old operation with a recent duplicate. An expiry check removed that operation when its latest duplicate aged out; the duplicate count dropped from one to zero. These results do not establish P2, P3 or full D/F11.
 
-#### Historical full D/F11 run
+The scoped scrapes did not join browser traces to guard logs, observe an interrupted attempt after Chrome restarted, or test the readiness transition across `-u crm` on the same target. The historical run below exercised all three on an earlier revision.
 
-At `5b599f38161d309df6b7941f6c0699a0fb11d793`, the pinned CRM fixture stayed on the same PostgreSQL 16.16 database and scrape target across `odoo-bin -u crm --stop-after-init --no-http`. Odoo ran with `--log-config` set to a private JSON config. Prometheus 3.5.5 scraped before and after the update; Grafana 12.4.17 loaded the shipped dashboard and ran all eight queries through its API. Readiness went from 0 to 1 while web and database liveness stayed healthy. Unconfirmed count and age, applied counts, applied-on-resend, refusals, operations with duplicates and reported delay all matched committed ledger evidence. The reported delay included a −15 s median from the fixture's clock skew. It is not a server latency measure.
+#### Historical full D and F11 run
+
+D and F11 both passed at `5b599f38161d309df6b7941f6c0699a0fb11d793` using `observability_check.py`. The pinned CRM fixture kept the same PostgreSQL 16.16 database and scrape target across `odoo-bin -u crm --stop-after-init --no-http`. Odoo used a private JSON config with `--log-config`. Prometheus 3.5.5 scraped before and after the update. Grafana 12.4.17 loaded the shipped dashboard and ran all eight queries through its API. Readiness went from 0 to 1 while web and database liveness stayed healthy. Unconfirmed count and age, applied counts, applied-on-resend, refusals, operations with duplicates and reported delay all matched committed ledger evidence. The reported delay included a −15 s median from the fixture's clock skew, not server latency.
 
 After the test killed Chrome 152.0.7977.82 with `SIGKILL`, the same profile reopened. Its trace store marked one attempt interrupted before replay. Client traces joined to guard logs by trace and parent span. The run counted **7 guarded HTTP requests, 9 guard invocations, 3 rollbacks, 2 applies, 1 no-op, 1 committed rejection, 1 committed duplicate answer and 4 delivered acknowledgements**. One request stopped at authentication; invalid metadata produced a guard refusal without echo. Healthy desktop retained its ordinary write and produced no feature trace. No F11 signal was undelivered in that run. The private evidence includes `observability/result.json`, `scrape-before.json`, `scrape-after.json`, `browser.json` and `proxy.json`.
 
@@ -609,5 +708,6 @@ The presets mocked RPC and used native browser storage. They did not cut the net
 - Site-data clearing removes local work, even when the browser granted persistence. Without persistence, the browser can evict storage under pressure. Old read snapshots can also be removed to free space without dropping the journal.
 - Insecure contexts and browsers without strict IndexedDB durability cannot accept protected work. Chrome 83, iOS/Safari 15 and Firefox 126 are durability baselines, not guarantees of the whole feature. Both worker scopes need one completed online warm. The scoped install warms `/scoped_app/crm` without storing unbound HTML. When the browser omits a distinct resulting client ID, the worker can bind the offline document using a grant. No physical iPhone was available for the check.
 - Anyone with access to the active browser profile can reach that owner's saved copy. On iPhone the Home Screen app uses different storage from Safari. A browser-reported strict commit and process-kill tests do not prove survival of hardware failure or arbitrary power loss.
-- [Physical installation](#f6--install-and-launch-on-devices-protocol) still needs Android Chrome and iPhone Safari over HTTPS. The six unverified [F10 palette checks](#f10-arabic-and-theme-evidence) need a native dark build. The earlier local observability pass does not certify production.
+- In [F3](#f3-saved-history), a long saved history did not page to its oldest note offline.
+- [Physical installation](#f6--install-and-launch-on-devices-protocol) still needs Android Chrome and iPhone Safari over HTTPS. [F10 contrast](#f10-arabic-and-theme-evidence) still needs a native dark build. [F11](#f11--observability-local-proof) proves local signals, not production deployment.
 - The [merged file comparison](offline_pull_request.md#current-feature-scope-and-index-history) still exceeds the plan. It is not the staged audit, which needs the exact delivery index and its matching reviewer record. Rerun any acceptance check affected by later code changes. Keep raw evidence outside the checkout.
