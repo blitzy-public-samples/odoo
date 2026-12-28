@@ -1,0 +1,379 @@
+step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,exit_condition
+1,M-01,capability,Lead and opportunity creation,Odoo,,,M-04 closes
+1,M-01,capability,Stage transitions,Odoo,,,M-04 closes
+1,M-01,capability,Won and lost outcomes,Odoo,,,M-04 closes
+1,M-01,capability,Assignment and reassignment,Odoo,,,M-04 closes
+1,M-01,capability,Scoring and probability,Odoo,,,M-04 closes
+1,M-01,capability,Duplicate detection and merge,Odoo,,,M-04 closes
+1,M-01,capability,Conversion,Odoo,,,M-04 closes
+1,M-01,capability,"Mail, activities and meetings",Odoo,,,M-04 closes
+1,M-01,capability,Customer linkage,Odoo,,,M-05 closes
+1,M-01,capability,Quotation handoff,Odoo,,,M-06 closes
+1,M-01,capability,Record visibility,Odoo,,,M-08 closes
+1,M-01,data,Leads,Odoo,,,M-04 closes
+1,M-01,data,Opportunities,Odoo,,,M-04 closes
+1,M-01,data,CRM activities,Odoo,,,M-04 closes
+1,M-01,data,Customers and contacts,Odoo,,,M-05 closes
+1,M-01,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+1,M-01,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+1,M-01,interface,INT-01,,current,Odoo customer loaded by hand for the proof,M-05 closes
+1,M-01,interface,INT-02,,current,Existing Odoo customer loaded by hand; no creation or write-back,M-05 closes
+1,M-01,interface,INT-03,,current,,M-06 closes
+1,M-01,interface,INT-04,,current,Odoo reference values loaded by hand,M-08 closes
+1,M-01,interface,INT-05,,current,,M-04 closes
+1,M-01,interface,INT-06,,current,,M-05 closes
+1,M-01,interface,INT-07,,undecided,,M-04 closes the interim arrangement; FSR-19 decides target form
+1,M-01,interface,INT-08,,undecided,,M-04 closes the interim arrangement; FSR-20 decides target form
+1,M-01,interface,INT-09,,current,,M-07 closes
+1,M-01,interface,INT-10,,current,,M-07 closes
+1,M-01,interface,INT-11,,current,,M-07 closes
+1,M-01,interface,INT-12,,current,,M-07 closes
+1,M-01,interface,INT-13,,current,,M-07 closes
+1,M-01,interface,INT-14,,current,,M-07 closes
+1,M-01,interface,INT-15,,current,,M-07 closes
+1,M-01,interface,INT-16,,current,,M-07 closes
+1,M-01,interface,INT-17,,current,,M-06 closes
+1,M-01,interface,INT-18,,current,,M-06 closes
+1,M-01,interface,INT-19,,current,,M-05 closes
+1,M-01,interface,INT-20,,current,,M-07 closes
+1,M-01,interface,INT-21,,current,,M-07 closes
+1,M-01,interface,INT-22,,current,,M-04 closes
+1,M-01,interface,INT-23,,current,,M-08 closes
+1,M-01,interface,INT-24,,current,,M-08 closes
+1,M-01,interface,INT-25,,current,,M-08 closes
+2,M-02,capability,Lead and opportunity creation,Odoo,,,M-04 closes
+2,M-02,capability,Stage transitions,Odoo,,,M-04 closes
+2,M-02,capability,Won and lost outcomes,Odoo,,,M-04 closes
+2,M-02,capability,Assignment and reassignment,Odoo,,,M-04 closes
+2,M-02,capability,Scoring and probability,Odoo,,,M-04 closes
+2,M-02,capability,Duplicate detection and merge,Odoo,,,M-04 closes
+2,M-02,capability,Conversion,Odoo,,,M-04 closes
+2,M-02,capability,"Mail, activities and meetings",Odoo,,,M-04 closes
+2,M-02,capability,Customer linkage,Odoo,,,M-05 closes
+2,M-02,capability,Quotation handoff,Odoo,,,M-06 closes
+2,M-02,capability,Record visibility,Odoo,,,M-08 closes
+2,M-02,data,Leads,Odoo,,,M-04 closes
+2,M-02,data,Opportunities,Odoo,,,M-04 closes
+2,M-02,data,CRM activities,Odoo,,,M-04 closes
+2,M-02,data,Customers and contacts,Odoo,,,M-05 closes
+2,M-02,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+2,M-02,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+2,M-02,interface,INT-01,,current,Odoo customer copy in the Salesforce sandbox,M-05 closes
+2,M-02,interface,INT-02,,current,Odoo customer copy; sandbox-created customers stay in Salesforce,M-05 closes
+2,M-02,interface,INT-03,,current,,M-06 closes
+2,M-02,interface,INT-04,,current,Odoo reference data copied to the Salesforce sandbox,M-08 closes
+2,M-02,interface,INT-05,,current,,M-04 closes
+2,M-02,interface,INT-06,,current,,M-05 closes
+2,M-02,interface,INT-07,,undecided,,M-04 closes the interim arrangement; FSR-19 decides target form
+2,M-02,interface,INT-08,,undecided,,M-04 closes the interim arrangement; FSR-20 decides target form
+2,M-02,interface,INT-09,,current,,M-07 closes
+2,M-02,interface,INT-10,,current,,M-07 closes
+2,M-02,interface,INT-11,,current,,M-07 closes
+2,M-02,interface,INT-12,,current,,M-07 closes
+2,M-02,interface,INT-13,,current,,M-07 closes
+2,M-02,interface,INT-14,,current,,M-07 closes
+2,M-02,interface,INT-15,,current,,M-07 closes
+2,M-02,interface,INT-16,,current,,M-07 closes
+2,M-02,interface,INT-17,,current,,M-06 closes
+2,M-02,interface,INT-18,,current,,M-06 closes
+2,M-02,interface,INT-19,,current,,M-05 closes
+2,M-02,interface,INT-20,,current,,M-07 closes
+2,M-02,interface,INT-21,,current,,M-07 closes
+2,M-02,interface,INT-22,,current,,M-04 closes
+2,M-02,interface,INT-23,,current,,M-08 closes
+2,M-02,interface,INT-24,,current,,M-08 closes
+2,M-02,interface,INT-25,,current,,M-08 closes
+3,M-03,capability,Lead and opportunity creation,Odoo,,,M-04 closes
+3,M-03,capability,Stage transitions,Odoo,,,M-04 closes
+3,M-03,capability,Won and lost outcomes,Odoo,,,M-04 closes
+3,M-03,capability,Assignment and reassignment,Odoo,,,M-04 closes
+3,M-03,capability,Scoring and probability,Odoo,,,M-04 closes
+3,M-03,capability,Duplicate detection and merge,Odoo,,,M-04 closes
+3,M-03,capability,Conversion,Odoo,,,M-04 closes
+3,M-03,capability,"Mail, activities and meetings",Odoo,,,M-04 closes
+3,M-03,capability,Customer linkage,Odoo,,,M-05 closes
+3,M-03,capability,Quotation handoff,Odoo,,,M-06 closes
+3,M-03,capability,Record visibility,Odoo,,,M-08 closes
+3,M-03,data,Leads,Odoo,,,M-04 closes
+3,M-03,data,Opportunities,Odoo,,,M-04 closes
+3,M-03,data,CRM activities,Odoo,,,M-04 closes
+3,M-03,data,Customers and contacts,Odoo,,,M-05 closes
+3,M-03,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+3,M-03,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+3,M-03,interface,INT-01,,target,Odoo customer records through the bridge,M-05 closes
+3,M-03,interface,INT-02,,target,Odoo customer records through the bridge; write-back goes to Odoo,M-05 closes
+3,M-03,interface,INT-03,,current,Odoo quotations through the bridge,M-06 closes
+3,M-03,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
+3,M-03,interface,INT-05,,target,Odoo job for Odoo leads; loaded leads only in the Salesforce sandbox,M-04 closes
+3,M-03,interface,INT-06,,target,Odoo portal for partner records; loaded records only in the Salesforce sandbox,M-05 closes
+3,M-03,interface,INT-07,,undecided,Odoo route for Odoo leads if kept,M-04 closes the interim arrangement; FSR-19 decides target form
+3,M-03,interface,INT-08,,undecided,Odoo goals report if the measure is kept,M-04 closes the interim arrangement; FSR-20 decides target form
+3,M-03,interface,INT-09,,current,,M-07 closes
+3,M-03,interface,INT-10,,current,,M-07 closes
+3,M-03,interface,INT-11,,current,,M-07 closes
+3,M-03,interface,INT-12,,current,,M-07 closes
+3,M-03,interface,INT-13,,current,,M-07 closes
+3,M-03,interface,INT-14,,current,,M-07 closes
+3,M-03,interface,INT-15,,current,,M-07 closes
+3,M-03,interface,INT-16,,current,,M-07 closes
+3,M-03,interface,INT-17,,current,,M-06 closes
+3,M-03,interface,INT-18,,current,,M-06 closes
+3,M-03,interface,INT-19,,current,,M-05 closes
+3,M-03,interface,INT-20,,current,,M-07 closes
+3,M-03,interface,INT-21,,current,,M-07 closes
+3,M-03,interface,INT-22,,current,,M-04 closes
+3,M-03,interface,INT-23,,current,,M-08 closes
+3,M-03,interface,INT-24,,current,,M-08 closes
+3,M-03,interface,INT-25,,current,,M-08 closes
+4,M-04,capability,Lead and opportunity creation,Salesforce,,,
+4,M-04,capability,Stage transitions,Salesforce,,,
+4,M-04,capability,Won and lost outcomes,Salesforce,,,
+4,M-04,capability,Assignment and reassignment,Salesforce,,,
+4,M-04,capability,Scoring and probability,Salesforce,,,
+4,M-04,capability,Duplicate detection and merge,Salesforce,,,
+4,M-04,capability,Conversion,Salesforce,,,
+4,M-04,capability,"Mail, activities and meetings",Salesforce,,,
+4,M-04,capability,Customer linkage,Odoo,,,M-05 closes
+4,M-04,capability,Quotation handoff,Odoo,,,M-06 closes
+4,M-04,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
+4,M-04,data,Leads,Salesforce,,,
+4,M-04,data,Opportunities,Salesforce,,,
+4,M-04,data,CRM activities,Salesforce,,,
+4,M-04,data,Customers and contacts,Odoo,,,M-05 closes
+4,M-04,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+4,M-04,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+4,M-04,interface,INT-01,,target,Odoo customer records through the bridge,M-05 closes
+4,M-04,interface,INT-02,,target,Odoo customer records through the bridge; write-back goes to Odoo,M-05 closes
+4,M-04,interface,INT-03,,current,Odoo quotations through the bridge,M-06 closes
+4,M-04,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
+4,M-04,interface,INT-05,,target,,
+4,M-04,interface,INT-06,,target,Odoo portal for partner records; loaded records only in the Salesforce sandbox,M-05 closes
+4,M-04,interface,INT-07,,undecided,,FSR-19 decides target form
+4,M-04,interface,INT-08,,undecided,,FSR-20 decides target form
+4,M-04,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-12,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-13,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-14,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-15,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-16,,current,Odoo intake through the bridge,M-07 closes
+4,M-04,interface,INT-17,,current,,M-06 closes
+4,M-04,interface,INT-18,,current,,M-06 closes
+4,M-04,interface,INT-19,,current,,M-05 closes
+4,M-04,interface,INT-20,,current,,M-07 closes
+4,M-04,interface,INT-21,,current,,M-07 closes
+4,M-04,interface,INT-22,,target,Odoo sales order figures; read only,M-06 closes
+4,M-04,interface,INT-23,,current,,M-08 closes
+4,M-04,interface,INT-24,,current,,M-08 closes
+4,M-04,interface,INT-25,,current,,M-08 closes
+5,M-05,capability,Lead and opportunity creation,Salesforce,,,
+5,M-05,capability,Stage transitions,Salesforce,,,
+5,M-05,capability,Won and lost outcomes,Salesforce,,,
+5,M-05,capability,Assignment and reassignment,Salesforce,,,
+5,M-05,capability,Scoring and probability,Salesforce,,,
+5,M-05,capability,Duplicate detection and merge,Salesforce,,,
+5,M-05,capability,Conversion,Salesforce,,,
+5,M-05,capability,"Mail, activities and meetings",Salesforce,,,
+5,M-05,capability,Customer linkage,Salesforce,,,
+5,M-05,capability,Quotation handoff,Odoo,,,M-06 closes
+5,M-05,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
+5,M-05,data,Leads,Salesforce,,,
+5,M-05,data,Opportunities,Salesforce,,,
+5,M-05,data,CRM activities,Salesforce,,,
+5,M-05,data,Customers and contacts,Salesforce,,,
+5,M-05,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+5,M-05,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+5,M-05,interface,INT-01,,target,,
+5,M-05,interface,INT-02,,target,,
+5,M-05,interface,INT-03,,current,Odoo quotations through the bridge,M-06 closes
+5,M-05,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
+5,M-05,interface,INT-05,,target,,
+5,M-05,interface,INT-06,,target,,
+5,M-05,interface,INT-07,,undecided,,FSR-19 decides target form
+5,M-05,interface,INT-08,,undecided,,FSR-20 decides target form
+5,M-05,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-12,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-13,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-14,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-15,,current,Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-16,,current,Odoo enrichment service; Odoo intake through the bridge,M-07 closes
+5,M-05,interface,INT-17,,current,,M-06 closes
+5,M-05,interface,INT-18,,current,,M-06 closes
+5,M-05,interface,INT-19,,target,,
+5,M-05,interface,INT-20,,current,,M-07 closes
+5,M-05,interface,INT-21,,current,,M-07 closes
+5,M-05,interface,INT-22,,target,Odoo sales order figures; read only,M-06 closes
+5,M-05,interface,INT-23,,current,,M-08 closes
+5,M-05,interface,INT-24,,current,,M-08 closes
+5,M-05,interface,INT-25,,current,,M-08 closes
+6,M-06,capability,Lead and opportunity creation,Salesforce,,,
+6,M-06,capability,Stage transitions,Salesforce,,,
+6,M-06,capability,Won and lost outcomes,Salesforce,,,
+6,M-06,capability,Assignment and reassignment,Salesforce,,,
+6,M-06,capability,Scoring and probability,Salesforce,,,
+6,M-06,capability,Duplicate detection and merge,Salesforce,,,
+6,M-06,capability,Conversion,Salesforce,,,
+6,M-06,capability,"Mail, activities and meetings",Salesforce,,,
+6,M-06,capability,Customer linkage,Salesforce,,,
+6,M-06,capability,Quotation handoff,Salesforce,,,
+6,M-06,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
+6,M-06,data,Leads,Salesforce,,,
+6,M-06,data,Opportunities,Salesforce,,,
+6,M-06,data,CRM activities,Salesforce,,,
+6,M-06,data,Customers and contacts,Salesforce,,,
+6,M-06,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+6,M-06,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+6,M-06,interface,INT-01,,target,,
+6,M-06,interface,INT-02,,target,,
+6,M-06,interface,INT-03,,target,,
+6,M-06,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
+6,M-06,interface,INT-05,,target,,
+6,M-06,interface,INT-06,,target,,
+6,M-06,interface,INT-07,,undecided,,FSR-19 decides target form
+6,M-06,interface,INT-08,,undecided,,FSR-20 decides target form
+6,M-06,interface,INT-09,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-10,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-11,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-12,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-13,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-14,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-15,,current,Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-16,,current,Odoo enrichment service; Odoo intake through the bridge,M-07 closes
+6,M-06,interface,INT-17,,target,,
+6,M-06,interface,INT-18,,target,,
+6,M-06,interface,INT-19,,target,,
+6,M-06,interface,INT-20,,current,,M-07 closes
+6,M-06,interface,INT-21,,current,,M-07 closes
+6,M-06,interface,INT-22,,target,,
+6,M-06,interface,INT-23,,current,,M-08 closes
+6,M-06,interface,INT-24,,current,,M-08 closes
+6,M-06,interface,INT-25,,current,,M-08 closes
+7,M-07,capability,Lead and opportunity creation,Salesforce,,,
+7,M-07,capability,Stage transitions,Salesforce,,,
+7,M-07,capability,Won and lost outcomes,Salesforce,,,
+7,M-07,capability,Assignment and reassignment,Salesforce,,,
+7,M-07,capability,Scoring and probability,Salesforce,,,
+7,M-07,capability,Duplicate detection and merge,Salesforce,,,
+7,M-07,capability,Conversion,Salesforce,,,
+7,M-07,capability,"Mail, activities and meetings",Salesforce,,,
+7,M-07,capability,Customer linkage,Salesforce,,,
+7,M-07,capability,Quotation handoff,Salesforce,,,
+7,M-07,capability,Record visibility,Odoo,,Salesforce enforces access on its records; Odoo supplies role membership and company assignments,M-08 closes
+7,M-07,data,Leads,Salesforce,,,
+7,M-07,data,Opportunities,Salesforce,,,
+7,M-07,data,CRM activities,Salesforce,,,
+7,M-07,data,Customers and contacts,Salesforce,,,
+7,M-07,data,"CRM teams, users, companies, tags and campaigns",Odoo,,,M-08 closes
+7,M-07,data,CRM role membership and company assignments,Odoo,,,M-08 closes
+7,M-07,interface,INT-01,,target,,
+7,M-07,interface,INT-02,,target,,
+7,M-07,interface,INT-03,,target,,
+7,M-07,interface,INT-04,,current,Odoo reference data through the bridge,M-08 closes
+7,M-07,interface,INT-05,,target,,
+7,M-07,interface,INT-06,,target,,
+7,M-07,interface,INT-07,,undecided,,FSR-19 decides target form
+7,M-07,interface,INT-08,,undecided,,FSR-20 decides target form
+7,M-07,interface,INT-09,,target,,
+7,M-07,interface,INT-10,,target,,
+7,M-07,interface,INT-11,,target,,
+7,M-07,interface,INT-12,,target,,
+7,M-07,interface,INT-13,,target,,
+7,M-07,interface,INT-14,,target,,
+7,M-07,interface,INT-15,,target,,
+7,M-07,interface,INT-16,,target,,
+7,M-07,interface,INT-17,,target,,
+7,M-07,interface,INT-18,,target,,
+7,M-07,interface,INT-19,,target,,
+7,M-07,interface,INT-20,,target,,
+7,M-07,interface,INT-21,,target,,
+7,M-07,interface,INT-22,,target,,
+7,M-07,interface,INT-23,,current,,M-08 closes
+7,M-07,interface,INT-24,,current,,M-08 closes
+7,M-07,interface,INT-25,,current,,M-08 closes
+8,M-08,capability,Lead and opportunity creation,Salesforce,,,
+8,M-08,capability,Stage transitions,Salesforce,,,
+8,M-08,capability,Won and lost outcomes,Salesforce,,,
+8,M-08,capability,Assignment and reassignment,Salesforce,,,
+8,M-08,capability,Scoring and probability,Salesforce,,,
+8,M-08,capability,Duplicate detection and merge,Salesforce,,,
+8,M-08,capability,Conversion,Salesforce,,,
+8,M-08,capability,"Mail, activities and meetings",Salesforce,,,
+8,M-08,capability,Customer linkage,Salesforce,,,
+8,M-08,capability,Quotation handoff,Salesforce,,,
+8,M-08,capability,Record visibility,Salesforce,,,
+8,M-08,data,Leads,Salesforce,,,
+8,M-08,data,Opportunities,Salesforce,,,
+8,M-08,data,CRM activities,Salesforce,,,
+8,M-08,data,Customers and contacts,Salesforce,,,
+8,M-08,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,,
+8,M-08,data,CRM role membership and company assignments,Salesforce,,,
+8,M-08,interface,INT-01,,target,,
+8,M-08,interface,INT-02,,target,,
+8,M-08,interface,INT-03,,target,,
+8,M-08,interface,INT-04,,target,,
+8,M-08,interface,INT-05,,target,,
+8,M-08,interface,INT-06,,target,,
+8,M-08,interface,INT-07,,undecided,,FSR-19 decides target form
+8,M-08,interface,INT-08,,undecided,,FSR-20 decides target form
+8,M-08,interface,INT-09,,target,,
+8,M-08,interface,INT-10,,target,,
+8,M-08,interface,INT-11,,target,,
+8,M-08,interface,INT-12,,target,,
+8,M-08,interface,INT-13,,target,,
+8,M-08,interface,INT-14,,target,,
+8,M-08,interface,INT-15,,target,,
+8,M-08,interface,INT-16,,target,,
+8,M-08,interface,INT-17,,target,,
+8,M-08,interface,INT-18,,target,,
+8,M-08,interface,INT-19,,target,,
+8,M-08,interface,INT-20,,target,,
+8,M-08,interface,INT-21,,target,,
+8,M-08,interface,INT-22,,target,,
+8,M-08,interface,INT-23,,target,,
+8,M-08,interface,INT-24,,target,,
+8,M-08,interface,INT-25,,target,,
+9,M-09,capability,Lead and opportunity creation,Salesforce,,,
+9,M-09,capability,Stage transitions,Salesforce,,,
+9,M-09,capability,Won and lost outcomes,Salesforce,,,
+9,M-09,capability,Assignment and reassignment,Salesforce,,,
+9,M-09,capability,Scoring and probability,Salesforce,,,
+9,M-09,capability,Duplicate detection and merge,Salesforce,,,
+9,M-09,capability,Conversion,Salesforce,,,
+9,M-09,capability,"Mail, activities and meetings",Salesforce,,,
+9,M-09,capability,Customer linkage,Salesforce,,,
+9,M-09,capability,Quotation handoff,Salesforce,,,
+9,M-09,capability,Record visibility,Salesforce,,,
+9,M-09,data,Leads,Salesforce,,,
+9,M-09,data,Opportunities,Salesforce,,,
+9,M-09,data,CRM activities,Salesforce,,,
+9,M-09,data,Customers and contacts,Salesforce,,,
+9,M-09,data,"CRM teams, users, companies, tags and campaigns",Salesforce,,,
+9,M-09,data,CRM role membership and company assignments,Salesforce,,,
+9,M-09,interface,INT-01,,target,,
+9,M-09,interface,INT-02,,target,,
+9,M-09,interface,INT-03,,target,,
+9,M-09,interface,INT-04,,target,,
+9,M-09,interface,INT-05,,target,,
+9,M-09,interface,INT-06,,target,,
+9,M-09,interface,INT-07,,undecided,,FSR-19 decides target form
+9,M-09,interface,INT-08,,undecided,,FSR-20 decides target form
+9,M-09,interface,INT-09,,target,,
+9,M-09,interface,INT-10,,target,,
+9,M-09,interface,INT-11,,target,,
+9,M-09,interface,INT-12,,target,,
+9,M-09,interface,INT-13,,target,,
+9,M-09,interface,INT-14,,target,,
+9,M-09,interface,INT-15,,target,,
+9,M-09,interface,INT-16,,target,,
+9,M-09,interface,INT-17,,target,,
+9,M-09,interface,INT-18,,target,,
+9,M-09,interface,INT-19,,target,,
+9,M-09,interface,INT-20,,target,,
+9,M-09,interface,INT-21,,target,,
+9,M-09,interface,INT-22,,target,,
+9,M-09,interface,INT-23,,target,,
+9,M-09,interface,INT-24,,target,,
+9,M-09,interface,INT-25,,target,,
