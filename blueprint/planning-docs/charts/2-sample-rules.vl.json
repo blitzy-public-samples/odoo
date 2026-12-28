@@ -31,7 +31,6 @@
     ]
   },
   "transform": [
-    {"filter": "datum.count > 0"},
     {"calculate": "indexof(['preserved', 'intentional difference', 'pending'], datum.disposition)", "as": "segment_order"},
     {
       "stack": "count",
@@ -56,6 +55,7 @@
   },
   "layer": [
     {
+      "transform": [{"filter": "datum.count > 0"}],
       "mark": {"type": "bar", "size": 24, "stroke": "#FFFFFF", "strokeWidth": 1},
       "encoding": {
         "x": {
@@ -93,7 +93,10 @@
       "mark": {"type": "text", "fontSize": 15, "fontWeight": "bold", "aria": false},
       "encoding": {
         "x": {"field": "midpoint", "type": "quantitative"},
-        "text": {"field": "count", "type": "quantitative", "format": "d"},
+        "text": {
+          "condition": {"test": "datum.count > 0", "field": "count", "type": "quantitative", "format": "d"},
+          "value": ""
+        },
         "fill": {
           "condition": {"test": "datum.disposition === 'preserved'", "value": "#FFFFFF"},
           "value": "#111111"

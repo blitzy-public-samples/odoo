@@ -1,5 +1,22 @@
 ---
 title: How a capability wave is adopted
+config:
+  layout: grid
+  flowchart:
+    wrappingWidth: 200
+  grid:
+    columns: 3
+    placements:
+      preparation: {row: 0, column: 0}
+      checks: {row: 1, column: 0}
+      closure: {row: 2, column: 0}
+      prerequisites: {row: 0, column: 1}
+      holdCheck: {row: 0, column: 0}
+      compare: {row: 1, column: 1}
+      acceptance: {row: 0, column: 1}
+      holdWave: {row: 0, column: 0}
+      evidence: {row: 1, column: 1}
+      advance: {row: 2, column: 1}
 ---
 flowchart TB
     subgraph preparation["Wave preparation"]
@@ -31,8 +48,8 @@ flowchart TB
         evidence --> advance
     end
 
-    preparation --> checks
-    checks -->|Required comparisons complete| closure
+    reconcile --> prerequisites
+    compare -->|Required comparisons complete| acceptance
 
     classDef gate fill:#F0E442,stroke:#333333,color:#111111
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF

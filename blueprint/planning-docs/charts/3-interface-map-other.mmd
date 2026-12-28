@@ -1,39 +1,31 @@
 ---
 title: Connected CRM workflow interfaces
 ---
-flowchart LR
+flowchart TB
     crm["Salesforce CRM<br/>Proposed interface coverage"]
 
-    subgraph sales["Sales and projects"]
-        int17["INT-17 Quotation and order<br/>Quotation context to Odoo<br/>Linked sales information to CRM"]
-        int18["INT-18 Project link<br/>Odoo project default to CRM quotation handoff<br/>Within Odoo: order creation writes the new<br/>order reference to eligible projects linked<br/>to the opportunity"]
-    end
+    int17["INT-17 Odoo quotation and order<br/>Quotation context in<br/>Linked sales information back<br/><br/>INT-18 Project link within Odoo<br/>Quotation defaults to the last linked project, if any.<br/>New order reference goes to<br/>eligible opportunity projects."]
 
-    subgraph partners["Partner and directory"]
-        int19["INT-19 Partner portal and directories<br/>Partner portal exchanges records with CRM<br/>Exclusion not approved: website_partnership and website_customer"]
-    end
+    int19["INT-19 Partner portal and directories<br/>Portal and CRM exchange records<br/>Candidate exclusions pending:<br/>website_partnership and website_customer"]
+    int23["INT-23 Calendar · Platform type<br/>CRM activity to calendar<br/>Meeting links to CRM"]
+    int24["INT-24 Automation rules and webhooks<br/>Platform type<br/>Configured events to CRM actions"]
 
-    subgraph engagement["Engagement and measures"]
-        int20["INT-20 Mailing statistics<br/>CRM matches to mailing statistics and variant selection"]
-        int21["INT-21 SMS<br/>CRM and website visitor context to SMS composer"]
-        int22["INT-22 Goals<br/>CRM data to goals reporting"]
-        int23["INT-23 Calendar · Platform type<br/>CRM activity to calendar<br/>Calendar meeting links to CRM"]
-    end
+    int20["INT-20 Mailing statistics<br/>CRM matches to mailing statistics<br/>and variant selection"]
+    int21["INT-21 SMS<br/>CRM and website visitor context<br/>to SMS composer"]
+    int22["INT-22 Goals<br/>CRM data to goals reporting"]
 
-    subgraph automation["Automation and API · Platform types"]
-        int24["INT-24 Automation rules and webhooks<br/>Configured events to CRM actions"]
+    subgraph api["API · Platform type"]
         int25["INT-25 External model API<br/>External client"]
         odooJson2["Odoo JSON-2 endpoint<br/>Boundary for new Odoo exchanges"]:::odoo
     end
 
-    crm <--> int17
-    int18 --> crm
-    int19 <--> crm
-    crm --> int20
-    crm --> int21
-    crm --> int22
-    crm <--> int23
-    int24 --> crm
+    int17 <-->|INT-17| crm
+    int19 <-->|INT-19| crm
+    int23 <-->|INT-23| crm
+    int24 -->|INT-24| crm
+    crm -->|INT-20| int20
+    crm -->|INT-21| int21
+    crm -->|INT-22| int22
     int25 -->|Method call| odooJson2
     odooJson2 -->|Method result| int25
 
@@ -42,6 +34,6 @@ flowchart LR
     classDef connected fill:#FFFFFF,stroke:#BBBBBB,color:#111111;
     classDef pending fill:#F0E442,stroke:#BBBBBB,color:#111111;
     class crm target;
-    class int17,int18 odoo;
+    class int17 odoo;
     class int19 pending;
     class int20,int21,int22,int23,int24,int25 connected;

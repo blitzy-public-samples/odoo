@@ -12,7 +12,7 @@ flowchart LR
     goals["Goals reporting<br/>Use unconfirmed"]:::conditional
 
     customers -->|"INT-01 Customer match and link<br/>Hand load for proof; sandbox copy at step 2<br/>Bridge at step 3"| crm
-    crm -->|"INT-02 Customer creation, and email and phone write-back<br/>Step 1: existing customer by hand; no creation<br/>Step 2: loaded copy; sandbox creation only<br/>No exchange in steps 1 and 2<br/>From step 3: new customers, email and phone changes<br/>Salesforce sandbox to Odoo via the bridge"| customers
+    crm -->|"INT-02 Customer creation, and email and phone write-back<br/>Step 1: existing customer by hand; no creation<br/>Step 2: loaded copy with source IDs<br/>Mark new customers as created in the sandbox<br/>and keep them there<br/>No exchange in steps 1 and 2<br/>From step 3: new customers, email and phone changes<br/>Salesforce sandbox to Odoo via the bridge"| customers
     crm <-->|"INT-03 Opportunity to quotation handoff<br/>Opportunity context out; quotation link back<br/>Bridge at step 3; target form at M-06"| quotations
     reference -->|"INT-04 Salesperson, team and company reference data<br/>Hand load for proof; sandbox copy at step 2<br/>Bridge at step 3; target form at M-08"| crm
     assignment -->|"INT-05 Conversion by the assignment job<br/>Loaded sandbox leads at step 3"| crm

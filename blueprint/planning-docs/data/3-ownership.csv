@@ -59,7 +59,7 @@ step,milestone_id,item_type,item,serving_owner,interface_form,interim_provider,e
 2,M-02,data,"Quotations, orders and products",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 2,M-02,data,"Web, chat, event and survey records",Odoo,,No separate interim provision,Proposed Odoo retention; DEC-02 pending
 2,M-02,interface,INT-01,,current,Odoo customer copy in the Salesforce sandbox,M-05 closes
-2,M-02,interface,INT-02,,current,Odoo customer copy only; new customers stay in the Salesforce sandbox; no live exchange,M-05 closes
+2,M-02,interface,INT-02,,current,Only the Odoo customer copy with source IDs; new customers are marked as created in the Salesforce sandbox and stay there; no live exchange,M-05 closes
 2,M-02,interface,INT-03,,current,Interim provision not yet started,M-06 closes
 2,M-02,interface,INT-04,,current,Odoo reference data copied to the Salesforce sandbox,M-08 closes
 2,M-02,interface,INT-05,,current,Interim provision not yet started,M-04 closes
