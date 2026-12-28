@@ -24,7 +24,7 @@ The next decision covers FSR-02 through FSR-04, then the other nine pending samp
 
 ## Business rules catalog
 
-The Odoo CRM catalog records 730 rules across 11 capabilities. Five proposed delivery domains group these rules.
+Five proposed delivery domains group 730 catalogued Odoo CRM rules across 11 capabilities.
 
 ![Future-state rules by proposed class][chart-2-future-rules]
 
@@ -38,7 +38,7 @@ The Odoo CRM catalog records 730 rules across 11 capabilities. Five proposed del
 
 ### Current-state business rules
 
-The catalog describes what Odoo 20.0 does, not what the customer uses. All current rules remain pending review. The catalog confirms 729 from source; CRM-BR-108 lacks deployment evidence. For 53 rules, a proposed characterization scenario is not stated in the plan. A scenario describes inputs and an expected behavior, not an observed outcome.
+The catalog records Odoo 20.0 behavior, not customer use. All rules await review; 729 have source confirmation. CRM-BR-108 lacks deployment evidence. Proposed scenarios give inputs and expectations, not results. For 53 rules, scenarios are not stated in the plan.
 
 | Capability | Current rules |
 | --- | ---: |
@@ -62,11 +62,11 @@ The catalog describes what Odoo 20.0 does, not what the customer uses. All curre
 | Integrations | 134 | `event_crm` (25); `website_crm_iap_reveal` (22); `website_crm` (21) |
 | Shared data and access | 134 | `sales_team` (35); `mail` (25); `base` (16) |
 
-The catalog labels 636 rules “Enforced by default” and 94 “Optional or inactive branch.” OQ-03 covers three exceptions to the default label.
+Catalog labels: 636 rules “Enforced by default”; 94 “Optional or inactive branch.” OQ-03 covers three exceptions to the default label.
 
 #### Sample rules today
 
-The sample covers 47 rules attributed to `crm`, `website_crm_partner_assign` and `gamification_sale_crm`. They cover conversion, customer handling and access to the result.
+The sample covers conversion, customer handling and result access: 47 rules attributed to `crm`, `website_crm_partner_assign` and `gamification_sale_crm`.
 
 🟦 Preserved · ⬜ Not preserved · 🟨 Pending decision · each square = 1 rule
 
@@ -88,9 +88,9 @@ The sample covers 47 rules attributed to `crm`, `website_crm_partner_assign` and
 | Customer linkage | 3 | 3 | 2 |
 | Record visibility | 3 | 0 | 4 |
 
-The sample proposes 26 preserved outcomes, nine changes and 12 pending decisions. After calling conversion, the form keeps a customer link, matches by email or creates a customer, even if the type write is skipped. Batch matching and creation are optional. Assignment, partner acceptance and signed conversion keep the existing customer without creating one.
+The sample proposes 26 preserved outcomes, nine changes and 12 pending decisions. The form keeps the link, matches by email or creates a customer after calling conversion, even without a type change. Batch matching and creation are optional. Assignment, partner acceptance and signed conversion keep any existing customer and create none.
 
-The [current-rule register](data/2-current-rules.csv) has 730 rows. The table ranks sample rules by distinct modules cited outside tests, including the framework, then by ID.
+The [current-rule register](data/2-current-rules.csv) has 730 rows. Sample rules rank by distinct modules cited outside tests (including the framework), then by ID.
 
 | Current rule | Modules cited | Rule | Target rule |
 | ---------------- | --------------: | ------------------------------------------------------ | --------------- |
@@ -112,51 +112,51 @@ The [current-rule register](data/2-current-rules.csv) has 730 rows. The table ra
 
 ### Future-state business rules
 
-The most open current-rule disposition sets the future rule's class: pending decision, intentional difference, then preserved outcome. The accountable role owns the most current rules; the most open disposition breaks ties. Every disposition remains open. The 683 current rules outside the sample stay at capability level.
+The most open disposition sets the future-rule class: pending decision, intentional difference, then preserved outcome. The role owning the most current rules is accountable, with ties broken by the most open disposition. All dispositions remain open. The other 683 rules stay at capability level.
 
 | Future rule | Proposed outcome | Class | Preserved | Different | Pending | Accountable role |
 | --------- | ----------------------------------- | ------------ | ---------: | --------: | --------: | ---------------- |
-| FSR-21 | Create records through approved entry points with defaults, validation and attribution. | Pending decision | 0 | 0 | 121 | Sales Operations Manager; Marketing Operations Manager consulted |
-| FSR-22 | Apply agreed team and progression rules to stage changes. | Pending decision | 0 | 0 | 21 | Sales Operations Manager |
-| FSR-23 | Close or restore records with agreed statuses and closure details. | Pending decision | 0 | 0 | 25 | Sales Operations Manager |
-| FSR-24 | Apply approved eligibility and routing to manual and automated owner changes. | Pending decision | 0 | 0 | 76 | Sales Operations Manager |
-| FSR-25 | Apply agreed scoring and honor approved manual probability changes. | Pending decision | 0 | 0 | 45 | Sales Operations Manager |
-| FSR-26 | Find and consolidate duplicates under approved matching and merge rules. | Pending decision | 0 | 0 | 38 | Customer Data Steward |
-| FSR-27 | Link the correct customer and govern changes to customer details by ownership. | Pending decision | 0 | 0 | 66 | Customer Data Steward |
-| FSR-28 | Apply role, owner and company access rules to CRM and related records. | Pending decision | 0 | 0 | 177 | Security and Access Owner |
+| FSR-21 | Approved entry points create records with defaults, validation and attribution. | Pending decision | 0 | 0 | 121 | Sales Operations Manager; Marketing Operations Manager consulted |
+| FSR-22 | Stage changes follow agreed team and progression rules. | Pending decision | 0 | 0 | 21 | Sales Operations Manager |
+| FSR-23 | Closed or restored records carry agreed statuses and closure details. | Pending decision | 0 | 0 | 25 | Sales Operations Manager |
+| FSR-24 | Manual and automated owner changes follow approved eligibility and routing rules. | Pending decision | 0 | 0 | 76 | Sales Operations Manager |
+| FSR-25 | Scoring follows agreed rules and honors approved manual probability changes. | Pending decision | 0 | 0 | 45 | Sales Operations Manager |
+| FSR-26 | Duplicate detection and consolidation follow approved matching and merge rules. | Pending decision | 0 | 0 | 38 | Customer Data Steward |
+| FSR-27 | Records link to the correct customer. Ownership governs changes to customer details. | Pending decision | 0 | 0 | 66 | Customer Data Steward |
+| FSR-28 | Role, owner and company rules govern access to CRM and related records. | Pending decision | 0 | 0 | 177 | Security and Access Owner |
 | FSR-29 | With a linked customer, the handoff opens a prefilled Odoo quotation without changing the opportunity's stage or outcome. Otherwise, Odoo opens customer selection first; that path awaits a disposition. | Pending decision | 0 | 0 | 23 | Sales Order Process Owner |
-| FSR-30 | Give permitted users mail, activities and meetings on the correct CRM record. | Pending decision | 0 | 0 | 91 | Sales Operations Manager |
+| FSR-30 | Permitted users access mail, activities and meetings on the correct CRM record. | Pending decision | 0 | 0 | 91 | Sales Operations Manager |
 
 #### Sample rules in the target
 
-The Customer Data Steward is consulted on FSR-01. A test assertion can support an expectation but cannot replace the recorded Odoo outcome required for comparison. Requirements and acceptance, Functional parity matrix (PC-001), gives each proof check's basis and required evidence.
+The Customer Data Steward is consulted on FSR-01. Requirements and acceptance, Functional parity matrix (PC-001), gives the proof checks, evidence and comparison rules.
 
 | Future rule | Proposed outcome or open choice | Class | Preserved | Different | Pending | Accountable role |
 | --------- | ----------------------------------- | ------------ | ---------: | --------: | --------: | ---------------- |
-| FSR-01 | Close the lead and link it to one new opportunity on the matched or linked customer without creating another customer. Refuse archived or Won records without changing their customer. | Intentional difference | 1 | 2 | 0 | Sales Operations Manager |
-| FSR-02 | Reject incompatible company links and restrict reads across companies. Records without a company need an access decision. | Pending decision | 1 | 0 | 1 | Security and Access Owner; Sales Operations Manager consulted |
+| FSR-01 | Conversion closes the lead and links it to one new opportunity for the matched or linked customer. It creates no customer. Conversion refuses archived or Won records without changing their customer. | Intentional difference | 1 | 2 | 0 | Sales Operations Manager |
+| FSR-02 | The target rejects incompatible company links and restricts cross-company reads. Access to records without a company remains open. | Pending decision | 1 | 0 | 1 | Security and Access Owner; Sales Operations Manager consulted |
 | FSR-03 | For internal sales roles, only owners and all-records users can read and update assigned records. FSR-17 covers partner access. Unassigned visibility needs a decision. | Pending decision | 1 | 0 | 1 | Security and Access Owner |
-| FSR-04 | Allow eligible users to maintain permitted contacts and use batch conversion. Cross-company contact access remains open. | Pending decision | 1 | 0 | 1 | Security and Access Owner |
-| FSR-05 | Offer form conversion only on active leads. | Preserved outcome | 1 | 0 | 0 | Sales Operations Manager |
+| FSR-04 | Eligible users maintain permitted contacts and use batch conversion. Cross-company contact access remains open. | Pending decision | 1 | 0 | 1 | Security and Access Owner |
+| FSR-05 | The form offers conversion only for active leads. | Preserved outcome | 1 | 0 | 0 | Sales Operations Manager |
 | FSR-06 | Duplicate detection matches caller-visible active Pending records by normalized email or exact customer identity, not email domain alone. For unlinked records, customer lookup searches reachable contacts by normalized email or raw text if normalization fails, excluding known aliases. Customer ranking awaits approval. | Pending decision | 1 | 0 | 1 | Customer Data Steward |
 | FSR-07 | Ordinary conversion keeps the linked customer. Explicit creation uses a supplied contact name or one parsed from email. A linked customer becomes the parent; otherwise, a supplied company name creates a separate parent. Without a contact name, the creation step reuses the link or uses the lead title for the new contact. The account model for individuals without a company remains open. | Pending decision | 2 | 0 | 1 | Customer Data Steward |
-| FSR-08 | Display the linked customer's address as a set, applicable names and active language without copying them. | Intentional difference | 0 | 3 | 0 | Customer Data Steward |
+| FSR-08 | The target displays the linked customer's address as a set, applicable names and active language without copying them. | Intentional difference | 0 | 3 | 0 | Customer Data Steward |
 | FSR-09 | Plain mode starts from selected records without merging. Customer matching runs only when enabled. A Won record can reach the customer step without converting. With matching off, Odoo can convert an unlinked lead, but the target requires an account. The unlinked path awaits a decision. | Pending decision | 2 | 0 | 1 | Sales Operations Manager |
-| FSR-10 | Count actual conversions in the batch notice and warn when none convert. | Intentional difference | 0 | 1 | 0 | Sales Operations Manager |
-| FSR-11 | Merge only retained lead candidates, up to three at a time, before conversion. | Intentional difference | 1 | 2 | 0 | Sales Operations Manager; Customer Data Steward consulted |
+| FSR-10 | The batch notice counts actual conversions and warns when none convert. | Intentional difference | 0 | 1 | 0 | Sales Operations Manager |
+| FSR-11 | The merge combines only retained lead candidates, up to three at a time, before conversion. | Intentional difference | 1 | 2 | 0 | Sales Operations Manager; Customer Data Steward consulted |
 | FSR-12 | The form hides the merge choice if it opens without suggestions. It offers only preview candidates and returns to plain conversion when the last suggestion is removed. On submit, merging requires at least two retained candidates that still match. | Preserved outcome | 4 | 0 | 0 | Sales Operations Manager; Customer Data Steward consulted |
 | FSR-13 | Assignment cycles through selected salespeople in order. Batch allocation requires a selected salesperson and normally keeps existing owners. Direct conversion assigns with salespeople or a team, independent of batch overwrite. A team-only call keeps the owner. Assignment of skipped archived or Won records remains open by caller. | Pending decision | 3 | 0 | 1 | Sales Operations Manager |
 | FSR-14 | The batch shows overwrite with a team or salesperson selected. With a salesperson selected, overwrite removes only the existing-owner filter. The team stays if no salesperson is selected or the first selected salesperson leads or belongs to it. Otherwise, that salesperson's default team applies and may be empty. | Preserved outcome | 3 | 0 | 0 | Sales Operations Manager |
-| FSR-15 | Assign qualifying records and convert eligible leads without replacing the customer. Decide whether the job still assigns qualifying Won records. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
-| FSR-16 | Keep values for the same team; apply new field definitions and defaults on a team change. The target equivalent is undecided. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
-| FSR-17 | Check assigned hierarchy for partner reads and edits, regardless of grade for reads. The sharing model remains open. | Pending decision | 1 | 0 | 1 | Security and Access Owner |
-| FSR-18 | Check selection, comment and contact confirmation on the server. Convert eligible partner leads without replacing the customer. A skipped record can receive a note without converting. | Intentional difference | 4 | 1 | 0 | Sales Operations Manager |
+| FSR-15 | The assignment job assigns qualifying records and converts eligible leads without replacing the customer. Assignment of qualifying Won records remains open. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
+| FSR-16 | Field values stay when the team stays. A team change applies new field definitions and defaults. The target equivalent remains open. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
+| FSR-17 | Assigned hierarchy governs partner reads and edits. Partner grade does not affect reads. The sharing model remains open. | Pending decision | 1 | 0 | 1 | Security and Access Owner |
+| FSR-18 | The server checks selection, comment and contact confirmation. Conversion of eligible partner leads preserves the customer. A skipped record can receive a note without converting. | Intentional difference | 4 | 1 | 0 | Sales Operations Manager |
 | FSR-19 | No caller of the signed conversion route is known. If retained, the route uses the existing customer and applies the approved fallback when authorization fails. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
 | FSR-20 | Time to Qualify sums days to close for the salesperson's active leads, with optional inclusive Closed Date bounds. An empty refresh keeps the previous value. Retention remains open. | Pending decision | 0 | 0 | 1 | Sales Operations Manager |
 
 ## Security and vulnerability assessment
 
-Proposed ratings assume shipped settings and stated conditions apply. Customer exposure is not stated in the plan. [Terms](#terms) defines CWE and elevated rights.
+Ratings assume shipped settings and stated conditions apply. Customer exposure is not stated in the plan. Common Weakness Enumeration ([CWE](#terms)) classifies security weaknesses.
 
 ![Findings by proposed severity][chart-2-findings]
 
@@ -168,7 +168,7 @@ Proposed ratings assume shipped settings and stated conditions apply. Customer e
 | Medium | 6 |
 | Low | 3 |
 
-**High:** read or change CRM data or credentials without signing in. **Medium:** signed-in access or network position allows control bypass or extra disclosure. **Low:** other controls block misuse, or hygiene.
+**High:** CRM data or credential reads or changes without sign-in. **Medium:** bypass or excess disclosure via signed-in access or network position. **Low:** blocked by another control, or hygiene.
 
 Program gates appear in Implementation plan, Blitzy transformation roadmap.
 
@@ -176,17 +176,19 @@ Program gates appear in Implementation plan, Blitzy transformation roadmap.
 | ------------- | ---------------------------- | ------------------ | -------------------- | --------------------- |
 | SEC-01 | The automation webhook is public and its URL identifier is its only credential. | Webhook enabled; URL known | High; CWE-306 | Recheck CRM authentication at M-08; retained webhooks: Odoo owner |
 | SEC-02 | The database manager ships with a fixed master password. | Default unchanged; manager reachable | High; CWE-1392 | M-08; retained administration: Odoo owner |
-| SEC-03 | The session cookie defaults omit Secure and SameSite. | Secure absent on HTTP paths; explicit SameSite absent where browser defaults permit unintended cross-site sending. | Medium; CWE-614, CWE-1275 | Review session controls at M-08; retained sessions: Odoo owner |
-| SEC-04 | Outgoing SMTP server records default Connection Encryption to None. TLS (STARTTLS) and SSL/TLS encryption-only modes skip certificate validation. | Untrusted mail path using None or either encryption-only mode | Medium; CWE-319, CWE-295 | Recheck mail interfaces at M-07; retained transport: Odoo owner |
+| SEC-03 | The session cookie keeps users signed in. It omits `Secure` and `SameSite` by default. `Secure` requires an encrypted connection. `SameSite` controls when requests from other sites carry the cookie. | No `Secure` on unencrypted paths; no explicit `SameSite` where browser defaults permit unintended cross-site sending. | Medium; CWE-614, CWE-1275 | Review session controls at M-08; retained sessions: Odoo owner |
+| SEC-04 | Outgoing SMTP (the protocol that sends email) settings default Connection Encryption to `None` (unencrypted). `TLS (STARTTLS)` adds encryption after connection; `SSL/TLS` starts encrypted. Both encryption-only modes skip using certificates to verify the server's identity. | Untrusted mail path using `None` or either encryption-only mode | Medium; CWE-319, CWE-295 | Recheck mail interfaces at M-07; retained transport: Odoo owner |
 | SEC-05 | Odoo stores In-App Purchase (IAP) service account tokens in clear text. | Access to the relevant database or backup | Medium; CWE-312 | M-07; retained data services: Odoo owner |
 | SEC-06 | The browser alone requires a comment and contact confirmation for partner acceptance. | Partner portal in use | Medium; CWE-602 | Check server validation at M-03 and partner access at M-05 |
-| SEC-07 | The Similar Leads count uses elevated rights and can include records the reader cannot open. | Restricted users see the count | Medium; CWE-200 | Recheck against visibility at M-04 |
+| SEC-07 | With elevated rights (permissions beyond the reader's), Similar Leads can count records the reader cannot open. | Restricted users see the count | Medium; CWE-200 | Recheck against visibility at M-04 |
 | SEC-10 | The configured cooldown policy is shared; failed-login counters are worker-local. | Reliance on the login cooldown across multiple workers | Medium; CWE-307 | M-08; retained sign-in controls: Odoo owner |
-| SEC-08 | Signed lead conversion uses a state-changing GET. | Signed-in caller with a valid link and ordinary write access; active, non-Won record | Low; CWE-650 fit unverified: no evidence of authorization differences by method. | Recheck at M-04 if FSR-19 is kept |
+| SEC-08 | Signed conversion changes a lead via `GET`, normally a web request for information. | Signed-in caller with a valid link and ordinary write access; active, non-Won record | Low; CWE-650 fit unverified: no evidence of authorization differences by method. | Recheck at M-04 if FSR-19 is kept |
 | SEC-09 | Odoo lacks a dedicated tamper-evident security audit store. | No additional condition | Low; CWE-778 (security-event coverage unverified) | Review audit integrity at M-08; retained logs: Odoo owner |
 | SEC-11 | The shipped remote procedure call (RPC) add-on exposes deprecated endpoints when loaded. | A client still calls them. | Low; CWE-477 (client reliance on a deprecated interface) | Recheck clients at M-08; retained endpoints: Odoo owner |
 
-The CVE (see [Terms](#terms)) for the noted dependency patch is not stated in the plan.
+The dependency patch's [CVE](#terms) (public vulnerability identifier) is not stated in the plan.
+
+SQL is a language for reading and changing database records.
 
 ![Rules by hard construct][chart-2-hard-constructs]
 
@@ -206,9 +208,9 @@ The CVE (see [Terms](#terms)) for the noted dependency patch is not stated in th
 | User-defined automation | 22 | 0 | Confirm active rules before mapping actions |
 | Direct SQL and database checks | 16 | 0 | Validate constraints and reconcile loads |
 
-Overlapping catalog counts do not measure customer exposure or use.
+Catalog counts overlap and show neither exposure nor use.
 
-**CRM follow-up.** SEC-07 concerns Lead and opportunity management (`crm`); SEC-06 concerns Accounts and contacts (`website_crm_partner_assign`). For the conversion sample, PC-001 proposes the FR-005 assigned-record read check (Requirements and acceptance, Functional parity matrix).
+**CRM follow-up.** Lead and opportunity management: SEC-07 (`crm`). Accounts and contacts: SEC-06 (`website_crm_partner_assign`). PC-001 proposes the FR-005 assigned-record read check (Requirements and acceptance, Functional parity matrix).
 
 ## Evidence appendix
 
@@ -261,7 +263,7 @@ Dispositions, proposed severity, CWE classifications and handling phases are des
 | Figure or measure | Basis |
 | ----------------------------------- | ----------------------------------------------------------------- |
 | Current catalog coverage | Count catalog rows by capability or applicability. Current disposition and evidence are separate fields. |
-| Domain and module totals | Attribute each rule to the first estate module cited outside tests, else the first cited add-on. Attribute CRM-BR-202 to the framework. See Implementation plan, Evidence appendix, How each figure was measured. |
+| Domain and module totals | Totals count catalog rules, not code. Implementation plan, How each figure was measured, defines attribution. |
 | Future-state rules by proposed class | Count each future-rule ID once under its proposed class. |
 | Sample rules by capability and proposed disposition | Select the 32 conversion workflow rules, eight additional customer rules and seven additional access rules. Count those rules by capability and disposition. |
 | Findings by proposed severity | Count each finding once under its conditional rating. |
@@ -271,7 +273,7 @@ Dispositions, proposed severity, CWE classifications and handling phases are des
 
 Open questions do not establish customer scope or use. Evidence of installed modules, settings, roles and customer intent informs decisions before the affected capabilities move.
 
-A wave closes only with approved dispositions for its affected rules. Deployed CRM role membership and company assignments are not stated in the plan.
+Wave gates appear in Implementation plan, Implementation sequencing. Deployed CRM role membership and company assignments are not stated in the plan.
 
 | ID | Open question and affected scope | Accountable role |
 | ----------- | ------------------------------------------------------------------- | ---------------------- |

@@ -2,21 +2,22 @@
 title: Connected CRM workflow interfaces
 ---
 flowchart TB
-    crm["Salesforce CRM<br/>Proposed interface coverage"]
+    crm["Salesforce CRM: Proposed interface coverage"]
 
-    int17["INT-17 Odoo quotation and order<br/>Quotation context in<br/>Linked sales information back<br/><br/>INT-18 Project link within Odoo<br/>Quotation defaults to the last linked project, if any.<br/>New order reference goes to<br/>eligible opportunity projects."]
+    int17["INT-17 Odoo quotation and order: Quotation context in; linked sales information back.
+INT-18 Project link within Odoo: Quotation defaults to the last linked project, if any. New order reference goes to eligible opportunity projects."]
 
-    int19["INT-19 Partner portal and directories<br/>Portal and CRM exchange records<br/>Candidate exclusions pending:<br/>website_partnership and website_customer"]
-    int23["INT-23 Calendar · Platform type<br/>CRM activity to calendar<br/>Meeting links to CRM"]
-    int24["INT-24 Automation rules and webhooks<br/>Platform type<br/>Configured events to CRM actions"]
+    int19["INT-19 Partner portal and directories: Portal and CRM exchange records. Candidate exclusions pending: website_partnership and website_customer"]
+    int23["INT-23 Calendar · Platform type: CRM activity to calendar; meeting links to CRM."]
+    int24["INT-24 Automation rules and webhooks · Platform type: Configured events to CRM actions."]
 
-    int20["INT-20 Mailing statistics<br/>CRM matches to mailing statistics<br/>and variant selection"]
-    int21["INT-21 SMS<br/>CRM and website visitor context<br/>to SMS composer"]
-    int22["INT-22 Goals<br/>CRM data to goals reporting"]
+    int20["INT-20 Mailing statistics: CRM matches to mailing statistics and variant selection."]
+    int21["INT-21 SMS: CRM and website visitor context to SMS composer."]
+    int22["INT-22 Goals: CRM data to goals reporting."]
 
     subgraph api["API · Platform type"]
-        int25["INT-25 External model API<br/>External client"]
-        odooJson2["Odoo JSON-2 endpoint<br/>Boundary for new Odoo exchanges"]:::odoo
+        int25["INT-25 External model API: External client"]
+        odooJson2["Odoo JSON-2 endpoint: Boundary for new Odoo exchanges"]:::odoo
     end
 
     int17 <-->|INT-17| crm

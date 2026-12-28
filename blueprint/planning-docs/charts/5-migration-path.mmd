@@ -8,9 +8,9 @@ flowchart TB
     switchAuthority["Switch sandbox authority"]:::target
     accept["Accept at the milestone"]:::target
     restore["Restore Odoo authority"]:::source
-    clean["Delete all batch-created targets (including conversion accounts, contacts and opportunities), affected converted leads and dependent links by batch ID, or reset the sandbox."]:::cleanup
-    reload["Reload leads as open from Odoo. Do not reopen."]:::source
-    review["Match prior counts by type. No dangling links or opportunities on reloaded leads. Record the cause."]:::target
+    clean["Sandbox reset or removal by batch ID of target records (including converted leads and conversion-created accounts, contacts and opportunities) and dependent links"]:::cleanup
+    reload["Leads are reloaded from Odoo as open, not reopened."]:::source
+    review["Matching last reconciled counts by type; no dangling links; no opportunities on reloaded leads; recorded cause"]:::target
     resume{"Checks pass and cause recorded?"}:::conditional
 
     load --> reconcile

@@ -3,7 +3,7 @@ title: Risks by proposed severity and likelihood
 ---
 block-beta
     columns auto
-    plot[("<div class='plotHeading'><div>Risks by proposed severity and likelihood</div></div>")]
+    plot[("Risks by proposed severity and likelihood")]
     R01(("R-01"))
     R02(("R-02"))
     R03(("R-03"))
@@ -16,10 +16,11 @@ block-beta
     R10(("R-10"))
     R11(("R-11"))
     R12(("R-12"))
-    severity["<div class='severityBands'><div>Low</div><div>Medium</div><div>High</div></div><strong>Severity</strong>"]
-    likelihood["<strong>Likelihood</strong><div class='likelihoodBands'><div>High</div><div>Medium</div><div>Low</div></div>"]
+    severity["Low Medium High\nSeverity"]
+    likelihood["High\nLikelihood Medium\nLow"]
 
     class plot frame
+    class plot plotHeading
     class R01,R02,R03,R04,R05,R06,R07,R08,R09,R10,R11,R12,severity,likelihood positioned
     class R01,R02,R03,R04,R05,R06,R07,R08,R09,R10,R11,R12 risk
     class severity,likelihood axisLabels
@@ -42,9 +43,7 @@ block-beta
     classDef positioned display:inline,translate:calc(600px * var(--x) - (600px + 8px) * var(--slot)) calc(34px + 450px * (1 - var(--y)) + var(--label-offset))
     classDef risk r:4px,cy:-13px,fill:#0072B2,stroke:none,font-size:16px,--label-offset:13px
     classDef axisLabels x:0px,y:0px,width:0px,height:0px,fill:none,stroke:none,font-size:17px,text-align:center
-    classDef plotHeading width:600px,font-size:19px,font-weight:bold,text-align:center
-    classDef severityBands display:inline-block,width:200px
-    classDef likelihoodBands display:grid,place-items:center,width:90px,height:150px
+    classDef plotHeading display:inline-block,width:600px,font-size:19px,font-weight:bold,text-align:center
     classDef r01 --slot:1,--x:0.73,--y:0.93
     classDef r02 --slot:2,--x:0.83,--y:0.93
     classDef r03 --slot:3,--x:0.73,--y:0.46
@@ -57,5 +56,5 @@ block-beta
     classDef r10 --slot:10,--x:0.83,--y:0.39
     classDef r11 --slot:11,--x:0.38,--y:0.39
     classDef r12 --slot:12,--x:0.46,--y:0.39
-    classDef severityAxis --slot:13,--x:0.5,--y:0,--label-offset:31.5px
-    classDef likelihoodAxis --slot:14,--x:-0.075,--y:0.5,--label-offset:-12.75px
+    classDef severityAxis --slot:13,--x:0.5,--y:0,--label-offset:31.5px,word-spacing:151px
+    classDef likelihoodAxis --slot:14,--x:-0.15,--y:0.5,--label-offset:0px,line-height:150px,text-align:right,word-spacing:14px

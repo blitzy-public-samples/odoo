@@ -1,40 +1,42 @@
 ---
 title: Implementation phases and closing milestones
-config:
-  layout: grid
-  flowchart:
-    wrappingWidth: 200
-  grid:
-    columns: 4
-    placements:
-      M01: {row: 0, column: 0}
-      SM02: {row: 1, column: 0}
-      M02: {row: 1, column: 1}
-      M03: {row: 1, column: 2}
-      M04: {row: 1, column: 3}
-      M05: {row: 2, column: 3}
-      M06: {row: 2, column: 2}
-      M07: {row: 2, column: 1}
-      M08: {row: 2, column: 0}
-      M09: {row: 3, column: 0}
 ---
-flowchart TB
-    M01["M-01<br/>Proof slice"]:::sample
-    SM02["SM-02<br/>Access foundation accepted"]:::accessGate
-    M02["M-02<br/>Sample, first pass"]:::sample
-    M03["M-03<br/>Sample, remainder"]:::sample
-    M04["M-04<br/>Wave 1, Lead and opportunity management"]:::phase
-    M05["M-05<br/>Wave 2, Accounts and contacts"]:::phase
-    M06["M-06<br/>Wave 3, Quoting and connected workflows"]:::phase
-    M07["M-07<br/>Wave 4, Integrations"]:::phase
-    M08["M-08<br/>Cross-cutting"]:::phase
-    M09["M-09<br/>Acceptance and handoff<br/>Sandbox only"]:::phase
+block
+    columns 2
+    space M01["M-01: Proof slice"]
+    space:2
+    space SM02["SM-02: Access foundation accepted"]
+    space:2
+    M02["M-02: Sample, first pass"] space
+    space:2
+    M03["M-03: Sample, remainder"] space
+    space:2
+    M04["M-04: Wave 1, Lead and opportunity management"] space
+    space:2
+    M05["M-05: Wave 2, Accounts and contacts"] space
+    space:2
+    M06["M-06: Wave 3, Quoting and connected workflows"] space
+    space:2
+    M07["M-07: Wave 4, Integrations"] space
+    space:2
+    space M08["M-08: Cross-cutting"]
+    space:2
+    space M09["M-09: Acceptance and handoff (Sandbox only)"]
 
-    M01 --> SM02 --> M02 --> M03 --> M04 --> M05 --> M06 --> M07
-    SM02 -.->|Starts cross-cutting work| M08
-    M07 -->|Closure gate| M08
+    M01 --> SM02
+    SM02 --> M02
+    M02 --> M03
+    M03 --> M04
+    M04 --> M05
+    M05 --> M06
+    M06 --> M07
+    SM02 -. "Starts cross-cutting work" .-> M08
+    M07 -- "Closure gate" --> M08
     M08 --> M09
 
     classDef sample fill:#E69F00,stroke:#333333,color:#111111
     classDef accessGate fill:#FFFFFF,stroke:#E69F00,color:#111111
     classDef phase fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    class M01,M02,M03 sample
+    class SM02 accessGate
+    class M04,M05,M06,M07,M08,M09 phase

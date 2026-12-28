@@ -3,28 +3,37 @@ title: Proposed proof sequence for lead conversion
 ---
 sequenceDiagram
     actor User as Lead owner
-    participant Flow as Lead<br/>ConversionFlow
-    participant Convert as Lead<br/>ConversionAction
-    participant Records as Lead and<br/>opportunity records
-    participant Match as Customer<br/>MatchService
+    participant Flow as LeadConversionFlow
+    participant Convert as LeadConversionAction
+    participant Records as Lead and opportunity records
+    participant Match as CustomerMatchService
     participant Access as CrmAccessModel
-    participant Evidence as Conversion<br/>EvidenceHarness
+    participant Evidence as ConversionEvidenceHarness
 
-    User->>Flow: Convert one active, non-Won,<br/>unlinked lead from the form
-    Flow->>Match: Search reachable contacts by exact<br/>email in one sandbox company
+    User->>Flow: Convert lead from the form
+    Note over User,Flow: wrap: One active, non-Won, unlinked lead
+    Flow->>Match: Match by exact email
+    Note over Flow,Match: wrap: Reachable contacts in one sandbox company
     alt
-        Note over Flow,Convert: Convert if exactly one<br/>reachable match
-        Match-->>Flow: Account and contact IDs<br/>from the hand-loaded customer
-        Flow->>Convert: LeadConvert with existing<br/>account and contact IDs
-        Convert->>Records: Close lead and create opportunity<br/>with existing account and contact
-        Records-->>Convert: Lead links to opportunity<br/>and both carry the lead source ID
+        Note over Flow,Convert: wrap: Convert only with exactly one reachable match
+        Match-->>Flow: Account and contact IDs
+        Note over Flow,Match: wrap: The matched customer is loaded by hand
+        Flow->>Convert: LeadConvert with matched IDs
+        Convert->>Records: Close lead, create opportunity
+        Note over Convert,Records: wrap: One opportunity on the matched account and contact
+        Records-->>Convert: Lead points to opportunity
+        Note over Convert,Records: wrap: Both carry the lead source ID
         Convert-->>Flow: Opportunity ID
-        Evidence->>Access: Check assigned opportunity reads<br/>for owner, all-records reader<br/>and own-records peer
-        Access-->>Evidence: Read results by role (FR-005)<br/>for the manual PC-001 record
-        Evidence->>Records: Check linkage, lead trace<br/>and unintended duplicates
-        Records-->>Evidence: Before and after links, IDs<br/>and counts to compare with<br/>the recorded Odoo form outcome
+        Evidence->>Access: Check assigned opportunity
+        Note over Access,Evidence: wrap: FR-005 reads for owner, all-records reader and own-records peer
+        Access-->>Evidence: Read results by role
+        Note over Access,Evidence: wrap: Expect reads for the owner and all-records reader only
+        Evidence->>Records: Check linkage and lead trace
+        Note over Records,Evidence: wrap: Look for extra accounts, contacts or opportunities
+        Records-->>Evidence: Links, IDs and counts
+        Note over Records,Evidence: wrap: Manually compare before and after values and PC-001 reads with the recorded Odoo form outcome
     else
-        Note over Flow,Convert: Stop if no reachable match<br/>or more than one
+        Note over Flow,Convert: wrap: Stop on zero or multiple reachable matches
         Match-->>Flow: No single reachable customer
         Flow-->>User: Standard error, no conversion
     end

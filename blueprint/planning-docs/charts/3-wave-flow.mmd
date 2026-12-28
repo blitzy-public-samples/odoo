@@ -1,22 +1,5 @@
 ---
 title: How a capability wave is adopted
-config:
-  layout: grid
-  flowchart:
-    wrappingWidth: 200
-  grid:
-    columns: 3
-    placements:
-      preparation: {row: 0, column: 0}
-      checks: {row: 1, column: 0}
-      closure: {row: 2, column: 0}
-      prerequisites: {row: 0, column: 1}
-      holdCheck: {row: 0, column: 0}
-      compare: {row: 1, column: 1}
-      acceptance: {row: 0, column: 1}
-      holdWave: {row: 0, column: 0}
-      evidence: {row: 1, column: 1}
-      advance: {row: 2, column: 1}
 ---
 flowchart TB
     subgraph preparation["Wave preparation"]
@@ -30,8 +13,8 @@ flowchart TB
 
     subgraph checks["Check comparison"]
         direction LR
-        prerequisites["Review each check<br/>Approved rule disposition and expectation<br/>Recorded Odoo outcome"]:::gate
-        compare["Compare Odoo and sandbox outcomes<br/>and classify differences"]
+        prerequisites["Review each check: approved rule disposition, approved expectation, and recorded Odoo outcome"]:::gate
+        compare["Compare Odoo and sandbox outcomes and classify differences"]
         holdCheck["Keep the check open"]:::hold
         prerequisites -->|All present| compare
         prerequisites -->|Any missing| holdCheck
@@ -39,7 +22,7 @@ flowchart TB
 
     subgraph closure["Wave closure"]
         direction LR
-        acceptance["Review wave acceptance<br/>Exit criteria met<br/>Exceptions resolved or accepted by their owners"]:::gate
+        acceptance["Review wave acceptance: exit criteria met and exceptions resolved or accepted by their owners"]:::gate
         evidence["Record sign-off and closing evidence"]:::target
         advance["Open the next wave, if applicable"]
         holdWave["Keep the wave open"]:::hold
@@ -48,8 +31,8 @@ flowchart TB
         evidence --> advance
     end
 
-    reconcile --> prerequisites
-    compare -->|Required comparisons complete| acceptance
+    preparation -->|Sandbox data reconciled| checks
+    checks -->|Required comparisons complete| closure
 
     classDef gate fill:#F0E442,stroke:#333333,color:#111111
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF

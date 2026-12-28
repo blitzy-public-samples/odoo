@@ -6,7 +6,6 @@
     "fontSize": 21,
     "offset": 16
   },
-  "description": "Module counts by domain and assigned phase, from Wave 1 through the cross-cutting phase.",
   "background": "#FFFFFF",
   "width": 520,
   "height": {"step": 36},

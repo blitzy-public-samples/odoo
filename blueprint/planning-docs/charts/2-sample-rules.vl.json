@@ -6,7 +6,6 @@
     "fontSize": 21,
     "offset": 16
   },
-  "description": "Five capabilities show counts of sample rules proposed for preservation, intentional change or a pending decision.",
   "background": "#FFFFFF",
   "width": 520,
   "height": {"step": 34},

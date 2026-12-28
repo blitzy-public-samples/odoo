@@ -7,16 +7,16 @@ flowchart LR
 
     subgraph collection["Prepare and record"]
         direction TB
-        route{"PC-001 assigned-record<br/>access check?"}:::conditional
-        route -->|Yes| proof{"FR-005 and expectation<br/>approved?"}:::conditional
-        route -->|No| approval{"Disposition decided and<br/>expectation approved?"}:::conditional
-        proof -->|Yes| inputs["Use equivalent inputs,<br/>starting states and roles"]
+        route{"PC-001 assigned-record access check?"}:::conditional
+        route -->|Yes| proof{"FR-005 and expectation approved?"}:::conditional
+        route -->|No| approval{"Disposition decided and expectation approved?"}:::conditional
+        proof -->|Yes| inputs["Equivalent inputs, starting states and roles"]
         approval -->|Yes| inputs
         proof -->|No| hold["Hold the case"]:::remainder
         approval -->|No| hold
-        inputs --> evidence["Evidence on both platforms:<br/>record IDs, relevant field values,<br/>counts, relationships, permission<br/>and interface effects"]
-        evidence --> odoo["Odoo<br/>1. Capture before the action<br/>2. Run the planned action<br/>3. Capture after and record outcome"]:::source
-        odoo --> sandbox["Salesforce sandbox<br/>1. Capture before the action<br/>2. Run the planned action<br/>3. Capture after and record outcome"]:::target
+        inputs --> evidence["Both platforms: record IDs, relevant field values, counts, relationships, permission and interface effects"]
+        evidence --> odoo["Odoo: before capture, planned action, after capture, outcome record"]:::source
+        odoo --> sandbox["Salesforce sandbox: before capture, planned action, after capture, outcome record"]:::target
     end
 
     subgraph comparison["Compare and reconcile"]
@@ -31,7 +31,7 @@ flowchart LR
         covered -->|No| resolve
     end
 
-    collection -->|Both outcomes and<br/>case evidence recorded| comparison
+    collection -->|Both outcomes and case evidence recorded| comparison
 
     classDef source fill:#E69F00,stroke:#333333,color:#111111
     classDef target fill:#0072B2,stroke:#333333,color:#FFFFFF

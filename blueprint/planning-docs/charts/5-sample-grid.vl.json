@@ -1,7 +1,6 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
   "title": "Lead conversion phases by sequence step",
-  "description": "Each milestone has a labeled diamond in its step cell. The last column lists the milestone IDs for that step.",
   "background": "#FFFFFF",
   "padding": 12,
   "spacing": 18,
@@ -70,7 +69,6 @@
             {
               "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 100, "color": "#E69F00", "opacity": 1, "yOffset": {"expr": "datum.milestone_offset"}},
               "encoding": {
-                "description": {"field": "milestone_id", "type": "nominal"},
                 "tooltip": [
                   {"field": "phase", "type": "nominal", "title": "Phase"},
                   {"field": "milestone_id", "type": "nominal", "title": "Milestone"},

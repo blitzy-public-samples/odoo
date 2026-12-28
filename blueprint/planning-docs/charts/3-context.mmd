@@ -5,15 +5,15 @@ flowchart TB
     subgraph Users["CRM users"]
         Sales["Sales users"]:::actor
         Operations["Operations users"]:::actor
-        Partners["Partners<br/>If approved"]:::actor
+        Partners["Partners (if approved)"]:::actor
     end
 
     subgraph Target["Salesforce Lightning"]
-        Org["One org through<br/>sandbox handoff"]:::target
-        Leads["Lead and opportunity<br/>management<br/>Proposed data authority"]:::target
-        Accounts["Accounts and contacts<br/>Proposed data authority"]:::target
-        Shared["Shared data and access<br/>Proposed CRM authority"]:::target
-        Quoting["Quoting and connected<br/>workflows"]:::target
+        Org["One org through sandbox handoff"]:::target
+        Leads["Lead and opportunity management (proposed data authority)"]:::target
+        Accounts["Accounts and contacts (proposed data authority)"]:::target
+        Shared["Shared data and access (proposed CRM authority)"]:::target
+        Quoting["Quoting and connected workflows"]:::target
         Integrations["Integrations"]:::target
 
         Org --- Leads & Accounts & Shared & Quoting & Integrations
@@ -21,9 +21,9 @@ flowchart TB
 
     subgraph Odoo["Odoo systems proposed to stay (DEC-02 open)"]
         Quotations["Quotations and orders"]:::retained
-        Products["Product and pricing<br/>records"]:::retained
+        Products["Product and pricing records"]:::retained
         Projects["Projects"]:::retained
-        Channels["Website, live chat, events,<br/>surveys and mailing"]:::retained
+        Channels["Website, live chat, events, surveys and mailing"]:::retained
         Mail["Mail platform"]:::retained
 
         Products L_Quotations_Products_0@--- Quotations
@@ -31,12 +31,12 @@ flowchart TB
     end
 
     subgraph External["External systems"]
-        PaidData["Paid data services<br/>If use is confirmed"]:::conditional
-        ApiClients["External API clients<br/>If use is confirmed"]:::conditional
+        PaidData["Paid data services (if use is confirmed)"]:::conditional
+        ApiClients["External API clients (if use is confirmed)"]:::conditional
     end
 
     Users -->|"Role-based access"| Target
-    Quoting <-->|"To Odoo: quotation handoff<br/>To Salesforce: linked sales<br/>information (INT-17)"| Quotations
+    Quoting <-->|"INT-17: quotation handoff to Odoo; linked sales information to Salesforce"| Quotations
     Integrations <-->|"CRM exchanges"| Channels
     Mail -->|"Inbound mail"| Integrations
     Integrations <--> PaidData

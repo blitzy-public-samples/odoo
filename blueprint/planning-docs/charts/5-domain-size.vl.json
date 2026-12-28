@@ -10,7 +10,6 @@
     "subtitlePadding": 6,
     "offset": 12
   },
-  "description": "Rules by domain and repository module",
   "background": "#FFFFFF",
   "padding": 12,
   "width": 735,
@@ -170,8 +169,7 @@
       "encoding": {
         "x": {"field": "candidate_x", "type": "quantitative", "axis": null},
         "y": {"field": "candidate_y", "type": "quantitative", "axis": null},
-        "text": {"field": "candidate_label"},
-        "description": {"field": "candidate_label", "type": "nominal"}
+        "text": {"field": "candidate_label"}
       }
     }
   ],

@@ -1,7 +1,6 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
   "title": "Planned parity cases by scenario and verification status",
-  "description": "Each case counts once in its scenario under the most open status of its planned checks.",
   "background": "#FFFFFF",
   "width": 510,
   "height": {"step": 32},

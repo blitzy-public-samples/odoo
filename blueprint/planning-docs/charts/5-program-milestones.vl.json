@@ -1,7 +1,6 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
   "title": "Program milestones by sequence step (each step ≈ to be verified of autonomous codebase execution; steps 1 to 9 = to be verified months)",
-  "description": "Diamonds label program milestones at their closing steps. Blue squares mark cross-cutting work from step 2 until its milestone at step 8. The last column lists each milestone and its closing step.",
   "background": "#FFFFFF",
   "padding": 12,
   "spacing": 14,

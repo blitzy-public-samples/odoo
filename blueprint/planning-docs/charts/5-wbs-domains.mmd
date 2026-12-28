@@ -13,10 +13,13 @@ flowchart TB
         direction TB
         crm_iap_enrich["crm_iap_enrich"]
         partnership["partnership"]
-        contacts["contacts<br/>DEC-01 open"]:::candidate
-        website_partnership["website_partnership<br/>DEC-01 open"]:::candidate
+        contacts["contacts
+(DEC-01 open)"]:::candidate
+        website_partnership["website_partnership
+(DEC-01 open)"]:::candidate
         website_crm_partner_assign["website_crm_partner_assign"]
-        website_customer["website_customer<br/>DEC-01 open"]:::candidate
+        website_customer["website_customer
+(DEC-01 open)"]:::candidate
         crm_iap_enrich ~~~ partnership ~~~ contacts ~~~ website_partnership ~~~ website_crm_partner_assign ~~~ website_customer
     end
 
