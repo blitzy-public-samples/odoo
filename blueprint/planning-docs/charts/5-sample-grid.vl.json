@@ -1,0 +1,101 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "title": "Lead conversion phases by sequence step",
+  "description": "A diamond marks each phase's milestone step. The last column lists the milestone IDs for that step.",
+  "background": "#FFFFFF",
+  "padding": 12,
+  "spacing": 18,
+  "data": {
+    "values": [
+      {
+        "phase": "Proof slice",
+        "step": 1,
+        "milestones": ["SM-01"],
+        "work_packages": ["WP-02"]
+      },
+      {
+        "phase": "Sample, first pass",
+        "step": 2,
+        "milestones": ["SM-02", "SM-03"],
+        "work_packages": ["WP-01", "WP-03", "WP-04", "WP-06", "WP-07", "WP-10"]
+      },
+      {
+        "phase": "Sample, remainder",
+        "step": 3,
+        "milestones": ["SM-04", "SM-05", "SM-06"],
+        "work_packages": ["WP-02", "WP-03", "WP-04", "WP-05", "WP-06", "WP-07", "WP-08", "WP-09", "WP-10", "WP-11"]
+      }
+    ]
+  },
+  "transform": [
+    {"calculate": "join(datum.milestones, ', ') + ' (step ' + datum.step + ')'", "as": "milestone_label"},
+    {"calculate": "join(datum.work_packages, ', ')", "as": "package_label"}
+  ],
+  "hconcat": [
+    {
+      "width": 186,
+      "height": 132,
+      "encoding": {
+        "y": {
+          "field": "phase",
+          "type": "nominal",
+          "sort": {"field": "step", "order": "ascending"},
+          "scale": {"paddingInner": 0, "paddingOuter": 0},
+          "axis": {"title": null, "domain": false, "ticks": false, "labelLimit": 200, "labelPadding": 10}
+        }
+      },
+      "layer": [
+        {
+          "transform": [
+            {"calculate": "[1, 2, 3]", "as": "columns"},
+            {"flatten": ["columns"], "as": ["column"]}
+          ],
+          "mark": {"type": "rect", "color": "#FFFFFF", "stroke": "#D9D9D9", "strokeWidth": 1, "aria": false},
+          "encoding": {
+            "x": {
+              "field": "column",
+              "type": "ordinal",
+              "scale": {"domain": [1, 2, 3], "paddingInner": 0, "paddingOuter": 0},
+              "axis": {"orient": "top", "title": null, "domain": false, "ticks": false, "labelPadding": 8}
+            }
+          }
+        },
+        {
+          "mark": {"type": "point", "shape": "diamond", "filled": true, "size": 220, "color": "#E69F00"},
+          "encoding": {
+            "x": {"field": "step", "type": "ordinal"},
+            "tooltip": [
+              {"field": "phase", "type": "nominal", "title": "Phase"},
+              {"field": "milestone_label", "type": "nominal", "title": "Milestones"},
+              {"field": "package_label", "type": "nominal", "title": "Work packages"}
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "width": 244,
+      "height": 132,
+      "title": {"text": "Milestones", "anchor": "start", "fontSize": 14, "offset": 8},
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "fontSize": 15, "color": "#111111", "aria": false},
+      "encoding": {
+        "x": {"value": 0},
+        "y": {
+          "field": "phase",
+          "type": "nominal",
+          "sort": {"field": "step", "order": "ascending"},
+          "scale": {"paddingInner": 0, "paddingOuter": 0},
+          "axis": null
+        },
+        "text": {"field": "milestone_label", "type": "nominal"}
+      }
+    }
+  ],
+  "resolve": {"scale": {"y": "shared"}},
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "title": {"anchor": "start", "fontSize": 20, "color": "#111111", "offset": 14},
+    "view": {"stroke": null},
+    "axis": {"labelFontSize": 14, "labelColor": "#111111"}
+  }
+}

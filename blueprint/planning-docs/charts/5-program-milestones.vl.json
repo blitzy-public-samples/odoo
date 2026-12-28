@@ -1,0 +1,81 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "title": "Program milestones by sequence step (each step ≈ to be verified of autonomous codebase execution; steps 1 to 9 = to be verified months)",
+  "description": "Diamonds label program milestones at their closing steps. Blue squares mark cross-cutting work from step 2 until its milestone at step 8.",
+  "background": "#FFFFFF",
+  "width": 486,
+  "height": {"step": 44},
+  "padding": 12,
+  "data": {
+    "values": [
+      {"phase": "Proof slice", "step": 1, "milestone_id": "M-01"},
+      {"phase": "Sample, first pass", "step": 2, "milestone_id": "M-02"},
+      {"phase": "Sample, remainder", "step": 3, "milestone_id": "M-03"},
+      {"phase": "Wave 1, Lead and opportunity management", "step": 4, "milestone_id": "M-04"},
+      {"phase": "Wave 2, Accounts and contacts", "step": 5, "milestone_id": "M-05"},
+      {"phase": "Wave 3, Quoting and connected workflows", "step": 6, "milestone_id": "M-06"},
+      {"phase": "Wave 4, Integrations", "step": 7, "milestone_id": "M-07"},
+      {"phase": "Cross-cutting", "step": 2, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 3, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 4, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 5, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 6, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 7, "milestone_id": null},
+      {"phase": "Cross-cutting", "step": 8, "milestone_id": "M-08"},
+      {"phase": "Acceptance and handoff", "step": 9, "milestone_id": "M-09"}
+    ]
+  },
+  "transform": [
+    {"calculate": "isValid(datum.milestone_id) ? datum.milestone_id : 'Active'", "as": "cell_label"}
+  ],
+  "encoding": {
+    "x": {
+      "field": "step",
+      "type": "ordinal",
+      "scale": {"type": "band", "domain": [1, 2, 3, 4, 5, 6, 7, 8, 9], "padding": 0},
+      "axis": {"orient": "top", "title": null, "labelAngle": 0, "grid": true, "tickBand": "extent"}
+    },
+    "y": {
+      "field": "phase",
+      "type": "nominal",
+      "sort": {"field": "step", "op": "max", "order": "ascending"},
+      "scale": {"type": "band", "padding": 0},
+      "axis": {"title": null, "labelLimit": 290, "grid": true, "tickBand": "extent"}
+    }
+  },
+  "layer": [
+    {
+      "mark": {"type": "point", "filled": true, "opacity": 1},
+      "encoding": {
+        "shape": {"condition": {"test": "isValid(datum.milestone_id)", "value": "diamond"}, "value": "square"},
+        "size": {"condition": {"test": "isValid(datum.milestone_id)", "value": 1600}, "value": 1225},
+        "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#E69F00"}, "value": "#0072B2"},
+        "tooltip": [
+          {"field": "phase", "type": "nominal", "title": "Phase"},
+          {"field": "step", "type": "ordinal", "title": "Step"},
+          {"field": "cell_label", "type": "nominal", "title": "Program milestone or activity"}
+        ]
+      }
+    },
+    {
+      "mark": {"type": "text", "fontSize": 11, "fontWeight": "bold", "aria": false},
+      "encoding": {
+        "text": {"field": "cell_label", "type": "nominal"},
+        "color": {"condition": {"test": "isValid(datum.milestone_id)", "value": "#111111"}, "value": "#FFFFFF"}
+      }
+    }
+  ],
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "title": {"anchor": "start", "frame": "bounds", "fontSize": 12, "fontWeight": "normal", "offset": 12, "color": "#111111"},
+    "axis": {
+      "domain": false,
+      "ticks": false,
+      "labelFontSize": 13,
+      "labelColor": "#111111",
+      "labelPadding": 10,
+      "gridColor": "#DDDDDD"
+    },
+    "view": {"stroke": null}
+  }
+}

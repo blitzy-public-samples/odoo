@@ -1,0 +1,21 @@
+---
+title: Program milestone gate order under both approaches
+---
+flowchart TB
+    accTitle: Program milestone gate order under both approaches
+    accDescr: Arrows show the order in which gates close, not when work starts.
+
+    m01["M-01: Proof comparison complete"]:::sample
+    m02["M-02: First pass complete"]:::sample
+    m03["M-03: First project complete"]:::sample
+    m04["M-04: Lead and opportunity wave accepted"]:::program
+    m05["M-05: Customer and partner wave accepted"]:::program
+    m06["M-06: Quotation handoff accepted"]:::program
+    m07["M-07: Confirmed channels accepted"]:::program
+    m08["M-08: Shared data and access accepted"]:::program
+    m09["M-09: Business accepts CRM handoff"]:::program
+
+    m01 --> m02 --> m03 --> m04 --> m05 --> m06 --> m07 --> m08 --> m09
+
+    classDef sample fill:#E69F00,stroke:#333333,color:#111111
+    classDef program fill:#0072B2,stroke:#0072B2,color:#FFFFFF

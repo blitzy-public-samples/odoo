@@ -1,0 +1,38 @@
+---
+title: Work breakdown outside the integration domain
+---
+flowchart TB
+    subgraph LeadOpportunity["Lead and opportunity management"]
+        direction TB
+        crm["crm"]
+        gamification_sale_crm["gamification_sale_crm"]
+        crm ~~~ gamification_sale_crm
+    end
+
+    subgraph AccountsContacts["Accounts and contacts"]
+        direction TB
+        crm_iap_enrich["crm_iap_enrich"]
+        partnership["partnership"]
+        contacts["contacts<br/>DEC-01 open"]:::candidate
+        website_partnership["website_partnership<br/>DEC-01 open"]:::candidate
+        website_crm_partner_assign["website_crm_partner_assign"]
+        website_customer["website_customer<br/>DEC-01 open"]:::candidate
+        crm_iap_enrich ~~~ partnership ~~~ contacts ~~~ website_partnership ~~~ website_crm_partner_assign ~~~ website_customer
+    end
+
+    subgraph QuotingWorkflows["Quoting and connected workflows"]
+        direction TB
+        sale_crm["sale_crm"]
+        crm_sale_project["crm_sale_project"]
+        sale_crm ~~~ crm_sale_project
+    end
+
+    subgraph SharedDataAccess["Shared data and access"]
+        direction TB
+        sales_team["sales_team"]
+    end
+
+    LeadOpportunity ~~~ QuotingWorkflows
+    AccountsContacts ~~~ SharedDataAccess
+
+    classDef candidate fill:#F0E442,stroke:#BBBBBB,color:#111111

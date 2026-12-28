@@ -1,0 +1,26 @@
+---
+title: Declared dependencies for core CRM and connected modules
+---
+flowchart TD
+    crm["crm"]:::sample --> contacts["contacts"]
+    crm --> sales_team["sales_team"]
+
+    gamification_sale_crm["gamification_sale_crm"]:::sample --> sale_crm["sale_crm"]
+    sale_crm --> crm
+    crm_sale_project["crm_sale_project"] --> crm
+
+    website_customer["website_customer"] --> website_crm_partner_assign["website_crm_partner_assign"]:::sample
+    website_crm_partner_assign --> website_partnership["website_partnership"]
+    website_partnership --> partnership["partnership"]
+    partnership --> crm
+    website_crm_partner_assign --> crm
+
+    crm_iap_enrich["crm_iap_enrich"] --> iap_crm["iap_crm"]
+    crm_iap_mine["crm_iap_mine"] --> iap_crm
+    iap_crm --> crm
+    website_crm_iap_reveal["website_crm_iap_reveal"] --> crm_iap_mine
+    website_crm_iap_reveal --> iap_crm
+    website_crm_iap_reveal --> website_crm["website_crm"]
+    website_crm --> crm
+
+    classDef sample fill:#FFFFFF,stroke:#E69F00,stroke-width:2px,color:#111111

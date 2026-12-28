@@ -1,0 +1,29 @@
+---
+title: Integration domain work breakdown
+---
+flowchart TB
+    subgraph integrations["Integrations"]
+        event_crm["event_crm"]:::module
+        crm_livechat["crm_livechat"]:::module
+        website_crm["website_crm"]:::module
+        crm_mail_plugin["crm_mail_plugin"]:::module
+        crm_sms["crm_sms"]:::module
+        event_crm_sale["event_crm_sale"]:::module
+        iap_crm["iap_crm"]:::module
+        crm_iap_mine["crm_iap_mine"]:::module
+        website_crm_iap_reveal["website_crm_iap_reveal"]:::module
+        mass_mailing_crm["mass_mailing_crm"]:::module
+        mass_mailing_crm_sms["mass_mailing_crm_sms"]:::module
+        survey_crm["survey_crm"]:::module
+        website_crm_livechat["website_crm_livechat"]:::module
+        website_crm_sms["website_crm_sms"]:::module
+        website_event_crm["website_event_crm"]:::module
+
+        event_crm ~~~ crm_mail_plugin ~~~ iap_crm ~~~ mass_mailing_crm ~~~ website_crm_livechat
+        crm_livechat ~~~ crm_sms ~~~ crm_iap_mine ~~~ mass_mailing_crm_sms ~~~ website_crm_sms
+        website_crm ~~~ event_crm_sale ~~~ website_crm_iap_reveal ~~~ survey_crm ~~~ website_event_crm
+        event_crm ~~~ crm_sms
+        crm_livechat ~~~ event_crm_sale
+    end
+
+    classDef module fill:#0072B2,stroke:#0072B2,color:#FFFFFF

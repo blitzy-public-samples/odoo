@@ -1,0 +1,37 @@
+---
+title: Sandbox migration and return path
+---
+flowchart TB
+    subgraph forward["Sandbox wave"]
+        direction LR
+        load["Load with source IDs<br/>and a batch ID"]:::target
+        reconcile{"Do counts and<br/>links reconcile?"}:::conditional
+        correct["Resolve load<br/>mismatches"]:::cleanup
+        switchAuthority["Switch data authority<br/>in the sandbox"]:::target
+        accept["Accept the wave<br/>at its milestone"]:::target
+
+        load --> reconcile
+        reconcile -->|Yes| switchAuthority -->|Exit criteria met| accept
+        reconcile -->|No| correct --> load
+    end
+
+    subgraph returnPath["Return path"]
+        direction LR
+        restore["Restore Odoo<br/>data authority"]:::source
+        clean["Remove target records<br/>and links by batch ID,<br/>or reset the sandbox"]:::cleanup
+        reload["Reload leads as open<br/>from Odoo, instead of<br/>reopening them"]:::source
+        review["Match counts by type<br/>to the last reconciliation<br/>Check for links to removed records<br/>Check reloaded leads have no opportunity<br/>Record the return cause"]:::target
+        resume{"Do return checks pass<br/>and is the cause recorded?"}:::conditional
+        retry["Retry at the<br/>wave load step"]:::target
+
+        restore --> clean --> reload --> review --> resume
+        resume -->|No: hold wave| review
+        resume -->|Yes| retry
+    end
+
+    forward -->|Return before the milestone closes| returnPath
+
+    classDef target fill:#0072B2,color:#FFFFFF,stroke:#005480
+    classDef source fill:#E69F00,color:#111111,stroke:#865C00
+    classDef cleanup fill:#BBBBBB,color:#111111,stroke:#676767
+    classDef conditional fill:#F0E442,color:#111111,stroke:#726A00

@@ -1,0 +1,35 @@
+---
+title: Planned behavior and data integrity checks
+---
+flowchart LR
+    accTitle: Planned behavior and data integrity checks
+    accDescr: Planned comparison of recorded Odoo and Salesforce sandbox outcomes against approved expectations and dispositions.
+
+    subgraph collection["Prepare and record"]
+        direction TB
+        approval{"Disposition and expectation approved?"}:::conditional
+        approval -->|No| open["Keep the case open"]:::remainder
+        approval -->|Yes| inputs["Use equivalent inputs, starting states and roles"]
+        inputs --> odoo["Record the Odoo outcome, not a source or test assertion"]:::source
+        odoo --> sandbox["Record the Salesforce sandbox outcome"]:::target
+        sandbox --> evidence["Compile before and after evidence: record counts, relationships, permission and interface effects"]
+    end
+
+    subgraph comparison["Compare and reconcile"]
+        direction TB
+        reconcile["Reconcile outcomes and data against approved expectations"]
+        reconcile --> meets{"As expected?"}:::conditional
+        meets -->|No| resolve["Resolve and recheck"]:::remainder
+        meets -->|Yes| difference{"Outcomes differ?"}:::conditional
+        difference -->|No| handoff["Retain case evidence for sandbox handoff"]:::target
+        difference -->|Yes| covered{"Approved disposition covers the difference?"}:::conditional
+        covered -->|Yes| handoff
+        covered -->|No| resolve
+    end
+
+    collection -->|Both outcomes and<br/>case evidence recorded| comparison
+
+    classDef source fill:#E69F00,stroke:#333333,color:#111111
+    classDef target fill:#0072B2,stroke:#333333,color:#FFFFFF
+    classDef conditional fill:#F0E442,stroke:#333333,color:#111111
+    classDef remainder fill:#BBBBBB,stroke:#333333,color:#111111
