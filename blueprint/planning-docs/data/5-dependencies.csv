@@ -1,0 +1,30 @@
+from_module,to_module,from_phase,to_phase,rules_citing_both,call_count,crosses_to_later_phase,interim_provider,data_authority,removal_gate
+crm,contacts,Wave 1,Wave 2,0,not stated in the plan,yes,Proposed sandbox access to Odoo customer records (INT-01; INT-02),Odoo,M-05
+crm,sales_team,Wave 1,Cross-cutting,16,not stated in the plan,yes,"Proposed sandbox reference data from Odoo for salespeople, teams and tags (INT-04)",Odoo,M-08
+gamification_sale_crm,sale_crm,Wave 1,Wave 3,0,not stated in the plan,yes,Proposed sandbox access to Odoo sales order figures (read only),Odoo,M-06
+crm_iap_enrich,iap_crm,Wave 2,Wave 4,0,not stated in the plan,yes,Proposed sandbox access to the Odoo enrichment service (INT-16),Odoo,M-07
+partnership,crm,Wave 2,Wave 1,0,not stated in the plan,no,,,
+website_crm_partner_assign,crm,Wave 2,Wave 1,17,not stated in the plan,no,,,
+website_crm_partner_assign,website_partnership,Wave 2,Wave 2,0,not stated in the plan,no,,,
+website_customer,website_crm_partner_assign,Wave 2,Wave 2,0,not stated in the plan,no,,,
+website_partnership,partnership,Wave 2,Wave 2,0,not stated in the plan,no,,,
+crm_sale_project,crm,Wave 3,Wave 1,0,not stated in the plan,no,,,
+sale_crm,crm,Wave 3,Wave 1,10,not stated in the plan,no,,,
+crm_iap_mine,iap_crm,Wave 4,Wave 4,0,not stated in the plan,no,,,
+crm_livechat,crm,Wave 4,Wave 1,2,not stated in the plan,no,,,
+crm_mail_plugin,crm,Wave 4,Wave 1,1,not stated in the plan,no,,,
+crm_sms,crm,Wave 4,Wave 1,0,not stated in the plan,no,,,
+event_crm,crm,Wave 4,Wave 1,4,not stated in the plan,no,,,
+event_crm_sale,event_crm,Wave 4,Wave 4,2,not stated in the plan,no,,,
+iap_crm,crm,Wave 4,Wave 1,1,not stated in the plan,no,,,
+mass_mailing_crm,crm,Wave 4,Wave 1,1,not stated in the plan,no,,,
+mass_mailing_crm_sms,mass_mailing_crm,Wave 4,Wave 4,1,not stated in the plan,no,,,
+survey_crm,crm,Wave 4,Wave 1,2,not stated in the plan,no,,,
+website_crm,crm,Wave 4,Wave 1,6,not stated in the plan,no,,,
+website_crm_iap_reveal,crm_iap_mine,Wave 4,Wave 4,2,not stated in the plan,no,,,
+website_crm_iap_reveal,iap_crm,Wave 4,Wave 4,0,not stated in the plan,no,,,
+website_crm_iap_reveal,website_crm,Wave 4,Wave 4,0,not stated in the plan,no,,,
+website_crm_livechat,crm_livechat,Wave 4,Wave 4,0,not stated in the plan,no,,,
+website_crm_livechat,website_crm,Wave 4,Wave 4,0,not stated in the plan,no,,,
+website_crm_sms,crm,Wave 4,Wave 1,1,not stated in the plan,no,,,
+website_event_crm,event_crm,Wave 4,Wave 4,1,not stated in the plan,no,,,
