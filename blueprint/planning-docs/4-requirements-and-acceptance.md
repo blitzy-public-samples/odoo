@@ -372,6 +372,8 @@ Selected criteria follow gate order, then criterion ID.
 | SRC-13 | Implementation plan, Implementation sequencing: proposed gates and sample checks by step. | INFERRED |
 | SRC-14 | Approved case outcomes and deployed role membership: not stated in the plan. | NOT VERIFIED |
 | SRC-15 | `addons/crm/tests/common.py`: L136 to L152, L207 to L218, L679 to L700 and L732 to L740. | VERIFIED |
+| SRC-16 | `odoo/addons/base/models/res_partner.py`: L300 to L305, L343 to L349, L417 to L420, L487 to L495, L597 to L603, L936 to L955, L964 to L985 and L1037 to L1039. | VERIFIED |
+| SRC-17 | `odoo/addons/base/models/res_lang.py`: L49 to L63, L314 to L329, L354 to L371 and L393 to L405. | VERIFIED |
 
 ### How each figure was measured
 
@@ -395,7 +397,7 @@ The parity design assumes equivalent business inputs and approved role mappings.
 | OQ-06 | Who owns and reads unassigned opportunities (FSR-03)? | FR-006 | Security and Access Owner |
 | OQ-07 | Which cross-company contact access should the target allow (FSR-04)? | | Security and Access Owner |
 | OQ-08 | Which tie-break order should apply to customer matches (FSR-06)? | FR-028 | Customer Data Steward |
-| OQ-09 | What account model applies to individuals without a company (FSR-07)? | | Customer Data Steward |
+| OQ-09 | What account model applies to individuals without a company (FSR-07)? | FR-035, including a nameless linked address | Customer Data Steward |
 | OQ-10 | How does batch conversion handle an unlinked lead with matching off (FSR-09)? | FR-041 | Sales Operations Manager |
 | OQ-11 | When should callers assign archived or Won records that conversion skips (FSR-13)? | FR-059 | Sales Operations Manager |
 | OQ-12 | Should the job assign a Won record that passes allocation (FSR-15)? | FR-064 | Sales Operations Manager |
