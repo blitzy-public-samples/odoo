@@ -2,7 +2,7 @@
 
 **Release blocked.** The earlier failures in desktop parity (P1), upgrade metadata (P2) and large-pipeline responsiveness (S4) still stand. Two unchanged stored-menu tests timed out in the later Web run, so P3 fails even apart from ancestry. The reconnection matrix is incomplete. Some revisions cited here are working commits outside the delivery branch's history. In [closing QA](#closing-qa-run-of-f1f11), F3 failed because offline paging did not reach the oldest note. F9 failed the native no-read check on `ea5d47cf4a9` and F10 failed dark desktop rendering parity on `eee51baeffe`; both failed again in closing QA. Physical installation (F6) and native dark contrast remain unverified. See the [release preconditions](#release-preconditions).
 
-The requested `20.0-crm-offline` branch starts at `a240a91eb01223f59190f4853f748d675f68eaf2`. The assigned branch and the pin share ancestor `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The pin is not an ancestor of the merged tree, and the [97-path comparison](offline_pull_request.md#current-feature-scope-and-index-history) exceeds the 86-path plan. Neither release condition is met.
+The requested `20.0-crm-offline` branch starts at `a240a91eb01223f59190f4853f748d675f68eaf2`. The assigned branch and the pin share ancestor `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The pin is not an ancestor of the current source. The [89-path comparison](offline_pull_request.md#current-feature-scope-and-index-history) includes all 86 planned paths and three extra Web paths. Neither release condition is met.
 
 See the [decision log](offline_decision_log.md) for alternatives and risks, the [traceability matrix](offline_traceability.md) for both directions of the persistence mapping, the [Grafana dashboard](offline_dashboard.json) for the shipped queries, and the [pull request audit](offline_pull_request.md) for hunk, comment and prose review.
 
@@ -309,25 +309,37 @@ In both configurations, the browser smoke opened the pipeline and a lead with hi
 
 The [recorded ancestry command](offline_pull_request.md#p3--existing-suite), `git merge-base --is-ancestor a240a91eb01223f59190f4853f748d675f68eaf2 ea5d47cf4a9`, exited 1. The assigned base `ee8c13ea` is 36 upstream commits behind the pin. No full suite comparison ran after that stop.
 
-The table records separate Odoo test selections on fresh databases with demo data. The Git record `0e764d051dc` calls the branch runs “current source” but does not identify the tested revision. The saved Web control ran at the exact pin `a240a91eb01` on the same host with the same options and was not repeated. Chrome for Testing 152.0.7977.82 ran the browser suites. Odoo totals count suite methods; Hoot counts individual cases. A dash means no Hoot count for that selection.
+On December 28, 2026, CRM and lint ran on fresh databases with demo data and auto-installs enabled. The server used `--workers=0 --max-cron-threads=0`. Chrome for Testing 152.0.7977.82 ran the browser suites. Odoo totals count suite methods; Hoot counts individual cases. A dash means no Hoot count for that selection.
 
 | Selection | Odoo failed / errors / tests | Desktop Hoot | Mobile Hoot passed | Run log |
 | --- | ---: | ---: | ---: | --- |
-| `/crm` | 0 / 0 / 259 | 996 (10,968 assertions) | 934 (10,390 assertions) | `crm.log` |
-| `/web` | 1 / 0 / 122 | 6,883 passed, 2 failed | 4,280 (21,248 assertions) | `web.log` |
-| `/web` at the exact pin | 1 / 0 / 122 | 6,507 (29,658 assertions) | 3,969 (16,823 assertions) | `pinweb.log` |
-| `/test_lint` | 1 / 0 / 42 | — | — | `lint.log` |
-| 29 dependent add-ons with `base_automation` | 3 / 0 / 598 | 1,573 (11,542 assertions) | 78 (308 assertions) | `reg.log` |
+| `/crm` (`-i crm --with-demo --test-enable --test-tags /crm`) | 0 / 0 / 259 | 997 (10,982 assertions) | 935 (10,404 assertions) | `crm.log` |
+| `/web:HootSuite.test_check_suite` | 0 / 0 / 1 | — | — | `hootcheck.log` |
+| `/test_lint` (`-i crm,test_lint --with-demo --test-enable --test-tags /test_lint`) | 1 / 0 / 42 | — | — | `lint.log` |
+| `/web` (earlier) | 1 / 0 / 122 | 6,883 passed, 2 failed | 4,280 (21,248 assertions) | `web.log` |
+| `/web` at the exact pin (earlier) | 1 / 0 / 122 | 6,507 (29,658 assertions) | 3,969 (16,823 assertions) | `pinweb.log` |
+| 29 dependent add-ons with `base_automation` (earlier) | 3 / 0 / 598 | 1,573 (11,542 assertions) | 78 (308 assertions) | `reg.log` |
 
-Eight CRM checks skipped because `base_automation` was not installed. The separate database with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` ran 105 route, guard, ledger and deleted-activity tests (`auto.log`). None skipped, failed or raised an error. The Hoot suite check passed (`hootcheck.log`). Web's `HootSuite` passed 198 cases in the later run, as it did at the exact pin.
+The CRM run loaded 50 modules. Eight tests skipped because `base_automation` was not installed. The separate automation run predates the tag change and was not repeated. It ran 105 route, guard, ledger and deleted-activity tests with `crm`, `base_automation`, `crm_iap_enrich`, `crm_livechat`, `sale_crm` and `website_crm_partner_assign` (`auto.log`). None skipped, failed or raised an error.
 
-Web's only failure was `WebSuite.test_unit_desktop`. The same two [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) each timed out after 15 s. Both passed at the exact pin. `TestCloc.test_cloc_user_space` passed this time. It fails intermittently: at the pin and earlier that day on `ea5d47cf4a9`, it reported “Cannot read properties of undefined (reading 'info')”. These runs do not replace the full P3 comparison of IDs, skips and assertions.
+The Web, dependent-add-on and pinned Web selections also predate the tag change and were not rerun. Web's earlier full selection passed 198 `HootSuite` cases, as did the exact pin. Its only failing suite method was `WebSuite.test_unit_desktop`: two [unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) timed out after 15 s each. Both passed at the exact pin. `TestCloc.test_cloc_user_space` passed in that Web run. It failed intermittently at the pin and on `ea5d47cf4a9` with “Cannot read properties of undefined (reading 'info')”. These runs do not replace the full P3 comparison of IDs, skips and assertions.
 
 The inherited lint failure is `TestIndex.test_index_on_dependency` on `resource.resource.calendar_id`. The same three inherited failures recurred among the dependents. `TestWebsiteAllPerformance.test_perf_sql_queries_shop` ran 45 queries against a limit of 44. `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` ran 50 against 47. The mobile main-flow tour stopped at step 221 of 315, as on the pin and the assigned base.
 
 Of the earlier live runs, those from `2275da1c404` through `ea5d47cf4a9` saw only one product change: the reason shown for a refused create. The checks for that reason ran again then. Since `ea5d47cf4a9`, the CRM shell and menu service changed to use one proved GET. The earlier P1, P2, reconnection matrix, S1, S4 and F2–F11 live results predate that change. [Closing QA](#closing-qa-run-of-f1f11) then ran F1–F11 again on `0e764d051dc`. That run did not repeat the preconditions, reconnection matrix or secondary checks.
 
 **Focused autocomplete rerun.** The exact pinned case `@web/core/autocomplete/select option while a search is pending` passed in both native Hoot presets, with six assertions each (`autocomplete-exact-case.log`). The focused pass does not satisfy P3.
+
+#### Full CRM Hoot after consolidation
+
+Both native CRM Hoot presets **passed** in the December 28 `/crm` run on the current source (`crm.log`). The desktop and mobile runs selected the full CRM module (`id=001e999e`); mobile excluded the `headless` tag.
+
+| Preset | Cases passed | Assertions | Elapsed (mm:ss) |
+| --- | ---: | ---: | ---: |
+| Desktop | 997 | 10,982 | 02:09 |
+| Mobile | 935 | 10,404 | 02:02 |
+
+Hoot checked browser logic with mocked CRM requests, not committed replay. This run does not replace the exact-pin comparison. P3 remains failed.
 
 ### Checkpoints and primary gate
 
@@ -478,6 +490,11 @@ The Git record `0e764d051dc` describes the focused F1, S2 send and client migrat
 - S2: [restart during a 50-entry batch and two client migration boundaries](#s2-and-s4-focused-measurements) (`S2-mid-send.json`, `S2-client-migration.json`). The control used the exact pin for legacy rows.
 - S2, afterward: [one interrupted server update with 20 pending changes](#s2-and-s4-focused-measurements) on the code of `d7d25766741`. That commit adds command-line guards to five harness files and changes no product source. The run's command records give the database name and server options.
 - S3: seven cases using a shared browser profile and two databases (`s3.json`). The third tab waits for the access check before it fetches. S3 and F7 allow up to three revocation attempts if an in-flight request restores the session file.
+
+Two focused runs on December 28, 2026 used the current source, the `crm_only` fixture and seed 148. Both used real Odoo, Chrome and PostgreSQL with a TCP proxy that cut the connection. Neither was a release-gate run.
+
+- **Pending and refused tag edits (`tags.json`).** On a 375×667 phone viewport, removing a tag offline left one tag on the card. After the second save added the tag back, the card showed both tags with their original labels and colors. The form showed the same labels and colors when reopened from the card while still offline. The form where the rep picked the tag showed the right label but the default color. The offline picker saves the tag's ID and name, but not its color. On reconnection, both edits applied in order and the committed tag set was unchanged. For a third save, the rep lost access to the lead during the cut. The server refused the save with `AccessError`. Review showed “Tags: Remove a tag and Add a tag” and “This lead is no longer available to you.” without showing a tag ID.
+- **F10 phone light mode (`results.json`).** All 17 Arabic checks passed, including the served translations for both new tag strings and the Review screen. All seven English control checks passed, as did mirroring. The run did not cover desktop, dark mode or parity with the pin. F10 remains failed.
 
 #### S1 two-session replay
 
@@ -708,6 +725,7 @@ The presets mocked RPC and used native browser storage. They did not cut the net
 - Site-data clearing removes local work, even when the browser granted persistence. Without persistence, the browser can evict storage under pressure. Old read snapshots can also be removed to free space without dropping the journal.
 - Insecure contexts and browsers without strict IndexedDB durability cannot accept protected work. Chrome 83, iOS/Safari 15 and Firefox 126 are durability baselines, not guarantees of the whole feature. Both worker scopes need one completed online warm. The scoped install warms `/scoped_app/crm` without storing unbound HTML. When the browser omits a distinct resulting client ID, the worker can bind the offline document using a grant. No physical iPhone was available for the check.
 - Anyone with access to the active browser profile can reach that owner's saved copy. On iPhone the Home Screen app uses different storage from Safari. A browser-reported strict commit and process-kill tests do not prove survival of hardware failure or arbitrary power loss.
+- A tag picked offline uses the default color on the open form until the rep reopens it. The color does not affect the saved change.
 - In [F3](#f3-saved-history), a long saved history did not page to its oldest note offline.
 - [Physical installation](#f6--install-and-launch-on-devices-protocol) still needs Android Chrome and iPhone Safari over HTTPS. [F10 contrast](#f10-arabic-and-theme-evidence) still needs a native dark build. [F11](#f11--observability-local-proof) proves local signals, not production deployment.
 - The [merged file comparison](offline_pull_request.md#current-feature-scope-and-index-history) still exceeds the plan. It is not the staged audit, which needs the exact delivery index and its matching reviewer record. Rerun any acceptance check affected by later code changes. Keep raw evidence outside the checkout.

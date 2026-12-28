@@ -178,10 +178,8 @@ export function formatReviewField(field, value) {
         return _t("Cleared: %s", label);
     }
     if (field === "tag_ids") {
-        const delta = value.map(([command, id]) =>
-            command === x2ManyCommands.LINK
-                ? _t("Add %s", formatCount(id))
-                : _t("Remove %s", formatCount(id))
+        const delta = value.map(([command]) =>
+            command === x2ManyCommands.LINK ? _t("Add a tag") : _t("Remove a tag")
         );
         if (!delta.length) {
             return "";

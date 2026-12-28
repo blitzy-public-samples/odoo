@@ -5202,6 +5202,7 @@ async def _real_devices(probes):
 _F10_ARABIC = {
     '%(filter)s unavailable: %(segment)s': '%(filter)s غير متاح: %(segment)s',
     '%s:': '%s:',
+    'Add a tag': 'إضافة علامة تصنيف',
     'Add linked records': 'إضافة سجلات مرتبطة',
     'Changes to review': 'تغييرات للمراجعة',
     'Checking access and refreshing history…': 'جارٍ التحقق من صلاحية الوصول وتحديث السجل…',
@@ -5227,7 +5228,7 @@ _F10_ARABIC = {
     'Pending opportunity': 'فرصة بانتظار الإرسال',
     'Previous changes': 'التغييرات السابقة',
     'Quick Create': 'إنشاء سريع',
-    'Remove %s': 'إزالة %s',
+    'Remove a tag': 'إزالة علامة تصنيف',
     'Sending': 'جارٍ الإرسال',
     'Sign in again to send your changes.': 'سجّل الدخول مجددًا لإرسال تغييراتك.',
     'Switch view': 'تبديل طريقة العرض',
@@ -5372,7 +5373,7 @@ _F10_ARABIC = {
 _F10_FORMAT = re.compile(r'%%|%(?:\(\w+\))?[sd]')
 _F10_FORMAT_ONLY = {'%(field)s: %(value)s', '%(view)s: %(team)s', '%s:'}
 _F10_INHERITED_MODELS = {'model:ir.model,name:crm.model_ir_http', 'model:ir.model,name:crm.model_utm_mixin'}
-_F10_NATIVE_JS = dict.fromkeys(('Add %s', 'Archive', 'Assign', 'Load more', 'Log out', 'Save', 'Search', 'Unarchive'), 'web') | {
+_F10_NATIVE_JS = dict.fromkeys(('Archive', 'Assign', 'Load more', 'Log out', 'Save', 'Search', 'Unarchive'), 'web') | {
     'Log note': 'mail', 'Mark Done': 'mail',
 }
 

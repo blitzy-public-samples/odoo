@@ -1,4 +1,4 @@
-import { crmModels } from "@crm/../tests/crm_test_helpers";
+import { crmModels, defineCrmModels } from "@crm/../tests/crm_test_helpers";
 import { captureChatterMetadata } from "@crm/offline/crm_chatter_offline";
 import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
 import {
@@ -11,11 +11,15 @@ import {
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { getCrmBootResources } from "@crm/offline/crm_offline_service";
+import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { openCrmOfflineStore } from "@crm/offline/crm_offline_store";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
-import { CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
+import { CrmColumnProgress } from "@crm/views/crm_kanban/crm_column_progress";
+import { CrmKanbanDynamicGroupList, CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
 import { crmListView } from "@crm/views/crm_list/crm_list_view";
 import { clearCrmTeamSelection, CrmSearchModel } from "@crm/views/crm_search_model";
+import { defineMailModels } from "@mail/../tests/mail_test_helpers";
+import { Chatter } from "@mail/chatter/web_portal_project/chatter";
 import {
     after,
     animationFrame,
@@ -24,8 +28,10 @@ import {
     describe,
     expect,
     freezeTime,
+    getCurrent,
     getFixture,
     globals,
+    microTick,
     mockDate,
     mockLocation,
     press,
@@ -35,15 +41,29 @@ import {
     test,
     unfreezeTime,
     waitFor,
+    waitForNone,
     waitUntil,
 } from "@odoo/hoot";
 import { mockFetch } from "@odoo/hoot-mock";
-import { onWillStart, Resource } from "@odoo/owl";
+import {
+    Component,
+    effect,
+    onWillRender,
+    onWillStart,
+    proxy,
+    Resource,
+    signal,
+    xml,
+} from "@odoo/owl";
 import {
     contains,
     defineActions,
     defineModels,
+    defineParams,
+    destroyApp,
+    editSearch,
     fields,
+    findComponent,
     getKanbanRecordTexts,
     getPagerLimit,
     getPagerValue,
@@ -52,21 +72,24 @@ import {
     makeMockServer,
     makeServerError,
     makeTestApp,
-    MockServer,
     mockOffline,
+    MockServer,
     mockService,
     models,
+    mountView,
     mountWithCleanup,
     onRpc,
     pagerNext,
     patchWithCleanup,
     switchView,
     useTestClientAction,
+    validateSearch,
+    waitUntilIdle,
 } from "@web/../tests/web_test_helpers";
 import { loadBundle } from "@web/core/assets";
 import { browser, location } from "@web/core/browser/browser";
 import { router } from "@web/core/browser/router";
-import { CRYPTO_ALGO } from "@web/core/crypto";
+import { CRYPTO_ALGO, importReadKey } from "@web/core/crypto";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
 import {
     getRPCDiskReference,
@@ -77,7 +100,9 @@ import {
     setRPCCache,
 } from "@web/core/network/rpc_cache";
 import { openOfflineJournal } from "@web/core/offline/offline_journal";
+import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import {
+    endOfflineOwner,
     getOfflineJournal,
     getReadKey,
     isOwnerActive,
@@ -87,11 +112,19 @@ import {
     readRPCDiskEntries,
     registerOnlineOwner,
 } from "@web/core/offline/offline_scope";
+import { x2ManyCommands } from "@web/core/orm_plugin";
 import { Registry, registry } from "@web/core/registry";
 import { services } from "@web/core/services";
 import { user } from "@web/core/user";
 import { _OriginalIndexedDB as IndexedDB, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import { RelationalModel } from "@web/model/relational_model/relational_model";
+import { SearchBar } from "@web/search/search_bar/search_bar";
 import { session } from "@web/session";
+import { Field } from "@web/views/fields/field";
+import { KanbanRecord } from "@web/views/kanban/kanban_record";
+import { ListRenderer } from "@web/views/list/list_renderer";
+import { ViewButton } from "@web/views/view_button/view_button";
+import { provideViewButtonHandler } from "@web/views/view_button/view_button_hook";
 import { WebClient } from "@web/webclient/webclient";
 
 const ACTION = 1;
@@ -190,18 +223,29 @@ defineActions([
     },
 ]);
 
-onRpc("/web/webclient/load_menus", async function (request) {
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    if (request.headers.get(ownerHeader) !== "1") {
+const viewFixtures = new WeakSet();
+function describeViewFixture(name, register) {
+    describe(name, () => {
+        viewFixtures.add(getCurrent().suite);
+        defineParams({ actions: [], models: [] });
+        register();
+    });
+}
+
+beforeEach((test) => {
+    if (viewFixtures.has(test.parent)) {
         return;
     }
-    const { db, userId } = MockServer.state;
-    return Response.json(await this.loadMenus(), {
-        headers: { [ownerHeader]: JSON.stringify([db, userId]) },
+    onRpc("/web/webclient/load_menus", async function (request) {
+        const ownerHeader = "X-Odoo-Menu-Owner";
+        if (request.headers.get(ownerHeader) !== "1") {
+            return;
+        }
+        const { db, userId } = MockServer.state;
+        return Response.json(await this.loadMenus(), {
+            headers: { [ownerHeader]: JSON.stringify([db, userId]) },
+        });
     });
-});
-
-beforeEach(() => {
     const { localStorage, Storage } = browser;
     patchWithCleanup(browser, {
         requestIdleCallback: (callback) => queueMicrotask(callback),
@@ -1977,6 +2021,113 @@ test("Refresh the kanban once when replay settles after the reconnect load", asy
     await model.mutex.getUnlockedDef();
     await animationFrame();
     expect(groupedReads()).toBe(beforeSettlement + 1);
+});
+
+describe("Pending Kanban tags", () => {
+    test("Restore the saved tag after ordered unlink and link, including on return", async () => {
+        const savedTag = { id: 9, name: "<b>Priority</b>", color: 3 };
+        const cachedTag = { id: 10, name: "Follow up", color: 6 };
+
+        class Tag extends models.Model {
+            _name = "crm.tag";
+            name = fields.Char();
+            color = fields.Integer();
+            _records = [savedTag, cachedTag];
+        }
+
+        class TaggedLead extends models.Model {
+            _name = "crm.lead";
+            name = fields.Char();
+            stage_id = fields.Many2one({ relation: "crm.stage" });
+            team_id = fields.Many2one({ relation: "crm.team" });
+            tag_ids = fields.Many2many({ relation: "crm.tag" });
+            _records = [
+                ...["A", "B", "C", "D", "E"].map((letter, index) => ({
+                    id: index + 1,
+                    name: `Quote ${letter}`,
+                    stage_id: 1,
+                    team_id: 1,
+                })),
+                { id: 6, name: "South lead", stage_id: 1, team_id: 2 },
+                { id: 7, name: "East lead", stage_id: 1, team_id: 3 },
+                { id: 8, name: "North lead", stage_id: 1, team_id: 1 },
+            ];
+            _views = {
+                kanban: `
+                    <kanban js_class="crm_kanban" default_group_by="stage_id" default_order="name desc" limit="2">
+                        <templates><t t-name="card">
+                            <field name="name"/>
+                            <field name="tag_ids" widget="many2many_tags" options="{'color_field': 'color'}"/>
+                        </t></templates>
+                    </kanban>`,
+                [`list,${LIST_VIEW_ID}`]: `
+                    <list js_class="crm_list" default_order="name desc" limit="2">
+                        <field name="name"/>
+                        <field name="team_id" optional="hide"/>
+                    </list>`,
+                form: `<form js_class="crm_form"><field name="name"/></form>`,
+                search: `<search><field name="name"/><filter name="quotes" string="Quotes" domain="[('name', 'ilike', 'Quote')]"/></search>`,
+            };
+        }
+
+        defineModels({ ...crmModels, CrmLead: TaggedLead, Stage, Team, Tag }, { mode: "replace" });
+        const h = await setupPipeline();
+        MockServer.env["crm.lead"].write([5], { tag_ids: [x2ManyCommands.link(savedTag.id)] });
+        await h.capture(() => h.open("kanban"));
+        const card = ".o_kanban_record:contains(Quote E)";
+        const tags = `${card} .o_tag`;
+        const badge = `${card} .o_crm_offline_card_status:text('Waiting to send')`;
+        const savedBadge = `${tags}[data-color='${savedTag.color}'] .o_tag_badge_text`;
+        const cachedBadge = `${tags}[data-color='${cachedTag.color}'] .o_tag_badge_text`;
+        expect(await waitFor(savedBadge)).toHaveText(savedTag.name);
+
+        const entries = [];
+        const { offline } = h.crm;
+        patchWithCleanup(h.crm, { getOverlays: () => entries.toReversed() });
+        patchWithCleanup(offline, {
+            readMany2XRecords(model, ids) {
+                if (model === "crm.tag") {
+                    return ids.includes(cachedTag.id)
+                        ? [{ ...cachedTag, display_name: cachedTag.name }]
+                        : [];
+                }
+                return super.readMany2XRecords(...arguments);
+            },
+        });
+        function appendTagEdit(command) {
+            const seq = entries.length + 1;
+            const value = crmOfflineOperations.prepare({
+                kind: "call_kw",
+                params: {
+                    model: "crm.lead",
+                    method: "web_save",
+                    args: [[5], { tag_ids: [command] }],
+                    kwargs: { context: user.context, specification: {} },
+                },
+            });
+            entries.push({ key: `tag-edit-${seq}`, seq, state: "pending", value });
+            offline._notifyKeyed();
+        }
+        const root = h.kanban().root;
+        h.goOffline();
+        appendTagEdit(x2ManyCommands.unlink(savedTag.id));
+        await waitFor(badge);
+        expect(tags).toHaveCount(0);
+
+        appendTagEdit(x2ManyCommands.link(savedTag.id));
+        expect(await waitFor(savedBadge)).toHaveText(savedTag.name);
+        expect(`${savedBadge} b`).toHaveCount(0);
+        appendTagEdit(x2ManyCommands.link(cachedTag.id));
+        expect(await waitFor(cachedBadge)).toHaveText(cachedTag.name);
+
+        await h.open("kanban");
+        await waitFor(badge);
+        expect(h.kanban().root).not.toBe(root);
+        expect(savedBadge).toHaveText(savedTag.name);
+        expect(`${savedBadge} b`).toHaveCount(0);
+        expect(cachedBadge).toHaveText(cachedTag.name);
+        expect(tags).toHaveCount(2);
+    });
 });
 
 test("Hydrating individual cards does not replace the saved pipeline extent", async () => {
@@ -7345,3 +7496,840 @@ for (const transition of ["page sign-out", "worker sign-out", "replacement"]) {
         expect(browser.localStorage.getItem(LEGACY_TEAM)).toBe("1");
     });
 }
+
+describeViewFixture("Kanban first mount", () => {
+    class Lead extends models.Model {
+        _name = "crm.lead";
+
+        name = fields.Char();
+        stage_id = fields.Many2one({ relation: "crm.stage" });
+
+        _records = [
+            { id: 1, name: "First opportunity", stage_id: 1 },
+            { id: 2, name: "Second opportunity", stage_id: 1 },
+        ];
+    }
+
+    class Stage extends models.Model {
+        _name = "crm.stage";
+
+        name = fields.Char();
+
+        _records = [{ id: 1, name: "New" }];
+    }
+
+    defineMailModels();
+    defineModels([Lead, Stage]);
+
+    const SEARCH = ".o_control_panel input.o_searchview_input";
+    const CARD = ".o_kanban_record";
+
+    for (const replyDuringRender of [false, true]) {
+        test.tags("desktop");
+        test(`CRM sets up cards like stock Kanban with a ${
+            replyDuringRender ? "fast" : "held"
+        } reply`, async () => {
+            let reply;
+            let setups;
+            let focusedAtSetup;
+            onRpc("crm.lead", "web_read_group", async ({ parent }) => {
+                await reply.promise;
+                return parent();
+            });
+            patchWithCleanup(KanbanRecord.prototype, {
+                setup() {
+                    setups++;
+                    focusedAtSetup &&= Boolean(document.activeElement?.matches(SEARCH));
+                    super.setup();
+                },
+            });
+            let releaseDuringRender;
+            patchWithCleanup(SearchBar.prototype, {
+                setup() {
+                    super.setup();
+                    onWillRender(() => releaseDuringRender?.());
+                },
+            });
+
+            async function measure(jsClass) {
+                reply = Promise.withResolvers();
+                after(reply.resolve);
+                releaseDuringRender = replyDuringRender ? reply.resolve : undefined;
+                setups = 0;
+                focusedAtSetup = true;
+                await mountView({
+                    type: "kanban",
+                    resModel: "crm.lead",
+                    groupBy: ["stage_id"],
+                    config: { actionXmlId: "crm.crm_lead_action_pipeline", cache: true },
+                    jsClass,
+                    arch: `<kanban sample="1"><templates>
+                    <t t-name="card"><field name="name"/></t>
+                </templates></kanban>`,
+                    searchViewArch: `<search><field name="name"/></search>`,
+                });
+                expect(SEARCH).toBeFocused();
+                if (!replyDuringRender) {
+                    expect(CARD).toHaveCount(0);
+                    expect(setups).toBe(0);
+                    reply.resolve();
+                }
+                await waitFor(`${CARD}:text(Second opportunity)`);
+                expect(CARD).toHaveCount(2);
+                expect(SEARCH).toBeFocused();
+                destroyApp();
+                return { setups, focusedAtSetup };
+            }
+
+            const stock = await measure();
+            expect(stock.setups).toBe(2);
+            expect(await measure("crm_kanban")).toEqual(stock);
+        });
+    }
+});
+
+describeViewFixture("Kanban render parity", () => {
+    class Lead extends models.Model {
+        _name = "crm.lead";
+
+        name = fields.Char();
+        stage_id = fields.Many2one({ relation: "crm.stage" });
+        activity_state = fields.Selection({ selection: [["planned", "Planned"]] });
+
+        _records = [
+            { id: 1, name: "Match North", stage_id: 1, activity_state: "planned" },
+            { id: 2, name: "Match South", stage_id: 2, activity_state: "planned" },
+            { id: 3, name: "Other", stage_id: 2, activity_state: "planned" },
+        ];
+    }
+
+    class Stage extends models.Model {
+        _name = "crm.stage";
+
+        name = fields.Char();
+
+        _records = [
+            { id: 1, name: "New" },
+            { id: 2, name: "Qualified" },
+        ];
+    }
+
+    defineMailModels();
+    defineModels([Lead, Stage]);
+
+    test.tags("desktop");
+    test("the online CRM board sets up no more cards than stock on load or search", async () => {
+        let setups = 0;
+        patchWithCleanup(KanbanRecord.prototype, {
+            setup() {
+                setups++;
+                super.setup();
+            },
+        });
+
+        const measure = async (jsClass) => {
+            setups = 0;
+            await mountView({
+                type: "kanban",
+                resModel: "crm.lead",
+                groupBy: ["stage_id"],
+                config: { cache: true },
+                jsClass,
+                arch: `<kanban sample="1">
+                <progressbar field="activity_state" colors='{"planned": "success"}'/>
+                <templates><t t-name="card"><field name="name"/></t></templates>
+            </kanban>`,
+                searchViewArch: `<search><field name="name"/></search>`,
+            });
+            await waitFor(".o_kanban_record:text(Other)");
+            expect(getService("crm_offline").isDegraded()).toBe(false);
+            expect(queryAllTexts(".o_kanban_record")).toEqual([
+                "Match North",
+                "Match South",
+                "Other",
+            ]);
+            const load = setups;
+
+            setups = 0;
+            await editSearch("Match");
+            await validateSearch();
+            await waitUntil(() => queryAllTexts(".o_kanban_record").length === 2);
+            expect(queryAllTexts(".o_kanban_record")).toEqual(["Match North", "Match South"]);
+            const search = setups;
+            destroyApp();
+            return { load, search };
+        };
+
+        const stock = await measure();
+        expect(stock.load).toBeGreaterThan(0);
+        expect(stock.search).toBeGreaterThan(0);
+        expect(await measure("crm_kanban")).toEqual(stock);
+    });
+});
+
+describeViewFixture("List render parity", () => {
+    class Lead extends models.Model {
+        _name = "crm.lead";
+        active = fields.Boolean({ default: true });
+        name = fields.Char();
+        priority = fields.Selection({
+            selection: [
+                ["0", "Low"],
+                ["1", "High"],
+            ],
+        });
+        _records = [
+            { id: 1, name: "First", priority: "0" },
+            { id: 2, name: "Second", priority: "1" },
+        ];
+        _views = {
+            "list,1": '<list><field name="name"/><field name="priority" widget="priority"/></list>',
+            "list,2":
+                '<list js_class="crm_list"><field name="name"/><field name="priority" widget="priority"/></list>',
+            search: "<search/>",
+        };
+    }
+
+    defineModels({ ...crmModels, CrmLead: Lead });
+    defineActions(
+        [1, 2].map((id) => ({
+            id,
+            name: "Leads",
+            cache: true,
+            res_model: "crm.lead",
+            views: [[id, "list"]],
+        }))
+    );
+
+    describe.current.tags("desktop");
+
+    function countListRenders() {
+        let counts;
+        const reset = () => (counts = { lists: 0, rows: 0, fields: 0 });
+        reset();
+        patchWithCleanup(ListRenderer.prototype, {
+            setup() {
+                super.setup(...arguments);
+                onWillRender(() => counts.lists++);
+            },
+            getRowClass() {
+                counts.rows++;
+                return super.getRowClass(...arguments);
+            },
+        });
+        patchWithCleanup(Field.prototype, {
+            get classNames() {
+                counts.fields++;
+                return super.classNames;
+            },
+        });
+        return reset;
+    }
+
+    async function mountHealthyDesktop() {
+        const cache = new RPCCache(
+            "crm_list_render",
+            session.registry_hash,
+            session.browser_cache_secret
+        );
+        setRPCCache(cache);
+        after(() => {
+            cache.retire();
+            setRPCCache(null);
+        });
+        const webClient = await mountWithCleanup(WebClient);
+        const crmOffline = getService("crm_offline");
+        expect(crmOffline.isDegraded()).toBe(false);
+        expect(crmOffline.isPhoneOrApp()).toBe(false);
+        return webClient;
+    }
+
+    test("Healthy CRM list matches stock list render counts on load and archive", async () => {
+        const reset = countListRenders();
+        const webClient = await mountHealthyDesktop();
+        const measure = async (actionId) => {
+            const load = reset();
+            await getService("action").doAction(actionId, { clearBreadcrumbs: true });
+            await waitFor(".o_data_row:nth-child(2)");
+            await waitUntilIdle(webClient);
+            expect(".o_data_row").toHaveCount(2);
+            await contains(".o_data_row:first-child .o_list_record_selector input").click();
+            await contains(".o_cp_action_menus .dropdown-toggle").click();
+            await contains(".o-dropdown--menu .o_menu_item:contains(Archive)").click();
+            const archive = reset();
+            await contains(".modal .modal-footer .btn-primary").click();
+            await waitUntil(() => document.querySelectorAll(".o_data_row").length === 1);
+            await waitUntilIdle(webClient);
+            expect(".o_data_row").toHaveText("Second");
+            return { load, archive };
+        };
+        const stock = await measure(1);
+        MockServer.env["crm.lead"].write([1], { active: true });
+        const crm = await measure(2);
+        for (const step of ["load", "archive"]) {
+            for (const count of Object.values(stock[step])) {
+                expect(count).toBeGreaterThan(0);
+            }
+            expect(crm[step]).toEqual(stock[step], { message: step });
+        }
+    });
+
+    test("Network confirmation without changed rows does not redraw a healthy CRM list", async () => {
+        const reset = countListRenders();
+        let confirm;
+        const preview = { source: "ram", savedAt: Date.now() };
+        patchWithCleanup(crmListView.Model.prototype, {
+            publishRoot(token, source = token.attempt?.initial) {
+                if (source?.source === "network") {
+                    confirm = () => {
+                        super.publishRoot(token, source);
+                        return this.crmRendered.source;
+                    };
+                    return super.publishRoot(token, preview);
+                }
+                return super.publishRoot(token, source);
+            },
+        });
+        const webClient = await mountHealthyDesktop();
+        await getService("action").doAction(2, { clearBreadcrumbs: true });
+        await waitFor(".o_data_row:nth-child(2)");
+        await waitUntil(() => Boolean(confirm));
+        await waitUntilIdle(webClient);
+        const refresh = reset();
+        expect(confirm()).toMatchObject({ source: "network" });
+        await microTick();
+        await waitUntilIdle(webClient);
+        expect(refresh).toEqual({ lists: 0, rows: 0, fields: 0 });
+    });
+});
+
+describeViewFixture("Pipeline paging and lead presentation", () => {
+    const LEAD = "crm.lead";
+
+    defineCrmModels();
+
+    function column(value, records, extra = {}) {
+        return proxy({
+            groupByField: { type: "many2one" },
+            value,
+            count: 12,
+            ...extra,
+            list: { records, offset: 4, limit: 8 },
+            get records() {
+                return this.list.records;
+            },
+        });
+    }
+
+    test("Pipeline capture reads nested pages in order without subscribing to the records", () => {
+        const first = column(1, [{ resId: 9 }, { resId: false }, { resId: 4 }], {
+            crmUnprojectedRecords: [{ resId: 9 }, { resId: 4 }, { resId: 8 }],
+        });
+        const folded = column(2, [{ resId: 6 }], { isFolded: true });
+        const root = proxy({
+            groups: [first, folded],
+            config: { context: {}, orderBy: [], groupBy: ["stage_id"], domain: [] },
+            offset: 0,
+            limit: 2,
+        });
+        const model = Object.create(CrmKanbanModel.prototype);
+        const token = { openingInfo: { expanded: true } };
+        const stop = effect(() => expect.step(model._snapshotCrmPipeline(root, token).leadIds));
+        after(stop);
+        first.list.records.push({ resId: 11 });
+        expect.verifySteps([[9, 4]]);
+        const nested = column(3, [{ resId: 5 }, { resId: 3 }]);
+        nested.list.groups = [
+            column(4, [{ resId: 5 }], { isFolded: true }),
+            column(5, [{ resId: 3 }]),
+        ];
+        root.groups.push(nested);
+        const { extent, leadIds } = model._snapshotCrmPipeline(root, token);
+        expect(leadIds).toEqual([9, 4, 11, 3]);
+        expect(extent.openingInfo).toEqual(token.openingInfo);
+        expect(
+            extent.columns.map(({ loadedCount, offset, limit }) => [loadedCount, offset, limit])
+        ).toEqual([
+            [3, 4, 8],
+            [1, 4, 8],
+            [2, 4, 8],
+        ]);
+    });
+
+    test("Pipeline capture writes only added and removed IndexedDB references", async () => {
+        const nativeCrypto = Reflect.get(globals, "crypto", window);
+        patchWithCleanup(window, {
+            get crypto() {
+                return nativeCrypto;
+            },
+        });
+        const factory = window.indexedDB;
+        const names = new Map();
+        const suffix = nativeCrypto.randomUUID();
+        patchWithCleanup(factory, {
+            open(name, ...args) {
+                if (!["offline_queue", "crm_offline"].includes(name)) {
+                    return super.open(name, ...args);
+                }
+                const request = super.open(`${name}-${suffix}`, ...args);
+                request.addEventListener("success", () => names.set(name, request.result));
+                return request;
+            },
+        });
+        after(async () => {
+            await endOfflineOwner();
+            for (const db of names.values()) {
+                db.close();
+                await new Promise((resolve, reject) => {
+                    const request = factory.deleteDatabase(db.name);
+                    request.onsuccess = resolve;
+                    request.onerror = () => reject(request.error);
+                });
+            }
+        });
+        await makeMockServer();
+        const owner = await registerOnlineOwner();
+        const journal = await getOfflineJournal();
+        const { revision } = await journal.getKeys(owner);
+        await journal.updateKeys(
+            owner,
+            { readKey: await importReadKey("31".repeat(32)) },
+            revision
+        );
+        const store = await openCrmOfflineStore({ owner, getCompanyIds: () => [1] });
+        const ids = Array.from({ length: 35 }, (_, i) => i + 1);
+        const board = { path: "/odoo/crm", viewType: "kanban", teamId: 1, leadIds: ids };
+        expect(await store.savePipeline(board, { savedAt: 1 })).toBe(true);
+        const decoder = new TextDecoder();
+        patchWithCleanup(SubtleCrypto.prototype, {
+            sign(algorithm, key, data) {
+                if (algorithm === "HMAC") {
+                    const [kind, , id] = JSON.parse(decoder.decode(data));
+                    if (kind === "lead") {
+                        expect.step(["lookup", id]);
+                    }
+                }
+                return super.sign(algorithm, key, data);
+            },
+        });
+        patchWithCleanup(IDBObjectStore.prototype, {
+            put(row, ...args) {
+                if (row.key?.at(-3) === "pipelineRef") {
+                    expect.step("put");
+                }
+                return super.put(row, ...args);
+            },
+            delete(key) {
+                if (Array.isArray(key) && key.at(-3) === "pipelineRef") {
+                    expect.step("delete");
+                }
+                return super.delete(key);
+            },
+        });
+        const reordered = { ...board, leadIds: ids.slice().reverse() };
+        expect(await store.savePipeline(reordered, { savedAt: 2 })).toBe(true);
+        expect.verifySteps([]);
+        expect((await store.getPipeline(board)).leadIds).toEqual(reordered.leadIds);
+        const paged = { ...board, leadIds: [...ids.slice(1), 36, 36] };
+        expect(await store.savePipeline(paged, { savedAt: 3 })).toBe(true);
+        expect.verifySteps([["lookup", 36], "put", ["lookup", 1], "delete"]);
+        expect((await store.getRetainedLeadIds()).ids.sort((a, b) => a - b)).toEqual([
+            ...ids.slice(1),
+            36,
+        ]);
+        await store.invalidateLeads([1]);
+        expect((await store.getPipeline(board)).leadIds).toEqual(paged.leadIds);
+        await store.invalidateLeads([36]);
+        expect(await store.getPipeline(board)).toBe(undefined);
+        expect.verifySteps([
+            ["lookup", 1],
+            ["lookup", 36],
+        ]);
+    });
+
+    test("Connected lead defers status setup and history templates until needed", async () => {
+        const visible = signal(false);
+        const history = signal(null);
+        mockService("crm_offline", {
+            getStatus: () => ({ visible: visible(), ownerActive: true, reason: "Saved data" }),
+        });
+        patchWithCleanup(CrmOfflineStatus.prototype, {
+            setup() {
+                expect.step("status setup");
+                super.setup();
+            },
+        });
+        patchWithCleanup(Chatter.prototype, { crmOfflineHistory: () => history() });
+        const server = await makeMockServer();
+        const [resId] = server.env[LEAD].create([{ name: "Harbor" }]);
+        const app = await makeTestApp();
+        patchWithCleanup(app, {
+            getTemplate(name) {
+                if (name === "crm.OfflineHistoryAges") {
+                    expect.step("history ages");
+                }
+                return super.getTemplate(name);
+            },
+        });
+        await mountView({
+            type: "form",
+            resModel: LEAD,
+            resId,
+            config: { cache: false },
+            arch: `<form js_class="crm_form"><sheet><field name="name"/></sheet><chatter/></form>`,
+        });
+        await waitFor(".o-mail-Chatter-topbar");
+        expect(".o_crm_offline_status").toHaveCount(0);
+        expect.verifySteps([]);
+        visible.set(true);
+        await waitFor(".o_crm_offline_status");
+        expect(".o_crm_offline_status").toHaveText("Saved data");
+        expect.verifySteps(["status setup"]);
+        visible.set(false);
+        await waitForNone(".o_crm_offline_status");
+        expect(".o_crm_offline_status").toHaveCount(0);
+        visible.set(true);
+        await waitFor(".o_crm_offline_status");
+        expect(".o_crm_offline_status").toHaveText("Saved data");
+        expect.verifySteps([]);
+        history.set({ age: "Saved at 10:42" });
+        await waitFor(".o_crm_offline_history_age");
+        expect(".o_crm_offline_history_age").toHaveText("History: Saved at 10:42");
+        expect.verifySteps(["history ages"]);
+    });
+});
+
+describeViewFixture("In-page render parity", () => {
+    class Lead extends models.Model {
+        _name = "crm.lead";
+        name = fields.Char();
+        stage_id = fields.Many2one({ relation: "crm.stage" });
+        activity_state = fields.Selection({
+            selection: [
+                ["planned", "Planned"],
+                ["today", "Today"],
+            ],
+        });
+        _records = [
+            { id: 1, name: "First", stage_id: 1, activity_state: "planned" },
+            { id: 2, name: "Second", stage_id: 1, activity_state: "today" },
+        ];
+    }
+
+    class Stage extends models.Model {
+        _name = "crm.stage";
+        name = fields.Char();
+        _records = [{ id: 1, name: "New" }];
+    }
+
+    defineMailModels();
+    defineModels([Lead, Stage]);
+
+    function mountBoard() {
+        return mountView({
+            type: "kanban",
+            resModel: "crm.lead",
+            groupBy: ["stage_id"],
+            jsClass: "crm_kanban",
+            arch: `<kanban>
+            <progressbar field="activity_state" colors='{"planned": "success", "today": "warning"}'/>
+            <templates><t t-name="card"><field name="name"/></t></templates>
+        </kanban>`,
+        });
+    }
+
+    test("Healthy card and column renders read their offline state once", async () => {
+        let cardRenders = 0;
+        let cardStatuses = 0;
+        let cardMarkers = 0;
+        let progressRenders = 0;
+        let progressChecks = 0;
+        patchWithCleanup(CrmKanbanRecord.prototype, {
+            setup() {
+                super.setup(...arguments);
+                onWillRender(() => cardRenders++);
+            },
+            offlineStatus() {
+                cardStatuses++;
+                return super.offlineStatus(...arguments);
+            },
+            getCardOfflineAction() {
+                cardMarkers++;
+                return super.getCardOfflineAction(...arguments);
+            },
+        });
+        patchWithCleanup(CrmColumnProgress.prototype, {
+            setup() {
+                super.setup(...arguments);
+                onWillRender(() => progressRenders++);
+            },
+            get crmProgressFilterBlocked() {
+                progressChecks++;
+                return super.crmProgressFilterBlocked;
+            },
+        });
+        await mountBoard();
+        await waitFor(".o_column_progress .progress-bar[aria-valuenow='1']");
+        expect(getService("crm_offline").isDegraded()).toBe(false);
+        expect(".o_kanban_record").toHaveCount(2);
+        expect(cardRenders).toBeGreaterThan(0);
+        expect(cardStatuses).toBe(cardRenders);
+        expect(cardMarkers).toBe(0);
+        expect(progressRenders).toBeGreaterThan(0);
+        expect(progressChecks).toBe(progressRenders);
+    });
+
+    test("An already mounted card updates its offline marker with connectivity", async () => {
+        patchWithCleanup(CrmKanbanRecord.prototype, {
+            getCardOfflineAction() {
+                return "connection_action";
+            },
+        });
+        const probeStarted = Promise.withResolvers();
+        const probeReply = Promise.withResolvers();
+        after(() => probeReply.resolve({}));
+        onRpc("/web/webclient/version_info", () => {
+            probeStarted.resolve();
+            return probeReply.promise;
+        });
+        const view = await mountBoard();
+        const crm = getService("crm_offline");
+        await crm.initialization;
+        patchWithCleanup(crm, { isReadDegraded: () => false });
+        const card = findComponent(
+            view,
+            (component) => component instanceof CrmKanbanRecord
+        ).rootRef();
+        expect(card).not.toHaveAttribute("data-crm-offline-action");
+        crm.state.crmLost = true;
+        await waitUntil(() => card.dataset.crmOfflineAction === "connection_action");
+        expect(card).toHaveAttribute("data-crm-offline-action", "connection_action");
+
+        crm.offline.setOffline(true);
+        const reconnect = crm.offline.checkConnection();
+        await probeStarted.promise;
+        crm.state.crmLost = false;
+        await microTick();
+        expect(crm.offline.isOffline()).toBe(true);
+        expect(crm.isDegraded()).toBe(true);
+        expect(card).toHaveAttribute("data-crm-offline-action", "connection_action");
+
+        probeReply.resolve({});
+        await reconnect;
+        await waitUntil(() => !crm.isDegraded());
+        expect(card.isConnected).toBe(true);
+        expect(card).not.toHaveAttribute("data-crm-offline-action");
+    });
+
+    test("An empty online journal does not inspect the board for overlays", async () => {
+        let overlayLookups = 0;
+        patchWithCleanup(CrmKanbanModel.prototype, {
+            _getCrmOverlayRoot() {
+                overlayLookups++;
+                return super._getCrmOverlayRoot(...arguments);
+            },
+        });
+        const view = await mountBoard();
+        const { model } = findComponent(
+            view,
+            (component) => component.model instanceof CrmKanbanModel
+        );
+        expect(model.root.records).toHaveLength(2);
+        expect(getService("crm_offline").state.entries).toHaveLength(0);
+        await model.refreshCrmOverlays();
+        expect(overlayLookups).toBe(0);
+        await model.refreshCrmOverlays({ queuedMove: true });
+        expect(overlayLookups).toBeGreaterThan(0);
+    });
+
+    test("View buttons read the CRM record only while their offline marker is needed", async () => {
+        const degraded = signal(false);
+        const record = { resModel: "crm.lead", context: {} };
+        let recordLookups = 0;
+        const crmFormController = {
+            model: {
+                get root() {
+                    recordLookups++;
+                    return record;
+                },
+            },
+            crmHeaderMarker: () => ({ available: "won" }),
+        };
+        class FormButton extends Component {
+            static components = { ViewButton };
+            static template = xml`<ViewButton attrs="{}" clickParams="{name: 'action_set_won', type: 'object'}" record="this.record" string="'Won'"/>`;
+            record = record;
+            setup() {
+                provideViewButtonHandler(() => expect.step("Executed the button"));
+            }
+        }
+        await mountWithCleanup(FormButton, {
+            componentEnv: { crmOffline: { isDegraded: degraded }, crmFormController },
+        });
+        const button = "button[name='action_set_won']";
+        expect(button).not.toHaveAttribute("data-available-offline");
+        expect(recordLookups).toBe(0);
+        degraded.set(true);
+        await waitFor(`${button}[data-available-offline='won']`);
+        expect(button).toHaveAttribute("data-available-offline", "won");
+        expect(recordLookups).toBe(1);
+    });
+
+    for (const release of ["idle", "saved read", "invalidated scope", "newer response"]) {
+        test(`Root choice writes batch by relation until ${release}`, async () => {
+            await mountBoard();
+            const offline = getService(OfflinePlugin);
+            const owner = { db: "crm", uid: 2, epoch: "crm-choices" };
+            const capture = { owner, db: owner.db, uid: owner.uid, companies: [1], generation: 0 };
+            const scope = { owner, generation: 0, table: "partner-choices", model: "res.partner" };
+            const choices = [
+                { id: 1, display_name: "Previous label" },
+                { id: 1, display_name: "Current label" },
+                { id: 2, display_name: "Another partner" },
+                { id: 3, display_name: "Not authorized for capture" },
+            ];
+            const latest = { id: 1, display_name: "Edited label" };
+            const authorized = [...choices.slice(0, 3), latest];
+            const scheduled = new Map();
+            let nextIdle = 0;
+            patchWithCleanup(browser, {
+                requestIdleCallback(callback) {
+                    scheduled.set(++nextIdle, callback);
+                    return nextIdle;
+                },
+                cancelIdleCallback(id) {
+                    scheduled.delete(id);
+                },
+            });
+            const generation = offline._readGeneration;
+            const writes = [];
+            patchWithCleanup(offline, {
+                _ownerBackedReads: true,
+                _choiceResults: new WeakMap(authorized.map((choice) => [choice, capture])),
+                _readTable: () => scope.table,
+                _matchesReadScope: () =>
+                    offline._readGeneration === generation && !offline._destroyed,
+                _isReadScopeCurrent: () => offline._readGeneration === generation,
+                _getReadCrypto: () => ({}),
+                async _writeMany2X(writeScope, rows) {
+                    writes.push({ scope: writeScope, rows });
+                },
+            });
+            offline.batchMany2XSearch(() => {
+                for (const choice of choices) {
+                    void offline.cacheMany2XSearch("res.partner", [choice]);
+                }
+            });
+            expect(writes).toHaveLength(0);
+            expect(scheduled.size).toBe(1);
+            const batch = { scope, rows: choices.slice(1, 3) };
+            if (release === "newer response") {
+                await offline.cacheMany2XSearch("res.partner", [latest]);
+                expect(scheduled.size).toBe(0);
+                expect(writes).toEqual([batch, { scope, rows: [latest] }]);
+                return;
+            }
+            if (release === "saved read") {
+                await offline._readMany2X(scope, () => {
+                    expect(writes).toHaveLength(1);
+                    return [];
+                });
+                expect(scheduled.size).toBe(0);
+            } else if (release === "invalidated scope") {
+                offline.retireSavedReadState();
+                expect(scheduled.size).toBe(0);
+            } else {
+                const [id, callback] = scheduled.entries().next().value;
+                scheduled.delete(id);
+                callback();
+            }
+            await waitUntil(() => !offline._many2XWrites.has(offline._many2XWriteKey(scope)));
+            expect(writes).toEqual(release === "invalidated scope" ? [] : [batch]);
+        });
+    }
+
+    for (const pending of [false, true]) {
+        test(`The desktop drag guard does not subscribe to ${
+            pending ? "pending" : "ordinary"
+        } card data`, async () => {
+            const record = { id: "datapoint_1" };
+            const placeholder = { id: "local_create", crmPlaceholder: "local_create" };
+            const root = proxy({
+                records: [record, placeholder],
+                model: {
+                    crmOffline: {
+                        isPhoneOrApp: () => false,
+                        isDegraded: () => false,
+                        pendingCreate: () => false,
+                    },
+                    orm: {},
+                    notification: { add: () => expect.step("refused") },
+                },
+            });
+            patchWithCleanup(RelationalModel.DynamicGroupList.prototype, {
+                _moveRecords(ids) {
+                    expect.step(ids);
+                },
+            });
+            const ids = [pending ? placeholder.id : record.id];
+            let move;
+            const stop = effect(() => {
+                move = CrmKanbanDynamicGroupList.prototype._moveRecords.call(
+                    root,
+                    ids,
+                    null,
+                    "target"
+                );
+            });
+            try {
+                await move;
+                root.records.unshift({ id: "datapoint_2" });
+                expect.verifySteps(pending ? ["refused"] : [ids]);
+            } finally {
+                stop();
+            }
+        });
+    }
+
+    test("A kanban snapshot samples the extent and IDs without subscribing to them", () => {
+        const groups = [
+            {
+                value: 1,
+                groupByField: { type: "many2one" },
+                count: 3,
+                records: [{ resId: 2 }, { resId: 3 }],
+                list: { offset: 1, limit: 2 },
+                isFolded: false,
+            },
+        ];
+        const root = proxy({
+            groups,
+            config: { domain: [], groupBy: ["stage_id"], orderBy: [], context: {} },
+            offset: 0,
+            limit: 2,
+            get records() {
+                return this.groups.flatMap(({ records }) => records);
+            },
+        });
+        const model = CrmKanbanModel.prototype;
+        const snapshot = () => model._snapshotCrmPipeline(root, { openingInfo: {} });
+        let captures = 0;
+        const stop = effect(() => {
+            snapshot();
+            captures++;
+        });
+        try {
+            const before = snapshot();
+            root.groups[0].records.push({ resId: 4 });
+            root.groups[0].list.limit = 3;
+            expect(captures).toBe(1);
+            expect(before.leadIds).toEqual([2, 3]);
+            expect(before.extent.columns[0]).toMatchObject({ loadedCount: 2, offset: 1, limit: 2 });
+            const after = snapshot();
+            expect(after.leadIds).toEqual([2, 3, 4]);
+            expect(after.extent.columns[0]).toMatchObject({ loadedCount: 3, offset: 1, limit: 3 });
+        } finally {
+            stop();
+        }
+    });
+});

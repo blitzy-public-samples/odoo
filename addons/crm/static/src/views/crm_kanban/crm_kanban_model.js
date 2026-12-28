@@ -1497,6 +1497,7 @@ export class CrmKanbanModel extends RelationalModel {
         const pendingCards = [];
         layouts.set(undefined, pendingCards);
         const creates = new Map();
+        const savedTagChoices = new Map();
         for (const entry of entries) {
             const { key, dependency } = entry;
             const { model, method, args } = entry.value.request.params;
@@ -1530,7 +1531,14 @@ export class CrmKanbanModel extends RelationalModel {
             }
             const includesLead = (id) => loaded.has(id) && !this.crmOffline.isLeadRevoked(id);
             for (const [id, patch] of getCrmLeadSaveEdits(entry.value, includesLead)) {
-                this._projectCrmSave(loaded.get(id), patch, stages, layouts, choices);
+                this._projectCrmSave(
+                    loaded.get(id),
+                    patch,
+                    stages,
+                    layouts,
+                    choices,
+                    savedTagChoices
+                );
                 replay.keys.add(key);
             }
         }
@@ -1593,7 +1601,7 @@ export class CrmKanbanModel extends RelationalModel {
         return record;
     }
 
-    _projectCrmSave(record, patch, stages, layouts, choices) {
+    _projectCrmSave(record, patch, stages, layouts, choices, savedTagChoices) {
         const stage = stages.get(patch.stage_id);
         if (stages.size && "stage_id" in patch && stage !== record.group) {
             const group = record.group;
@@ -1611,7 +1619,18 @@ export class CrmKanbanModel extends RelationalModel {
                     })),
                 }),
         };
-        const values = projectCrmSaveValues(data, patch, choices);
+        let saveChoices = choices;
+        if (patch.tag_ids && data.tag_ids) {
+            if (!savedTagChoices.has(record)) {
+                const savedTags = new Map(data.tag_ids.map((tag) => [tag.id, tag]));
+                savedTagChoices.set(record, {
+                    ...choices,
+                    tag_ids: { get: (id) => savedTags.get(id) ?? choices.tag_ids.get(id) },
+                });
+            }
+            saveChoices = savedTagChoices.get(record);
+        }
+        const values = projectCrmSaveValues(data, patch, saveChoices);
         if (record.crmPlaceholder && "stage_id" in patch && !stage) {
             values.stage_id = false;
         }
