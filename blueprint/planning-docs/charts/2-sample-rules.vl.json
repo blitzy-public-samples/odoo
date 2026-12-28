@@ -1,0 +1,109 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.21.0.json",
+  "title": {
+    "text": "Sample rules by capability and proposed disposition",
+    "anchor": "start",
+    "fontSize": 21,
+    "offset": 16
+  },
+  "description": "Five capabilities show counts of sample rules proposed for preservation, intentional change or a pending decision.",
+  "background": "#FFFFFF",
+  "width": 520,
+  "height": {"step": 34},
+  "padding": 12,
+  "data": {
+    "values": [
+      {"capability": "Assignment and reassignment", "disposition": "preserved", "count": 3},
+      {"capability": "Assignment and reassignment", "disposition": "intentional difference", "count": 0},
+      {"capability": "Assignment and reassignment", "disposition": "pending", "count": 1},
+      {"capability": "Duplicate detection and merge", "disposition": "preserved", "count": 2},
+      {"capability": "Duplicate detection and merge", "disposition": "intentional difference", "count": 1},
+      {"capability": "Duplicate detection and merge", "disposition": "pending", "count": 0},
+      {"capability": "Conversion", "disposition": "preserved", "count": 15},
+      {"capability": "Conversion", "disposition": "intentional difference", "count": 5},
+      {"capability": "Conversion", "disposition": "pending", "count": 5},
+      {"capability": "Customer linkage", "disposition": "preserved", "count": 3},
+      {"capability": "Customer linkage", "disposition": "intentional difference", "count": 3},
+      {"capability": "Customer linkage", "disposition": "pending", "count": 2},
+      {"capability": "Record visibility", "disposition": "preserved", "count": 3},
+      {"capability": "Record visibility", "disposition": "intentional difference", "count": 0},
+      {"capability": "Record visibility", "disposition": "pending", "count": 4}
+    ]
+  },
+  "transform": [
+    {"filter": "datum.count > 0"},
+    {"calculate": "indexof(['preserved', 'intentional difference', 'pending'], datum.disposition)", "as": "segment_order"},
+    {
+      "stack": "count",
+      "groupby": ["capability"],
+      "sort": [{"field": "segment_order", "order": "ascending"}],
+      "as": ["start", "end"]
+    }
+  ],
+  "encoding": {
+    "y": {
+      "field": "capability",
+      "type": "nominal",
+      "sort": [
+        "Assignment and reassignment",
+        "Duplicate detection and merge",
+        "Conversion",
+        "Customer linkage",
+        "Record visibility"
+      ],
+      "axis": {"title": null, "domain": false, "ticks": false, "labelPadding": 10, "labelLimit": 230}
+    }
+  },
+  "layer": [
+    {
+      "mark": {"type": "bar", "size": 24, "stroke": "#FFFFFF", "strokeWidth": 1},
+      "encoding": {
+        "x": {
+          "field": "end",
+          "type": "quantitative",
+          "axis": {"title": "Sample rules", "tickCount": 6, "tickMinStep": 1, "format": "d"}
+        },
+        "x2": {"field": "start"},
+        "color": {
+          "field": "disposition",
+          "type": "nominal",
+          "scale": {
+            "domain": ["preserved", "intentional difference", "pending"],
+            "range": ["#0072B2", "#BBBBBB", "#F0E442"]
+          },
+          "legend": {
+            "title": null,
+            "orient": "bottom",
+            "columns": 3,
+            "columnPadding": 24,
+            "labelExpr": "datum.label === 'preserved' ? 'Preserved' : datum.label === 'intentional difference' ? 'Not preserved' : 'Pending decision'",
+            "labelFontSize": 15,
+            "symbolSize": 144
+          }
+        },
+        "tooltip": [
+          {"field": "capability", "type": "nominal", "title": "Capability"},
+          {"field": "disposition", "type": "nominal", "title": "Proposed disposition"},
+          {"field": "count", "type": "quantitative", "title": "Rules", "format": "d"}
+        ]
+      }
+    },
+    {
+      "transform": [{"calculate": "(datum.start + datum.end) / 2", "as": "midpoint"}],
+      "mark": {"type": "text", "fontSize": 15, "fontWeight": "bold", "aria": false},
+      "encoding": {
+        "x": {"field": "midpoint", "type": "quantitative"},
+        "text": {"field": "count", "type": "quantitative", "format": "d"},
+        "fill": {
+          "condition": {"test": "datum.disposition === 'preserved'", "value": "#FFFFFF"},
+          "value": "#111111"
+        }
+      }
+    }
+  ],
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "view": {"stroke": null},
+    "axis": {"labelFontSize": 15, "titleFontSize": 15, "titlePadding": 8, "gridColor": "#E5E5E5"}
+  }
+}
