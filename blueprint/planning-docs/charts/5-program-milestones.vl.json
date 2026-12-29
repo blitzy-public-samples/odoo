@@ -1,6 +1,6 @@
 {
   "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
-  "title": {"text": ["Program milestones by sequence step", "(step length to be verified; steps 1 to 9 = 14.3 months (Q5), With Blitzy base planning estimate)"]},
+  "title": {"text": ["Program milestones by sequence step", "(each step ≈ to be verified of autonomous codebase execution;", "steps 1 to 9 = 21.2 months (Q8), With Blitzy base planning estimate)"]},
   "background": "#FFFFFF",
   "padding": 12,
   "spacing": 14,
