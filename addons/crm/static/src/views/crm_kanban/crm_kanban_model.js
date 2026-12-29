@@ -68,6 +68,45 @@ function stageValue(group) {
     return { id: group.value, display_name: group.displayName };
 }
 
+function hasInvalidCrmDropSelection(records, placeholder) {
+    return (
+        !records.length ||
+        records.some((record) => !record) ||
+        new Set(records).size !== records.length ||
+        (placeholder && records.length !== 1)
+    );
+}
+
+function* crmLoadedRecordBatches(list) {
+    list = toRaw(list);
+    const groups = toRaw(list?.groups);
+    if (groups) {
+        for (const group of groups) {
+            const column = toRaw(group);
+            if (!column.isFolded) {
+                yield* crmLoadedRecordBatches(column.list);
+            }
+        }
+    } else if (list) {
+        yield toRaw(list.records);
+    }
+}
+
+function hasDraggedCrmPlaceholder(list, recordIds) {
+    let selected;
+    for (const records of crmLoadedRecordBatches(list)) {
+        if (
+            records.some((record) => {
+                const { id, crmPlaceholder } = toRaw(record);
+                return crmPlaceholder && (selected ??= new Set(recordIds)).has(id);
+            })
+        ) {
+            return true;
+        }
+    }
+    return false;
+}
+
 export class CrmKanbanModel extends RelationalModel {
     setup(params, { effect }) {
         super.setup(...arguments);
@@ -155,15 +194,16 @@ export class CrmKanbanModel extends RelationalModel {
         });
         void crmOffline.initialization.then(() => this._publishCrmPipeline());
         const stop = observe(() => {
+            if (!this._needsCrmOverlayRefresh() && !this.crmOverlayRefresh) {
+                return;
+            }
             this.crmLoad?.held();
             this.isReady();
             crmOffline.offline.keyedRevision();
-            crmOffline.isDegraded();
             crmOffline.state.readRevision;
-            this.crmOffline.state.awaitingScope;
-            this.crmOffline.state.checking;
-            this.crmOffline.state.entries;
-            this.crmOffline.ownerActive;
+            crmOffline.state.awaitingScope;
+            crmOffline.state.checking;
+            crmOffline.ownerActive;
             queueMicrotask(() => {
                 if (this.crmIsAlive()) {
                     void this.refreshCrmOverlays();
@@ -430,12 +470,18 @@ export class CrmKanbanModel extends RelationalModel {
     }
 
     _canRefreshCrmLoad(token) {
-        const crm = this.crmOffline;
         return (
             token &&
             !token.readDenied &&
             this.crmLoad === token &&
             this.crmIsAlive() &&
+            this._canRefreshCrmScope(token)
+        );
+    }
+
+    _canRefreshCrmScope(token) {
+        const crm = this.crmOffline;
+        return (
             (!crm.checkingPipelineScope || this._canUseDesktopBootNetwork(token)) &&
             !crm.revokedSelection &&
             (crm.isLoadCurrent(token) ||
@@ -477,7 +523,9 @@ export class CrmKanbanModel extends RelationalModel {
     _setCrmLoadSource(token, source) {
         if (source && this._canRefreshCrmLoad(token)) {
             token.loadedSource = source;
-            this.crmOffline.cacheOptions(token).onSource(source);
+            if (!token.network) {
+                this.crmOffline.cacheOptions(token).onSource(source);
+            }
         }
     }
 
@@ -510,7 +558,7 @@ export class CrmKanbanModel extends RelationalModel {
                 token.generation !== crm.generation ||
                 token.readRevision !== crm.state.readRevision ||
                 (crm.owner &&
-                    !(dispatching ? crm.isLoadCurrent(token) : this._canRefreshCrmLoad(token))))
+                    !(dispatching ? crm.isLoadCurrent(token) : this._canRefreshCrmScope(token))))
         ) {
             throw retiredCrmLoad;
         }
@@ -999,8 +1047,7 @@ export class CrmKanbanModel extends RelationalModel {
         const crm = this.crmOffline;
         const canRefresh = this._canRefreshCrmLoad(token);
         const source = cacheConfirmsRender ? token.initialSource : token.networkSource;
-        const canStage = source?.source === "network" && this._isCrmOnlineBootLoad(token);
-        if (!canRefresh && !canStage) {
+        if (!canRefresh && !(source?.source === "network" && this._isCrmOnlineBootLoad(token))) {
             return;
         }
         if (canRefresh && token.network && token.stageReplay) {
@@ -1028,16 +1075,18 @@ export class CrmKanbanModel extends RelationalModel {
             this.crmPendingPipelineCapture = capture;
             this._publishCrmPipeline();
         }
-        if (canRefresh) {
+        if (canRefresh && (this._needsCrmOverlayRefresh() || this.crmOverlayRefresh)) {
             void this.refreshCrmOverlays();
         }
     }
 
     _isCrmPipelineCaptureRoot(token, root) {
-        const config = toRaw(this.root?.config);
-        if ((this.orm.isSample || this.useSampleModel) && this.crmRootLoads.get(config) !== token) {
-            const sample = token.sampleTransition;
-            return sample && sample.config === config && sample.root === root;
+        if (this.orm.isSample || this.useSampleModel) {
+            const config = toRaw(this.root?.config);
+            if (this.crmRootLoads.get(config) !== token) {
+                const sample = token.sampleTransition;
+                return sample && sample.config === config && sample.root === root;
+            }
         }
         return root === this.root;
     }
@@ -1108,7 +1157,14 @@ export class CrmKanbanModel extends RelationalModel {
             this._recordCrmPipelineCapture(capture);
             return;
         }
-        if (!this.crmPipelineCaptureScheduled && this._hasCrmPipelineRender(capture.token)) {
+        const { token } = capture;
+        if (token.revalidating || token.checkedScope) {
+            if (this._hasCrmPipelineRender(token)) {
+                queueMicrotask(() => this._recordCrmPipelineCapture(capture));
+            }
+            return;
+        }
+        if (!this.crmPipelineCaptureScheduled && this._hasCrmPipelineRender(token)) {
             this.crmPipelineCaptureScheduled = true;
             const publish = () => {
                 this.crmPipelineCaptureScheduled = false;
@@ -1250,19 +1306,24 @@ export class CrmKanbanModel extends RelationalModel {
         this.crmProjection = [];
     }
 
-    async refreshCrmOverlays({ queuedMove = false } = {}) {
+    _needsCrmOverlayRefresh() {
         const crm = this.crmOffline;
-        if (
-            !queuedMove &&
-            !crm.isDegraded() &&
-            !crm.state.entries.length &&
-            !this.crmProjection?.length &&
-            !this.crmReplay &&
-            !this.crmRecoveryProjection()
-        ) {
+        const { entries } = crm.state;
+        return (
+            crm.isDegraded() ||
+            entries.length ||
+            this.crmProjection?.length ||
+            this.crmReplay ||
+            this.crmRecoveryProjection()
+        );
+    }
+
+    async refreshCrmOverlays({ queuedMove = false } = {}) {
+        if (!queuedMove && !this._needsCrmOverlayRefresh()) {
             this.crmOverlayRefresh = undefined;
             return;
         }
+        const crm = this.crmOffline;
         const token = this.crmLoad;
         const root = token && this._getCrmOverlayRoot(token);
         const epoch = crm.owner?.epoch;
@@ -1298,7 +1359,15 @@ export class CrmKanbanModel extends RelationalModel {
                 return;
             }
         }
-        const loadedIds = new Set(root?.records.map(({ resId }) => resId).filter(Number.isInteger));
+        const loadedIds = new Set();
+        for (const records of crmLoadedRecordBatches(root)) {
+            for (const record of records) {
+                const { resId } = toRaw(record);
+                if (Number.isInteger(resId)) {
+                    loadedIds.add(resId);
+                }
+            }
+        }
         const grouped = hasStageGroup(root);
         const team = token.teamId;
         const creates = grouped
@@ -1510,10 +1579,13 @@ export class CrmKanbanModel extends RelationalModel {
                 if (!placement) {
                     continue;
                 }
+                replay.keys.add(key);
+                if (this.offlinePlugin.isKeyedFirstAttempt(key)) {
+                    continue;
+                }
                 const record = this._projectCrmCreate(entry, placement.target, layouts);
                 loaded.set(key, record);
                 creates.set(key, entry);
-                replay.keys.add(key);
                 continue;
             }
             const parent = creates.get(dependency) ?? replay.moves.get(key);
@@ -1768,16 +1840,15 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
 
     async moveRecords(recordIds, refId, targetGroupId) {
         const targetGroup = this.groups.find((group) => group.id === targetGroupId);
-        // the leads that change stage, i.e. the ones not already in the target group
-        const movedLeads = this.records.filter(
-            (r) => recordIds.includes(r.id) && r.group !== targetGroup
+        const movedLead = this.records.find(
+            (record) => recordIds.includes(record.id) && record.group !== targetGroup
         );
 
         const result = await super.moveRecords(...arguments);
 
-        if (result !== false && targetGroup && movedLeads.length && hasStageGroup(this)) {
+        if (result !== false && targetGroup && movedLead && hasStageGroup(this)) {
             // a single message, even when several leads were moved at once
-            const recordId = result?.crmStageRecordId ?? movedLeads[0].resId;
+            const recordId = result?.crmStageRecordId ?? movedLead.resId;
             if (recordId && !this.model.crmOffline?.isDegraded()) {
                 await checkRainbowmanMessage(this.model.orm, this.model.effect, recordId);
             }
@@ -1790,12 +1861,9 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
             return super._moveRecords(...arguments);
         }
         if (!crm.isPhoneOrApp() && !crm.isDegraded()) {
-            const selected = new Set(recordIds);
             if (
                 recordIds.some((id) => crm.pendingCreate(id)) ||
-                toRaw(this).records.some(
-                    ({ id, crmPlaceholder }) => crmPlaceholder && selected.has(id)
-                )
+                hasDraggedCrmPlaceholder(this, recordIds)
             ) {
                 this.model.notification.add(getCrmOfflineReason("pending_create"), {
                     type: "warning",
@@ -1826,10 +1894,7 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
             this !== this.model.root ||
             !hasStageGroup(this) ||
             !target?.value ||
-            !records.length ||
-            records.some((record) => !record) ||
-            new Set(records).size !== records.length ||
-            (placeholder && records.length !== 1)
+            hasInvalidCrmDropSelection(records, placeholder)
         ) {
             this.model.crmOffline.announce("not_available");
             return false;

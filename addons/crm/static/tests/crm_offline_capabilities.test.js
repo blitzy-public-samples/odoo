@@ -665,17 +665,6 @@ class LostWizard extends models.Model {
 }
 defineModels([Stage, CapabilityLead, LostReason, LostWizard]);
 
-onRpc("/web/webclient/load_menus", async function (request) {
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    if (request.headers.get(ownerHeader) !== "1") {
-        return;
-    }
-    const { db, userId } = MockServer.state;
-    return Response.json(await this.loadMenus(), {
-        headers: { [ownerHeader]: JSON.stringify([db, userId]) },
-    });
-});
-
 let releaseCapabilityScope;
 beforeEach(() => {
     const { localStorage, Storage } = browser;
@@ -695,14 +684,6 @@ beforeEach(() => {
 });
 
 function bindCapabilityOwner() {
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    onRpc("/web/webclient/load_menus", async (request) => {
-        if (request.headers.get(ownerHeader) === "1") {
-            return Response.json(await MockServer.current.loadMenus(), {
-                headers: { [ownerHeader]: JSON.stringify([session.db, user.userId]) },
-            });
-        }
-    });
     const factory = window.indexedDB;
     const crypto = Reflect.get(globals, "crypto", window);
     const { BroadcastChannel } = window;

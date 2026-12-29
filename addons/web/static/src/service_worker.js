@@ -114,21 +114,12 @@ const isResourceList = (list) => Array.isArray(list) && list.length <= maxBootAs
 
 async function readShell(response, owner) {
     const url = new URL(response.url);
-    if (
-        !isInsideScope(url) ||
-        isDebugAssets(url) ||
-        !response.ok ||
-        !response.headers.get("content-type")?.startsWith("text/html")
-    ) {
+    if (!isShellResponse(response, url)) {
         return null;
     }
     const html = await response.text();
-    const match = sessionAssignment.exec(html);
-    if (!match || !htmlStart.test(html) || !html.includes(eagerMenus)) {
-        return null;
-    }
-    const session = JSON.parse(match[1]);
-    if (!session?.is_internal_user || !matchesDatabase(url, session.db)) {
+    const session = readShellSession(html, url);
+    if (!session) {
         return null;
     }
     delete session.browser_cache_secret;
@@ -176,21 +167,7 @@ function hasManifestShape(value) {
         return false;
     }
     const assets = bootAssets(value.url, value.assets, declaredShellAssets(value));
-    return (
-        sameResources(
-            assets?.map(({ url }) => url),
-            value.resources
-        ) &&
-        assets.length === value.assets.length &&
-        assets.every(({ url, kind }, i) => {
-            const saved = value.assets[i];
-            return (
-                url === saved.url &&
-                kind === saved.kind &&
-                (saved.source === undefined || isId(saved.source))
-            );
-        })
-    );
+    return matchesManifestInventory(assets, value);
 }
 
 async function readManifest(epoch, generation) {
@@ -247,12 +224,10 @@ async function recordOfflineClient(cache, id, binding) {
 
 async function offlineNavigation(event, url, cache, owner, previous) {
     const clientId = replacementId(event);
-    if (
-        !owner ||
-        isDebugAssets(url) ||
-        !matchesDatabase(url, owner.db) ||
-        (previous && (previous.denied || previous.epoch !== owner.epoch))
-    ) {
+    if (!owner || isDebugAssets(url) || !matchesDatabase(url, owner.db)) {
+        return null;
+    }
+    if (previous && (previous.denied || previous.epoch !== owner.epoch)) {
         return null;
     }
     const { epoch } = owner;
@@ -261,10 +236,16 @@ async function offlineNavigation(event, url, cache, owner, previous) {
     }
     const ready = await journal.getBootReadiness(homepageURL, epoch);
     const generation = ready?.generation;
-    if (!isId(generation) || (await redirectFenceAt(epoch, ready.registryHash))) {
+    if (!isId(generation)) {
         return null;
     }
-    const manifest = await readReadyManifest(epoch, ready, owner);
+    const [redirectedAt, manifest] = await Promise.all([
+        redirectFenceAt(epoch, ready.registryHash),
+        readReadyManifest(epoch, ready, owner),
+    ]);
+    if (redirectedAt) {
+        return null;
+    }
     if (!manifest || !(await allResourcesPresent(epoch, generation, manifest.assets))) {
         await journal.invalidateBootReadiness(homepageURL, epoch, generation);
         return null;
@@ -433,29 +414,6 @@ function loadClientInventory() {
         inventoryTask = null;
     });
     return inventoryTask;
-}
-
-const fetchErrorMessages = [
-    "Failed to fetch", // Chromium
-    "Load failed", // WebKit
-    "NetworkError when attempting to fetch resource.", // Firefox
-];
-
-async function displayOfflinePage(event, url, requestError) {
-    if (
-        event.request.method === "GET" &&
-        event.request.mode === "navigate" &&
-        requestError instanceof TypeError &&
-        fetchErrorMessages.includes(requestError.message)
-    ) {
-        const response = await offlineDocument(event, url).catch(() =>
-            getCached(offLineURL).catch(() => null)
-        );
-        if (response) {
-            return response;
-        }
-    }
-    throw requestError;
 }
 
 async function readClientBinding(id, scope) {
@@ -798,6 +756,29 @@ async function reapGenerations(cache, epoch, keys, live, inUse, referenced) {
     );
 }
 
+const fetchErrorMessages = [
+    "Failed to fetch", // Chromium
+    "Load failed", // WebKit
+    "NetworkError when attempting to fetch resource.", // Firefox
+];
+
+async function displayOfflinePage(event, url, requestError) {
+    if (
+        event.request.method === "GET" &&
+        event.request.mode === "navigate" &&
+        requestError instanceof TypeError &&
+        fetchErrorMessages.includes(requestError.message)
+    ) {
+        const response = await offlineDocument(event, url).catch(() =>
+            getCached(offLineURL).catch(() => null)
+        );
+        if (response) {
+            return response;
+        }
+    }
+    throw requestError;
+}
+
 function captureNavigation(event, url, network) {
     if (!isInsideScope(url) || url.pathname === offLineURL) {
         return;
@@ -1059,20 +1040,69 @@ const waitingMessage = async (message, clientId = false, { signal } = {}) => {
     });
 };
 
+function isShellResponse(response, url) {
+    return (
+        isInsideScope(url) &&
+        !isDebugAssets(url) &&
+        response.ok &&
+        response.headers.get("content-type")?.startsWith("text/html")
+    );
+}
+
+function readShellSession(html, url) {
+    const match = sessionAssignment.exec(html);
+    if (!match || !htmlStart.test(html) || !html.includes(eagerMenus)) {
+        return null;
+    }
+    const session = JSON.parse(match[1]);
+    return session?.is_internal_user && matchesDatabase(url, session.db) ? session : null;
+}
+
+function matchesManifestAsset({ url, kind }, saved) {
+    return (
+        url === saved.url &&
+        kind === saved.kind &&
+        (saved.source === undefined || isId(saved.source))
+    );
+}
+
+function matchesManifestInventory(assets, value) {
+    return (
+        sameResources(
+            assets?.map(({ url }) => url),
+            value.resources
+        ) &&
+        assets.length === value.assets.length &&
+        assets.every((asset, i) => matchesManifestAsset(asset, value.assets[i]))
+    );
+}
+
+function hasBootAssetOrigin(url) {
+    return (
+        url.origin === self.location.origin &&
+        /^https?:$/.test(url.protocol) &&
+        !url.username &&
+        !url.password
+    );
+}
+
+function isBootAssetPath(path) {
+    return (
+        !/^\/(?:crm\/offline|mail\/(?:store|message|thread))(?:\/|$)/.test(path) &&
+        !/^\/web\/(?:action|binary|content|dataset|image|session)(?:\/|$)/.test(path) &&
+        !/^\/web\/webclient\/(?:load_menus|translations)(?:\/|$)/.test(path) &&
+        !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+    );
+}
+
 function assetURL(value, base) {
     try {
         const url = new URL(value, base);
         const path = decodeURIComponent(url.pathname);
         url.hash = "";
-        return url.origin === self.location.origin &&
-            /^https?:$/.test(url.protocol) &&
-            !url.username &&
-            !url.password &&
+        return hasBootAssetOrigin(url) &&
             !url.searchParams.has("access_token") &&
-            !/^\/(?:crm\/offline|mail\/(?:store|message|thread)|web\/(?:action|binary|content|dataset|image|session|webclient\/(?:load_menus|translations)))(?:\/|$)/.test(
-                path
-            ) &&
-            !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+            isBootAssetPath(path)
             ? url.href
             : null;
     } catch {
@@ -1160,6 +1190,24 @@ function onlineShellBinding(epoch, { declarations, registryHash }) {
     return { epoch, scope: homepageURL, registryHash, declarations };
 }
 
+function matchesDeclaredAssetType(kind, previous) {
+    return (
+        !previous ||
+        kind === previous ||
+        destinations(previous).includes(kind) ||
+        destinations(kind).includes(previous)
+    );
+}
+
+function isBootAsset(url, kind, base) {
+    return (
+        typeof url === "string" &&
+        typeof kind === "string" &&
+        (kind === "css" || Object.hasOwn(assetTypes, kind)) &&
+        assetURL(url, base) === url
+    );
+}
+
 function bootAssets(base, assets, declarations) {
     const byURL = new Map();
     for (const list of [assets, declarations]) {
@@ -1170,14 +1218,8 @@ function bootAssets(base, assets, declarations) {
             const previous = byURL.get(url);
             if (
                 (parsed && ++count > maxBootAssets) ||
-                typeof url !== "string" ||
-                typeof kind !== "string" ||
-                (kind !== "css" && !Object.hasOwn(assetTypes, kind)) ||
-                assetURL(url, base) !== url ||
-                (previous &&
-                    kind !== previous &&
-                    !destinations(previous).includes(kind) &&
-                    !destinations(kind).includes(previous))
+                !isBootAsset(url, kind, base) ||
+                !matchesDeclaredAssetType(kind, previous)
             ) {
                 return null;
             }
@@ -1580,34 +1622,51 @@ function verifySessionCopy(copy, trusted) {
     );
 }
 
+function matchesShellOwner(candidate, db, uid, epoch) {
+    return (
+        candidate &&
+        candidate.db === db &&
+        candidate.uid === uid &&
+        (!candidate.priorEpoch || candidate.priorEpoch === epoch)
+    );
+}
+
 async function bindShell(source, owner, sessionInfo) {
     const { epoch, db, uid } = owner;
+    let candidate = await candidates.get(source.id);
+    if (!candidate && !sessionInfo) {
+        return null;
+    }
     const saved = await priorBinding({ clientId: source.id }, epoch);
     if (saved && (saved.epoch !== epoch || hasOfflineBinding(saved))) {
         return null;
     }
-    let candidate = await candidates.get(source.id);
     if (!candidate && sessionInfo && !(await redirectFenceAt(epoch, sessionInfo.registry_hash))) {
         const response = await fetch(source.url, { cache: "no-store", redirect: "error" });
         if (!response.redirected && response.url) {
             candidate = await readShell(response, owner);
         }
     }
-    if (
-        !candidate ||
-        candidate.db !== db ||
-        candidate.uid !== uid ||
-        (candidate.priorEpoch && candidate.priorEpoch !== epoch) ||
-        (sessionInfo && !verifySessionCopy(sessionInfo, candidate.sessionInfo)) ||
-        !(await isCurrentEpoch(epoch)) ||
-        (await redirectFenceAt(epoch, candidate.registryHash))
-    ) {
+    if (!matchesShellOwner(candidate, db, uid, epoch)) {
+        return null;
+    }
+    if (sessionInfo && !verifySessionCopy(sessionInfo, candidate.sessionInfo)) {
+        return null;
+    }
+    if (!(await isCurrentEpoch(epoch)) || (await redirectFenceAt(epoch, candidate.registryHash))) {
+        return null;
+    }
+    const binding = onlineShellBinding(epoch, candidate);
+    const unchanged = equalSessionValue(saved, binding);
+    candidate.priorEpoch = epoch;
+    if (unchanged && !sessionInfo) {
         return null;
     }
     const cache = await caches.open(cacheName);
-    candidate.priorEpoch = epoch;
-    await cache.put(clientKey(source.id), jsonResponse(onlineShellBinding(epoch, candidate)));
-    await reapClients(cache, source.id).catch(() => null);
+    if (!unchanged) {
+        await cache.put(clientKey(source.id), jsonResponse(binding));
+        await reapClients(cache, source.id).catch(() => null);
+    }
     if (sessionInfo) {
         candidate = {
             ...candidate,
@@ -1624,13 +1683,13 @@ async function preparePrecache(source, url, { epoch, assets, urls, requestId }) 
     const sessionInfo = sessions.get(key);
     sessions.delete(key);
     const owner = await journal.getActiveOwner();
-    if (
-        owner?.epoch !== epoch ||
-        !isInsideScope(url) ||
-        isDebugAssets(url) ||
-        !matchesDatabase(url, owner.db) ||
-        !sessionInfo
-    ) {
+    if (owner?.epoch !== epoch) {
+        return null;
+    }
+    if (!isInsideScope(url) || isDebugAssets(url) || !matchesDatabase(url, owner.db)) {
+        return null;
+    }
+    if (!sessionInfo) {
         return null;
     }
     const pending = candidates.get(source.id);

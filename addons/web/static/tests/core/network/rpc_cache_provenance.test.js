@@ -19,6 +19,7 @@ import {
     getRPCDiskReference,
     getRPCReadToken,
     isRetiredRPCRead,
+    lockCacheIndexedDB,
     observeRPCCacheCallbackCopy,
     observeRPCDiskReads,
     readCachedRPC,
@@ -69,6 +70,160 @@ const KEY = "lead";
 const MAX_AGE = 1000;
 const SAVED = { lead: { id: 1, name: "Saved" } };
 const UPDATED = { lead: { id: 1, name: "Updated" } };
+
+const LockedNativeDB = lockCacheIndexedDB(IndexedDB);
+
+function lockedDBs(count) {
+    const name = `hoot-cache-lock-${crypto.randomUUID()}`;
+    after(() => new IndexedDB(name, 1).deleteDatabase());
+    return Array.from({ length: count }, () => new LockedNativeDB(name, 1));
+}
+
+for (const mutation of ["upgrade", "deletion", "registry reset"]) {
+    test(`Cache ${mutation} waits for an open connection and precedes later reads`, async () => {
+        const [reader, writer, peer] = lockedDBs(3);
+        await reader.write(TABLE, KEY, SAVED);
+        await Promise.all([writer.read(TABLE, KEY), peer.read(TABLE, KEY)]);
+
+        const reading = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const search = reader.search(TABLE, async () => {
+            reading.resolve();
+            await release.promise;
+            return true;
+        });
+        after(release.resolve);
+        await reading.promise;
+
+        const queued = Promise.withResolvers();
+        const later = Promise.withResolvers();
+        let waiting = false;
+        patchWithCleanup(browser.navigator.locks, {
+            request(name, options, callback) {
+                const request = super.request(name, options, callback);
+                if (name === `idb-access:${reader.name}`) {
+                    if (options.mode === "exclusive") {
+                        queued.resolve("exclusive");
+                    } else if (waiting) {
+                        later.resolve();
+                    }
+                }
+                return request;
+            },
+        });
+        patchWithCleanup(browser.indexedDB, {
+            open(name, version) {
+                const request = super.open(name, version);
+                if (mutation === "upgrade" && name === reader.name && version !== undefined) {
+                    queued.resolve("native upgrade");
+                    request.addEventListener("success", () => expect.step("mutated"));
+                }
+                return request;
+            },
+            deleteDatabase(name) {
+                const request = super.deleteDatabase(name);
+                if (name === reader.name) {
+                    queued.resolve("native deletion");
+                    request.addEventListener("success", () => expect.step("mutated"));
+                }
+                return request;
+            },
+        });
+        let change;
+        if (mutation === "upgrade") {
+            change = writer.write("new-table", KEY, UPDATED);
+        } else if (mutation === "registry reset") {
+            change = new LockedNativeDB(reader.name, 2).read(VERSION_TABLE, VERSION_KEY);
+        } else {
+            change = writer.deleteDatabase();
+        }
+        const first = await queued.promise;
+        expect(first).toBe("exclusive");
+        waiting = true;
+        const read = peer.read(TABLE, KEY).then((value) => {
+            expect.step("read");
+            return value;
+        });
+        if (first === "exclusive") {
+            await later.promise;
+        }
+        expect.verifySteps([]);
+        release.resolve();
+        expect(await search).toEqual([{ key: KEY, value: SAVED }]);
+        const result = await change;
+        if (mutation === "registry reset") {
+            expect(result).toBe(2);
+        }
+        expect(await read).toEqual(mutation === "upgrade" ? SAVED : undefined);
+        expect.verifySteps(["mutated", "read"]);
+    });
+}
+
+test("A queued cache upgrade rechecks tables created by another instance", async () => {
+    const [first, second] = lockedDBs(2);
+    await first.write(TABLE, KEY, SAVED);
+    await second.read(TABLE, KEY);
+    const secondRequest = Promise.withResolvers();
+    let exclusive = 0;
+    patchWithCleanup(browser.navigator.locks, {
+        async request(name, options, callback) {
+            if (name === `idb-access:${first.name}` && options.mode === "exclusive") {
+                if (++exclusive === 1) {
+                    await secondRequest.promise;
+                } else {
+                    secondRequest.resolve();
+                }
+            }
+            return super.request(name, options, callback);
+        },
+    });
+    let versionedOpens = 0;
+    patchWithCleanup(browser.indexedDB, {
+        open(name, version) {
+            if (name === first.name && version !== undefined) {
+                versionedOpens++;
+            }
+            return super.open(name, version);
+        },
+    });
+    await Promise.all([
+        first.write("new-table", KEY, SAVED),
+        second.write("new-table", "another", UPDATED),
+    ]);
+    expect(exclusive).toBe(2);
+    expect(versionedOpens).toBe(1);
+    expect(await first.read("new-table", [KEY, "another"])).toEqual([
+        { key: KEY, value: SAVED },
+        { key: "another", value: UPDATED },
+    ]);
+});
+
+test("A write that adds a cache table retains native quota error handling", async () => {
+    const [db] = lockedDBs(1);
+    await db.read(TABLE, KEY);
+    patchWithCleanup(db, {
+        async _write() {
+            throw new DOMException("Full", "QuotaExceededError");
+        },
+    });
+    await expect(db.write("new-table", KEY, SAVED)).rejects.toThrow(IDBQuotaExceededError);
+    expect(await db.read("new-table", KEY)).toBe(undefined);
+});
+
+for (const locks of [undefined, "inactive"]) {
+    test(`Cache reads and writes settle with ${locks ? "an inactive document" : "no Web Locks"}`, async () => {
+        patchWithCleanup(browser.navigator, {
+            locks: locks && {
+                request: () => Promise.reject(new DOMException("Inactive", "InvalidStateError")),
+            },
+        });
+        const [db] = lockedDBs(1);
+        await db.write(TABLE, KEY, SAVED);
+        expect(await db.read(TABLE, KEY)).toEqual(locks ? undefined : SAVED);
+        await db.deleteDatabase();
+        expect(await db.read(TABLE, KEY)).toBe(undefined);
+    });
+}
 
 function makeCache({ nativeDisk = false, version = 1, name = "rpc-cache-provenance" } = {}) {
     freezeTime();

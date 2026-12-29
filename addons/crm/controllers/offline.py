@@ -14,7 +14,6 @@ from time import monotonic
 from urllib.parse import unquote
 from uuid import uuid4
 
-from markupsafe import Markup
 from psycopg2 import Error as DatabaseError
 from psycopg2 import IntegrityError
 from werkzeug.exceptions import (
@@ -48,43 +47,14 @@ from odoo.tools import SQL, file_open, hmac
 from odoo.tools.sql import table_exists
 
 from odoo.addons.mail.controllers.thread import ThreadController
+from odoo.addons.mail.controllers.webclient import WebclientController
 from odoo.addons.mail.models.mail_message import _image_dataurl
+from odoo.addons.mail.tools.discuss import Store
 from odoo.addons.utm.models.utm_mixin import UtmMixin
 from odoo.addons.web.controllers.dataset import DataSet
-from odoo.addons.web.controllers.home import Home
 from odoo.addons.web.models.models import PENDING_ATTACHMENTS_KEY, UnlinkBlockedError
 
 _CRM_WORKER_SCOPE = '/scoped_app/crm'
-_EAGER_MENUS = re.compile(
-    r'(^[ \t]*odoo\.reloadMenus = \(\) => fetch\(menuURL, \{ cache: "no-store" \}\)'
-    r'\.then\(res => res\.json\(\)\);)\n'
-    r'^[ \t]*odoo\.loadMenusPromise = odoo\.reloadMenus\(\);[ \t]*$',
-    re.MULTILINE,
-)
-_SCOPED_EAGER_MENUS = r'''\1
-                    {
-                        const reloadMenus = odoo.reloadMenus;
-                        odoo.reloadMenus = () => {
-                            if (document.documentElement.hasAttribute("data-odoo-offline-epoch")) {
-                                return null;
-                            }
-                            if (!window.isSecureContext) {
-                                return reloadMenus();
-                            }
-                            const response = fetch(menuURL, {
-                                cache: "no-store",
-                                mode: "same-origin",
-                                redirect: "error",
-                                headers: { "X-Odoo-Menu-Owner": "1" },
-                            });
-                            const menus = response.then(res => res.json());
-                            void menus.catch(() => null);
-                            odoo.scopedMenuBootstrap = { menus, response };
-                            return menus;
-                        };
-                        odoo.loadMenusPromise = odoo.reloadMenus();
-                        odoo.reloadMenus = reloadMenus;
-                    }'''
 _PROTOCOL_VERSION = 1
 _MAX_ID = 2**31 - 1
 _UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
@@ -481,10 +451,18 @@ class _Operation:
             if row['res_ids'] == {} and _refusal_reason(exc) == 'target':
                 _related_refusal(exc)
             if isinstance(exc, _ActivityAlreadyDone):
+                span.fields.update(replay=True, rejection_class=_ActivityAlreadyDone.__name__)
                 span.emit(f'refused:{_STATE}')
                 return False
-            code = _guard_refusal_code(exc) if isinstance(exc, OfflineOperationRefused) else _INVALID
-            span.emit(f'refused:{code}')
+            if isinstance(exc, OfflineOperationRefused):
+                rejection_class = OfflineOperationRefused.__name__
+                event = f'refused:{_guard_refusal_code(exc)}'
+            else:
+                family = (row['rejection_code'] or '').partition(':')[0]
+                rejection_class = _RECORDED_ERRORS.get(family, UserError).__name__
+                event = f'rejected:{rejection_class}'
+            span.fields.update(replay=True, rejection_class=rejection_class)
+            span.emit(event)
             raise _fenced_refusal(exc, self.key, replay=True, rejected=True)
         recorded_ids = row['res_ids'] or {}
         ids = _readable_ids(_effective_env(self.env, self.kind, self.kwargs), recorded_ids)
@@ -663,6 +641,50 @@ def _readable_ids(env, targets):
             visible = set()
         result[model] = [record_id for record_id in ids if record_id in visible]
     return result
+
+
+def _filter_crm_chatter_attachments(env, as_dict):
+    data = as_dict()
+    scheduled_ids = {
+        message_id
+        for thread in data.get('mail.thread', ()) if thread['model'] == 'crm.lead'
+        for message_id in thread.get('scheduledMessages', ())
+    }
+    relations = []
+    crm_ids = set()
+    for model, field, thread_model_field in (
+        ('mail.thread', 'attachments', 'model'),
+        ('mail.message', 'attachment_ids', 'model'),
+        ('mail.activity', 'attachment_ids', 'res_model'),
+        ('mail.scheduled.message', 'attachment_ids', None),
+    ):
+        for row in data.get(model, ()):
+            if not (ids := row.get(field)):
+                continue
+            relations.append((row, field))
+            is_crm = row.get(thread_model_field) == 'crm.lead' if thread_model_field else row['id'] in scheduled_ids
+            if is_crm:
+                crm_ids.update(ids)
+    if not crm_ids:
+        return data
+
+    attachment_rows = data.get('ir.attachment', ())
+    materialized_ids = crm_ids.intersection(row['id'] for row in attachment_rows)
+    try:
+        env.companies  # Validate the company selection even on a read-cache hit.
+        records = env['ir.attachment'].with_context(active_test=False).browse(materialized_ids)
+        readable_ids = records._filtered_access('read').ids
+    except (AccessError, MissingError):
+        readable_ids = ()
+    denied = crm_ids.difference(readable_ids)
+    if denied:
+        if attachments := [row for row in attachment_rows if row['id'] not in denied]:
+            data['ir.attachment'] = attachments
+        else:
+            data.pop('ir.attachment', None)
+        for row, field in relations:
+            row[field] = [attachment_id for attachment_id in row[field] if attachment_id not in denied]
+    return data
 
 
 def _missing_record(env):
@@ -1048,6 +1070,8 @@ _TRACED_MODULES = frozenset({
     'event_crm_sale', 'gamification_sale_crm', 'mass_mailing_crm_sms', 'test_event_full', 'test_website_modules',
     'website_crm_iap_reveal', 'website_crm_livechat', 'website_customer', 'website_event_crm', 'website_partnership',
 })
+# These stock hooks pass ordinary notifications through without sending SMS.
+# Registries that can send SMS on the guarded path are refused below.
 _SMS_NOTIFICATION_HOOKS = {
     'odoo.addons.sms.models.mail_thread': {'message_post', '_notify_thread', '_notify_thread_by_sms', '_get_notify_valid_parameters'},
     'odoo.addons.sms.models.mail_followers': {'_get_recipient_data'},
@@ -1367,7 +1391,8 @@ def _hook_effects(env, pending, origin_models, allowed, rules):
         if hook in visited_hooks:
             continue
         visited_hooks.add(hook)
-        if model not in env or (model in origin_models and _untrusted_method(env.registry[model], method, allowed)):
+        if model not in env or ((model in origin_models or method == '_notify_thread_by_sms')
+                                and _untrusted_method(env.registry[model], method, allowed)):
             return None
         if method == '_notify_thread_by_sms' and 'sms' in env['res.users']._fields['notification_type'].get_values(env):
             return None
@@ -1543,7 +1568,7 @@ def _intent_hooks(operation):
         post = operation.args[1]
         if post.get('attachment_ids'):
             yield 'ir.attachment', 'write'
-        if _image_dataurl.search(post.get('body', '')):
+        if operation.intake == 'online' and _image_dataurl.search(post.get('body', '')):
             yield 'ir.attachment', 'create'
         if post.get('partner_emails') or post.get('partner_cc_emails'):
             yield 'res.partner', 'create'
@@ -1650,14 +1675,31 @@ def _offline_log_path(path):
     return None
 
 
+def _redact_metrics_access_log(record, method, version):
+    method = method if method in ('GET', 'HEAD', 'POST', 'OPTIONS') else 'other'
+    version = version if version in ('HTTP/1.0', 'HTTP/1.1') else 'HTTP/?'
+    record.http_request_line = f'{method} {_METRICS_PATH} {version}'
+    phase = record.msg.partition(' ')[0]
+    prefix = f'{phase} ' if phase in ('[REQ]', '[100]', '[RES]') else ''
+    record.msg = record.colored_message = (
+        f'{prefix}"{record.http_request_line}" {record.http_response_status} {record.http_response_body} '
+        f'{record.query_count} {record.query_time:.3f} {record.remaining_time:.3f} {record.cursor_mode}'
+    )
+    record.remote_addr = record.ident = '-'
+    record.args = ()
+
+
 def _filter_offline_access_log(record):
-    _, _, rest = getattr(record, 'http_request_line', '').partition(' ')
-    target, _, _ = rest.partition(' ')
+    method, _, rest = getattr(record, 'http_request_line', '').partition(' ')
+    target, _, version = rest.partition(' ')
     path = _offline_log_path(unquote(target.partition('?')[0].partition('#')[0]))
-    if path is not None:
+    if path == _METRICS_PATH:
+        _redact_metrics_access_log(record, method, version)
+    elif path is not None:
         record.http_request_line = record.http_request_line.replace(target, path, 1)
         record.msg = record.msg.partition('\n')[0].replace(target, path, 1)
         record.colored_message = record.colored_message.partition('\n')[0].replace(target, path, 1)
+    if path is not None:
         record.http_headers = ()
         record.exc_info = record.exc_text = record.stack_info = None
     return True
@@ -1749,23 +1791,6 @@ def _offline_write_cursor(_controller, _rule, _args):
     return False
 
 
-class CrmOfflineHome(Home):
-
-    @http.route()
-    def web_client(self, s_action=None, **kw):
-        response = super().web_client(s_action, **kw)
-        if isinstance(response, http.Response) and response.template == 'web.webclient_bootstrap':
-            # Dispatch calls render on the wrapped response, not on its facade.
-            wrapped = response._wrapped__
-            render = wrapped.render
-
-            def render_with_menu_proof():
-                return Markup(_EAGER_MENUS.sub(_SCOPED_EAGER_MENUS, render(), count=1))
-
-            wrapped.render = render_with_menu_proof
-        return response
-
-
 class CrmOfflineDataSet(DataSet):
 
     @http.route('/crm/offline/call_kw/<path:path>', type='jsonrpc', auth='user', methods=['POST'], readonly=_offline_write_cursor)
@@ -1797,12 +1822,20 @@ class CrmOfflineDataSet(DataSet):
         return self.call_button('crm.lead.lost', 'action_lost_reason_apply', [[wizard['id']]], {'context': context})
 
     @http.route(_READY_PATH, type='jsonrpc', auth='user', methods=['POST'], readonly=_offline_write_cursor)
-    def offline_ready(self, owner=None):
+    def offline_ready(self, owner=None, menu_snapshot=False):
         request.future_response.headers.set('Cache-Control', 'no-store')
         _reject_implicit_options()
         env = request.env(su=False)
         _require_internal(env, owner)
-        return _readiness(env)
+        report = _readiness(env)
+        if menu_snapshot is True:
+            debug = request.session.debug
+            report['menu_snapshot'] = {
+                'owner': _owner(env),
+                'debug': bool(debug),
+                'menus': env['ir.ui.menu'].load_web_menus(debug),
+            }
+        return report
 
 
 class CrmOfflineThreadController(ThreadController):
@@ -1819,6 +1852,27 @@ class CrmOfflineThreadController(ThreadController):
             return self.mail_message_post(model, *args, **kwargs)
         finally:
             request.env = env
+
+
+class CrmOfflineChatterController(WebclientController):
+
+    def _process_request_loop(self, store, fetch_params):
+        env = request.env(su=False)
+        internal = env.user._is_internal()
+        if internal:
+            store._format_fields = partial(self._format_readable_chatter_fields, store._format_fields)
+        super()._process_request_loop(store, fetch_params)
+        if internal:
+            store.as_dict = partial(_filter_crm_chatter_attachments, env, store.as_dict)
+
+    @staticmethod
+    def _format_readable_chatter_fields(format_fields, fields, records=None, fields_params=None):
+        field_list = format_fields(fields, records, fields_params)
+        if fields == '_store_thread_fields' and records._name == 'crm.lead':
+            for field in field_list:
+                if isinstance(field, Store.Many) and field.field_name == 'activities':
+                    field.value = lambda thread, load=field.value: load(thread).sudo(False)._filtered_access('read')
+        return field_list
 
 
 class CrmOfflineController(http.Controller):

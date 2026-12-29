@@ -779,6 +779,7 @@ def run_p2(run_dir, fixtures, seeds, *, observer, open_smoke=None, smoke_prerequ
                                            cwd=fixtures.run_dir, env=fixtures.environment, text=True).strip()
     _write(directory, 'plan.json', {'pin': PIN, 'revision': revision, 'postgres': postgres, 'pg_dump': dump_version,
                                     'upgrade_timeout_seconds': _UPGRADE_TIMEOUT,
+                                    'python_hash_seed': fixtures.environment['PYTHONHASHSEED'],
                                     'mask_scope': 'Matching row IDs and observed clock cells within each upgrade window, '
                                                   'shifted by one minute for the autovacuum schedule.'})
     configurations = {preset: _fixture(directory / preset, fixtures, seeds[preset], observer, open_smoke, revision,

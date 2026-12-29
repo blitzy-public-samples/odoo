@@ -578,6 +578,57 @@ async function checkPendingChoiceWrite({ journal, owner, offline, storage, table
     }
 }
 
+test("Action cache invalidation clears live and legacy choices without re-clearing retired tables", async () => {
+    const [identity] = OWNERS;
+    setupStores(identity);
+    const pageRegistry = new Registry();
+    const scope = pageModule("@web/core/offline/offline_scope", {
+        "@web/core/network/rpc": { rpc, rpcBus: new EventBus() },
+        "@web/core/registry": { registry: pageRegistry },
+    });
+    after(scope.retainOfflineMenuScope());
+    const journal = await scope.getOfflineJournal();
+    const { owner: previous } = await journal.activateOwner(identity);
+    await journal.endOwner(previous.epoch);
+    const responseStart = browser.performance.now();
+    patchWithCleanup(browser.performance, {
+        getEntriesByType(type) {
+            return type === "navigation" ? [{ responseStart }] : super.getEntriesByType(type);
+        },
+    });
+    const owner = await scope.registerOnlineOwner();
+    const storage = new NativeIndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
+    const liveTables = [many2xTable(owner, [1, 2]), many2xTable(owner, [2, 1]), `many2x_${MODEL}`];
+    const retiredTable = many2xTable(previous, [1, 2]);
+    for (const table of [...liveTables, retiredTable]) {
+        await storage.write(table, RECORD, "Saved choice");
+    }
+
+    const { OfflinePlugin: ScopedOfflinePlugin } = pageModule("@web/core/offline/offline_plugin", {
+        "@web/core/offline/offline_scope": scope,
+        "@web/core/registry": { registry: pageRegistry },
+        "@web/core/services": { services: { add() {} } },
+    });
+    ScopedOfflinePlugin.sequence = OfflinePlugin.sequence - 1;
+    patchWithCleanup(services, {
+        items() {
+            return super
+                .items()
+                .map((plugin) => (plugin === OfflinePlugin ? ScopedOfflinePlugin : plugin));
+        },
+    });
+    await makeTestApp();
+    getService(OfflinePlugin)._idb = storage;
+    rpcBus.trigger("CLEAR-CACHES", "/web/action/load");
+    for (const table of liveTables) {
+        expect(await storage.read(table, RECORD)).toBe(undefined);
+    }
+    expect(await storage.read(retiredTable, RECORD)).toBe("Saved choice");
+
+    rpcBus.trigger("CLEAR-CACHES");
+    expect(await storage.read(retiredTable, RECORD)).toBe(undefined);
+});
+
 async function checkConcurrentVisits({ owner, offline, storage }) {
     const action = ACTION + 1;
     const table = visitedTable(owner);
@@ -959,21 +1010,18 @@ async function checkRootChoices({ owner, offline, storage }) {
 
 const MENU_URL = "/web/webclient/load_menus";
 
-function holdMenuFetch({ scoped = true } = {}) {
+function holdMenuFetch() {
     const requested = Promise.withResolvers();
     const response = Promise.withResolvers();
-    const currentOwner = JSON.stringify([session.db, user.userId]);
     onRpc(MENU_URL, (request) => {
-        expect(request.headers.get("X-Odoo-Menu-Owner")).toBe(scoped ? "1" : null);
+        expect(request.method).toBe("GET");
+        expect(request.headers.has("X-Odoo-Menu-Owner")).toBe(false);
         expect.step("fetch menus");
         requested.resolve();
         return response.promise;
     });
-    function reply(value, proof = currentOwner, status = 200) {
+    function reply(value, status = 200) {
         const headers = { "Content-Type": "application/json" };
-        if (proof !== null) {
-            headers["X-Odoo-Menu-Owner"] = proof;
-        }
         response.resolve(new Response(JSON.stringify(value), { headers, status }));
     }
     after(() => reply(menus("Online")));
@@ -981,15 +1029,15 @@ function holdMenuFetch({ scoped = true } = {}) {
 }
 
 function watchMenuWrites(OfflineMenuDB) {
-    const done = Promise.withResolvers();
+    const saved = Promise.withResolvers();
     patchWithCleanup(OfflineMenuDB.prototype, {
         async write(...args) {
             expect.step("store menus");
             await super.write(...args);
-            done.resolve();
+            saved.resolve();
         },
     });
-    return done.promise;
+    return saved.promise;
 }
 
 function menuStore(version = session.registry_hash) {
@@ -1098,53 +1146,48 @@ for (const [index, identity] of OWNERS.entries()) {
         await storeMenus(store, key, owner, cached);
         await storeMenus(store, otherKey, owner, other);
         const fetch = holdMenuFetch();
-        const stored = watchMenuWrites(scope.OfflineMenuDB);
+        const written = watchMenuWrites(scope.OfflineMenuDB);
         const app = await makeTestApp();
         await fetch.requested;
         const menu = getService("menu");
         expect(menu.getMenu(RECORD)).toEqual(cached[RECORD]);
         expect(menu.getApps()).toEqual([cached[RECORD]]);
-        app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
+        const refreshed = menus("Refreshed");
+        const updated = Promise.withResolvers();
+        app.env.bus.addEventListener("MENUS:APP-CHANGED", updated.resolve, { once: true });
         expect.verifySteps(["fetch menus"]);
 
-        const changed = index !== 1;
-        const refreshed = changed ? menus("Refreshed") : cached;
         fetch.reply(refreshed);
-        if (changed) {
-            await stored;
-        } else {
-            await animationFrame();
-        }
+        await updated.promise;
         expect(menu.getMenu(RECORD)).toEqual(refreshed[RECORD]);
         expect(menu.getApps()).toEqual([refreshed[RECORD]]);
+        await written;
         await expectStoredMenus(store, key, owner, refreshed);
         await expectStoredMenus(store, otherKey, owner, other);
-        expect.verifySteps(changed ? ["menus changed", "store menus"] : []);
+        expect.verifySteps(["store menus"]);
     });
 }
 
-for (const [label, eagerReply, proof] of [
+for (const [label, eagerReply] of [
     ["identical eager JSON", "identical"],
-    ["changed eager JSON and matching proof", "changed"],
-    ["changed eager JSON and missing proof", "changed", null],
-    [
-        "changed eager JSON and mismatched proof",
-        "changed",
-        JSON.stringify([OWNERS[1].db, OWNERS[1].uid]),
-    ],
+    ["changed eager JSON", "changed"],
     ["empty eager JSON", "empty"],
     ["a failed eager reply", "failed"],
 ]) {
     test(`A warm boot publishes saved menus before handling ${label}`, async () => {
         const [identity] = OWNERS;
         const cached = menus(identity.label);
-        const fresh = menus("Scoped refresh");
+        const fresh = menus("Native eager refresh");
+        const refreshed = Promise.withResolvers();
         await setupMenuStores(identity);
         const scope = menuPage({
             wrapStart: (start) => async (env, services) => {
                 const menu = await start(env, services);
                 expect(menu.getApps()).toEqual([cached[RECORD]]);
-                env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
+                env.bus.addEventListener("MENUS:APP-CHANGED", () => {
+                    expect.step("menus changed");
+                    refreshed.resolve();
+                });
                 return menu;
             },
         });
@@ -1166,7 +1209,7 @@ for (const [label, eagerReply, proof] of [
         });
         const eagerValue = {
             identical: cached,
-            changed: menus("Unproved eager reply"),
+            changed: fresh,
             empty: null,
         };
         const eager =
@@ -1175,9 +1218,8 @@ for (const [label, eagerReply, proof] of [
                 : Promise.resolve(eagerValue[eagerReply]);
         void eager.catch(() => null);
         patchWithCleanup(odoo, { loadMenusPromise: eager });
-        const fetch = holdMenuFetch();
+        holdMenuFetch().reply(fresh);
         const written = watchMenuWrites(scope.OfflineMenuDB);
-        fetch.reply(fresh, proof);
         let mounted = false;
         const mounting = makeTestApp().then(() => {
             mounted = true;
@@ -1189,25 +1231,24 @@ for (const [label, eagerReply, proof] of [
         release.resolve();
         await mounting;
         const changed = eagerReply === "changed";
-        const accepted = changed && proof === undefined;
         if (changed) {
-            await fetch.requested;
-        }
-        if (accepted) {
+            await refreshed.promise;
             await written;
         } else {
             await animationFrame();
         }
-        const expected = accepted ? fresh : cached;
-        expect(getService("menu").getApps()).toEqual([expected[RECORD]]);
+        const expected = changed ? fresh : cached;
+        const menu = getService("menu");
+        expect(menu.getApps()).toEqual([expected[RECORD]]);
+        if (eagerReply === "identical") {
+            expect(
+                await menu.prepareOfflineSnapshot(owner, session.registry_hash, () => true, {
+                    refresh: false,
+                })
+            ).toBe(null);
+        }
         await expectStoredMenus(store, key, owner, expected);
-        expect.verifySteps(
-            accepted
-                ? ["fetch menus", "menus changed", "store menus"]
-                : changed
-                ? ["fetch menus"]
-                : []
-        );
+        expect.verifySteps(changed ? ["menus changed", "store menus"] : []);
     });
 }
 
@@ -1258,7 +1299,7 @@ for (const [label, foreign, debug, oldRegistry] of [
             },
         });
         const fetch = holdMenuFetch();
-        const stored = watchMenuWrites(scope.OfflineMenuDB);
+        const written = watchMenuWrites(scope.OfflineMenuDB);
         let mounted = false;
         const mounting = makeTestApp().then((app) => {
             mounted = true;
@@ -1273,15 +1314,17 @@ for (const [label, foreign, debug, oldRegistry] of [
         const online = menus("Online");
         fetch.reply(online);
         await mounting;
-        await stored;
         expect(getService("menu").getApps()).toEqual([online[RECORD]]);
-        await expectStoredMenus(store, key, owner, online);
-        if (oldRegistry) {
-            expect(await store.read(TABLE, otherModeKey)).toBe(undefined);
-            expect(await store.read(VERSION_TABLE, otherModeKey)).toBe(undefined);
-        } else {
-            await expectStoredMenus(store, otherModeKey, otherModeOwner, wrong);
-        }
+        await written;
+        expect(await scope.offlineBootChecks.get("web.menus")()).toBe(true);
+        const currentStore = menuStore();
+        await expectStoredMenus(currentStore, key, owner, online);
+        expect(await currentStore.read(TABLE, otherModeKey)).toBe(
+            oldRegistry ? undefined : JSON.stringify(wrong)
+        );
+        expect(await currentStore.read(VERSION_TABLE, otherModeKey)).toEqual(
+            oldRegistry ? undefined : menuStamp(otherModeOwner, registryHash)
+        );
         expect.verifySteps(["fetch menus", "store menus"]);
     });
 }
@@ -1312,12 +1355,12 @@ for (const [label, otherKey] of [
         await fetch.requested;
         await animationFrame();
         expect(mounted).toBe(false);
-        const fresh = menus("Authorized network menu");
+        const fresh = menus("Live network menu");
         fetch.reply(fresh);
         await mounting;
-        await written;
 
         expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+        await written;
         expect(await check()).toBe(true);
         await expectStoredMenus(store, menuKey(owner), owner, fresh);
         await expectStoredMenus(store, otherKey, owner, wrong);
@@ -1350,159 +1393,200 @@ test("Menu purge uses the ended owner's keys and leaves other epochs alone", asy
     await expectStoredMenus(store, foreign, owner, payload);
 });
 
-const [menuOwner, otherMenuUser, otherMenuDb] = OWNERS;
-const matchingMenuProof = JSON.stringify([menuOwner.db, menuOwner.uid]);
-const otherUserMenuProof = JSON.stringify([otherMenuUser.db, otherMenuUser.uid]);
-const missingMenuProof = "Menu reply has no owner proof";
-const mismatchedMenuProof = "Menu reply belongs to a different owner";
+const [menuOwner] = OWNERS;
 
-async function startScopedMenuFetch() {
+async function startNativeMenuFetch() {
     await makeMockServer();
-    const response = fetch(MENU_URL, { headers: { "X-Odoo-Menu-Owner": "1" } });
-    const menus = response.then((reply) => reply.json());
-    patchWithCleanup(odoo, { loadMenusPromise: menus, scopedMenuBootstrap: { menus, response } });
-    return { menus };
+    const eager = fetch(MENU_URL, { cache: "no-store" }).then((reply) => {
+        expect(reply.headers.has("X-Odoo-Menu-Owner")).toBe(false);
+        return reply.json();
+    });
+    patchWithCleanup(odoo, { loadMenusPromise: eager });
+    return { eager };
 }
 
-for (const [label, cached, proof, error] of [
-    ["a cold start", false, matchingMenuProof],
-    ["a warm start with changed menus", true, matchingMenuProof],
-    ["a cold start with missing proof", false, null, missingMenuProof],
-    ["a cold start with malformed proof", false, "[", missingMenuProof],
-    [
-        "a cold start with another database's proof",
-        false,
-        JSON.stringify([otherMenuDb.db, otherMenuDb.uid]),
-        mismatchedMenuProof,
-    ],
-    ["a warm start with another user's proof", true, otherUserMenuProof],
-]) {
-    test(`The opted-in eager reply is the only menu request on ${label}`, async () => {
+for (const existing of ["none", "verified", "unverified"]) {
+    test(`The native eager GET is the only request with a ${existing} menu cache entry`, async () => {
         await setupMenuStores(menuOwner);
         const network = holdMenuFetch();
-        const { menus: eager } = await startScopedMenuFetch();
+        const { eager } = await startNativeMenuFetch();
         await network.requested;
-        const scope = menuPage({
-            wrapStart:
-                (start) =>
-                async (...args) => {
-                    if (error) {
-                        await expect(start(...args)).rejects.toThrow(error);
-                        return {};
-                    }
-                    return start(...args);
-                },
-        });
+        const scope = menuPage();
         const store = menuStore();
         const key = menuKey(menuOwner);
-        const saved = menus("Previously verified");
-        if (cached) {
+        const saved = menus("Previously saved");
+        const verified = existing === "verified";
+        let stamp;
+        if (existing !== "none") {
             const owner = await scope.registerOnlineOwner();
-            await storeMenus(store, key, owner, saved);
+            stamp = menuStamp(owner);
+            if (!verified) {
+                delete stamp.ownerVerified;
+            }
+            await store.write(TABLE, key, JSON.stringify(saved));
+            await store.write(VERSION_TABLE, key, stamp);
         }
         const written = watchMenuWrites(scope.OfflineMenuDB);
         const mounting = makeTestApp();
-        if (cached) {
-            await mounting;
+        let refreshed;
+        if (verified) {
+            const app = await mounting;
             expect(getService("menu").getApps()).toEqual([saved[RECORD]]);
+            refreshed = Promise.withResolvers();
+            app.env.bus.addEventListener("MENUS:APP-CHANGED", refreshed.resolve, { once: true });
         }
 
-        const fresh = menus("Same response as the proof");
-        network.reply(fresh, proof);
+        const fresh = menus("Native menu response");
+        network.reply(fresh);
         expect(await eager).toEqual(fresh);
         await mounting;
-        const accepted = proof === matchingMenuProof;
-        if (accepted) {
-            await written;
-        } else {
-            await animationFrame();
-        }
-        const owner = await scope.getActiveOwner();
-        if (accepted || cached) {
-            const expected = accepted ? fresh : saved;
-            expect(getService("menu").getApps()).toEqual([expected[RECORD]]);
-            await expectStoredMenus(store, key, owner, expected);
-        } else {
-            expect(await store.read(TABLE, key)).toBe(undefined);
-        }
-        expect.verifySteps(accepted ? ["fetch menus", "store menus"] : ["fetch menus"]);
+        await refreshed?.promise;
+        expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+        await written;
+        const owner = scope.getBoundOfflineOwner();
+        expect(await scope.offlineBootChecks.get("web.menus")()).toBe(true);
+        await expectStoredMenus(store, key, owner, fresh);
+        expect(await store.getAllKeys(TABLE)).toEqual([key]);
+        expect(odoo.scopedMenuBootstrap).toBe(undefined);
+        expect.verifySteps(["fetch menus", "store menus"]);
     });
 }
 
-for (const [label, proof, error] of [
-    ["matching owner", matchingMenuProof],
-    ["missing proof", null, missingMenuProof],
-    ["invalid JSON", "[", missingMenuProof],
-    [
-        "invalid owner fields",
-        JSON.stringify([menuOwner.db, String(menuOwner.uid)]),
-        missingMenuProof,
-    ],
-    ["another user", otherUserMenuProof, mismatchedMenuProof],
-    ["another database", JSON.stringify([otherMenuDb.db, otherMenuDb.uid]), mismatchedMenuProof],
-]) {
-    test(`An owner-backed shell ignores eager JSON and checks the scoped response with ${label}`, async () => {
-        await setupMenuStores(menuOwner);
-        const eager = Promise.withResolvers();
-        after(() => eager.resolve(menus("Eager menu")));
-        patchWithCleanup(odoo, { loadMenusPromise: eager.promise });
-        const scope = menuPage({
-            wrapStart:
-                (start) =>
-                async (...args) => {
-                    if (error) {
-                        await expect(start(...args)).rejects.toThrow(error);
-                        return {};
-                    }
-                    return start(...args);
-                },
-        });
-        await openJournal(scope);
-        const owner = await scope.registerOnlineOwner();
-        const store = menuStore();
-        const key = menuKey(owner);
-        const legacy = menus("Pre-proof menu");
-        const legacyStamp = { epoch: owner.epoch, registryHash: session.registry_hash };
-        await store.write(TABLE, key, JSON.stringify(legacy));
-        await store.write(VERSION_TABLE, key, legacyStamp);
-        const check = scope.offlineBootChecks.get("web.menus");
-        expect(await check()).toBe(false);
-
-        const network = holdMenuFetch();
-        const written = watchMenuWrites(scope.OfflineMenuDB);
-        let mounted = false;
-        const mounting = makeTestApp().then(() => {
-            mounted = true;
-        });
-        await network.requested;
-        eager.resolve(menus("Eager menu"));
-        await animationFrame();
-        expect(mounted).toBe(false);
-
-        const fresh = menus("Scoped network menu");
-        network.reply(fresh, proof);
-        await mounting;
-        expect((await scope.getActiveOwner()).epoch).toBe(owner.epoch);
-        if (error) {
-            expect(await store.read(TABLE, key)).toBe(JSON.stringify(legacy));
-            expect(await store.read(VERSION_TABLE, key)).toEqual(legacyStamp);
-        } else {
-            expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
-            await written;
-            await expectStoredMenus(store, key, owner, fresh);
-        }
-        expect(await check()).toBe(!error);
-        expect.verifySteps(error ? ["fetch menus"] : ["fetch menus", "store menus"]);
-    });
-}
-
-test("A first scoped boot binds before requesting proven menus", async () => {
+test("First-boot readiness saves its snapshot even after the native reply is cached", async () => {
     setupStores(menuOwner);
     const scope = menuPage();
+    const owner = await scope.registerOnlineOwner();
+    const live = menus("Native eager response");
+    patchWithCleanup(odoo, { loadMenusPromise: Promise.resolve(live) });
+    const written = watchMenuWrites(scope.OfflineMenuDB);
+    await makeTestApp();
+    const menu = getService("menu");
+    const prepare = (refresh = false) =>
+        menu.prepareOfflineSnapshot(owner, session.registry_hash, () => true, { refresh });
+    const snapshot = {
+        owner: `${owner.db}:${owner.uid}`,
+        debug: false,
+        menus: menus("Authenticated first-boot response"),
+    };
+    await written;
+    await expectStoredMenus(menuStore(), menuKey(owner), owner, live);
+    await (
+        await prepare()
+    )(snapshot);
+    expect(await scope.offlineBootChecks.get("web.menus")()).toBe(true);
+    await expectStoredMenus(menuStore(), menuKey(owner), owner, snapshot.menus);
+
+    const fresh = menus("Authenticated reconnect response");
+    await (
+        await prepare(true)
+    )({ ...snapshot, menus: fresh });
+    await expectStoredMenus(menuStore(), menuKey(owner), owner, fresh);
+    expect(menu.getApps()).toEqual([live[RECORD]]);
+    expect.verifySteps(["store menus", "store menus", "store menus"]);
+});
+
+test("A late native boot reply cannot overwrite an authenticated readiness snapshot", async () => {
+    await setupMenuStores(menuOwner);
+    const scope = menuPage();
+    const owner = await scope.registerOnlineOwner();
+    const store = menuStore();
+    const key = menuKey(owner);
+    const cached = menus("Previously saved menus");
+    await storeMenus(store, key, owner, cached);
+    const network = holdMenuFetch();
+    watchMenuWrites(scope.OfflineMenuDB);
+    const app = await makeTestApp();
+    const menu = getService("menu");
+    await network.requested;
+    const snapshot = menus("New authenticated menus");
+    const save = await menu.prepareOfflineSnapshot(owner, session.registry_hash, () => true, {
+        refresh: true,
+    });
+    await save({ owner: `${owner.db}:${owner.uid}`, debug: false, menus: snapshot });
+    const refreshed = Promise.withResolvers();
+    app.env.bus.addEventListener("MENUS:APP-CHANGED", refreshed.resolve, { once: true });
+    const live = menus("Late native menus");
+    network.reply(live);
+    await refreshed.promise;
+    expect(menu.getApps()).toEqual([live[RECORD]]);
+    await expectStoredMenus(store, key, owner, snapshot);
+    expect.verifySteps(["fetch menus", "store menus"]);
+});
+
+for (const reason of [
+    "different user",
+    "different database",
+    "different debug partition",
+    "invalid menu tree",
+    "superseded check",
+    "changed cache version",
+    "ended epoch",
+]) {
+    test(`A readiness snapshot cannot write: ${reason}`, async () => {
+        await setupMenuStores(menuOwner);
+        const scope = menuPage();
+        const owner = await scope.registerOnlineOwner();
+        const live = menus("Live");
+        patchWithCleanup(odoo, { loadMenusPromise: Promise.resolve(live) });
+        const written = watchMenuWrites(scope.OfflineMenuDB);
+        await makeTestApp();
+        await written;
+        let current = true;
+        const save = await getService("menu").prepareOfflineSnapshot(
+            owner,
+            session.registry_hash,
+            () => current,
+            { refresh: false }
+        );
+        const snapshot = { owner: `${owner.db}:${owner.uid}`, debug: false, menus: menus("Late") };
+        const store = menuStore();
+        let version = session.registry_hash;
+        switch (reason) {
+            case "different user":
+                snapshot.owner = `${owner.db}:${owner.uid + 1}`;
+                break;
+            case "different database":
+                snapshot.owner = `${owner.db}_other:${owner.uid}`;
+                break;
+            case "different debug partition":
+                snapshot.debug = true;
+                break;
+            case "invalid menu tree":
+                snapshot.menus = {};
+                break;
+            case "superseded check":
+                current = false;
+                break;
+            case "changed cache version":
+                version = "new-menu-version";
+                await store.write(VERSION_TABLE, VERSION_KEY, version);
+                break;
+            case "ended epoch":
+                await scope.endOfflineOwner();
+                break;
+        }
+        await save(snapshot);
+        expect(await store.read(VERSION_TABLE, VERSION_KEY)).toBe(version);
+        const ended = reason === "ended epoch";
+        expect(await store.read(VERSION_TABLE, menuKey(owner))).toEqual(
+            ended ? undefined : menuStamp(owner)
+        );
+        expect(await store.read(TABLE, menuKey(owner))).toBe(
+            ended ? undefined : JSON.stringify(live)
+        );
+        expect.verifySteps(
+            reason === "changed cache version" ? ["store menus", "store menus"] : ["store menus"]
+        );
+    });
+}
+
+test("A first scoped boot binds before using its native fallback GET", async () => {
+    await setupMenuStores(menuOwner);
+    const scope = menuPage();
     expect(scope.getBoundOfflineOwner()).toBe(null);
-    const fresh = menus("Authorized network menu");
+    const fresh = menus("Live network menu");
     const fetch = holdMenuFetch();
-    const stored = watchMenuWrites(scope.OfflineMenuDB);
+    const written = watchMenuWrites(scope.OfflineMenuDB);
     const mounting = makeTestApp();
     await fetch.requested;
     const owner = scope.getBoundOfflineOwner();
@@ -1510,7 +1594,7 @@ test("A first scoped boot binds before requesting proven menus", async () => {
     fetch.reply(fresh);
     await mounting;
     expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
-    await stored;
+    await written;
     await expectStoredMenus(menuStore(), menuKey(owner), owner, fresh);
     expect.verifySteps(["fetch menus", "store menus"]);
 });
@@ -1535,11 +1619,11 @@ test("An ordinary unbound page uses eager JSON and reloads without owner proof",
     const menu = getService("menu");
     expect(menu.getApps()).toEqual([initial[RECORD]]);
     expect.verifySteps([]);
-    const fetch = holdMenuFetch({ scoped: false });
+    const fetch = holdMenuFetch();
     const reload = menu.reload();
     await fetch.requested;
     const fresh = menus("Ordinary reload");
-    fetch.reply(fresh, null);
+    fetch.reply(fresh);
     await reload;
     expect(menu.getApps()).toEqual([fresh[RECORD]]);
     expect(journalOpens).toBe(0);
@@ -1573,7 +1657,7 @@ for (const [label, openError, canLoadMenus] of [
         patchWithCleanup(odoo, { isReady: false, loadMenusPromise: Promise.resolve(initial) });
         scope.captureOnlineOwner();
         expect(scope.hasOfflineChoiceOwner()).toBe(true);
-        const fetch = holdMenuFetch({ scoped: false });
+        const fetch = holdMenuFetch();
         await makeTestApp();
         const menu = getService("menu");
         expect(menu.getApps()).toEqual(canLoadMenus ? [initial[RECORD]] : []);
@@ -1583,16 +1667,16 @@ for (const [label, openError, canLoadMenus] of [
             const reload = menu.reload();
             await fetch.requested;
             const updated = menus("Ordinary reload");
-            fetch.reply(updated, null);
+            fetch.reply(updated);
             await reload;
             expect(menu.getApps()).toEqual([updated[RECORD]]);
             expect.verifySteps(["fetch menus"]);
 
-            const next = holdMenuFetch({ scoped: false });
+            const next = holdMenuFetch();
             const pending = menu.reload();
             await next.requested;
             await scope.endOfflineOwner("session_expired");
-            next.reply(updated, null);
+            next.reply(updated);
             await pending;
             expect(menu.getApps()).toEqual([]);
             expect.verifySteps(["fetch menus"]);
@@ -1600,53 +1684,33 @@ for (const [label, openError, canLoadMenus] of [
     });
 }
 
-for (const [label, proof, error, status] of [
-    ["matching proof", matchingMenuProof],
-    ["missing proof", null, missingMenuProof],
-    ["malformed proof", "[", missingMenuProof],
-    ["another user's proof", otherUserMenuProof, mismatchedMenuProof],
-    ["a failed HTTP reply", matchingMenuProof, "Error while fetching menus", 503],
-]) {
-    test(`Storage denial uses the single opted-in eager request with ${label}`, async () => {
-        const databaseName = setupStores(menuOwner);
-        const scope = menuPage({
-            wrapStart:
-                (start) =>
-                async (...args) => {
-                    if (error) {
-                        await expect(start(...args)).rejects.toThrow(error);
-                        return {};
-                    }
-                    return start(...args);
-                },
-        });
-        patchWithCleanup(browser.indexedDB, {
-            open(name, ...args) {
-                if (name === "offline_queue") {
-                    throw new DOMException("Journal access denied", "SecurityError");
-                }
-                if (name === "webclient_menu" || name === databaseName("webclient_menu")) {
-                    expect.step("open menu cache");
-                }
-                return super.open(name, ...args);
-            },
-        });
-        watchMenuWrites(scope.OfflineMenuDB);
-        const network = holdMenuFetch();
-        const { menus: eager } = await startScopedMenuFetch();
-        await network.requested;
-        const payload = menus("Opted-in menus without durable storage");
-        const mounting = makeTestApp();
-        network.reply(payload, proof, status);
-        expect(await eager).toEqual(payload);
-        await mounting;
-        if (!error) {
-            expect(getService("menu").getApps()).toEqual([payload[RECORD]]);
-        }
-        expect(scope.getBoundOfflineOwner()).toBe(null);
-        expect.verifySteps(["fetch menus"]);
+test("Storage denial uses the single native eager request without opening the menu cache", async () => {
+    const databaseName = setupStores(menuOwner);
+    const scope = menuPage();
+    patchWithCleanup(browser.indexedDB, {
+        open(name, ...args) {
+            if (name === "offline_queue") {
+                throw new DOMException("Journal access denied", "SecurityError");
+            }
+            if (name === "webclient_menu" || name === databaseName("webclient_menu")) {
+                expect.step("open menu cache");
+            }
+            return super.open(name, ...args);
+        },
     });
-}
+    watchMenuWrites(scope.OfflineMenuDB);
+    const network = holdMenuFetch();
+    const { eager } = await startNativeMenuFetch();
+    await network.requested;
+    const payload = menus("Live menus without durable storage");
+    const mounting = makeTestApp();
+    network.reply(payload);
+    expect(await eager).toEqual(payload);
+    await mounting;
+    expect(getService("menu").getApps()).toEqual([payload[RECORD]]);
+    expect(scope.getBoundOfflineOwner()).toBe(null);
+    expect.verifySteps(["fetch menus"]);
+});
 
 for (const prebound of [false, true]) {
     test(`An ordinary page accepts its reply when an owner binds ${
@@ -1671,7 +1735,7 @@ for (const prebound of [false, true]) {
             },
         });
         patchWithCleanup(odoo, { loadMenusPromise: null });
-        const fetch = holdMenuFetch({ scoped: false });
+        const fetch = holdMenuFetch();
         const mounting = makeTestApp();
         await fetch.requested;
         if (!prebound) {
@@ -1682,68 +1746,63 @@ for (const prebound of [false, true]) {
             uid: menuOwner.uid,
         });
         const fresh = menus("Ordinary menu");
-        fetch.reply(fresh, null);
+        fetch.reply(fresh);
         await mounting;
         const menu = getService("menu");
         expect(menu.getApps()).toEqual([fresh[RECORD]]);
         expect.verifySteps(["fetch menus"]);
 
-        const next = holdMenuFetch({ scoped: false });
+        const next = holdMenuFetch();
         const reloading = menu.reload();
         await next.requested;
         watchingCache = false;
         await scope.endOfflineOwner();
-        next.reply(menus("Late ordinary reload"), null);
+        next.reply(menus("Late ordinary reload"));
         await reloading;
         expect(menu.getApps()).toEqual([]);
         expect.verifySteps(["fetch menus"]);
     });
 }
 
-for (const [label, proof, error] of [
-    ["missing proof", null, missingMenuProof],
-    ["mismatched proof", otherUserMenuProof, mismatchedMenuProof],
-]) {
-    test(`Refresh and explicit reload retain proven menus with ${label}`, async () => {
-        await setupMenuStores(menuOwner);
-        const scope = menuPage();
-        await openJournal(scope);
-        const owner = await scope.registerOnlineOwner();
-        const store = menuStore();
-        const key = menuKey(owner);
-        const cached = menus("Proven menu");
-        const unverified = menus("Unverified menu");
-        await storeMenus(store, key, owner, cached);
-        const refresh = holdMenuFetch();
-        const app = await makeTestApp();
-        const menu = getService("menu");
-        app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
-        expect(menu.getApps()).toEqual([cached[RECORD]]);
-        await refresh.requested;
-        refresh.reply(unverified, proof);
-        await animationFrame();
-        expect(menu.getApps()).toEqual([cached[RECORD]]);
+test("A failed refresh or reload leaves the scoped cache and visible menus unchanged", async () => {
+    await setupMenuStores(menuOwner);
+    const scope = menuPage();
+    await openJournal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const store = menuStore();
+    const key = menuKey(owner);
+    const cached = menus("Verified saved menu");
+    const fresh = menus("Reloaded menu");
+    await storeMenus(store, key, owner, cached);
+    watchMenuWrites(scope.OfflineMenuDB);
+    const refresh = holdMenuFetch();
+    const app = await makeTestApp();
+    const menu = getService("menu");
+    app.env.bus.addEventListener("MENUS:APP-CHANGED", () => expect.step("menus changed"));
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
+    await refresh.requested;
+    refresh.reply(fresh, 503);
+    await animationFrame();
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
 
-        const next = holdMenuFetch();
-        const reloading = menu.reload();
-        await next.requested;
-        next.reply(unverified, proof);
-        await expect(reloading).rejects.toThrow(error);
-        expect(menu.getApps()).toEqual([cached[RECORD]]);
+    const next = holdMenuFetch();
+    const reloading = menu.reload();
+    await next.requested;
+    next.reply(fresh, 503);
+    await expect(reloading).rejects.toThrow("Error while fetching menus");
+    expect(menu.getApps()).toEqual([cached[RECORD]]);
 
-        const accepted = holdMenuFetch();
-        const reloadingFresh = menu.reload();
-        await accepted.requested;
-        const fresh = menus("Reloaded menu");
-        accepted.reply(fresh);
-        await reloadingFresh;
-        expect(menu.getApps()).toEqual([fresh[RECORD]]);
-        await expectStoredMenus(store, key, owner, cached);
-        expect.verifySteps(["fetch menus", "fetch menus", "fetch menus", "menus changed"]);
-    });
-}
+    const accepted = holdMenuFetch();
+    const reloadingFresh = menu.reload();
+    await accepted.requested;
+    accepted.reply(fresh);
+    await reloadingFresh;
+    expect(menu.getApps()).toEqual([fresh[RECORD]]);
+    await expectStoredMenus(store, key, owner, cached);
+    expect.verifySteps(["fetch menus", "fetch menus", "fetch menus", "menus changed"]);
+});
 
-test("A changed eager reply cannot trigger a scoped request after the saved menu's epoch ends", async () => {
+test("A late eager update cannot restore menus after the saved menu's epoch ends", async () => {
     await setupMenuStores(menuOwner);
     const scope = menuPage();
     const journal = await openJournal(scope);
@@ -1767,6 +1826,31 @@ test("A changed eager reply cannot trigger a scoped request after the saved menu
     expect(menu.getApps()).toEqual([]);
     expect(menu.getMenu(RECORD)).toBe(undefined);
     expect.verifySteps([]);
+});
+
+test("Ending the owner as the native update publishes prevents its background save", async () => {
+    await setupMenuStores(menuOwner);
+    const scope = menuPage();
+    const owner = await scope.registerOnlineOwner();
+    const store = menuStore();
+    const key = menuKey(owner);
+    await storeMenus(store, key, owner, menus("Saved menus"));
+    const network = holdMenuFetch();
+    watchMenuWrites(scope.OfflineMenuDB);
+    const app = await makeTestApp();
+    await network.requested;
+    const ended = Promise.withResolvers();
+    app.env.bus.addEventListener(
+        "MENUS:APP-CHANGED",
+        () => ended.resolve(scope.endOfflineOwner()),
+        { once: true }
+    );
+    network.reply(menus("New menus"));
+    await ended.promise;
+    expect(await store.read(TABLE, key)).toBe(undefined);
+    expect(await store.read(VERSION_TABLE, key)).toBe(undefined);
+    expect(getService("menu").getApps()).toEqual([]);
+    expect.verifySteps(["fetch menus"]);
 });
 
 test("A prebound menu is withheld before its pending refresh answers", async () => {
@@ -1798,6 +1882,29 @@ test("A prebound menu is withheld before its pending refresh answers", async () 
     expect(menu.getApps()).toEqual([]);
     expect(await store.read(TABLE, menuKey(owner))).toBe(undefined);
     expect.verifySteps(["fetch menus"]);
+});
+
+test("A marked offline boot uses only the active epoch's saved menus", async () => {
+    const [identity, otherIdentity] = OWNERS;
+    await setupMenuStores(identity);
+    mockLocation.assign("/odoo");
+    const scope = menuPage();
+    await openJournal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const store = menuStore();
+    const saved = menus("Saved for this owner");
+    await storeMenus(store, menuKey(owner), owner, saved);
+    await storeMenus(store, menuKey(otherIdentity), owner, menus("Saved for another owner"));
+    const attribute = "data-odoo-offline-epoch";
+    document.documentElement.setAttribute(attribute, owner.epoch);
+    after(() => document.documentElement.removeAttribute(attribute));
+    holdMenuFetch();
+    patchWithCleanup(odoo, { loadMenusPromise: Promise.resolve(menus("Not saved offline")) });
+    watchMenuWrites(scope.OfflineMenuDB);
+
+    await makeTestApp();
+    expect(getService("menu").getApps()).toEqual([saved[RECORD]]);
+    expect.verifySteps([]);
 });
 
 for (const newer of [false, true]) {
@@ -1878,7 +1985,7 @@ test("A menu reload cannot publish after its captured owner ends", async () => {
 for (const [label, cached, eager] of [
     ["cache-hit", true, false],
     ["cache-miss", false, false],
-    ["opted-in eager cache-hit", true, true],
+    ["native eager cache-hit", true, true],
 ]) {
     test(`A stale ${label} menu response cannot publish or write`, async () => {
         const [identity, otherIdentity] = OWNERS;
@@ -1896,7 +2003,7 @@ for (const [label, cached, eager] of [
         }
         const fetch = holdMenuFetch();
         if (eager) {
-            await startScopedMenuFetch();
+            await startNativeMenuFetch();
         }
         watchMenuWrites(scope.OfflineMenuDB);
         const mounting = makeTestApp();

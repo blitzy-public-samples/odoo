@@ -119,6 +119,13 @@
         </xpath>
     </t>
 
+    <t t-inherit="mail.Thread.loadOlder" t-inherit-mode="extension">
+        <xpath expr="//button" position="attributes">
+            <attribute name="t-att-data-available-offline">this.crmCanLoadOlderOffline ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">this.crmCanLoadOlderOffline ? 'recovery' : undefined</attribute>
+        </xpath>
+    </t>
+
     <t t-name="crm.OfflineHistoryGaps">
         <p t-foreach="gaps" t-as="gap" t-key="gap.lower"
            class="o_crm_offline_helper o_crm_offline_history_gap card mt-2 ms-5 me-2 p-3 text-start" role="status">

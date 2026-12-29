@@ -97,6 +97,7 @@ class Variant:
     desktop: bool = False
     offline_only: bool = False
     pipeline: bool = False
+    positional_diagnostic: bool = False
 
     @property
     def route(self):
@@ -322,7 +323,9 @@ async def _collect(action, *, primary=False):
 
 _ACK_CHECKS = ('committed_applies', 'duplicate_answers', 'delivered_acknowledgements')
 _DEPENDENCY_CHECKS = ('pending_placeholder', 'atomic_rewrite', 'committed_target')
-_V7_GESTURE_UNAVAILABLE = 'Both builds drop the whole selection in one stage. No supported drag specifies a stage per card.'
+_V7_GESTURE_UNAVAILABLE = (
+    'A kanban drop sends the whole selection to one stage. No supported gesture sends different stages in one save.'
+)
 
 
 class _PrimaryAssertions:
@@ -511,10 +514,11 @@ class _Ui:
         if prefill_login:
             params['login'] = login
         query = urlencode(params)
-        self.open('/web/login?' + query, 'input[name=login]')
-        self.edit('input[name=login]', login)
-        self.edit('input[name=password]', password)
-        self.click('form button[type=submit]')
+        form = 'form.oe_login_form'
+        self.open('/web/login?' + query, f'{form} input[name=login]')
+        self.edit(f'{form} input[name=login]', login)
+        self.edit(f'{form} input[name=password]', password)
+        self.click(f'{form} button[type=submit]')
         self.wait(f'Boolean({self._find(".o_web_client")})', timeout=timeout)
 
     def pipeline(self):
@@ -1028,6 +1032,7 @@ def _ordinary_action(ui, variant, *, offline):
                 ui.wait(f'Boolean({saved_pipeline} && {draggable})')
             return ui.drag([name])
         case 'V7':
+            _require(variant.positional_diagnostic, _V7_GESTURE_UNAVAILABLE)
             _positional_move(ui)
         case 'V8' | 'V9':
             if offline:
@@ -2615,6 +2620,28 @@ def _primary_result(result, assertions):
     return result | {'assertions': checks} | ({'supplemental_assertions': supplemental} if supplemental else {})
 
 
+async def _run_primary_diagnostic(open_target, execute, evidence, *, origin, assertions=None):
+    targets = []
+
+    @asynccontextmanager
+    async def open_diagnostic(label, *, arm, viewport):
+        async with open_target(f'{label}-diagnostic', arm=arm, viewport=viewport) as target:
+            targets.append((arm, target.directory))
+            yield target
+
+    result = _result(NOT_RUN, 'The diagnostic did not finish.')
+    try:
+        result = await _collect(lambda: execute(open_diagnostic), primary=True)
+    finally:
+        evidence.update(_primary_result(result, assertions) if assertions is not None else result,
+                        input_origin=origin, qualifies=False, targets=[{
+                            'arm': arm, 'directory': str(directory),
+                            'artifacts': [str(directory / name) for name in (
+                                'target.json', 'network.json', 'transport.json', 'reconnection.json',
+                            ) if (directory / name).is_file()],
+                        } for arm, directory in targets])
+
+
 async def run_primary(open_target, *, isolated_target, enrichment_target, checkpoint_b, checkpoint_c, probes=None, progress=None):
     """Run reconnect cases and pinned controls in separate targets from the same fixture seed.
 
@@ -2627,14 +2654,15 @@ async def run_primary(open_target, *, isolated_target, enrichment_target, checkp
     """
     probes = probes or {}
     checks, exclusions, controls = {}, {}, {}
+    diagnostic_controls = {}
     shared_drag = None
     unmet = {label: _verdict(verdict) for label, verdict in (('B', checkpoint_b), ('C', checkpoint_c))
              if _verdict(verdict) != PASS}
     prerequisites = not unmet
     reason = 'Required checkpoints did not pass: ' + ', '.join(f'{label} ({verdict})' for label, verdict in unmet.items()) + '.'
 
-    async def shared_drag_control():
-        async with isolated_target('V7-pinned-shared-drag', arm='pin-a', viewport=DESKTOP) as target:
+    async def shared_drag_control(open_diagnostic):
+        async with open_diagnostic('V7-pinned-shared-drag', arm='pin-a', viewport=DESKTOP) as target:
             return await _pinned_shared_drag(target)
 
     for cell in COVERAGE:
@@ -2644,40 +2672,45 @@ async def run_primary(open_target, *, isolated_target, enrichment_target, checkp
         assertions = _PrimaryAssertions(cell)
         mixed = cell.variant is None
         positional = not mixed and cell.variant.id == 'V7'
-        probe_name = 'mixed_with_positional_transport' if mixed else 'positional_transport'
-        required_assertions = _PrimaryAssertions(cell) if mixed or positional else assertions
-
-        async def execute(cell=cell, assertions=assertions):
-            if cell.variant is None:
-                return await _i9(open_target, probes, assertions)
-            return await _primary_cell(open_target, cell, assertions, controls=controls)
+        result = None
 
         try:
             if not prerequisites:
                 result = _result(NOT_RUN, reason)
             elif positional or mixed:
-                if positional and shared_drag is None:
-                    shared_drag = await _collect(shared_drag_control, primary=True)
-                diagnostic = _primary_result(await _collect(execute, primary=True), assertions)
-                diagnostics = {probe_name: diagnostic}
-                if positional:
-                    diagnostics['shared_stage_drag'] = shared_drag
-                if mixed and diagnostic['verdict'] == NOT_RUN:
-                    result = _result(NOT_RUN, diagnostic['reason'], diagnostics=diagnostics)
+                gap = f'I9 requires the V7 gesture. {_V7_GESTURE_UNAVAILABLE}' if mixed else _V7_GESTURE_UNAVAILABLE
+                diagnostics = {}
+                result = _result(FAIL, gap, diagnostics=diagnostics,
+                                 multi_destination_drag=_result(NOT_RUN, _V7_GESTURE_UNAVAILABLE,
+                                                                input_origin='required_user_drag'))
+                diagnostic_assertions = _PrimaryAssertions(cell)
+                if mixed:
+                    await _run_primary_diagnostic(
+                        open_target, partial(_i9_positional_diagnostic, probes=probes, assertions=diagnostic_assertions),
+                        diagnostics.setdefault('mixed_with_positional_transport', {}),
+                        origin='mixed_actions_with_direct_orm_web_save_multi_for_v7', assertions=diagnostic_assertions,
+                    )
                 else:
-                    gap = f'I9 requires the V7 gesture. {_V7_GESTURE_UNAVAILABLE}' if mixed else _V7_GESTURE_UNAVAILABLE
-                    result = _result(FAIL, gap, diagnostics=diagnostics,
-                                     multi_destination_drag=_result(NOT_RUN, _V7_GESTURE_UNAVAILABLE))
+                    if shared_drag is None:
+                        shared_drag = diagnostics['shared_stage_drag'] = {}
+                        await _run_primary_diagnostic(isolated_target, shared_drag_control, shared_drag,
+                                                      origin='pinned_user_drag_to_one_stage')
+                    diagnostics['shared_stage_drag'] = shared_drag
+                    probe_cell = replace(cell, variant=replace(cell.variant, positional_diagnostic=True))
+                    await _run_primary_diagnostic(
+                        open_target,
+                        partial(_primary_cell, cell=probe_cell, assertions=diagnostic_assertions, controls=diagnostic_controls),
+                        diagnostics.setdefault('positional_transport', {}),
+                        origin='direct_orm_web_save_multi', assertions=diagnostic_assertions,
+                    )
             else:
-                result = await _collect(execute, primary=True)
+                result = await _collect(partial(_primary_cell, open_target, cell, assertions, controls=controls), primary=True)
         except asyncio.CancelledError:
             if progress is not None:
-                result = _result(FAIL, 'Interrupted before this case finished.')
-                if positional or mixed:
-                    result['diagnostics'] = {probe_name: _primary_result(result, assertions)}
-                progress('matrix', cell.id, _primary_result(result, required_assertions))
+                interrupted = result if result is not None else _result(FAIL, 'Interrupted before this case finished.')
+                progress('matrix', cell.id, _primary_result(interrupted, assertions))
             raise
-        checks[cell.id] = _primary_result(result, required_assertions)
+        checks[cell.id] = _primary_result(result, assertions)
         if progress is not None:
             progress('matrix', cell.id, checks[cell.id])
 
@@ -3975,14 +4008,18 @@ def _history_view(ui):
 
 
 def _f3_load_history(ui, *, capture_id=None):
+    button = ui._find('.o-mail-Thread:not([aria-busy="true"]) button:not(:disabled)', 'Load More')
+    bodies = "[...document.querySelectorAll('.o-mail-Message-body')].map(node => node.textContent.trim()).filter(Boolean)"
     for _ in range(4):
-        notes = _history_view(ui)['notes']
-        if 'Fixture note 01' in notes:
+        page = ui.wait(f'''(() => {{
+            const notes = {bodies};
+            if (notes.includes('Fixture note 01')) return {{complete: true}};
+            if ({button}) return {{count: notes.length, startedAt: Date.now()}};
+            return false;
+        }})()''')
+        if page.get('complete'):
             return
-        started_at = ui.evaluate('Date.now()') if capture_id else None
-        more_notes = f'''[...document.querySelectorAll('.o-mail-Message-body')].filter(node =>
-            node.textContent.trim()).length > {len(notes)}'''
-        button = ui._find('.o-mail-Thread button', 'Load More')
+        more_notes = f'{bodies}.length > {page["count"]}'
         ui.wait(f'''(() => {{
             if ({more_notes}) return true;
             const control = {button};
@@ -3995,9 +4032,10 @@ def _f3_load_history(ui, *, capture_id=None):
             ui.wait(f'''(async () => {{
                 const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
                 const history = await (await crm.getStore())?.getHistory({capture_id});
-                return history?.windows.some(window => window.before && window.savedAt >= {started_at});
+                return history?.windows.some(window => window.before && window.savedAt >= {page["startedAt"]});
             }})()''')
-    _require(False, 'Paging the long history did not reach the oldest fixture note.')
+    _require('Fixture note 01' in _history_view(ui)['notes'],
+             'Paging the long history did not reach the oldest fixture note.')
 
 
 def _f3_capture_facts(ui, lead_id):
@@ -4109,6 +4147,8 @@ lead.env.cr.commit()
                                       reason='Reload did not refresh the saved partial lead, history and activities.')
     for case, screen in (('history', updated), ('partial_history', partial)):
         (target.directory / f'{case}-online.json').write_text(json.dumps(screen, indent=2))
+    await _eventually(lambda: _controlled(ui, '/odoo'), timeout=25,
+                      reason='The root service worker did not control the F3 page before the cut.')
     target.proxy.cut()
     try:
         await asyncio.to_thread(ui.go_degraded)
@@ -4737,49 +4777,199 @@ def _s4_online(ui, path, selector):
         !document.documentElement.hasAttribute('data-odoo-offline-epoch')''', timeout=S4_BATCH_SETUP_SECONDS)
 
 
-def _s4_save(ui, value):
-    ui.edit(f'{_FORM} [name=expected_revenue] input', str(value))
-    ui.evaluate(f'''(() => {{
-        document.addEventListener('click', event => {{
-            if (!event.isTrusted || !event.target.closest({json.dumps(_SAVE)})) return;
-            const started = event.timeStamp;
-            const watcher = new MutationObserver(() => {{
-                const status = document.querySelector({json.dumps(_LIVE)});
-                if (status?.getClientRects().length && status.innerText.includes('Waiting to send:')) {{
-                    window.__crmGateLabelMs = performance.now() - started;
-                    watcher.disconnect();
-                }}
-            }});
-            watcher.observe(document.body, {{subtree: true, childList: true, characterData: true}});
-        }}, {{capture: true, once: true}});
-        return true;
-    }})()''')
-    ui.click(_SAVE)
-    return ui.wait('window.__crmGateLabelMs === undefined ? null : {ms: window.__crmGateLabelMs}')['ms']
+_S4_LABEL_PROBE = r'''((save, status) => {
+    const readLabels = () => {
+        const labels = {visible: [], offscreen: [], hidden: []};
+        for (const node of document.querySelectorAll(status)) {
+            const text = node.textContent.trim();
+            const variant = /^Waiting to send: .+/.test(text) ? 'fields'
+                : text === '1 change waiting to send' ? 'queue'
+                : /^Sending [\d,]+ of [\d,]+$/.test(text) ? 'sending'
+                : text === 'Waiting for the connection.' ? 'connection' : null;
+            if (!variant) continue;
+            const rendered = node.checkVisibility({visibilityProperty: true, opacityProperty: true,
+                                                    contentVisibilityAuto: true});
+            const withinViewport = rendered && [...node.getClientRects()].some(rect =>
+                rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+                rect.left < innerWidth && rect.top < innerHeight);
+            const group = labels[withinViewport ? 'visible' : rendered ? 'offscreen' : 'hidden'];
+            if (!group.includes(variant)) group.push(variant);
+        }
+        return labels;
+    };
+    const waiting = ({visible}) => visible.find(variant => variant === 'fields' || variant === 'queue');
+    const evidence = {trusted_save: false, initial: readLabels(), transitions: []};
+    const sample = window.__crmGateLabelSample = {evidence};
+    if (waiting(evidence.initial)) return false;
+    const control = new AbortController();
+    let watcher, frame;
+    sample.stop = () => {
+        control.abort();
+        watcher?.disconnect();
+        cancelAnimationFrame(frame);
+    };
+    window.addEventListener('click', event => {
+        if (!event.isTrusted || !event.target.closest(save) || evidence.trusted_save) return;
+        evidence.trusted_save = true;
+        let previous = JSON.stringify(evidence.initial);
+        const measure = () => {
+            if (frame !== undefined) return;
+            frame = requestAnimationFrame(() => {
+                frame = undefined;
+                const labels = readLabels();
+                const ms = performance.now() - event.timeStamp;
+                const state = JSON.stringify(labels);
+                if (previous !== state) {
+                    previous = state;
+                    if (evidence.transitions.length < 32) evidence.transitions.push({ms, ...labels});
+                    else evidence.transitions_truncated = true;
+                }
+                const label = waiting(labels);
+                if (label) {
+                    sample.result = {ms, label};
+                    sample.stop();
+                }
+            });
+        };
+        watcher = new MutationObserver(measure);
+        watcher.observe(document.body, {subtree: true, childList: true, characterData: true, attributes: true});
+        window.addEventListener('scroll', measure, {capture: true, passive: true, signal: control.signal});
+        window.addEventListener('resize', measure, {passive: true, signal: control.signal});
+        measure();
+    }, {capture: true, signal: control.signal});
+    return true;
+})'''
+
+
+def _s4_save(ui, lead, value, observation):
+    field = f'{_FORM} [name=expected_revenue] input:not(:disabled):not([readonly])'
+    save = f'{_SAVE}:not(:disabled)'
+    root = _model_root(False)
+    observation['stage'] = 'prepare_save'
+    try:
+        ui.wait(f'''(() => {{
+            const record = {root};
+            const crm = record?.model.crmOffline;
+            return record?.resId === {lead} && !crm?.state.checking && !crm?.state.awaitingScope &&
+                Boolean(crm?.offline.getKeyedIntakeReadiness('crm', crm.isDegraded())?.ready && {ui._find(field)});
+        }})()''')
+        ui.edit(field, str(value), hit_test=True)
+        ui.wait(f'''(() => {{
+            const record = {root};
+            return record?.resId === {lead} && record._getChanges().expected_revenue === {value} &&
+                Boolean({ui._find(save)});
+        }})()''')
+    except TimeoutError as error:
+        message = 'The saved lead did not reach an editable, ready Save state.'
+        raise EvidenceUnavailable(message) from error
+
+    observation['stage'] = 'observe_save'
+    try:
+        armed = ui.evaluate(f'{_S4_LABEL_PROBE}({json.dumps(save)}, {json.dumps(f"{_LIVE} > span")})')
+        _require(armed, 'A waiting label was already visible before the timed Save.')
+        ui.choose(save)
+        return ui.wait('window.__crmGateLabelSample?.result')
+    except TimeoutError as error:
+        message = 'No visible waiting label was sampled after arming the Save probe.'
+        raise EvidenceUnavailable(message) from error
+    finally:
+        observation['browser_sample_available'] = False
+        with suppress(DevToolsError, OSError, TimeoutError):
+            snapshot = ui.evaluate('''(() => {
+                const sample = window.__crmGateLabelSample;
+                sample?.stop?.();
+                delete window.__crmGateLabelSample;
+                return sample?.evidence;
+            })()''')
+            if snapshot is not None:
+                observation.update(snapshot, browser_sample_available=True)
+
+
+_S4_INTAKE_STATE = '''(crm => {
+    const degraded = crm.isDegraded();
+    const {checking, awaitingScope, pauseReason} = crm.state;
+    return {
+        degraded, owner_active: crm.ownerActive, checking, awaiting_scope: awaitingScope,
+        scope_blocked: crm.requiresNetworkRead(), scope_reason: crm.state.scopeReason || null,
+        guard_ready: Boolean(crm.offline.getKeyedReadiness('crm')?.ready),
+        intake_ready: Boolean(crm.offline.getKeyedIntakeReadiness('crm', degraded)?.ready),
+        guard_hold: crm.offline.hasKeyedGuardHold('crm'),
+        pause_reason: crm.offline.getKeyedPauseReason('crm') ?? pauseReason ?? null,
+    };
+})'''
 
 
 def _s4_intake(ui, lead, start, count):
     return ui.evaluate(f'''(async () => {{
         const {{ CRM_OFFLINE_HANDLER }} = odoo.loader.modules.get('@crm/offline/crm_offline_operations');
+        const {{ CRM_OFFLINE_STATUS }} = odoo.loader.modules.get('@crm/offline/crm_offline_capabilities');
         const {{ user }} = odoo.loader.modules.get('@web/core/user');
         const crm = odoo.__WOWL_DEBUG__.root.env.crmOffline;
-        const revalidating = () => crm.ownerActive && (crm.state.checking || crm.state.awaitingScope ||
-            !crm.offline.getKeyedReadiness(CRM_OFFLINE_HANDLER)?.ready);
+        const readState = {_S4_INTAKE_STATE};
+        const revalidating = state => state.owner_active && !state.pause_reason &&
+            (state.checking || state.awaiting_scope || !state.intake_ready);
         let accepted = 0;
         for (let value = {start}; value < {start + count}; value++) {{
-            if (revalidating()) return {{accepted, deferred: true}};
+            const state = readState(crm);
+            if (revalidating(state)) return {{accepted, deferred: state}};
+            const op = {{kind: 'call_kw', params: {{model: 'crm.lead', method: 'web_save',
+                args: [[{lead}], {{expected_revenue: value}}],
+                kwargs: {{context: user.context, specification: {{}}}}}}}};
+            const {{status, reason, policy}} = crm.getWriteDecision(op, {{degraded: state.degraded}});
+            if (status !== CRM_OFFLINE_STATUS.PROTECTED_WRITE) {{
+                return {{accepted, refusal: {{reason: reason ?? status, state}}}};
+            }}
             let committed = false;
             const answer = await crm.offline.submit(CRM_OFFLINE_HANDLER, {{
-                intake: 'offline', onQueued: () => {{ committed = true; }},
-                kind: 'call_kw', params: {{model: 'crm.lead', method: 'web_save',
-                    args: [[{lead}], {{expected_revenue: value}}],
-                    kwargs: {{context: user.context, specification: {{}}}}}},
+                ...op, policy, ...(state.degraded && {{intake: 'offline'}}),
+                onQueued: () => {{ committed = true; }},
             }});
-            if (!answer.queued || !committed) return {{accepted, deferred: answer.refused === true && revalidating()}};
+            if (!answer.queued || !committed) {{
+                const after = readState(crm);
+                const reason = answer.error?.code ?? (answer.refused ? 'refused' : 'not_queued');
+                if (answer.refused && revalidating(after)) return {{accepted, deferred: {{...after, reason}}}};
+                return {{accepted, refusal: {{reason, state: after}}}};
+            }}
             accepted++;
         }}
-        return {{accepted, deferred: false}};
+        return {{accepted}};
     }})()''')
+
+
+async def _s4_prepare_batch(ui, lead, first_value, entries, evidence):
+    offset = 1
+    deadline = monotonic() + S4_BATCH_SETUP_SECONDS
+    evidence.update(additional_intakes=0, deferred_intake_batches=0)
+    while offset < entries and monotonic() < deadline:
+        count = min(20, entries - offset)
+        batch = await _s4_thread(_s4_intake, ui, lead, first_value + offset, count)
+        offset += batch['accepted']
+        evidence['additional_intakes'] = offset - 1
+        if state := batch.get('deferred'):
+            evidence['deferred_intake_batches'] += 1
+            evidence['last_intake_pause'] = state
+            await asyncio.sleep(.2)
+        elif batch['accepted'] != count:
+            evidence['intake_refusal'] = batch['refusal']
+            break
+
+
+async def _s4_healthy_batch(ui, proxy, path, lead, first_value, entries, profile, options, evidence):
+    state_expression = f'{_S4_INTAKE_STATE}(odoo.__WOWL_DEBUG__.root.env.crmOffline)'
+    recovery = evidence['batch_setup_recovery'] = {'before': await _s4_thread(ui.evaluate, state_expression)}
+    if profile == 'weak':
+        proxy.clear_shape()
+    async with _s4_link_phase(proxy, 'healthy', {}, evidence, 'batch_setup'):
+        await _s4_thread(ui.chrome.relaunch)
+        await _s4_thread(_s4_online, ui, f'{path}/{lead}', _FORM)
+        recovery['ready'] = await _s4_thread(ui.wait, f'''(() => {{
+            const state = {state_expression};
+            if (state.owner_active && !state.degraded && !state.checking && !state.awaiting_scope &&
+                state.intake_ready) return state;
+        }})()''', timeout=S4_BATCH_SETUP_SECONDS)
+        await _s4_prepare_batch(ui, lead, first_value, entries, evidence)
+    if profile == 'weak':
+        proxy.shape(**{key: value for key, value in options.items() if key != 'duration'})
 
 
 async def _s4_transport(proxy, profile, options):
@@ -4814,21 +5004,45 @@ async def _s4_drain(target, entries, window, evidence, *, since):
     return rows
 
 
-async def _s4_replay(target, queued, profile, options, window, evidence, workload):
+@asynccontextmanager
+async def _s4_capture(chrome, evidence, key, *, name=None, navigation=False):
+    def unavailable(step, error):
+        return {'workload': {'name': name or key, 'observed': False, 'long_tasks': None,
+                             'reason': f'Chrome could not {step} the workload capture ({type(error).__name__}).'}}
+
+    try:
+        workload = await _s4_thread(chrome.start_workload, name or key, navigation=navigation)
+    except (DevToolsError, OSError, TimeoutError) as error:
+        evidence['workloads'][key] = unavailable('start', error)
+        yield
+        return
+    try:
+        yield
+    finally:
+        try:
+            sample = await _s4_thread(chrome.performance, workload=workload)
+        except (DevToolsError, OSError, TimeoutError) as error:
+            sample = unavailable('finish', error)
+        evidence['workloads'][key] = sample
+
+
+async def _s4_replay(target, queued, profile, options, window, evidence, *, release_intake):
     proxy, chrome = target.proxy, target.chrome
     async with _s4_link_phase(proxy, profile, options, evidence, 'drain', schedule_flaps=False) as since:
-        proxy.cut()
-        schedule = asyncio.create_task(_s4_transport(proxy, profile, options))
+        schedule = None
         try:
-            rows = await _s4_drain(target, queued, window, evidence, since=since)
-            evidence['workloads']['drain'] = await _s4_thread(chrome.performance, workload=workload)
+            async with _s4_capture(chrome, evidence, 'drain'):
+                proxy.cut()
+                release_intake()
+                schedule = asyncio.create_task(_s4_transport(proxy, profile, options))
+                rows = await _s4_drain(target, queued, window, evidence, since=since)
             await schedule
             if profile == 'flapping':
                 events = proxy.events[since:]
                 _require(sum(event.kind == 'restored' for event in events) >= 2, 'The drain link did not flap.')
             return rows
         finally:
-            if not schedule.done():
+            if schedule is not None and not schedule.done():
                 schedule.cancel()
                 await asyncio.gather(schedule, return_exceptions=True)
 
@@ -4866,7 +5080,6 @@ async def _s4_link_phase(proxy, profile, options, evidence, name, *, schedule_fl
 async def _s4_lead(ui, proxy, path, lead, profile, options, evidence):
     label = ui.records['selectors']['history']
     title = f'{_CARD} .fw-bold.fs-5'
-    load = await _s4_thread(ui.chrome.start_workload, 'saved_lead')
     await _s4_thread(ui.evaluate, f'''window.addEventListener('click', event => {{
         if (event.isTrusted && event.target.closest({json.dumps(title)})?.textContent.trim() === {json.dumps(label)}) {{
             window.__crmGateLeadStart = event.timeStamp;
@@ -4874,7 +5087,7 @@ async def _s4_lead(ui, proxy, path, lead, profile, options, evidence):
     }}, {{capture: true, once: true}})''')
     source = 'disk' if profile == 'cut' else 'network'
     async with _s4_link_phase(proxy, profile, options, evidence, 'lead') as since:
-        try:
+        async with _s4_capture(ui.chrome, evidence, 'lead', name='saved_lead'):
             await _s4_thread(ui._choose_node, ui._find(title, label))
             evidence['lead_details_ms'] = await _s4_thread(ui.wait, f'''(() => {{
                 const field = {ui._find(f'{_FORM} [name=name]')};
@@ -4899,8 +5112,6 @@ async def _s4_lead(ui, proxy, path, lead, profile, options, evidence):
             _require(profile == 'cut' or all(evidence['lead_provenance'][key] for key in ('lead_read', 'history_read')),
                      'The proxy did not deliver the lead and history reads during the online profile.')
             evidence.update(lead_ms=latency['ms'], saved_lead=True)
-        finally:
-            evidence['workloads']['lead'] = await _s4_thread(ui.chrome.performance, workload=load)
     return {}
 
 
@@ -4909,13 +5120,10 @@ async def _s4_cold_pipeline(ui, proxy, path, evidence):
     async with _s4_link_phase(proxy, 'cut', {}, evidence, 'pipeline'):
         started = monotonic()
         await _s4_thread(ui.chrome.start)
-        load = await _s4_thread(ui.chrome.start_workload, 'pipeline', navigation=True)
-        try:
+        async with _s4_capture(ui.chrome, evidence, 'pipeline', navigation=True):
             evidence['pipeline'] = await _s4_thread(_s4_open, ui, path, _CARD, text='Offline Gate')
             evidence['pipeline_ms'] = (monotonic() - started) * 1000
             evidence['cold_launch'] = await _s4_thread(_controlled, ui, '/odoo')
-        finally:
-            evidence['workloads']['pipeline'] = await _s4_thread(ui.chrome.performance, workload=load)
     return {}
 
 
@@ -4925,6 +5133,7 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
     path = '/odoo/crm'
     lead = ui.records['leads']['history']
     first_value = 100_000
+    label_probe = evidence['label_probe'] = {'stage': 'not_armed', 'browser_sample_available': False}
     evidence.update(lead_count=target.database.evidence['snapshot']['leads'], stage='login')
     await _s4_thread(ui.login, ui.records['action_owners']['default'], redirect=path)
 
@@ -4951,7 +5160,7 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
 
     evidence['stage'] = 'verify persisted cold-launch inputs'
     evidence['cold_setup'] = await _collect(warm)
-    evidence['workloads'] = workloads = {}
+    evidence['workloads'] = {}
     evidence['stage'] = 'cold pipeline'
     evidence['cold_pipeline'] = await _collect(lambda: _s4_cold_pipeline(ui, proxy, path, evidence))
     evidence['stage'] = 'open saved lead'
@@ -4971,47 +5180,48 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
     before = await _s4_thread(target.observer.business_snapshot, [lead])
 
     async def pending_label():
-        evidence['label_ms'] = await _s4_thread(_s4_save, ui, first_value)
-        return {}
+        sample = await _s4_thread(_s4_save, ui, lead, first_value, label_probe)
+        evidence['label_ms'] = sample['ms']
+        return {'label': sample['label']}
 
     evidence['stage'] = 'intake'
-    with proxy.fence_guarded():
+    with ExitStack() as intake_fence:
+        intake_fence.enter_context(proxy.fence_guarded())
         async with _s4_link_phase(proxy, profile, options, evidence, 'intake') as since:
             if profile == 'cut':
                 await _s4_thread(ui.go_degraded)
-            load = await _s4_thread(chrome.start_workload, 'intake')
-            evidence['label_check'] = await _collect(pending_label)
-            first = (await _s4_thread(_journal, chrome))['queue']
-            _require(len(first) == 1 and first[0]['state'] == 'pending', 'The timed edit did not remain pending.')
-            offset = 1
-            deadline = monotonic() + S4_BATCH_SETUP_SECONDS
-            evidence.update(additional_intakes=0, deferred_intake_batches=0)
-            while offset < entries and monotonic() < deadline:
-                count = min(20, entries - offset)
-                batch = await _s4_thread(_s4_intake, ui, lead, first_value + offset, count)
-                offset += batch['accepted']
-                evidence['additional_intakes'] = offset - 1
-                if batch['deferred']:
-                    evidence['deferred_intake_batches'] += 1
-                    await asyncio.sleep(.2)
-                elif batch['accepted'] != count:
-                    break
-            queued = sorted((await _s4_thread(_journal, chrome))['queue'], key=lambda row: row['seq'])
-            keys = _keys(queued)
-            evidence['pending_entries'] = len(queued)
-            _require(evidence['additional_intakes'] == entries - 1 and len(keys) == len(queued) == entries
-                     and all(row['state'] == 'pending' for row in queued),
-                     'The browser did not durably queue every CRM edit before drain.')
-            _require(not await _s4_thread(target.observer.ledger, keys=keys), 'An intake edit committed before drain.')
-            evidence['queue'] = [row | {'key': _key_digest(row['key'])} for row in queued]
-            workloads['intake'] = await _s4_thread(chrome.performance, workload=load)
-            drain = await _s4_thread(chrome.start_workload, 'drain')
+            async with _s4_capture(chrome, evidence, 'intake'):
+                _require(not (await _s4_thread(_journal, chrome))['queue'], 'The timed Save started with pending work.')
+                evidence['label_check'] = await _collect(pending_label)
+                if 'label_ms' in evidence:
+                    evidence['label_check'].update(_s4_timing(evidence, 'label_ms'))
+                first = (await _s4_thread(_journal, chrome))['queue']
+                label_probe['journal_states_after_sample'] = dict(Counter(row['state'] for row in first))
+                fenced = [event for event in proxy.events[since:] if event.kind == 'intake_fenced']
+                label_probe['fence'] = {
+                    'transport_copies': dict(Counter(event.detail for event in fenced)),
+                    'logical_attempts': len({(event.op, event.rpc_id, event.span_id) for event in fenced}),
+                }
+                _require(len(first) == 1 and first[0]['state'] == 'pending', 'The timed edit did not remain pending.')
+                if profile == 'cut':
+                    await _s4_prepare_batch(ui, lead, first_value, entries, evidence)
+        if profile != 'cut':
+            evidence['stage'] = 'untimed batch setup'
+            await _s4_healthy_batch(ui, proxy, path, lead, first_value, entries, profile, options, evidence)
+        queued = sorted((await _s4_thread(_journal, chrome))['queue'], key=lambda row: row['seq'])
+        keys = _keys(queued)
+        evidence['pending_entries'] = len(queued)
+        _require(evidence['additional_intakes'] == entries - 1 and len(keys) == len(queued) == entries
+                 and all(row['state'] == 'pending' for row in queued) and first[0]['key'] in keys,
+                 'The browser did not durably queue every CRM edit before drain.')
+        _require(not await _s4_thread(target.observer.ledger, keys=keys), 'An intake edit committed before drain.')
+        evidence['queue'] = [row | {'key': _key_digest(row['key'])} for row in queued]
         writes = {'/web/dataset/call_kw/crm.lead/web_save', '/crm/offline/call_kw/crm.lead/web_save'}
         _require(not any(event.kind == 'forwarded' and event.route in writes for event in proxy.events[since:]),
                  'An intake write reached the upstream before drain.')
 
-    evidence['stage'] = 'automatic drain'
-    rows = await _s4_replay(target, queued, profile, options, window, evidence, drain)
+        evidence['stage'] = 'automatic drain'
+        rows = await _s4_replay(target, queued, profile, options, window, evidence, release_intake=intake_fence.close)
     after = await _s4_thread(target.observer.business_snapshot, [lead])
     delta = after['counts']['tracking_values'] - before['counts']['tracking_values']
     evidence.update(tracking_values=delta, committed_keys=[_key_digest(row['key']) for row in rows],
@@ -5023,14 +5233,26 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
 
 
 def _s4_long_tasks(workloads):
-    observed = [sample['workload'] for sample in workloads.values()]
-    complete = {'pipeline', 'lead', 'intake', 'drain'} <= workloads.keys() and all(
-        sample['observed'] for sample in observed)
-    durations = [task['duration'] for sample in observed for task in sample['long_tasks'] or ()
-                 if task.get('attribution') == 'crm_offline_script_observed']
-    if not durations and not complete:
-        return {}
-    return {'long_task_ms': max(durations, default=0), 'long_task_attribution_complete': complete}
+    ceiling = PERFORMANCE_TARGETS['long_task_ms']
+    coverage = {}
+    confirmed = []
+    for phase in ('pipeline', 'lead', 'intake', 'drain'):
+        sample = workloads.get(phase, {}).get('workload', {})
+        tasks = sample.get('long_tasks')
+        phase_coverage = coverage[phase] = {'observed_tasks': None, 'attribution_complete': sample.get('observed') is True}
+        if tasks is None:
+            continue
+        matched, unmatched = [], []
+        for task in tasks:
+            bucket = matched if task['attribution'] == 'crm_offline_script_observed' else unmatched
+            bucket.append(task['duration'])
+        confirmed.extend(matched)
+        phase_coverage.update(observed_tasks=len(tasks), confirmed_tasks=len(matched),
+                              unattributed_tasks=len(unmatched), longest_unattributed_ms=max(unmatched, default=None),
+                              unattributed_over_target=sum(duration > ceiling for duration in unmatched))
+    complete = all(phase['attribution_complete'] for phase in coverage.values())
+    return {'long_task_ms': max(confirmed, default=0 if complete else None),
+            'long_task_attribution_complete': complete, 'long_task_coverage': coverage}
 
 
 def _s4_link_measured(profile, phases):
@@ -5065,13 +5287,11 @@ async def measure_s4_profile(target, *, profile, options, viewport, leads, entri
             with suppress(DevToolsError, OSError, TimeoutError):
                 evidence['screen'] = await _s4_thread(target.chrome.evaluate, f'''(() => {{
                     const crm = window.odoo?.__WOWL_DEBUG__?.root?.env?.crmOffline;
-                    return {{path: location.pathname, owner_active: crm?.ownerActive,
-                        guard_ready: crm?.offline.getKeyedReadiness('crm')?.ready,
-                        degraded: crm?.isDegraded(), phone: crm?.isPhoneOrApp(),
+                    return {{...(crm && {_S4_INTAKE_STATE}(crm)), phone: crm?.isPhoneOrApp(),
                         pipeline: Boolean(document.querySelector({json.dumps(_PIPELINE)})),
                         form: Boolean(document.querySelector({json.dumps(_FORM)})),
-                        helper: document.querySelector('.o_crm_offline_helper')?.innerText,
-                        status: document.querySelector({json.dumps(_LIVE)})?.innerText}};
+                        helper: Boolean(document.querySelector('.o_crm_offline_helper')),
+                        status: Boolean(document.querySelector({json.dumps(_LIVE)}))}};
                 }})()''')
     evidence.update(_s4_long_tasks(evidence.get('workloads', {})))
     evidence['memory'] = memory
@@ -5094,20 +5314,23 @@ def s4_parameters():
     }
 
 
+def _s4_timing(evidence, key):
+    ceiling = PERFORMANCE_TARGETS[key]
+    value = evidence.get(key)
+    partial = key == 'long_task_ms' and evidence.get('long_task_attribution_complete') is not True
+    if type(value) not in (int, float):
+        status = _result(UNVERIFIED, 'No measurement was captured.')
+    elif partial:
+        reason = 'Long-task attribution is incomplete; the value is a confirmed lower bound.'
+        status = _result(FAIL if value > ceiling else UNVERIFIED, reason)
+    else:
+        passed = 0 <= value <= ceiling if key == 'long_task_ms' else 0 <= value < ceiling
+        status = _result(PASS if passed else FAIL)
+    return status | {'value': value, 'target': ceiling}
+
+
 def _s4_metrics(evidence, window):
-    checks = {}
-    for key, ceiling in PERFORMANCE_TARGETS.items():
-        value = evidence.get(key)
-        partial = key == 'long_task_ms' and evidence.get('long_task_attribution_complete') is not True
-        if type(value) not in (int, float):
-            status = _result(UNVERIFIED, 'No measurement was captured.')
-        elif partial:
-            reason = 'Some long tasks could not be attributed; the value is a lower bound.'
-            status = _result(FAIL if value > ceiling else UNVERIFIED, reason)
-        else:
-            passed = 0 <= value <= ceiling if key == 'long_task_ms' else 0 <= value < ceiling
-            status = _result(PASS if passed else FAIL)
-        checks[key] = status | {'value': value, 'target': ceiling}
+    checks = {key: _s4_timing(evidence, key) for key in PERFORMANCE_TARGETS}
     seconds = evidence.get('drain_seconds')
     checks['drain'] = _result(PASS if evidence.get('automatic_drain') is True
                              and evidence.get('drained_entries') == S4_ENTRIES
@@ -5446,17 +5669,31 @@ def _f10_catalog(directory, archive):
 _F10_LANGUAGE = 'ar_001'
 _F10_MODES = {f'{device}-{theme}': replace(viewport, dark=theme == 'dark')
               for device, viewport in (('phone', MOBILE), ('desktop', DESKTOP)) for theme in ('light', 'dark')}
-_F10_THEME = '''({
-    language: odoo.loader.modules.get('@web/core/user')?.user.lang,
-    direction: getComputedStyle(document.body).direction,
-    width: innerWidth, height: innerHeight, touch: navigator.maxTouchPoints > 0,
-    bundles: [...document.styleSheets].map(sheet => sheet.href).filter(url => url?.includes('/web/assets/')),
-    bodyColour: getComputedStyle(document.body).color,
-    bodyBackground: getComputedStyle(document.body).backgroundColor,
-    scheme: getComputedStyle(document.querySelector('.o_web_client')).getPropertyValue('--o-webclient-color-scheme').trim(),
-    worker: navigator.serviceWorker.controller?.scriptURL,
+_F10_THEME = '''(selector => {
+    const paint = node => {
+        if (!node) { return null; }
+        const css = getComputedStyle(node);
+        return {colour: css.color, background: css.backgroundColor, colorScheme: css.colorScheme,
+            scheme: css.getPropertyValue('--o-webclient-color-scheme').trim()};
+    };
+    const body = paint(document.body);
+    return {
+        language: odoo.loader.modules.get('@web/core/user')?.user.lang,
+        direction: getComputedStyle(document.body).direction,
+        width: innerWidth, height: innerHeight, touch: navigator.maxTouchPoints > 0,
+        bundles: [...document.styleSheets].filter(sheet => !sheet.disabled && matchMedia(sheet.media.mediaText).matches)
+            .map(sheet => sheet.href).filter(url => url?.includes('/web/assets/')),
+        bodyColour: body.colour, bodyBackground: body.background, scheme: body.scheme,
+        pipeline: paint(document.querySelector(selector)),
+        card: paint([...document.querySelectorAll(`${selector} .o_kanban_record`)].find(node => {
+            const {top, right, bottom, left} = node.getBoundingClientRect();
+            return node.checkVisibility({visibilityProperty: true, opacityProperty: true}) &&
+                right > 0 && left < innerWidth && bottom > 0 && top < innerHeight;
+        })),
+        worker: navigator.serviceWorker.controller?.scriptURL,
+    };
 })'''
-_F10_PAINT = r'''(async selector => {
+_F10_PAINT = r'''(selector => {
     const context = document.createElement('canvas').getContext('2d', {willReadFrequently: true});
     const compose = (colour) => {
         context.fillStyle = colour;
@@ -5563,37 +5800,25 @@ _F10_PAINT = r'''(async selector => {
             ratio: unsupported ? null : (lightness[0] + .05) / (lightness[1] + .05),
             tokens: [colourBinding, binding(backgroundElement, 'backgroundColor')].filter(Boolean)};
     }
-    const root = [...document.querySelectorAll(selector)].find(node => node.getClientRects().length);
-    root?.scrollIntoView({block: 'nearest', inline: 'nearest', behavior: 'instant'});
-    await document.fonts.ready;
-    let previous;
-    while (true) {
-        await new Promise(requestAnimationFrame);
-        const roots = [...document.querySelectorAll(selector)];
-        const samples = readPaint(roots);
-        const animations = new Set(roots.flatMap(node => {
-            const found = node.getAnimations({subtree: true});
-            for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
-                found.push(...ancestor.getAnimations());
-            }
-            return found;
-        }));
-        const running = [...animations].filter(animation => animation.playState === 'running'
-            && Number.isFinite(animation.effect?.getComputedTiming().endTime));
-        if (running.length) {
-            await Promise.allSettled(running.map(animation => animation.finished));
-            previous = undefined;
-            continue;
+    const roots = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+    const animations = new Set(roots.flatMap(node => {
+        const found = node.getAnimations({subtree: true});
+        for (let ancestor = node.parentElement; ancestor; ancestor = ancestor.parentElement) {
+            found.push(...ancestor.getAnimations());
         }
-        const colours = JSON.stringify(samples.map(({text, layers, colour, unsupported}) => [text, layers, colour, unsupported]));
-        if (colours === previous) { return samples.map(measure); }
-        previous = colours;
+        return found;
+    }));
+    if (!roots.length || document.fonts.status !== 'loaded' || [...animations].some(animation =>
+        (animation.pending || animation.playState === 'running') &&
+        Number.isFinite(animation.effect?.getComputedTiming().endTime))) {
+        return null;
     }
+    return readPaint(roots).map(measure);
 })'''
 
 
 def _f10_theme(ui, language):
-    facts = ui.evaluate(_F10_THEME)
+    facts = ui.evaluate(f'{_F10_THEME}({json.dumps(_PIPELINE)})')
     expected = 'web.assets_web_dark' if ui.viewport.dark else 'web.assets_web'
     rtl = r'\.rtl' if language == _F10_LANGUAGE else ''
     _require(any(re.search(rf'/{expected}{rtl}(?:\.autoprefixed)?\.min\.css(?:$|\?)', url) for url in facts['bundles']),
@@ -5620,14 +5845,17 @@ def _f10_geometry(ui, container, item):
 
 def _f10_capture(ui, screen, css, expected, terms):
     tab = ui.tab
-    ui.chrome._page_call('Page.bringToFront', target=tab)
     if screen == 'history-helper':
         # The empty thread can show the gap before the first message patch sets aria-busy.
         _wait_chatter(ui, f'''Boolean({ui._find(css)}?.closest('.o-mail-Thread')
             ?.querySelector('.o-mail-Message-body'))''')
     else:
         ui.visible(css)
-    paint = ui.evaluate(f'{_F10_PAINT}({json.dumps(css)})')
+    ui.evaluate(f'{ui._find(css)}?.scrollIntoView({{block: "nearest", inline: "nearest", behavior: "instant"}})')
+    try:
+        paint = ui.chrome.wait_for(f'{_F10_PAINT}({json.dumps(css)})', target=tab)
+    except TimeoutError as error:
+        raise EvidenceFailure(f'{screen} did not settle for a paint sample.') from error
     ui.chrome.screenshot(f'{screen}.png', target=tab)
     view = ui.evaluate(f'''[...document.querySelectorAll({json.dumps(css)})]
         .filter(node => node.getClientRects().length).map(node => {{
@@ -5666,40 +5894,121 @@ def _f10_capture(ui, screen, css, expected, terms):
     return {'screenshot': f'{screen}.png', 'samples': len(paint), 'lowest_contrast': evidence['lowest_contrast']}
 
 
+def _f10_pending_state(view, control):
+    return view.evaluate(f'''(() => {{
+        const crm = window.odoo?.__WOWL_DEBUG__?.root?.env?.crmOffline;
+        const facts = crm?.capabilityContext({{}});
+        const button = {view._find(control)};
+        return {{path: location.pathname, visibility: document.visibilityState, focused: document.hasFocus(),
+            degraded: crm?.isDegraded(), ownerActive: facts?.ownerActive, guardReady: Boolean(facts?.readiness?.ready),
+            storageAvailable: facts?.storageAvailable, strictDurability: facts?.strictDurability,
+            keyAvailable: facts?.keyAvailable, historyLead: crm?.state.historyControls?.leadId,
+            control: button && {{action: button.dataset.crmOfflineAction, refusal: button.dataset.crmOfflineRefusal,
+                disabled: button.matches(':disabled, [aria-disabled=true]')}},
+            status: {view._find(_LIVE)}?.innerText}};
+    }})()''')
+
+
 async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
-    ui = _Ui(target, viewport)
     chrome, proxy = target.chrome, target.proxy
+    ui = _Ui(target, viewport, chrome.page)
     checks, layout = {}, {}
 
-    async def degrade(view):
-        async def exercise():
-            await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=view.tab)
-            await asyncio.to_thread(view.go_degraded)
-            return {'path': await asyncio.to_thread(view.evaluate, 'location.pathname')}
-        return await _collect(exercise)
+    async def focus(view):
+        await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=view.tab)
 
-    async def screen(name, css, expected, action=None, *, view=ui):
+    async def step(name, exercise, requires=()):
+        blocked = [key for key in requires if _verdict(checks[key]) != PASS]
+        checks[name] = (_result(NOT_RUN, 'Blocked by ' + ', '.join(blocked) + '.', blocked_by=blocked)
+                        if blocked else await _collect(exercise))
+        return checks[name]
+
+    async def degrade(name, view, requires=()):
         async def exercise():
-            await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=view.tab)
+            await focus(view)
+            await asyncio.to_thread(view.go_degraded)
+            await asyncio.to_thread(view.wait, 'odoo.__WOWL_DEBUG__.root.env.crmOffline.isDegraded()')
+            return {'path': await asyncio.to_thread(view.evaluate, 'location.pathname')}
+        await step(name, exercise, requires)
+
+    async def screen(name, css, expected, action=None, *, view=ui, requires=()):
+        async def exercise():
+            await focus(view)
             if action:
                 await asyncio.to_thread(action)
             return await asyncio.to_thread(_f10_capture, view, name, css, expected, terms)
-        checks[name] = await _collect(exercise)
-        if checks[name]['verdict'] != PASS:
+        if _verdict(await step(name, exercise, requires)) == FAIL:
             with suppress(DevToolsError, OSError, TimeoutError):
                 await asyncio.to_thread(chrome.screenshot, f'{name}-failure.png', target=view.tab)
 
+    async def clear_overlay(name, view, overlay, button, label=None, *, requires=()):
+        async def exercise():
+            await focus(view)
+            visible = f'Boolean({view._find(overlay)})'
+            if await asyncio.to_thread(view.evaluate, visible):
+                await asyncio.to_thread(view.choose, button, label)
+                await asyncio.to_thread(view.wait, f'!{visible}')
+            return {}
+        await step(name, exercise, requires)
+
+    async def pending_screen(name, css, expected, control, action_marker, variant, *, view=ui, requires=()):
+        async def exercise():
+            evidence = {'target': view.tab, 'phase': 'readiness'}
+
+            def queue():
+                return _journal(chrome, target=view.tab)['queue']
+
+            try:
+                await focus(view)
+                evidence['before'] = await asyncio.to_thread(_f10_pending_state, view, control)
+                previous = _keys(await asyncio.to_thread(queue))
+                evidence['queue_before'] = len(previous)
+                eligible = f'{control}[data-crm-offline-action={action_marker}]:not(:disabled, [aria-disabled=true])'
+                await asyncio.to_thread(view.visible, eligible)
+                evidence['ready'] = await asyncio.to_thread(_f10_pending_state, view, control)
+                _require(all(evidence['ready'].get(flag) for flag in (
+                    'degraded', 'ownerActive', 'guardReady', 'storageAvailable', 'strictDurability', 'keyAvailable')),
+                    f'{name} did not have usable offline intake.')
+                evidence['phase'] = 'gesture'
+                mark = len(proxy.events)
+                await asyncio.to_thread(_ordinary_action, view, variant, offline=True)
+                evidence['phase'] = 'journal'
+                entries = await _eventually(lambda: [row for row in queue() if row['key'] not in previous], timeout=20,
+                                            reason=f'{name} did not enter the durable journal.')
+                _require_no_primary_write(proxy, mark)
+                evidence['new_entries'] = [{key: row.get(key) for key in ('seq', 'state', 'reason', 'creates')} for row in entries]
+                _require(len(entries) == 1 and entries[0]['state'] == 'pending',
+                         f'{name} did not add exactly one pending journal entry.')
+                evidence['phase'] = 'pending'
+                return {'sequence': entries[0]['seq']}
+            finally:
+                if 'new_entries' not in evidence:
+                    with suppress(EvidenceFailure, DevToolsError, TimeoutError):
+                        evidence['queue_after'] = [[row['seq'], row['state']] for row in await asyncio.to_thread(queue)]
+                with suppress(DevToolsError, TimeoutError):
+                    evidence['after'] = await asyncio.to_thread(_f10_pending_state, view, control)
+                (target.directory / f'{name}-transition.json').write_text(json.dumps(evidence, indent=2) + '\n', encoding='utf-8')
+
+        transition = name + '-intake'
+        if _verdict(await step(transition, exercise, requires)) == FAIL:
+            with suppress(DevToolsError, OSError, TimeoutError):
+                await asyncio.to_thread(chrome.screenshot, f'{transition}-failure.png', target=view.tab)
+        await screen(name, css, expected, view=view, requires=(transition,))
+
+    await focus(ui)
     await asyncio.to_thread(chrome._page_call, 'Network.setCookie', {
         'url': chrome.origin, 'name': 'color_scheme', 'value': 'dark' if viewport.dark else 'light', 'path': '/',
-    })
+    }, ui.tab)
     await asyncio.to_thread(ui.login, ui.records['action_owners']['default'])
     await asyncio.to_thread(ui.visible, _PIPELINE)
     facts = await asyncio.to_thread(_f10_theme, ui, language)
     (target.directory / 'theme.json').write_text(json.dumps(facts, indent=2) + '\n', encoding='utf-8')
     if viewport.dark:
-        checks['dark-palette'] = (_result(PASS, scheme=facts['scheme']) if facts['scheme'] == 'dark'
-                                 else _result(UNVERIFIED, 'The native dark bundle still renders a bright palette.',
-                                              scheme=facts['scheme']))
+        pipeline_paint = facts['pipeline']
+        dark = facts['scheme'] == 'dark' and pipeline_paint and pipeline_paint['colorScheme'] == 'dark'
+        checks['dark-palette'] = (_result(PASS, pipeline=pipeline_paint) if dark else _result(
+            UNVERIFIED, 'The selected native stylesheet did not paint the CRM pipeline in a dark scheme.',
+            scheme=facts['scheme'], pipeline=pipeline_paint))
     if language == _F10_LANGUAGE:
         sources = {source: _F10_NATIVE_JS.get(source, 'crm') for source in terms}
         loaded = await asyncio.to_thread(ui.evaluate, f'''(() => {{
@@ -5715,43 +6024,52 @@ async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
     if language == _F10_LANGUAGE and viewport.touch:
         await screen('install', '[data-menu=crm_install]', ('Install CRM',), lambda: ui.click('.o_mobile_menu_toggle'))
         await asyncio.to_thread(ui.pipeline)
-    if viewport.touch:
-        await asyncio.to_thread(ui.ready)
     pipeline = _Ui(target, viewport, await asyncio.to_thread(chrome.new_tab))
     await asyncio.to_thread(chrome.configure_viewport, viewport, target=pipeline.tab)
+    await focus(pipeline)
     await asyncio.to_thread(pipeline.pipeline)
+    pages = (ui, pipeline)
     if not viewport.touch:
         proxy.cut()
         try:
-            for index, view in enumerate((ui, pipeline)):
-                checks[f'desktop-prime-{index}'] = await degrade(view)
+            for index, view in enumerate(pages):
+                await degrade(f'desktop-prime-{index}', view)
         finally:
             proxy.restore()
-        for index, view in enumerate((ui, pipeline)):
-            await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=view.tab)
-            await asyncio.to_thread(view.evaluate, 'odoo.__WOWL_DEBUG__.root.env.crmOffline.offline.checkConnection()')
 
-            async def readiness(view=view):
-                await asyncio.to_thread(view.ready)
-                return {'path': await asyncio.to_thread(view.evaluate, 'location.pathname')}
+    for index, view in enumerate(pages):
+        async def readiness(view=view):
+            await focus(view)
+            if not viewport.touch:
+                await asyncio.to_thread(view.evaluate, 'odoo.__WOWL_DEBUG__.root.env.crmOffline.offline.checkConnection()')
+            await asyncio.to_thread(_ready_for_primary, view)
+            await asyncio.to_thread(view.wait, 'odoo.__WOWL_DEBUG__.root.env.crmOffline.canCapture()')
+            return {'path': await asyncio.to_thread(view.evaluate, 'location.pathname')}
 
-            checks[f'desktop-readiness-{index}'] = await _collect(readiness)
+        await step(f'readiness-{index}', readiness, () if viewport.touch else (f'desktop-prime-{index}',))
 
     async def warm_history():
-        await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=ui.tab)
-        if language == _F10_LANGUAGE:
-            await _f3_online(ui, 'partial_history')
+        await focus(ui)
         _, saved = await _f3_online(ui, 'history')
+        await asyncio.to_thread(ui.wait, 'document.fonts.status === "loaded"')
+        return saved
+
+    async def warm_partial_history():
+        await focus(ui)
+        _, saved = await _f3_online(ui, 'partial_history')
         return saved
 
     async def warm_quick_create():
-        await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=pipeline.tab)
+        await focus(pipeline)
         await asyncio.to_thread(_wait_saved_kanban, pipeline, stages=(ui.records['stages']['new'],), shared=True)
         await asyncio.to_thread(_prime_pending_create, pipeline)
+        await asyncio.to_thread(pipeline.wait, 'document.fonts.status === "loaded"')
         return {'stage': ui.records['stages']['new']}
 
-    checks['saved-history'] = await _collect(warm_history)
-    checks['saved-quick-create'] = await _collect(warm_quick_create)
+    if language == _F10_LANGUAGE:
+        await step('saved-partial-history', warm_partial_history)
+    await step('saved-history', warm_history)
+    await step('saved-quick-create', warm_quick_create)
     toggle = f'{_STATUS} button.btn-link[aria-expanded]'
 
     def toggle_reasons(*, opened):
@@ -5776,13 +6094,9 @@ async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
         ui.visible('.o_crm_offline_history_age')
         ui.visible('.o_crm_offline_activity_age')
 
-    def queue_stage():
-        _ordinary_action(ui, VARIANTS[0], offline=True)
-        ui.visible(f'{toggle}:enabled')
-
     if not viewport.touch and language == _F10_LANGUAGE:
         async def warm_lost():
-            await asyncio.to_thread(chrome._page_call, 'Page.bringToFront', target=ui.tab)
+            await focus(ui)
             await asyncio.to_thread(ui.open_lost)
             try:
                 await asyncio.to_thread(ui.visible, '.modal [name=lost_reason_id] .o_selection_badge', 'Offline Gate Budget')
@@ -5793,66 +6107,94 @@ async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
                 if await asyncio.to_thread(ui.evaluate, 'Boolean(document.querySelector(".modal [name=lost_reason_id]"))'):
                     await asyncio.to_thread(ui.choose, '.modal .modal-footer button[data-hotkey=x]')
 
-        checks['saved-lost-reasons'] = await _collect(warm_lost)
+        await step('saved-lost-reasons', warm_lost, ('saved-history',))
 
     proxy.cut()
     try:
-        checks['degraded-lead'] = await degrade(ui)
+        await degrade('degraded-lead', ui)
+        lead = ('degraded-lead', 'saved-history')
         await screen('lead-ages', f'{_STATUS}, .o_crm_offline_history_age, .o_crm_offline_activity_age',
-                     ('Saved at %s', 'History:', 'Activities:'), wait_for_ages)
+                     ('Saved at %s', 'History:', 'Activities:'), wait_for_ages, requires=lead)
         if language == _F10_LANGUAGE:
-            await screen('pending-note', '.o_crm_offline_note_status', ('Waiting to send',),
-                         lambda: _ordinary_action(ui, VARIANTS[17], offline=True))
+            await pending_screen('pending-note', '.o_crm_offline_note_status', ('Waiting to send',),
+                                 '.o-mail-Chatter-logNote', 'note', VARIANTS[17], requires=(*lead, 'readiness-0'))
+            lost = (*lead, 'saved-lost-reasons') if not viewport.touch else lead
             await screen('lost-dialog', '.o_crm_lost_offline_dialog',
                          ('Lost Lead', 'Lost Reason', 'Closing Note', 'Select a Lost Reason...',
-                          'What went wrong?', 'Mark as Lost', 'Cancel'), ui.open_lost)
-            if await asyncio.to_thread(ui.evaluate, 'Boolean(document.querySelector(".o_crm_lost_offline_dialog"))'):
-                await asyncio.to_thread(ui.choose, '.o_crm_lost_offline_dialog button[data-crm-offline-action=recovery]')
-            await screen('pending-form', _STATUS, ('Waiting to send: %s',), queue_stage)
+                          'What went wrong?', 'Mark as Lost', 'Cancel'), ui.open_lost, requires=lost)
+            await clear_overlay('lost-dialog-clear', ui, '.o_crm_lost_offline_dialog',
+                                '.o_crm_lost_offline_dialog button[data-crm-offline-action=recovery]',
+                                requires=('degraded-lead',))
+
+            async def open_partial_history():
+                await focus(ui)
+                await asyncio.to_thread(_switch_lead, ui, 'partial_history')
+                return {'path': await asyncio.to_thread(ui.evaluate, 'location.pathname')}
+
+            await step('partial-history-form', open_partial_history, ('lost-dialog-clear', 'saved-partial-history'))
             await screen('history-helper', '.o_crm_offline_helper', ("Older messages aren't saved on this device.",),
-                         lambda: _switch_lead(ui, 'partial_history'))
-        checks['degraded-pipeline'] = await degrade(pipeline)
+                         requires=('partial-history-form',))
+            await pending_screen('pending-form', _STATUS, ('Waiting to send: %s',), '.o_statusbar_status button',
+                                 'statusbar_stage', VARIANTS[0], requires=('readiness-0', 'partial-history-form'))
+        await degrade('degraded-pipeline', pipeline)
         await screen('reasons', f'{_STATUS} .o_crm_offline_status_actions, .o_crm_offline_status_reasons',
-                     ('Why are some actions unavailable?',), open_reasons, view=pipeline)
-        for name, parent, child in (('actions', '.o_crm_offline_status_actions', 'button:first-of-type'),
-                                    ('reasons', '.o_crm_offline_status_reasons', 'li:first-child strong')):
-            layout[name] = await asyncio.to_thread(_f10_geometry, pipeline, parent, child)
-        if await asyncio.to_thread(pipeline.evaluate, f'Boolean({pipeline._find(toggle + "[aria-expanded=true]")})'):
-            await asyncio.to_thread(toggle_reasons, opened=False)
+                     ('Why are some actions unavailable?',), open_reasons, view=pipeline, requires=('degraded-pipeline',))
+        if _verdict(checks['degraded-pipeline']) == PASS:
+            for name, parent, child in (('actions', '.o_crm_offline_status_actions', 'button:first-of-type'),
+                                        ('reasons', '.o_crm_offline_status_reasons', 'li:first-child strong')):
+                layout[name] = await asyncio.to_thread(_f10_geometry, pipeline, parent, child)
+            if await asyncio.to_thread(pipeline.evaluate, f'Boolean({pipeline._find(toggle + "[aria-expanded=true]")})'):
+                await asyncio.to_thread(toggle_reasons, opened=False)
         if language == _F10_LANGUAGE:
-            ui = pipeline
-            await screen('pending-card', '[data-crm-pending-preview] .o_crm_offline_card_status', ('Waiting to send',),
-                         lambda: _ordinary_action(ui, VARIANTS[7], offline=True), view=ui)
+            await pending_screen('pending-card', '[data-crm-pending-preview] .o_crm_offline_card_status',
+                                 ('Waiting to send',), '.o-kanban-button-new', 'quick_create', VARIANTS[7], view=pipeline,
+                                 requires=('degraded-pipeline', 'readiness-1', 'saved-quick-create'))
+
+            def open_preview():
+                card = '[data-crm-offline-action=pending_lead]'
+                if not pipeline.evaluate(f'Boolean({pipeline._find(card, _CREATED_NAME)})'):
+                    message = 'The pending card did not render.'
+                    raise EvidenceNotRun(message)
+                pipeline.choose(card, _CREATED_NAME)
+
             await screen('pending-preview', '.modal-content', ('New opportunity', 'Waiting to send',
-                         'Other actions are available after this opportunity is sent.', 'Back'),
-                         lambda: ui.choose('[data-crm-offline-action=pending_lead]', _CREATED_NAME), view=ui)
-            back = '.modal .modal-footer button[data-crm-offline-action=recovery]'
-            if await asyncio.to_thread(ui.evaluate, f'Boolean({ui._find(back, terms["Back"])})'):
-                await asyncio.to_thread(ui.choose, back, terms['Back'])
+                         'Other actions are available after this opportunity is sent.', 'Back'), open_preview, view=pipeline,
+                         requires=('pending-card-intake',))
+            await clear_overlay('pending-preview-clear', pipeline, '.modal-content',
+                                '.modal .modal-footer button[data-crm-offline-action=recovery]', terms['Back'],
+                                requires=('degraded-pipeline',))
 
             def open_review():
-                ui.choose(f'{_STATUS} button', terms['Review'])
-                ui.visible(_REVIEW_ENTRY)
+                pipeline.choose(f'{_STATUS} button', terms['Review'])
+                pipeline.visible(_REVIEW_ENTRY)
 
-            await screen('review', '.modal-content:has(.o_crm_offline_review)' if viewport.touch else '.o_crm_offline_review',
-                         ('Waiting to send', 'Close'), open_review, view=ui)
+            intake = ('pending-note-intake', 'pending-form-intake', 'pending-card-intake')
+            if any(_verdict(checks[name]) == PASS for name in intake):
+                await screen('review', '.modal-content:has(.o_crm_offline_review)' if viewport.touch else '.o_crm_offline_review',
+                             ('Waiting to send', 'Close'), open_review, view=pipeline, requires=('pending-preview-clear',))
+            else:
+                checks['review'] = _result(NOT_RUN, 'No action reached the pending journal.', blocked_by=list(intake))
     finally:
         proxy.restore()
 
+    async def rewarm_worker():
+        await focus(pipeline)
+        await asyncio.to_thread(chrome.close_tab, ui.tab)
+        return await _warm_worker(pipeline, fallback_path, '/odoo')
+
     async def fallback():
-        path = ui.records['pipeline'] if viewport.touch else '/odoo/crm'
-        # The preceding fault may have invalidated the desktop boot generation.
-        boot = await _warm_worker(ui, path, '/odoo')
         cold = _Ui(target, viewport, await asyncio.to_thread(chrome.new_tab))
         await asyncio.to_thread(chrome.configure_viewport, viewport, target=cold.tab)
         proxy.cut()
         try:
-            removal = await asyncio.to_thread(chrome.remove_boot_input, 'menus', scope='/odoo', target=ui.tab)
+            await focus(pipeline)
+            removal = await asyncio.to_thread(chrome.remove_boot_input, 'menus', scope='/odoo', target=pipeline.tab)
             _require(removal == {'observed': True, 'removed': 1}, 'The fixture did not remove a saved menus entry.')
-            await asyncio.to_thread(chrome.navigate, path, target=cold.tab)
-            evidence = await asyncio.to_thread(_f10_capture, cold, 'boot-fallback', 'body > main', (_BOOT_PAGE, 'Try again'), terms)
-            await _check_boot_generation(cold, boot)
-            return evidence
+            await focus(cold)
+            await asyncio.to_thread(chrome.navigate, fallback_path, target=cold.tab)
+            await asyncio.to_thread(chrome.wait_for, 'Boolean(document.querySelector("body > main"))', target=cold.tab)
+            await _check_boot_generation(cold, checks['boot-generation'])
+            return await asyncio.to_thread(_f10_capture, cold, 'boot-fallback', 'body > main', (_BOOT_PAGE, 'Try again'), terms)
         except (EvidenceFailure, DevToolsError, TimeoutError):
             with suppress(DevToolsError, OSError, TimeoutError):
                 await asyncio.to_thread(chrome.screenshot, 'boot-fallback-failure.png', target=cold.tab)
@@ -5861,7 +6203,9 @@ async def _f10_mode(target, viewport, terms, *, language=_F10_LANGUAGE):
             proxy.restore()
 
     if language == _F10_LANGUAGE:
-        checks['boot-fallback'] = await _collect(fallback)
+        fallback_path = ui.records['pipeline'] if viewport.touch else '/odoo/crm'
+        await step('boot-generation', rewarm_worker)
+        await step('boot-fallback', fallback, ('boot-generation',))
     return _aggregate(checks) | {'theme': facts, 'layout': layout, 'directory': str(target.directory)}
 
 
@@ -5874,6 +6218,11 @@ async def _f10(probes):
 def _f10_mirroring(control, arabic):
     pairs = {name: {'ltr': control.get('layout', {}).get(name), 'rtl': arabic.get('layout', {}).get(name)}
              for name in ('actions', 'reasons')}
+    blocked = [direction for direction, mode in (('ltr', control), ('rtl', arabic))
+               if _verdict(mode.get('checks', {}).get('reasons')) != PASS
+               and not all(entry[direction] for entry in pairs.values())]
+    if blocked:
+        return _result(NOT_RUN, 'The reasons layout was not available in both directions.', blocked_by=blocked, anchors=pairs)
     for entry in pairs.values():
         ltr, rtl = entry['ltr'], entry['rtl']
         entry['mirrored'] = bool(ltr and rtl and ltr['left'] < ltr['right'] and rtl['right'] < rtl['left']
@@ -6230,35 +6579,53 @@ async def _s3_replay(ui, owner, entries, baseline, amount):
              'The committed field, chatter tracking or note had the wrong value, count or author.')
 
 
+_S3_LOGIN_PATH = '/web/login'
+_S3_DB_SELECTOR_PATH = '/web/database/selector'
+
+
 async def _observe_server_expiry(ui, name, uid):
     revoked = await _s3_orm(ui.target, name, 's3_expire', uid=uid)
     _require(revoked['revoked_sessions'] > 0, 'The server did not invalidate the fixture session.')
+    db = json.dumps(ui.target.database.name)
+    signed_out_paths = json.dumps((_S3_LOGIN_PATH, _S3_DB_SELECTOR_PATH))
+    probe = f'''(async () => {{
+        if ({signed_out_paths}.includes(location.pathname)) return null;
+        const {{ rpc }} = odoo.loader.modules.get('@web/core/network/rpc');
+        return rpc('/web/session/get_session_info', {{}}, {{silent: true, headers: {{'X-Odoo-Database': {db}}}}})
+            .then(info => info?.uid === {json.dumps(uid)} && info.db === {db} ? 'still_authenticated' : null, error => {{
+                if (error.exceptionName === 'odoo.http.session.SessionExpiredException') return 'probe';
+                throw error;
+            }});
+    }})()'''
     for attempt in range(1, 4):
         if attempt > 1:
             await _fixture_shell(ui.target, f'{name}-retry-{attempt - 1}',
                                  'from odoo.http.session import session_store\n'
                                  f"logs = env['res.device.log'].search([('user_id', '=', {uid}), ('revoked', '=', True)])\n"
                                  "session_store().delete_from_identifiers(set(logs.mapped('session_identifier')))\n")
-        expired = await asyncio.to_thread(_s3_eval, ui, '''
-            const { rpc } = odoo.loader.modules.get('@web/core/network/rpc');
-            return rpc('/web/session/get_session_info', {}, {silent: true, headers: {'X-Odoo-Database': data.db}})
-                .then(() => false, error => {
-                    if (error.exceptionName === 'odoo.http.session.SessionExpiredException') return true;
-                    throw error;
-                });
-        ''', db=ui.target.database.name)
-        if expired:
+        try:
+            observed = await asyncio.to_thread(ui.evaluate, probe)
+        except DevToolsError as error:
+            if not error.context_transition:
+                raise
+            observed = None
+        if observed != 'still_authenticated':
             break
-    facts = revoked | {'browser_expired': expired, 'attempts': attempt}
+    expired = observed == 'probe'
+    if not expired:
+        await asyncio.to_thread(_s3_signed_out, ui, 'expiry')
+    facts = revoked | {'browser_expired': expired, 'attempts': attempt, 'observed_by': 'probe' if expired else 'client'}
     (ui.target.directory / f'{name}-observed.json').write_text(json.dumps(facts, indent=2) + '\n')
-    _require(expired, 'The browser did not receive the server session-expired response.')
 
 
 def _s3_signed_out(ui, mode):
     login = '!!document.querySelector("input[name=login]")'
     if mode == 'expiry':
-        login += ' || (location.pathname === "/web/database/selector" && !document.querySelector(".o_web_client"))'
-    ui.wait(login)
+        signed_out = (f'(location.pathname === {json.dumps(_S3_LOGIN_PATH)} && {login}) || '
+                      f'(location.pathname === {json.dumps(_S3_DB_SELECTOR_PATH)} && !document.querySelector(".o_web_client"))')
+        ui.chrome.wait_for(signed_out, target=ui.tab, timeout=25)
+    else:
+        ui.wait(login)
 
 
 async def _s3_logout(ui, mode, uid):
@@ -8050,13 +8417,14 @@ def _verify_batch_effects(target, plans, entries, ledger, before, high, deliveri
     return effects
 
 
-async def _i9(open_target, probes, assertions):
+async def _i9_positional_diagnostic(open_target, probes, assertions):
     plan = probes.get('I9')
     if plan is None:
-        message = 'No mixed-action browser fixture was available for I9.'
+        message = 'No browser fixture was available for the mixed diagnostic.'
         raise EvidenceNotRun(message)
-    alternate_leads = {'V6': 'batch_move', 'V17': 'bare'}
-    variants = tuple(replace(variant, fixture=alternate_leads[variant.id]) if variant.id in alternate_leads else variant
+    batch_overrides = {'V6': {'fixture': 'batch_move'}, 'V7': {'positional_diagnostic': True},
+                       'V17': {'fixture': 'bare'}}
+    variants = tuple(replace(variant, **batch_overrides[variant.id]) if variant.id in batch_overrides else variant
                      for variant in VARIANTS)
     controls, unavailable = {}, {}
     for variant in variants:

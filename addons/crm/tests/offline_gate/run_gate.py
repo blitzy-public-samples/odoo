@@ -348,16 +348,17 @@ class _Target:
         command = [docker, 'logs', '--since', self.started_at, container]
         output = subprocess.run(command, cwd=self.directory, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, check=True, timeout=30).stdout
-        app = f'db={self.database.name} user={self.pg_user} app=odoo-{self.process.pid} '
-        pattern = re.compile(r'\[(\d+)\] ' + re.escape(app) + r'.*?\b(?:statement:|execute [^:]*:) (.*)')
+        prefix = re.compile(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3} UTC \[(\d+)\] ')
+        scope = f'db={self.database.name} app=odoo-{self.process.pid} user={self.pg_user} '
+        pattern = re.compile(re.escape(scope) + r'LOG: +(?:statement|execute .+?): (.*)')
         statements = []
         capture = False
         for line in output.splitlines():
-            if re.match(r'^\d{4}-\d{2}-\d{2} .*?\[\d+\] db=', line):
-                match = pattern.search(line)
+            if record := prefix.match(line):
+                match = pattern.match(line, record.end())
                 capture = match is not None
                 if capture:
-                    statements.append({'backend': int(match[1]), 'statement': match[2]})
+                    statements.append({'backend': int(record[1]), 'statement': match[1]})
             elif capture:
                 statements[-1]['statement'] += '\n' + line
         return statements
@@ -471,11 +472,16 @@ class _Runtime:
                                           'modules': database.evidence['modules']['installed']})
         return target
 
-    def upgrade(self, fixtures, database, directory, *, source=None):
+    def upgrade(self, fixtures, database, directory, *, source=None, business_clock=None):
         command = fixtures.odoo_command(database.name, '-u', 'crm', '--stop-after-init', '--no-http',
                                         source=source or fixtures.repository)
+        if business_clock is not None:
+            python, no_bytecode, entry, *arguments = command
+            command = [python, no_bytecode, '-c', _FIXTURE_BUSINESS_CLOCK, entry, business_clock, *arguments]
         path = directory / 'upgrade.json'
         evidence = {'argv': command, 'cwd': str(directory), 'log': 'upgrade.log'}
+        if business_clock is not None:
+            evidence['business_clock'] = business_clock
         _write(path, evidence)
         try:
             with (directory / evidence['log']).open('xb') as log:
@@ -615,13 +621,13 @@ class _Runtime:
         return open_target
 
     @contextmanager
-    def _comparison_seed(self, fixtures, dump, label, *, branch, upgrade, cancelled):
+    def _comparison_seed(self, fixtures, dump, label, *, branch, upgrade, cancelled, business_clock=None):
         directory = self.target_directory(fixtures, label)
         database = self.restore(fixtures, dump, label=f'target_{self.count}', cancelled=cancelled)
         try:
             if upgrade:
                 target = self.target(fixtures, database, label, branch=branch, directory=directory)
-                self.upgrade(fixtures, database, directory, source=target.source)
+                self.upgrade(fixtures, database, directory, source=target.source, business_clock=business_clock)
                 snapshot = fixtures.snapshot(database, source=target.source)
                 if database.spec.skip_auto_install:
                     _require(snapshot['modules']['installed'] == database.evidence['modules']['installed'],
@@ -632,11 +638,11 @@ class _Runtime:
         finally:
             self.release(fixtures, database)
 
-    def _comparison_dumps(self, fixtures, dump, label, *, upgrade_pin, prepare=None, cancelled=None):
+    def _comparison_dumps(self, fixtures, dump, label, *, upgrade_pin, prepare=None, cancelled=None, business_clock=None):
         with (self._comparison_seed(fixtures, dump, f'{label}-seed', branch=True, upgrade=True,
-                                    cancelled=cancelled) as (branch, branch_dir),
+                                    cancelled=cancelled, business_clock=business_clock) as (branch, branch_dir),
               self._comparison_seed(fixtures, dump, f'{label}-pin-seed', branch=False, upgrade=upgrade_pin,
-                                    cancelled=cancelled) as (pin, pin_dir)):
+                                    cancelled=cancelled, business_clock=business_clock) as (pin, pin_dir)):
             if prepare is not None:
                 prepare(branch)
                 prepare(pin)
@@ -769,6 +775,7 @@ class _Runtime:
             @contextmanager
             def opened_target(preset, arm, label, *, viewport, language, sql, attempt):
                 branch = arm == 'branch'
+                full_raster = attempt.get('capture', False) and not viewport.touch
                 revision = self.revision if branch else PIN
                 spec = FixtureSpec(preset=preset, size='large', seed=SEED)
                 source = fixtures.repository if branch else fixtures.pinned_root
@@ -786,7 +793,7 @@ class _Runtime:
                                seed_pipeline_log=str(fixtures.run_dir / f'{preset}_seed-pipeline.log'))
                 attempt.update(pin=PIN, revision=revision, source=str(source), label=label, machine=self.directory.name,
                                viewport=[viewport.width, viewport.height], touch=viewport.touch, fixture_spec=asdict(spec),
-                               commands=records)
+                               commands=records, full_raster=full_raster)
 
                 def stage(phase):
                     attempt['phase'] = phase
@@ -795,7 +802,9 @@ class _Runtime:
                 stage('fixture')
                 dump = fixture_dump(preset, spec)
                 if preset not in comparison_dumps:
-                    comparison_dumps[preset] = self._comparison_dumps(fixtures, dump, f'{preset}-parity', upgrade_pin=True)
+                    seed_clock = datetime.now(UTC).replace(microsecond=0).isoformat()
+                    comparison_dumps[preset] = self._comparison_dumps(
+                        fixtures, dump, f'{preset}-parity', upgrade_pin=True, business_clock=seed_clock)
                 deployed_dump, upgrade_dir = comparison_dumps[preset][branch]
                 if upgrade_dir is not None:
                     records.update(upgrade=str(upgrade_dir / 'upgrade.json'), upgrade_log=str(upgrade_dir / 'upgrade.log'))
@@ -820,7 +829,7 @@ class _Runtime:
                         target.env.update(ODOO_P1_COMPARISON_KEY=_COMPARISON_KEY.hex(),
                                           ODOO_P1_HARNESS=str(Path(__file__).resolve().parent))
                         attempt['business_clock'] = clock.isoformat()
-                    with self.direct_browser(target, viewport, stage=stage) as chrome:
+                    with self.direct_browser(target, viewport, stage=stage, full_raster=full_raster) as chrome:
                         if clock is not None:
                             offset = int((clock - datetime.now(UTC)).total_seconds() * 1000)
                             stage_clock = int(clock.timestamp() * 1000)
@@ -1066,7 +1075,7 @@ class _Runtime:
                            input=script, text=True, check=True, timeout=90)
 
     def compare_upgrade(self):
-        with self.fixtures('upgrade') as fixtures:
+        with self.fixtures('upgrade', environment={'PYTHONHASHSEED': str(SEED)}) as fixtures:
             seeds = {name: fixtures.build(f'{name}_seed', FixtureSpec(preset=name, size='large', seed=SEED))
                      for name in ('crm', 'dependents')}
 
@@ -1111,8 +1120,10 @@ def _p1_install_menu_probe(chrome):
             const tx = this.transaction;
             if (tx.db.name === "webclient_menu" && tx.mode === "readonly") {
                 if (this.name === "menu") {
+                    const read = { start };
+                    record.reads.push(read);
                     tx.addEventListener("complete", () => {
-                        record.reads.push({ start, end: performance.now(), hit: request.result !== undefined });
+                        Object.assign(read, { end: performance.now(), hit: request.result !== undefined });
                     }, { once: true });
                 } else if (this.name === "__DBVersion__" && args[0] === "__version__") {
                     tx.addEventListener("complete", () => {
@@ -1133,12 +1144,27 @@ def _p1_install_menu_probe(chrome):
             }
             return request;
         };
+        const nativeMenus = new WeakSet();
+        const fetch = window.fetch;
+        window.fetch = function (input, options) {
+            const request = fetch.apply(this, arguments);
+            if (typeof input === "string" && (options?.method ?? "GET") === "GET") {
+                const url = new URL(input, location.href);
+                if (url.origin === location.origin && url.pathname === "/web/webclient/load_menus") {
+                    request.then(response => {
+                        if (!response.redirected && response.url === url.href) nativeMenus.add(response);
+                    }, () => {});
+                }
+            }
+            return request;
+        };
         const json = Response.prototype.json;
         Response.prototype.json = function (...args) {
             const result = json.apply(this, args);
-            if (this.ok && this.url && new URL(this.url).pathname === "/web/webclient/load_menus") {
+            if (nativeMenus.has(this)) {
                 result.then(() => record.fetches.push({
-                    end: performance.now(), scoped: this.headers.has("X-Odoo-Menu-Owner"),
+                    end: performance.now(), status: this.status,
+                    ownerHeader: this.headers.has("X-Odoo-Menu-Owner"),
                 }), () => {});
             }
             return result;
@@ -1208,18 +1234,20 @@ def _p1_menu_costs(ui):
     timing = _p1_menu_timing(ui)
     record = ui.evaluate('window.__crmGateMenu')
     _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
-    scoped = [row['end'] for row in record['fetches'] if row['scoped']]
-    _require(len(timing) == len(record['fetches']) == len(scoped) == 1 and timing[0]['status'] == 200,
-             'The upgraded boot did not decode exactly one scoped menu response.')
-    decoded = scoped[0]
+    _require(len(timing) == len(record['fetches']) == 1 and timing[0]['status'] == 200
+             and record['fetches'][0]['status'] == 200 and not record['fetches'][0]['ownerHeader'],
+             'The upgraded boot did not decode exactly one native menu GET (HTTP 200, no owner header).')
+    decoded = record['fetches'][0]['end']
     _require(timing[0]['end'] <= decoded <= render,
-             'Scoped menus did not finish loading before the pipeline rendered.')
+             'The native menu reply did not decode before the pipeline rendered.')
     version_reads = [row for row in record['versionReads'] if row['end'] <= saved]
     _require(len(version_reads) == 1 and version_reads[0]['present'] and not version_reads[0]['matches'],
              'The upgraded boot did not see one stale menu cache version before saving.')
     version = version_reads[0]
-    _require(decoded <= saved and not any(row['start'] <= saved for row in record['reads']),
-             'The upgraded boot did not bypass stale menus and commit the replacement after owner proof.')
+    _require(not any(row['start'] <= saved for row in record['reads']),
+             'The upgraded boot read a stale menu row before saving.')
+    _require(len(record['writes']) == 1 and decoded <= saved,
+             'The upgraded boot did not commit one menu write after decoding the native reply.')
     ui.pipeline()
     hit = ui.wait(f"window.__crmGateMenu?.timeOrigin !== {record['timeOrigin']} && "
                   'window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu.reads.find(read => read.hit)')
@@ -1227,7 +1255,8 @@ def _p1_menu_costs(ui):
     warm = ui.evaluate('window.__crmGateMenu')
     _write(ui.target.directory / 'warm-menu-events.json', warm | {'network': warm_timing})
     _require(len(warm_timing) == len(warm['fetches']) == 1 and warm_timing[0]['status'] == 200
-             and warm['fetches'][0]['scoped'], 'The warm boot did not decode exactly one scoped menu response.')
+             and warm['fetches'][0]['status'] == 200 and not warm['fetches'][0]['ownerHeader'],
+             'The warm boot did not decode exactly one native menu GET (HTTP 200, no owner header).')
     return {'changed_menu_fence_ms': saved - version['start'],
             'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
             'upgrade_menu': record | {'network': timing, 'write_committed_ms': saved,

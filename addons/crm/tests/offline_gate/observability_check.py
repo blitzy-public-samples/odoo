@@ -14,24 +14,20 @@ import sys
 import time
 from collections import Counter, defaultdict
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from copy import copy as shallow_copy
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from importlib import import_module
+from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, unquote, urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
-
-if __name__ == '__main__':
-    usage = ('Usage: python addons/crm/tests/offline_gate/run_gate.py --scratch DIRECTORY --port-base PORT\n'
-             'Run from the repository root.')
-    if sys.argv[1:] == ['--help']:
-        sys.stdout.write(f'{usage}\n')
-        sys.exit(0)
-    sys.exit(f'observability_check.py cannot run on its own.\n{usage}')
 
 from cdp_client import ChromeSession, DevToolsError, Viewport
 from fixtures import FixtureSpec
@@ -54,6 +50,7 @@ _LABELS = {
 }
 _GROUPED_COUNTS = ('applied_24h', 'rejected_24h')
 _METRICS = '/crm/offline/metrics'
+_METRICS_SERVER_LOAD = '--load=base,rpc,web,crm'
 _ROUTE = '/crm/offline/call_kw/crm.lead/'
 _GUARD = 'odoo.addons.crm.controllers.offline'
 _RETRY = 'odoo.http'
@@ -179,12 +176,14 @@ def _await_http(process, origin, path, *, timeout=90):
 
 
 _ACTIVITY_ALREADY_DONE = '_ActivityAlreadyDone'
-_REFUSALS = {'invalid', 'unsupported', 'onchange', 'unsafe', 'stale', 'mismatch', 'state', 'not_ready', 'changed', 'owner'}
+_UNLINK_BLOCKED = 'ValidationError:odoo.addons.web.models.models.UnlinkBlockedError'
+_REPLAY_FIELDS = ('replay', 'rejection_class')
+_STORED_REFUSALS = {f'refused:{code}' for code in ('invalid', 'unsupported', 'onchange', 'unsafe', 'stale', 'mismatch', 'state')}
 _REJECTIONS = {'AccessDenied', 'AccessError', 'LockError', 'MissingError', 'NotFound', 'RedirectWarning',
                'OfflineOperationRefused', 'UnlinkBlockedError', 'UserError', 'ValidationError', _ACTIVITY_ALREADY_DONE}
-_GUARD_EVENTS = {'applied', 'noop', 'duplicate', 'rolled_back'} | {f'refused:{code}' for code in _REFUSALS} | {
-    f'rejected:{code}' for code in _REJECTIONS
-}
+_GUARD_EVENTS = {'applied', 'noop', 'duplicate', 'rolled_back', 'refused:not_ready', 'refused:changed', 'refused:owner'} | (
+    _STORED_REFUSALS | {f'rejected:{code}' for code in _REJECTIONS}
+)
 _ACCESS_ROUTES = {'/web/session/authenticate', '/web/health', '/crm/offline/ready', _METRICS}
 _RETRY_FORMAT = '%s, %s tries left, try again in %.04f sec...'
 _PHYSICAL_REQUEST = re.compile(r'(?:0|[1-9][0-9]{0,11})\.[12]')
@@ -239,22 +238,64 @@ def _valid_guard_timing(span):
         return False
 
 
+def _replay_fields(record):
+    return {field: record[field] for field in _REPLAY_FIELDS if field in record}
+
+
+def _valid_replay(replay, event):
+    rejection = replay.get('rejection_class')
+    if replay.get('replay') is not True or not isinstance(rejection, str) or rejection not in _REJECTIONS:
+        return False
+    if rejection == _ACTIVITY_ALREADY_DONE:
+        return event == 'refused:state'
+    if rejection == 'OfflineOperationRefused':
+        return event in _STORED_REFUSALS
+    return event == f'rejected:{rejection}'
+
+
 def _guard_fields(data, database):
     event = data.get('event')
     valid_event = isinstance(event, str) and event in _GUARD_EVENTS
     _require(data.get('message') == 'CRM offline attempt' and valid_event and set(_SPAN) <= data.keys(),
              'The guard log lacks structured span fields.')
+    replay = _replay_fields(data)
+    _require(not replay or _valid_replay(replay, event), 'The guard log has invalid replay metadata.')
     span = {field: data[field] for field in _SPAN}
-    partial = event == 'rolled_back' or event.startswith('refused:')
+    partial = not replay and (event == 'rolled_back' or event.startswith('refused:'))
     _require(span['database'] == database and type(span['user_id']) is int and span['user_id'] > 0 and
              _span_id(span['span_id'], 16) and _valid_guard_identity(span, partial) and _valid_guard_path(span, partial) and
              _valid_guard_timing(span), 'The guard log has invalid span metadata.')
-    return span
+    return span | replay
 
 
 def _http_target(request_line):
     method, _, rest = request_line.partition(' ')
     return method, rest.partition(' ')[0].partition('#')[0]
+
+
+class _StartupMetricsFilter(logging.Filter):
+    """Protect metrics access logs until CRM's native filter is registered."""
+
+    def filter(self, record):
+        method, target = _http_target(getattr(record, 'http_request_line', ''))
+        if record.name != _HTTP_LOGGER or unquote(target.partition('?')[0]).rstrip('/') != _METRICS:
+            return True
+        native_filter = getattr(sys.modules.get(_GUARD), '_filter_offline_diagnostics', None)
+        if native_filter in logging.getLogger(_HTTP_LOGGER).filters:
+            return True
+        return _redacted_metrics_record(record, method)
+
+
+def _redacted_metrics_record(record, method):
+    safe = shallow_copy(record)
+    method = method if method in ('GET', 'HEAD', 'POST', 'OPTIONS') else 'other'
+    version = record.http_request_line.rpartition(' ')[2]
+    version = version if version in ('HTTP/1.0', 'HTTP/1.1') else 'HTTP/?'
+    safe.http_request_line = safe.msg = safe.colored_message = f'{method} {_METRICS} {version}'
+    safe.args = safe.http_headers = ()
+    safe.remote_addr = safe.ident = '-'
+    safe.exc_info = safe.exc_text = safe.stack_info = None
+    return safe
 
 
 def _capture_request_evidence(record):
@@ -379,6 +420,7 @@ def _log_config(directory, database, *, canary_manifest=None):
     _write_json(path, {
         'version': 1,
         'formatters': {'evidence': formatter, 'counts': formatter | {'counts_only': True}},
+        'filters': {'startup_metrics': {'()': 'observability_check._StartupMetricsFilter'}},
         'handlers': {
             'warnings': {'class': 'logging.FileHandler', 'filename': str(directory / 'warnings.jsonl'),
                          'formatter': 'counts'},
@@ -389,12 +431,120 @@ def _log_config(directory, database, *, canary_manifest=None):
         },
         'root': {'handlers': ['warnings'], 'level': 'WARNING'},
         'loggers': {
-            name: {'handlers': [handler], 'level': level, 'propagate': False}
+            name: {'handlers': [handler], 'level': level, 'propagate': False,
+                   'filters': ['startup_metrics'] if name == _HTTP_LOGGER else []}
             for name, handler, level in ((_GUARD, 'evidence', 'INFO'), (_RETRY, 'evidence', 'INFO'),
                                          (_HTTP_LOGGER, 'evidence', 'INFO'), ('odoo.sql_db', 'sql', 'ERROR'))
         },
     })
     return path
+
+
+def _check_startup_metrics_redaction(directory):
+    h11 = import_module('h11')
+    native = import_module('odoo.http.server_log')
+    config = import_module('odoo.tools').config
+    bearer, session, query, error = (f'synthetic-log-canary-{name}' for name in ('bearer', 'session', 'query', 'error'))
+    canaries = _LogCanaries(directory)
+    canaries.extend((bearer, session, query, error))
+    options = directory / 'odoo.conf'
+    options.write_text('[options]\n', encoding='utf-8')
+    log_config = _log_config(directory, 'startup_probe', canary_manifest=canaries.manifest)
+    config.parse_config(['-c', str(options), '--data-dir', str(directory), '--log-config', str(log_config)], setup_logging=True)
+    _require(_GUARD not in sys.modules, 'The startup probe loaded the CRM controller.')
+    logger = logging.getLogger(_HTTP_LOGGER)
+    logger.setLevel(logging.DEBUG)
+    logger.getChild('headers').setLevel(logging.DEBUG)
+    native.reset_thread_info()
+    request = h11.Request(method='GET', target=f'{_METRICS}?probe={query}', headers=[
+        ('Host', 'localhost'), ('Authorization', f'Bearer {bearer}'), ('Cookie', f'session_id={session}'),
+    ])
+    response = h11.Response(status_code=401, headers=[
+        ('Date', 'Mon, 03 Aug 2026 12:00:00 GMT'), ('Set-Cookie', f'session_id={session}'),
+    ])
+    unrelated = h11.Request(method='GET', target='/web/health', headers=[('Host', 'localhost'), ('X-Public', 'kept-header')])
+    with StringIO() as stream:
+        sink = logging.StreamHandler(stream)
+        sink.setFormatter(import_module('odoo.logging').JSONFormatter())
+        logger.addHandler(sink)
+        try:
+            native.http_log(logging.DEBUG, '[REQ] ', req=request, res=None)
+            native.http_log(logging.INFO, '', req=request, res=response, exc_info=(RuntimeError, RuntimeError(error), None))
+            native.http_log(logging.DEBUG, '[REQ] ', req=unrelated, res=None)
+        finally:
+            logger.removeHandler(sink)
+        text = stream.getvalue()
+    _require(not any(value in text for value in canaries), 'Synthetic input reached native startup JSON.')
+    startup, failed, other = map(json.loads, text.splitlines())
+    _require((startup['http_response_status'], failed['http_response_status']) == ('-', 401) and all(
+        row['http_request_line'] == f'GET {_METRICS} HTTP/1.1' and row['http_headers'] == [] and
+        row['ident'] == '-' and row['query_time'] >= 0 and row['remaining_time'] >= 0 for row in (startup, failed)
+    ), 'Startup logging lost a scrubbed route, status or timing.')
+    _require(other['http_request_line'] == 'GET /web/health HTTP/1.1' and 'kept-header' in other['http_headers'],
+             'Startup redaction changed an unrelated request.')
+    expected = [(_METRICS, None), (_METRICS, 401), ('/web/health', None)]
+    _require([(row['route'], row['status']) for row in _read_events(directory)] == expected,
+             'The configured evidence lost a startup or unrelated request.')
+
+    delegated = logging.Filter()
+    logger.addFilter(delegated)
+    with patch.dict(sys.modules, {_GUARD: SimpleNamespace(_filter_offline_diagnostics=delegated)}):
+        native.http_log(logging.DEBUG, '[REQ] ', req=request, res=None)
+    last = (directory / 'events.jsonl').read_text(encoding='utf-8').splitlines()[-1]
+    _require(json.loads(last) == {'evidence_error': 'Private fixture data reached native logs.'},
+             'The startup filter masked a native leak after the controller filter was registered.')
+
+
+def _check_native_startup_metrics_redaction(directory):
+    options = directory / 'odoo.conf'
+    options.write_text('[options]\n', encoding='utf-8')
+    log_config = directory / 'logging.json'
+    native_log = directory / 'native.jsonl'
+    _write_json(log_config, {
+        'version': 1,
+        'formatters': {'native': {'()': 'odoo.logging.JSONFormatter'}},
+        'handlers': {'native': {'class': 'logging.FileHandler', 'filename': str(native_log), 'formatter': 'native'}},
+        'root': {'handlers': ['native'], 'level': 'INFO'},
+        'loggers': {name: {'level': 'DEBUG'} for name in (_HTTP_LOGGER, _HTTP_LOGGER + '.headers')},
+    })
+    odoo_bin = Path(__file__).resolve().parents[4] / 'odoo-bin'
+    command = [sys.executable, '-B', str(odoo_bin), 'server', '-c', str(options), '--data-dir', str(directory),
+               '--log-config', str(log_config), '--load=base,web,crm', '--http-interface=127.0.0.1', '--http-port=0',
+               '--database=', '--db-filter=^$', '--no-database-list', '--workers=0', '--max-cron-threads=0']
+    canary = 'synthetic-native-metrics-probe'
+    with _process(command, directory, None) as process:
+        def listen_port():
+            _require(process.poll() is None, 'Native Odoo exited before listening.')
+            for row in _log_records(native_log) if native_log.exists() else ():
+                if port := re.fullmatch(r'HTTP service running on 127\.0\.0\.1:(\d+)', row['message']):
+                    return int(port[1])
+            return None
+
+        origin = _listen(_wait(listen_port, 'the native Odoo listener', 30))
+        headers = {'X-Odoo-Database': 'startup_probe', 'X-Public': canary}
+        status, _, _ = _http(origin, f'{_METRICS}?probe={canary}', headers=headers)
+        _require(status == 404, 'The metrics endpoint must not serve without a database.')
+        health, _, _ = _http(origin, '/web/health', headers=headers | {'X-Public': 'kept-header'})
+        _require(health == 200, 'Native startup did not preserve the no-database health route.')
+
+    rows = list(_log_records(native_log))
+    _require(all(row['levelno'] < logging.ERROR for row in rows), 'Native Odoo reported an error during startup.')
+    access = [row for row in rows if row['name'] == _HTTP_LOGGER]
+    metrics = [row for row in access if _METRICS in row['http_request_line']]
+    _require(metrics == access[:3] and [row['http_response_status'] for row in metrics] == ['-', status, status],
+             'Native JSON lacks the first metrics request, response, or completion record.')
+    _require(not any(canary in json.dumps(row) for row in rows) and all(
+        row['http_request_line'] == f'GET {_METRICS} HTTP/1.1' and row['http_headers'] == [] and
+        row['ident'] == '-' and row['remote_addr'] == '-' and row['query_time'] >= 0 and row['remaining_time'] >= 0 and
+        row['message'] == row['colored_message'] == (
+            f'{phase}"GET {_METRICS} HTTP/1.1" {row["http_response_status"]} {row["http_response_body"]} '
+            f'{row["query_count"]} {row["query_time"]:.3f} {row["remaining_time"]:.3f} {row["cursor_mode"]}'
+        )
+        for phase, row in zip(('[REQ] ', '[RES] ', ''), metrics, strict=True)
+    ), 'Native metrics JSON exposed request data or lost timing.')
+    _require(len(access) == 6 and access[3]['http_request_line'] == 'GET /web/health HTTP/1.1' and
+             'kept-header' in access[3]['http_headers'] and access[-1]['ident'] != '-',
+             'Native metrics redaction changed an unrelated request.')
 
 
 def _shell(fixtures, database, code):
@@ -735,10 +885,13 @@ def _read_events(directory):
 
 
 def _guard_spans(events):
-    return [{field: record[field] for field in _SPAN} for record in events if record.get('name') == _GUARD]
+    return [{field: record[field] for field in _SPAN} | _replay_fields(record)
+            for record in events if record.get('name') == _GUARD]
 
 
-_TERMINAL_REPLIES = {'applied': 'result', 'noop': 'result', 'duplicate': 'receipt', 'rejected:MissingError': 'error'}
+_TERMINAL_REPLIES = {'applied': 'result', 'noop': 'result', 'duplicate': 'receipt'} | {
+    f'rejected:{code}': 'result' if code == _ACTIVITY_ALREADY_DONE else 'error' for code in _REJECTIONS
+}
 _PROBE_REQUESTS = {'0.1', '0.2'}
 
 
@@ -765,15 +918,19 @@ def _correlate_copy(forward, complete, delivery, server):
         (row['operation_key'], row['trace_id'], row['parent_span_id']) == identity for row in history[::2] + [terminal]
     ), 'A physical request has a guard invocation from another attempt.')
     outcome = terminal.get('event')
-    _require(outcome in _TERMINAL_REPLIES and access['name'] == _HTTP_LOGGER and access['route'] == forward.route and
-             access['status'] == complete.status == 200 and _TERMINAL_REPLIES[outcome] == complete.reply,
+    replay = _replay_fields(terminal)
+    reply = _TERMINAL_REPLIES.get(outcome)
+    if replay and outcome in _STORED_REFUSALS:
+        reply = 'result' if replay['rejection_class'] == _ACTIVITY_ALREADY_DONE else 'error'
+    _require(reply is not None and access['name'] == _HTTP_LOGGER and access['route'] == forward.route and
+             access['status'] == complete.status == 200 and reply == complete.reply,
              'A physical request has no matching native HTTP completion and JSON-RPC reply.')
     if delivery:
         _require((delivery.status, delivery.reply) == (complete.status, complete.reply) and
                  delivery.index > complete.index, 'Proxy delivery does not match the upstream reply.')
     return dict(physical_request=access['physical_request'], copy=forward.copy, terminal=outcome,
                 guard_spans=[row['span_id'] for row in history[::2] + [terminal]], retries=rollbacks,
-                upstream_reply=complete.reply, delivered=delivery is not None)
+                upstream_reply=complete.reply, delivered=delivery is not None) | replay
 
 
 def _events_by_copy(events, kind, expected):
@@ -836,13 +993,26 @@ def _correlate_browser(traces, spans, events, proxy_events, *, interrupted, dupl
 def _count_outcomes(attempts, rows):
     committed = {row['key']: row for row in rows}
     terminal = defaultdict(Counter)
+    replays = defaultdict(Counter)
     copies = [copy for attempt in attempts for copy in attempt['copies']]
     for attempt in attempts:
+        key = attempt['operation']
         for copy in attempt['copies']:
-            terminal[attempt['operation']][copy['terminal']] += 1
-    _require(terminal.keys() == committed.keys(), 'Browser operations and committed ledger keys differ.')
+            if copy.get('replay') is True:
+                replays[key][copy['rejection_class']] += 1
+            else:
+                terminal[key][copy['terminal']] += 1
+    _require(terminal.keys() == committed.keys() and replays.keys() <= committed.keys(),
+             'Browser operations and committed ledger keys differ.')
     for key, row in committed.items():
-        outcome = row['outcome'] if row['outcome'] != 'rejected' else f'rejected:{row["rejection_code"]}'
+        outcome = row['outcome']
+        replay_classes = set()
+        if outcome == 'rejected':
+            code = row['rejection_code']
+            family = code.partition(':')[0]
+            replay_classes.add(family)
+            outcome = f'rejected:{"UnlinkBlockedError" if code == _UNLINK_BLOCKED else family}'
+        _require(replays[key].keys() <= replay_classes, 'A guard replay does not match a recorded rejection class.')
         expected = Counter({outcome: 1})
         if row['duplicate_count']:
             expected['duplicate'] = row['duplicate_count']
@@ -852,8 +1022,9 @@ def _count_outcomes(attempts, rows):
     _require(rollbacks > 0 and counts == {'applied': 2, 'noop': 1, 'rejected': 1},
              'The fixture lacks a native retry or an expected committed outcome.')
     return dict(requests=len(copies), invocations=len(copies) + rollbacks, **counts,
-                duplicates=sum(row['duplicate_count'] for row in rows), rollbacks=rollbacks,
-                delivered=sum(copy['delivered'] for copy in copies), acknowledged=sum(row['acknowledged'] for row in attempts))
+                duplicates=sum(row['duplicate_count'] for row in rows), replays=sum(count.total() for count in replays.values()),
+                rollbacks=rollbacks, delivered=sum(copy['delivered'] for copy in copies),
+                acknowledged=sum(row['acknowledged'] for row in attempts))
 
 
 _CRM = 'odoo.__WOWL_DEBUG__?.root?.env?.crmOffline'
@@ -1162,6 +1333,8 @@ async def _browser_check(fixtures, directory, database, observer, process, proxy
     browser_spans = [span for span in spans if span['operation_key'] in keys]
     _require(len(spans) == len(browser_spans) + 1, 'A guard invocation has no fixture case.')
     rows = observer.ledger(keys=keys)
+    _require([row['rejection_code'] for row in rows if row['outcome'] == 'rejected'] == ['MissingError'],
+             'The deleted-lead rejection did not record MissingError.')
     by_key = {row['key']: row for row in rows}
     for span in browser_spans:
         row = by_key[span['operation_key']]
@@ -1253,6 +1426,8 @@ def _activity_rejection(origin, fixtures, database, observer, directory, metrics
             (span['operation_key'], span['trace_id'], span['parent_span_id'], span['model'], span['method']) ==
             (key, trace['trace_id'], trace['span_id'], model, method) for span in spans
         ), f'Expected one {expected_event} event with matching activity attempt IDs.')
+        expected_replay = {'replay': True, 'rejection_class': _ACTIVITY_ALREADY_DONE} if resend else {}
+        _require(_replay_fields(spans[0]) == expected_replay, 'The activity span lost its stored-refusal replay discriminator.')
         log_start = len(events)
     return {'guarded_requests': 2, 'guard_events': guard_events, 'ledger': _ledger_evidence(committed),
             'metric_counts': {'before': initial, 'after_refusal': increased, 'after_replay': increased},
@@ -1438,7 +1613,7 @@ def _run_ready_control(fixtures, spec, directory, origin, prom, prometheus_binar
         observer = PgObserver(control.name, database_oid=control_oid, **(pg_options or {}))
         keys = _issue_keys(fixtures, control)
         canaries.extend(keys)
-        command = fixtures.odoo_command(control.name, '--log-level=warn', source=fixtures.repository)
+        command = fixtures.odoo_command(control.name, _METRICS_SERVER_LOAD, '--log-level=warn', source=fixtures.repository)
         result['commands']['control_odoo'] = command
         job = 'crm-offline-control'
         with (_process(command, directory, env) as odoo,
@@ -1508,7 +1683,7 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
         canaries.extend((*keys, fixtures.credentials('a')[1]))
         origin, prom, grafana = (_listen(port) for port in (fixtures.http_port, prometheus_port, grafana_port))
         log_args = ('--log-config', str(_log_config(directory, db.name, canary_manifest=canaries.manifest)))
-        command = fixtures.odoo_command(db.name, *log_args, source=fixtures.repository)
+        command = fixtures.odoo_command(db.name, _METRICS_SERVER_LOAD, *log_args, source=fixtures.repository)
         upgrade = fixtures.odoo_command(db.name, *log_args, '-u', 'crm', '--stop-after-init', '--no-http',
                                         source=fixtures.repository)
         dashboard = json.loads((fixtures.repository / 'addons/crm/doc/offline_dashboard.json').read_text(encoding='utf-8'))
@@ -1583,3 +1758,23 @@ async def run_observability(fixtures, *, proxy_port, prometheus_port, grafana_po
         result['not_delivered'] = [check for check, verdict in result['checks'].items() if verdict != 'passed']
         _write_json(directory / 'result.json', result)
     return result
+
+
+if __name__ == '__main__':
+    usage = ('Usage: python addons/crm/tests/offline_gate/run_gate.py --scratch DIRECTORY --port-base PORT\n'
+             '       PYTHONPATH=. python addons/crm/tests/offline_gate/observability_check.py --check-startup-metrics-redaction DIRECTORY\n'
+             'Run from the repository root.')
+    args = sys.argv[1:]
+    if args == ['--help']:
+        sys.stdout.write(f'{usage}\n')
+    elif len(args) == 2 and args[0] == '--check-startup-metrics-redaction':
+        with TemporaryDirectory(dir=Path(args[1]).resolve(), prefix='metrics-redaction-') as directory:
+            directory = Path(directory)
+            _check_startup_metrics_redaction(directory)
+            sys.stdout.write('PASS: Pre-import metrics JSON keeps status and timing and leaves the warm scan active.\n')
+            native = directory / 'native'
+            native.mkdir(mode=0o700)
+            _check_native_startup_metrics_redaction(native)
+        sys.stdout.write('PASS: Native Odoo JSON redacts the first metrics request and 404, with no database preloaded.\n')
+    else:
+        sys.exit(usage)

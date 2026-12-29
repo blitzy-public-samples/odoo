@@ -131,11 +131,30 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self.send_header('WWW-Authenticate', 'Basic realm="offline-fixture"')
             self.end_headers()
             return
+        if (lead_id := self._read_delivery()) is None:
+            self.send_error(400)
+            return
+        self.server.record_delivery(lead_id)
+        self.send_response(204)
+        self.end_headers()
+
+    def _read_delivery(self):
         size = self.headers.get('Content-Length', '')
         length = int(size) if re.fullmatch(r'[0-9]{1,4}', size) else 0
         if self.path != '/offline-fixture' or not 0 < length <= 4096:
-            self.send_error(400)
-            return
+            return None
+        body = self._read_body(length)
+        if body is None:
+            return None
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(data, dict) or data.get('_model') != 'crm.lead' or type(data.get('_id')) is not int:
+            return None
+        return data['_id']
+
+    def _read_body(self, length):
         deadline = time.monotonic() + _WEBHOOK_READ_TIMEOUT
         body = bytearray()
         while length:
@@ -146,21 +165,10 @@ class _WebhookHandler(BaseHTTPRequestHandler):
             self.connection.settimeout(remaining)
             chunk = self.rfile.read1(length)
             if not chunk:
-                self.send_error(400)
-                return
+                return None
             length -= len(chunk)
             body.extend(chunk)
-        try:
-            data = json.loads(body)
-        except (ValueError, RecursionError):
-            self.send_error(400)
-            return
-        if not isinstance(data, dict) or data.get('_model') != 'crm.lead' or type(data.get('_id')) is not int:
-            self.send_error(400)
-            return
-        self.server.record_delivery(data['_id'])
-        self.send_response(204)
-        self.end_headers()
+        return body
 
     def log_message(self, *args):
         return

@@ -167,6 +167,16 @@ _RETIREMENT_EVENT = {'database': 'offline_queue', 'version': JOURNAL_VERSION, 's
                      'event': 'success', 'transaction': 'readwrite', 'durability': 'strict', 'mapping_written': True,
                      'stores': list(JOURNAL_WRITE_STORES)}
 _OFFLINE_SCRIPTS = ('/crm/static/src/offline/', '/web/static/src/core/offline/')
+_MIXED_OFFLINE_SOURCES = {
+    '/web/static/src/start.js',
+    '/web/static/src/core/crypto.js',
+    '/web/static/src/core/network/rpc_cache.js',
+    '/web/static/src/core/session/check_identity.js',
+    '/web/static/src/webclient/actions/action_plugin.js',
+    '/web/static/src/webclient/menus/menu_service.js',
+    '/web/static/src/webclient/user_menu/user_menu_items.js',
+}
+_STATIC_SCRIPT = re.compile(r'/\w+/static/(?:src|lib)/.+\.js\Z')
 _ASSET_BOUNDARY = re.compile(
     r'\n(?:/\* (?P<min>/[^ \n]+|<inline asset>) \*/\n|'
     r'/\*+\n\*  Filepath: (?P<debug>/[^ \n]+|<inline asset>) +\*\n\*  Lines: \d+ +\*\n\*+/\n|'
@@ -1369,9 +1379,9 @@ class ChromeSession:
                     collect(list.getEntries());
                 });
                 observer.observe({type: 'longtask', buffered: true});
-                window.__crmGateLongTasks = () => {
+                window.__crmGateLongTasks = includePartial => {
                     collect(observer.takeRecords());
-                    return complete ? tasks : null;
+                    return includePartial ? {complete, tasks} : complete ? tasks : null;
                 };
             })()''',
         }, target)
@@ -1777,17 +1787,16 @@ class ChromeSession:
             modules = {}
             for url, scripts in ids.items():
                 if len(scripts) != 1 or not scripts[0][2]:
-                    method = 'Debugger.scriptParsed'
-                    raise DevToolsError(method, 'Missing or ambiguous bundle event')
+                    continue
                 script_id, length, _parsed = scripts[0]
-                method = 'Debugger.getScriptSource'
-                reply = self._call(method, {'scriptId': script_id}, session)
+                try:
+                    reply = self._call('Debugger.getScriptSource', {'scriptId': script_id}, session)
+                except (DevToolsError, OSError, TimeoutError):
+                    continue
                 source = reply.get('scriptSource')
-                if not source or length is None or _utf16_length(source) != length:
-                    raise DevToolsError(method, 'Missing or incomplete bundle source')
-                if not (offsets := _asset_offsets(source)):
-                    raise DevToolsError(method, 'Bundle has no Odoo asset boundaries')
-                modules[url] = offsets
+                if source and length is not None and _utf16_length(source) == length:
+                    if offsets := _asset_offsets(source):
+                        modules[url] = offsets
             complete = True
             return modules
         finally:
@@ -1799,55 +1808,59 @@ class ChromeSession:
                     if complete:
                         raise
 
-    def _workload_tasks(self, workload, page, script_timings, target):
-        def unavailable(reason, tasks=None):
-            return {'name': workload['name'], 'observed': False, 'long_tasks': tasks, 'reason': reason}
-
-        tasks = page['long_tasks']
-        if (workload['generation'] != self._generation or workload['target'] != target
-                or script_timings is None or tasks is None or not workload['observed']):
-            return unavailable('Long-task or script timing observation was not active for the whole workload.')
+    def _workload_tasks(self, workload, page, task_capture, script_capture, target):
+        sample = {'name': workload['name'], 'observed': False, 'long_tasks': None}
+        if workload['generation'] != self._generation or workload['target'] != target:
+            return sample | {'reason': 'The workload ended in a different Chrome target or generation.'}
         origin = page['time_origin']
         if workload['navigation']:
-            if origin < workload['origin'] + workload['start']:
-                return unavailable('The expected fresh document was not observed.')
+            if origin < workload['origin']:
+                return sample | {'reason': 'The expected fresh document was not observed.'}
             cutoff = 0
         else:
             if origin != workload['origin']:
-                return unavailable('Navigation removed the document that started the workload.')
+                return sample | {'reason': 'Navigation removed the document that started the workload.'}
             cutoff = workload['start']
-        tasks = [task for task in tasks if task['startTime'] < page['now']
-                 and task['startTime'] + task['duration'] > cutoff]
-        scripts = [entry for entry in script_timings if any(_overlaps(task, entry) for task in tasks)]
-        bundles = {row['url'] for row in scripts if _fixture_script_path(row['url'], self.origin).startswith('/web/assets/')}
-        reasons = set()
+
+        window = {'startTime': cutoff, 'duration': page['now'] - cutoff}
+        tasks = [task for task in (task_capture or {}).get('tasks', ()) if _overlaps(window, task)]
+        scripts = [script for script in (script_capture or {}).get('scripts', ())
+                   if _overlaps(window, script) and any(_overlaps(task, script) for task in tasks)]
+        paths = {row['url']: _fixture_script_path(row['url'], self.origin) for row in scripts}
+        bundles = {url for url, path in paths.items() if path.startswith('/web/assets/')}
+        reasons = []
+        if not workload['observed'] or task_capture is None or script_capture is None:
+            reasons.append('A timing observer was not active for the whole workload.')
+        if any(capture is not None and not capture['complete'] for capture in (task_capture, script_capture)):
+            reasons.append('A timing observer reported dropped entries.')
         try:
             modules = self._bundle_modules(bundles, target)
-        except (DevToolsError, OSError) as error:
+        except (DevToolsError, OSError, TimeoutError):
             modules = {}
-            reasons.add(f'CDP bundle attribution failed: {error}' if isinstance(error, DevToolsError)
-                        else f'CDP bundle attribution failed ({type(error).__name__}).')
-        offline = []
-        for entry in scripts:
-            path = _fixture_script_path(entry['url'], self.origin)
-            if entry['url'] in bundles:
-                position = entry.get('offset')
-                mapped = _offline_asset(modules.get(entry['url'], ()), position) if type(position) is int else None
-                if mapped is None:
-                    reasons.add('A script position was outside the mapped Odoo asset sources.')
+        if bundles - modules.keys():
+            reasons.append('CDP could not map every observed Odoo bundle.')
+        classified = []
+        for script in scripts:
+            url = script['url']
+            if url in bundles:
+                position = script['offset']
+                source = _asset_at(modules.get(url, ()), position) if type(position) is int else None
             else:
-                if not path:
-                    reasons.add('A long task overlapped a script without a fixture source.')
-                mapped = path.startswith(_OFFLINE_SCRIPTS)
-            if mapped:
-                offline.append(entry)
-        attributed = [dict(task, attribution=('crm_offline_script_observed' if any(_overlaps(task, row) for row in offline)
-                                             else 'unattributed')) for task in tasks]
-        if any(row['attribution'] == 'unattributed' for row in attributed):
-            reasons.add('Script timings did not conclusively attribute every long task.')
-        if reasons:
-            return unavailable(' '.join(sorted(reasons)), attributed)
-        return {'name': workload['name'], 'observed': True, 'long_tasks': attributed}
+                source = _workload_source(paths[url])
+            classified.append((script, source or 'unresolved'))
+        attributed = []
+        for task in tasks:
+            sources = {source: 0 for source in ('crm_offline', 'non_crm', 'unresolved')}
+            for script, source in classified:
+                if _overlaps(task, script):
+                    sources[source] += 1
+            attribution = 'crm_offline_script_observed' if sources['crm_offline'] else 'unattributed'
+            attributed.append({'startTime': task['startTime'], 'duration': task['duration'],
+                               'attribution': attribution, 'script_sources': sources})
+        if any(task['attribution'] == 'unattributed' for task in attributed):
+            reasons.append('Script entry points did not resolve every long task.')
+        return sample | {'observed': not reasons, 'long_tasks': attributed if task_capture is not None else None,
+                         **({'reason': ' '.join(reasons)} if reasons else {})}
 
     @contextmanager
     def measure_memory(self):
@@ -1898,13 +1911,15 @@ class ChromeSession:
                     url: entry.name, start: entry.startTime, duration: entry.duration, bytes: entry.transferSize,
                     type: entry.initiatorType,
                 })),
-                long_tasks: window.__crmGateLongTasks?.() ?? null,
-                script_timings: window.__crmGateWorkloadScripts?.() ?? null,
+                long_tasks: window.__crmGateLongTasks?.(observeWorkload) ?? null,
+                script_timings: observeWorkload ? window.__crmGateWorkloadScripts?.() ?? null : null,
             };
         })(''' + json.dumps(workload is not None) + ')', target=target)
         script_timings = page.pop('script_timings')
         if workload is not None:
-            page['workload'] = self._workload_tasks(workload, page, script_timings, target)
+            task_capture = page['long_tasks']
+            page['workload'] = self._workload_tasks(workload, page, task_capture, script_timings, target)
+            page['long_tasks'] = task_capture['tasks'] if task_capture is not None else None
         for resource in page['resources']:
             resource['url'] = _safe_url(resource['url'], self.origin)
         metrics = self._page_call('Performance.getMetrics', target=target)['metrics']
@@ -2231,6 +2246,14 @@ def _fixture_script_path(url, origin):
     return parts.path if f'{parts.scheme}://{parts.netloc}' == origin else ''
 
 
+def _workload_source(path):
+    if path.startswith(_OFFLINE_SCRIPTS):
+        return 'crm_offline'
+    if _STATIC_SCRIPT.fullmatch(path) and not path.startswith('/crm/') and path not in _MIXED_OFFLINE_SOURCES:
+        return 'non_crm'
+    return 'unresolved'
+
+
 def _utf16_length(source):
     return len(source.encode('utf-16-le', errors='surrogatepass')) // 2
 
@@ -2245,12 +2268,12 @@ def _asset_offsets(source):
             continue
         end = boundaries[index + 1].start() if index + 1 < len(boundaries) else len(source)
         position += _utf16_length(source[cursor:header.end()])
-        offsets.append((position, position + _utf16_length(source[header.end():end]), path.startswith(_OFFLINE_SCRIPTS)))
+        offsets.append((position, position + _utf16_length(source[header.end():end]), _workload_source(path)))
         cursor = header.end()
     return offsets
 
 
-def _offline_asset(offsets, position):
+def _asset_at(offsets, position):
     index = bisect_right(offsets, position, key=lambda span: span[0]) - 1
     if index >= 0 and position < offsets[index][1]:
         return offsets[index][2]
@@ -2286,7 +2309,7 @@ _WORKLOAD_SCRIPT = '''(() => {
     observer.observe({type: 'long-animation-frame', buffered: true});
     window.__crmGateWorkloadScripts = () => {
         collect(observer.takeRecords());
-        return complete ? scripts : null;
+        return {complete, scripts};
     };
 })()'''
 

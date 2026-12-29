@@ -94,10 +94,11 @@ export class CrmControlPanel extends ControlPanel {
     }
 
     isSavedPipelineView(viewType) {
-        if (
-            !this.crmPipelineView(viewType) ||
-            !this.env.crmOffline.canOpenSavedPipelineView(viewType)
-        ) {
+        return Boolean(this.crmPipelineView(viewType) && this.canOpenPipelineSnapshot(viewType));
+    }
+
+    canOpenPipelineSnapshot(viewType) {
+        if (!this.env.crmOffline.canOpenSavedPipelineView(viewType)) {
             return false;
         }
         if (!this.uiService.isSmall) {
@@ -108,7 +109,7 @@ export class CrmControlPanel extends ControlPanel {
     }
 
     isUnsavedPipelineView(viewType) {
-        return Boolean(this.crmPipelineView(viewType) && !this.isSavedPipelineView(viewType));
+        return Boolean(this.crmPipelineView(viewType) && !this.canOpenPipelineSnapshot(viewType));
     }
 
     switchView(viewType, newWindow) {
@@ -118,7 +119,7 @@ export class CrmControlPanel extends ControlPanel {
                 crmOffline.announce("not_available");
                 return;
             }
-            if (!this.isSavedPipelineView(viewType)) {
+            if (!this.canOpenPipelineSnapshot(viewType)) {
                 crmOffline.announce("not_saved", { navigation: true });
                 return;
             }

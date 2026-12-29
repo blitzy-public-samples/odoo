@@ -13,7 +13,7 @@ from freezegun import freeze_time
 from lxml import html
 from requests.exceptions import ConnectionError as RequestsConnectionError
 
-from odoo import SUPERUSER_ID, Command, http
+from odoo import SUPERUSER_ID, Command
 from odoo.exceptions import ConcurrencyError, ValidationError
 from odoo.http.dispatcher import JsonRPCDispatcher
 from odoo.http.routing_map import _generate_routing_rules
@@ -27,6 +27,7 @@ from odoo.addons.base.models.res_users import INDEX_SIZE
 from odoo.addons.base.tests.common import BaseCommon
 from odoo.addons.crm.controllers import offline
 from odoo.addons.web.controllers import dataset
+from odoo.addons.web.controllers.home import Home
 
 _READY = '/crm/offline/ready'
 _GUARDED_SAVE = '/crm/offline/call_kw/crm.lead.web_save'
@@ -185,6 +186,29 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             other = self._ready(self.other_rep, uid=self._test_user.id)
         self.assertTrue(ready['wrap_key'] != other['wrap_key'], 'Different owners must receive different keys')
 
+    def test_readiness_menu_snapshot_matches_native_menus_for_the_session(self):
+        restricted_menu = self.env['ir.ui.menu'].sudo().create({
+            'name': 'Private menu snapshot fixture',
+            'action': f'ir.actions.act_window,{self.env.ref("base.action_partner_form").id}',
+            'group_ids': [Command.set(self.env.ref('base.group_system').ids)],
+        })
+        for user, debug in ((self._test_user, False), (self.system_user, True)):
+            with self.subTest(user=user.login, debug=debug):
+                self._sign_in(user)
+                shell = self.url_open(f'/odoo?debug={int(debug)}')
+                self.assertEqual(shell.status_code, 200)
+                native = self.url_open('/web/webclient/load_menus', allow_redirects=False)
+                self.assertEqual(native.status_code, 200)
+                report = self._ready(user, menu_snapshot=True)
+                self.assertEqual(report.pop('menu_snapshot'), {
+                    'owner': f'{self.env.cr.dbname}:{user.id}',
+                    'debug': debug,
+                    'menus': native.json(),
+                })
+                self.assertEqual(str(restricted_menu.id) in native.json(), user == self.system_user)
+                self.assertEqual(report, self._ready(user))
+                self.assertEqual(report, self._ready(user, menu_snapshot=1))
+
     def test_readiness_rejects_unbound_owner(self):
         self._sign_in(self._test_user)
         previous = self._result('/web/session/get_session_info')
@@ -198,9 +222,9 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                 {'owner': f'{previous["db"]}_other:{self.other_rep.id}'},
             ):
                 with self.subTest(params=params):
-                    reply = self._rpc(_READY, params)
+                    reply = self._rpc(_READY, dict(params, menu_snapshot=True))
                     self._assert_owner_mismatch(reply)
-                    self.assertFalse({'wrap_key', 'access_signature'} & reply['error']['data'].keys())
+                    self.assertFalse({'wrap_key', 'access_signature', 'menu_snapshot'} & reply['error']['data'].keys())
             readiness.assert_not_called()
 
     def test_readiness_requires_internal_session(self):
@@ -208,15 +232,15 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             with self.subTest(user=user), mute_logger('odoo.http'):
                 if user:
                     self._sign_in(user)
-                    result = self._rpc(_READY, {'owner': f'{self.env.cr.dbname}:{user.id}'})
+                    result = self._rpc(_READY, {'owner': f'{self.env.cr.dbname}:{user.id}', 'menu_snapshot': True})
                 else:
                     self.authenticate(None, None)
-                    result = self._rpc(_READY)
+                    result = self._rpc(_READY, {'menu_snapshot': True})
                 if user:
                     self._assert_owner_mismatch(result)
                 else:
                     self._error(result, 'odoo.http.session.SessionExpiredException')
-                self.assertFalse({'wrap_key', 'access_signature'} & result['error']['data'].keys())
+                self.assertFalse({'wrap_key', 'access_signature', 'menu_snapshot'} & result['error']['data'].keys())
 
     def test_access_signature_tracks_access_rows_groups_and_companies(self):
         self._sign_in(self._test_user)
@@ -1025,27 +1049,37 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
             send.assert_not_called()
 
     @mute_logger('odoo.http')
-    def test_installed_crm_sms_blocks_message_post_and_feedback(self):
+    def test_installed_crm_sms_notification_eligibility(self):
         self._sign_in(self._test_user)
         activity = self._eligibility_activity()
-        paths = {'crm.lead.message_post', 'mail.activity.action_feedback'}
         ready = self._ready()
+        self.assertTrue(ready['ready'])
         self.assertNotIn('sms', offline._allowed_modules())
-        has_automation = 'base.automation' in self.env
-        self._check_base_notification_paths(ready, activity, apply_eligible=not has_automation)
-        if not has_automation:
+        if 'sms.sms' not in self.env:
+            self._check_base_notification_paths(ready, activity, apply_eligible=True)
             return
 
-        sms = self.env.registry['sms.sms']
+        sms = self.env['sms.sms'].sudo()
+        sms_count = sms.search_count([])
+        with patch.object(type(sms), 'send', autospec=True) as send:
+            self._check_base_notification_paths(ready, activity, apply_eligible=True)
+            self.assertEqual(sms.search_count([]), sms_count)
+            send.assert_not_called()
+        if 'base.automation' not in self.env:
+            return
+
+        activity = self._eligibility_activity()
         messages = self.lead.message_ids
+        paths = {'crm.lead.message_post', 'mail.activity.action_feedback'}
         for model, values in (
             ('crm.lead', {'state': 'sms'}),
             ('mail.message', {'state': 'object_write', 'update_path': 'message_type', 'value': 'sms'}),
         ):
             with self.subTest(model=model):
                 rule, _action = self._policy_rule(model, **values)
-                with self._stable_http_registry(), patch.object(sms, 'send', autospec=True) as send:
+                with self._stable_http_registry(), patch.object(type(sms), 'send', autospec=True) as send:
                     report = self._ready()
+                    self.assertTrue(report['ready'])
                     self.assertLessEqual(paths, set(report['unsafe_paths']))
                     for dispatch in (self._post_eligibility_note, lambda env: self._post_eligibility_feedback(activity, env)):
                         envelope = self._envelope(report)
@@ -1054,8 +1088,37 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                         self._assert_no_apply(envelope)
                     self.assertEqual(self.lead.message_ids, messages)
                     self.assertTrue(activity.active)
+                    self.assertEqual(sms.search_count([]), sms_count)
                     send.assert_not_called()
                 rule.active = False
+
+    @mute_logger('odoo.http')
+    def test_sms_preference_and_untraced_sms_hook_block_notifications(self):
+        if 'sms.sms' not in self.env:
+            self.skipTest('sms is not installed')
+        self._sign_in(self._test_user)
+        activity = self._eligibility_activity()
+        ready = self._ready()
+        paths = {'crm.lead.message_post', 'mail.activity.action_feedback'}
+        self.assertTrue(ready['ready'])
+        self.assertTrue(paths.isdisjoint(ready['unsafe_paths']))
+        notification_type = self.env['res.users']._fields['notification_type']
+
+        def untraced_notify(*args, **kwargs):
+            self.fail('An untraced SMS hook must not run')
+
+        untraced_notify.__module__ = 'odoo.addons.offline_routes_test_extension.models.crm_lead'
+        for policy, change in (
+            ('sms preference', patch.object(notification_type, 'selection', [*notification_type.selection, ('sms', 'SMS')])),
+            ('untraced hook', patch.object(type(self.lead), '_notify_thread_by_sms', untraced_notify)),
+        ):
+            with self.subTest(policy=policy), change:
+                self.assertLessEqual(paths, set(self._ready()['unsafe_paths']))
+                for dispatch in (self._post_eligibility_note, lambda env: self._post_eligibility_feedback(activity, env)):
+                    envelope = self._envelope(ready)
+                    self._assert_unsafe_dispatch(envelope, lambda: dispatch(envelope),
+                                                 lambda: self._activity_effects(activity, self.lead))
+                    self._assert_no_apply(envelope)
 
     def _bearer_key(self, user, scope='rpc'):
         expiration = datetime.now() + timedelta(hours=1)
@@ -1393,57 +1456,36 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
         self.assertEqual(root_worker.status_code, 200)
         self.assertNotEqual(root_worker.headers.get('Service-Worker-Allowed'), '/scoped_app/crm')
 
-    def test_web_shell_opts_in_to_eager_menu_proof(self):
+    def test_web_shell_keeps_native_eager_menus(self):
         self._sign_in(self._test_user)
-        shell = self.url_open('/odoo', allow_redirects=False)
+        action = self.env.ref('base.action_partner_form')
+        shell = self.url_open(f'/odoo/action-{action.id}/{self._test_user.partner_id.id}', allow_redirects=False)
         self.assertEqual(shell.status_code, 200)
         marker = 'odoo.loadMenusPromise = odoo.reloadMenus();'
         script, = [text for text in html.fromstring(shell.content).xpath('//head/script/text()') if marker in text]
-        script = script.partition('const { user_context } = odoo.__session_info__;')[2]
         self.assertEqual(script.count(marker), 1)
-        self.assertIn('odoo.scopedMenuBootstrap = { menus, response };', script)
         self.assertIn('let menuURL = "/web/webclient/load_menus";', script)
         self.assertIn('menuURL += `&lang=${lang}`;', script)
-        self.assertIn('const response = fetch(menuURL, {', script)
+        self.assertIn('odoo.reloadMenus = () => fetch(menuURL, { cache: "no-store" }).then(res => res.json());', script)
+        self.assertNotIn('scopedMenuBootstrap', script)
+        self.assertNotIn('X-Odoo-Menu-Owner', script)
 
         menu_url = '/web/webclient/load_menus'
         header = 'X-Odoo-Menu-Owner'
         ordinary = self.url_open(menu_url, allow_redirects=False)
         opted_in = self.url_open(menu_url, headers={header: '1'}, allow_redirects=False)
-        inherited_lang = self.url_open(f'{menu_url}&lang=en_US', headers={header: '1'}, allow_redirects=False)
+        inherited_lang = self.url_open(f'{menu_url}&lang=en_US', allow_redirects=False)
         self.assertEqual((ordinary.status_code, opted_in.status_code, inherited_lang.status_code), (200, 200, 404))
-        self.assertNotIn(header, ordinary.headers)
-        self.assertEqual(json.loads(opted_in.headers[header]), [self.env.cr.dbname, self._test_user.id])
-        self.assertEqual(ordinary.headers['Cache-Control'], 'no-store')
-        self.assertEqual(opted_in.headers['Cache-Control'], 'no-store')
+        for response in (ordinary, opted_in):
+            self.assertNotIn(header, response.headers)
+            self.assertEqual(response.headers['Cache-Control'], 'no-store')
         self.assertEqual(ordinary.content, opted_in.content)
 
-    def test_web_shell_menu_bootstrap_preserves_lazy_render(self):
+    def test_crm_keeps_native_web_shell_and_menu_routes(self):
         routes = dict(_generate_routing_rules({'crm', 'web'}, nodb_only=False))
-        self.assertIs(routes['/odoo'].func.__func__, offline.CrmOfflineHome.web_client)
-        template = self.env['ir.ui.view'].with_user(self.system_user).create({
-            'name': 'Extended Web Client Shell',
-            'type': 'qweb',
-            'arch': '<main><t t-out="extension_marker"/></main>',
-        })
-        original = http.Response(template='web.webclient_bootstrap', qcontext={'extension_marker': 'original'})
-
-        class ExtendedHome(offline.CrmOfflineHome):
-            __module__ = HttpCase.__module__  # Keep the local extension out of the routing map.
-
-            def web_client(self, s_action=None, **kw):
-                response = super().web_client(s_action, **kw)
-                response.template = template.id
-                response.qcontext['extension_marker'] = 'set after super'
-                return response
-
-        with self.debug_mode(), patch.object(offline.Home, 'web_client', return_value=original):
-            response = ExtendedHome().web_client()
-            self.assertIs(response, original)
-            self.assertTrue(response.is_qweb)
-            self.assertEqual(response.get_data(), b'')
-            response.flatten()
-            self.assertEqual(response.get_data(as_text=True), '<main>set after super</main>')
+        self.assertIs(routes['/odoo'].func.__func__, Home.web_client)
+        self.assertIs(routes['/scoped_app/<path:subpath>'].func.__func__, Home.web_client)
+        self.assertIs(routes['/web/webclient/load_menus'].func.__func__, Home.web_load_menus)
 
     def test_scoped_installer_manifest_matches_worker_scope(self):
         self.authenticate(None, None)
@@ -1564,3 +1606,183 @@ class TestCrmOfflineRoutes(OfflineEligibilityAssertions, BaseCommon, HttpCase):
                 self.assertNotEqual(endpoint.__module__, offline.__name__)
                 self.assertEqual(endpoint.routing['type'], 'jsonrpc')
                 self.assertEqual(endpoint.routing['auth'], auth)
+
+
+@tagged('post_install', '-at_install')
+class TestCrmOfflineChatterAccess(BaseCommon, HttpCase):
+    _test_user_groups = ('sales_team.group_sale_salesman',)
+
+    def setUp(self):
+        super().setUp()
+        self.authenticate(self._test_user.login, self._test_user.login)
+
+    def _fetch_chatter(self, *threads, request_list=('attachments', 'display_name')):
+        fetch_params = []
+        for thread in threads:
+            params = {'thread_model': thread._name, 'thread_id': thread.id}
+            fetch_params.extend([
+                ['mail.thread', dict(params, request_list=request_list), len(fetch_params) + 1],
+                ['/mail/thread/messages', params, len(fetch_params) + 2],
+            ])
+        payload = self.build_rpc_payload({
+            'fetch_params': fetch_params,
+            'context': {'uid': self.env.uid, 'allowed_company_ids': self.company.ids},
+        })
+        response = self.url_open('/mail/store', json=payload, allow_redirects=False)
+        self.assertEqual(response.status_code, 200)
+        reply = response.json()
+        self.assertIn('result', reply, (reply.get('error') or {}).get('message'))
+        self.assertEqual(reply['id'], payload['id'])
+        return response.text, reply['result']
+
+    def _create_chatter_lead(self):
+        return self.env['crm.lead'].create({
+            'name': 'Readable Chatter lead', 'type': 'opportunity',
+            'user_id': self.env.uid, 'company_id': self.company.id, 'team_id': False,
+        })
+
+    def test_chatter_reuses_native_attachment_reads(self):
+        lead = self._create_chatter_lead()
+        message_file_name = 'message-only-file.txt'
+        thread_file, message_file = self.env['ir.attachment'].create([
+            {'name': name, 'res_model': lead._name, 'res_id': lead.id}
+            for name in ('thread-file.txt', message_file_name)
+        ])
+        note = lead.message_post(
+            body='Readable CRM note', subtype_xmlid='mail.mt_note', attachment_ids=(thread_file | message_file).ids,
+        )
+        message_file.sudo()._unlink_from_thread_and_notify(note)
+        filter_attachments = offline._filter_crm_chatter_attachments
+        query_counts = []
+
+        def measured_filter(env, as_dict):
+            data = as_dict()
+            before = env.cr.sql_log_count
+            result = filter_attachments(env, lambda: data)
+            query_counts.append(env.cr.sql_log_count - before)
+            return result
+
+        with patch.object(offline, '_filter_crm_chatter_attachments', measured_filter):
+            for load_attachments in (True, False):
+                with self.subTest(load_attachments=load_attachments):
+                    request_list = ('attachments', 'display_name') if load_attachments else ('display_name',)
+                    _, result = self._fetch_chatter(lead, request_list=request_list)
+                    self.assertEqual(result['mail.message'][0]['attachment_ids'], (thread_file | message_file).ids)
+                    self.assertEqual({row['id'] for row in result['ir.attachment']}, {thread_file.id, message_file.id})
+                    if load_attachments:
+                        self.assertEqual(result['mail.thread'][0]['attachments'], thread_file.ids)
+                    else:
+                        self.assertNotIn('attachments', result['mail.thread'][0])
+        self.assertEqual(query_counts, [0, 0])
+
+        self.env['ir.access'].sudo().create({
+            'name': 'Revoke a message-only CRM attachment',
+            'model_id': self.env['ir.model']._get_id('ir.attachment'),
+            'operation': 'r',
+            'domain': repr([('id', '!=', message_file.id)]),
+        })
+        self.assertTrue(note.has_access('read'))
+        self.assertFalse(message_file.has_access('read'))
+        wire, result = self._fetch_chatter(lead, request_list=('display_name',))
+        self.assertNotIn(message_file_name, wire)
+        self.assertEqual(result['mail.message'][0]['attachment_ids'], thread_file.ids)
+        self.assertEqual([row['id'] for row in result['ir.attachment']], thread_file.ids)
+
+    def test_chatter_omits_revoked_attachment_from_mixed_store(self):
+        lead = self._create_chatter_lead()
+        denied_name = 'revoked-crm-fixture.txt'
+        allowed, denied, partner_attachment = self.env['ir.attachment'].create([
+            {'name': 'permitted-crm-fixture.txt', 'res_model': lead._name, 'res_id': lead.id},
+            {'name': denied_name, 'res_model': lead._name, 'res_id': lead.id},
+            {'name': 'permitted-contact-fixture.txt', 'res_model': self.partner._name, 'res_id': self.partner.id},
+        ])
+        note = lead.message_post(body='Permitted CRM note', subtype_xmlid='mail.mt_note', attachment_ids=(allowed | denied).ids)
+        partner_note = self.partner.message_post(
+            body='Permitted contact note', subtype_xmlid='mail.mt_note', attachment_ids=partner_attachment.ids,
+        )
+        wire, _ = self._fetch_chatter(lead, self.partner)
+        self.assertIn(denied_name, wire)
+
+        self.env['ir.access'].sudo().create({
+            'name': 'Revoke one Chatter attachment',
+            'model_id': self.env['ir.model']._get_id('ir.attachment'),
+            'operation': 'r',
+            'domain': repr([('id', '!=', denied.id)]),
+        })
+        self.assertFalse(self.env.su)
+        self.assertTrue(lead.has_access('read'))
+        self.assertTrue(allowed.has_access('read'))
+        self.assertFalse(denied.has_access('read'))
+
+        for other_threads in ((), (self.partner,)):
+            with self.subTest(mixed=bool(other_threads)):
+                wire, result = self._fetch_chatter(lead, *other_threads)
+                self.assertNotIn(denied_name, wire)
+                self.assertIn('__store_version__', result)
+                attachment_rows = {row['id']: row['name'] for row in result['ir.attachment']}
+                message_rows = {row['id']: row for row in result['mail.message']}
+                thread_rows = {(row['model'], row['id']): row for row in result['mail.thread']}
+                self.assertNotIn(denied.id, attachment_rows)
+                self.assertEqual(attachment_rows[allowed.id], allowed.name)
+                self.assertEqual(message_rows[note.id]['attachment_ids'], allowed.ids)
+                self.assertIn('Permitted CRM note', str(message_rows[note.id]['body']))
+                self.assertEqual(result['DataResponse'][0]['messages'], note.ids)
+                self.assertTrue(thread_rows[lead._name, lead.id]['hasReadAccess'])
+                self.assertEqual(thread_rows[lead._name, lead.id]['attachments'], allowed.ids)
+                if other_threads:
+                    self.assertEqual(attachment_rows[partner_attachment.id], partner_attachment.name)
+                    self.assertEqual(message_rows[partner_note.id]['attachment_ids'], partner_attachment.ids)
+                    self.assertEqual(thread_rows[self.partner._name, self.partner.id]['attachments'], partner_attachment.ids)
+
+    def test_chatter_keeps_readable_history_after_related_revocations(self):
+        lead = self._create_chatter_lead()
+        allowed_file, denied_file = self.env['ir.attachment'].create([
+            {'name': name, 'res_model': lead._name, 'res_id': lead.id}
+            for name in ('allowed-file.txt', 'denied-file.txt')
+        ])
+        note = lead.message_post(
+            body='Still readable CRM note', subtype_xmlid='mail.mt_note', attachment_ids=(allowed_file | denied_file).ids,
+        )
+        allowed_activity, denied_activity, archived_activity = self.env['mail.activity'].create([
+            {
+                'res_model_id': self.env['ir.model']._get_id(lead._name), 'res_id': lead.id,
+                'user_id': self.env.uid, 'summary': summary, 'active': active,
+            }
+            for summary, active in [('Allowed CRM activity', True), ('Denied CRM activity', True), ('Archived CRM activity', False)]
+        ])
+        request_list = ('activities', 'attachments', 'display_name')
+        denied_metadata = (denied_file.name, denied_activity.summary)
+        wire, before = self._fetch_chatter(lead, request_list=request_list)
+        for value in denied_metadata:
+            self.assertIn(value, wire)
+        self.assertEqual(before['mail.thread'][0]['activities'], (allowed_activity | denied_activity).ids)
+        self.assertTrue(archived_activity.has_access('read'))
+
+        self.env['ir.access'].sudo().create([
+            {
+                'name': f'Revoke one Chatter {record._name}',
+                'model_id': self.env['ir.model']._get_id(record._name),
+                'operation': 'r', 'domain': repr([('id', '!=', record.id)]),
+            }
+            for record in (denied_file, denied_activity)
+        ])
+        for record in (lead, note, allowed_file, allowed_activity):
+            self.assertTrue(record.has_access('read'))
+        for record in (denied_file, denied_activity):
+            self.assertFalse(record.has_access('read'))
+
+        wire, after = self._fetch_chatter(lead, request_list=request_list)
+        for value in denied_metadata:
+            self.assertNotIn(value, wire)
+        thread = after['mail.thread'][0]
+        self.assertTrue(thread['hasReadAccess'])
+        self.assertEqual(thread['display_name'], lead.display_name)
+        self.assertEqual(thread['activities'], allowed_activity.ids)
+        self.assertEqual(thread['attachments'], allowed_file.ids)
+        self.assertEqual([(row['id'], row['summary']) for row in after['mail.activity']], [(allowed_activity.id, allowed_activity.summary)])
+        self.assertEqual([(row['id'], row['name']) for row in after['ir.attachment']], [(allowed_file.id, allowed_file.name)])
+        message, = after['mail.message']
+        self.assertEqual(message['id'], note.id)
+        self.assertIn('Still readable CRM note', str(message['body']))
+        self.assertEqual(message['attachment_ids'], allowed_file.ids)
+        self.assertEqual(after['DataResponse'][0]['messages'], note.ids)

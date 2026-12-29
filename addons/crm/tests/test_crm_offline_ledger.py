@@ -3,7 +3,7 @@
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
-from json import dumps
+from json import dumps, loads
 from unittest import TestCase
 from unittest.mock import patch
 from uuid import uuid4
@@ -14,10 +14,12 @@ from odoo import SUPERUSER_ID, Command, api
 from odoo.exceptions import (
     AccessError,
     ConcurrencyError,
+    MissingError,
     RedirectWarning,
     ValidationError,
 )
 from odoo.http import request
+from odoo.logging import JSONFormatter
 from odoo.sql_db import db_connect
 from odoo.tests import HttpCase
 from odoo.tests.common import new_test_user, tagged
@@ -399,6 +401,60 @@ class TestCrmOfflineLedger(BaseCommon):
                     self.assertEqual(bool(second.confirmed_date), watermark == 2)
                     self.assertFalse(other.confirmed_date or rejected.confirmed_date)
                     self.assertEqual(self.lead.type, 'lead')
+
+    @patch.object(offline, '_unsafe_intent', return_value=False)
+    def test_committed_missing_lead_refusal_replay_audit_and_fence(self, _allowed):
+        db = db_connect(self.cr.dbname)
+        uid = self.env.ref('base.user_admin').id
+        envelope = dict(self._envelope(str(uuid4()), 6), owner=f'{self.cr.dbname}:{uid}')
+        deleted = self.lead.copy()
+        deleted_id = deleted.id
+        deleted.sudo().unlink()
+        name = 'Private offline lead name'
+        args = [[deleted_id], {'name': name}]
+        row_id = None
+        try:
+            for settled, watermark, replay in ((4, 4, False), (5, 5, True), (3, 5, True)):
+                with self.subTest(settled=settled):
+                    trace = {'trace_id': uuid4().hex, 'span_id': uuid4().hex[:16]}
+                    attempt = dict(envelope, settled=settled, resend=replay, trace=trace)
+                    with self.debug_mode(), self.assertLogs(offline.__name__) as logs, db.cursor() as cursor:
+                        request.env = api.Environment(cursor, uid, {})
+                        with TestCase.assertRaises(self, MissingError) as refused:
+                            CrmOfflineDataSet().offline_call_kw('crm.lead', 'web_save', args, {'specification': {}}, offline=attempt)
+                        cursor.rollback()
+                    self.assertEqual(refused.exception._crm_offline_rejection, 'target')
+                    self.assertEqual(refused.exception._crm_offline_proof, {
+                        'key': envelope['op'], 'code': 'MissingError', 'replay': replay,
+                    })
+                    [record] = logs.records
+                    serialized = JSONFormatter().format(record)
+                    fields = loads(serialized)
+                    self.assertEqual(fields['event'], 'rejected:MissingError')
+                    self.assertIs(fields.get('replay', False), replay)
+                    if replay:
+                        self.assertEqual(fields['rejection_class'], 'MissingError')
+                    self.assertEqual(
+                        (fields['operation_key'], fields['journal'], fields['sequence'], fields['trace_id'], fields['parent_span_id']),
+                        (envelope['op'], envelope['journal'], 6, trace['trace_id'], trace['span_id']),
+                    )
+                    self.assertNotIn(name, serialized)
+                    self.assertNotIn('exc_info', fields)
+                    with db.cursor() as observer:
+                        observer.execute(SQL('''
+                            SELECT o.id, o.outcome, o.rejection_code, o.duplicate_count, o.last_duplicate_date, j.settled_through
+                              FROM crm_offline_operation o JOIN crm_offline_journal j ON j.journal = o.journal
+                             WHERE o.key = %s
+                        ''', envelope['op']))
+                        [(current_id, *committed)] = observer.fetchall()
+                    self.assertEqual(committed, ['rejected', 'MissingError', 0, None, watermark])
+                    if replay:
+                        self.assertEqual(current_id, row_id)
+                    row_id = current_id
+        finally:
+            with db.cursor() as cleanup:
+                cleanup.execute(SQL('DELETE FROM crm_offline_operation WHERE key = %s', envelope['op']))
+                cleanup.execute(SQL('DELETE FROM crm_offline_journal WHERE journal = %s', envelope['journal']))
 
     def test_live_policy_fences_unresolved_keys_without_replacing_recorded_outcomes(self):
         journal_id = str(uuid4())
@@ -851,8 +907,12 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
                 with patch.object(offline._Operation, 'execute') as apply, self.assertLogs(offline.__name__) as logs:
                     repeated = self._rpc(route, params)
                 apply.assert_not_called()
-                event_code = proof_code if isinstance(exc, OfflineOperationRefused) else 'invalid'
-                self.assertEqual([record.event for record in logs.records], [f'refused:{event_code}'])
+                [record] = logs.records
+                guard_refusal = isinstance(exc, OfflineOperationRefused)
+                self.assertEqual(record.event, f'refused:{proof_code}' if guard_refusal else f'rejected:{proof_code}')
+                self.assertIs(record.replay, True)
+                self.assertEqual(record.rejection_class, 'OfflineOperationRefused' if guard_refusal else proof_code)
+                self.assertNotIn(secret, repr(vars(record)))
                 for reply, replay in ((first, False), (repeated, True)):
                     data = reply['error']['data']
                     self.assertEqual(data['name'], f'{type(exc).__module__}.{type(exc).__name__}')
@@ -1050,6 +1110,8 @@ class TestCrmOfflineRefusalWire(BaseCommon, HttpCase):
         self.assertEqual([record.event for record in logs.records], [
             'rejected:_ActivityAlreadyDone', 'refused:state',
         ])
+        self.assertIs(logs.records[1].replay, True)
+        self.assertEqual(logs.records[1].rejection_class, '_ActivityAlreadyDone')
 
     def test_reverted_business_failure_does_not_block_the_next_entry(self):
         base_params = self._request_params()

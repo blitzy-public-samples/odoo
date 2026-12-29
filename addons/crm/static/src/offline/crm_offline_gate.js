@@ -546,7 +546,7 @@ export function installCrmOfflineGate({
         if (anchor) {
             showOverlayReason(anchor, text);
         } else {
-            announceReason(text, NAVIGATION_ACTIONS.has(action), reason);
+            announceReason(text, NAVIGATION_ACTIONS.has(action), reason, action);
         }
     }
 
@@ -732,12 +732,10 @@ export function installCrmOfflineGate({
             const refusedEditor =
                 editor && target && event.key !== "Escape" && updateDescription(target, event);
             if (
-                event.key === "Tab" &&
-                (keepShareTab(event, refusedEditor) || keepActivityTab(event))
+                (event.key !== "Tab" ||
+                    (!keepShareTab(event, refusedEditor) && !keepActivityTab(event))) &&
+                refusedEditor
             ) {
-                return;
-            }
-            if (refusedEditor) {
                 // Tab must still move focus without selecting an unavailable suggestion.
                 event.stopImmediatePropagation();
                 if (editor.matches("select") && event.key !== "Tab") {

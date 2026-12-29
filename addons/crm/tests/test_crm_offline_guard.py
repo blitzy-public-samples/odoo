@@ -1867,6 +1867,11 @@ class TestCrmOfflineDeletedActivity(BaseCommon):
                     self.assertEqual(len(row), 1)
                     self.assertEqual((row.outcome, row.rejection_code, row.duplicate_count), ('rejected', 'MissingError', 0))
                     self.assertIs(row.res_ids, False)
-        self.assertEqual([record.event for record in logs.records], ['rejected:MissingError', 'refused:invalid'])
+        original, replay = logs.records
+        self.assertEqual(original.event, 'rejected:MissingError')
+        self.assertFalse(hasattr(original, 'replay'))
+        self.assertEqual(replay.event, 'rejected:MissingError')
+        self.assertIs(replay.replay, True)
+        self.assertEqual(replay.rejection_class, 'MissingError')
         self.assertFalse(activity.exists())
         self.assertEqual(messages.search(domain), before)

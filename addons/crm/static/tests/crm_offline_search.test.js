@@ -8,6 +8,7 @@ import {
     PIPELINE_ACTION_URL,
     PIPELINE_VIEWS_URL,
 } from "@crm/offline/crm_offline_boot_check";
+import { CrmOfflineHelper } from "@crm/offline/crm_offline_helper";
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { getCrmBootResources } from "@crm/offline/crm_offline_service";
@@ -48,6 +49,7 @@ import { mockFetch } from "@odoo/hoot-mock";
 import {
     Component,
     effect,
+    EventBus,
     onWillRender,
     onWillStart,
     proxy,
@@ -117,6 +119,7 @@ import { Registry, registry } from "@web/core/registry";
 import { services } from "@web/core/services";
 import { user } from "@web/core/user";
 import { _OriginalIndexedDB as IndexedDB, VERSION_TABLE } from "@web/core/utils/indexed_db";
+import { deepCopy } from "@web/core/utils/objects";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
 import { SearchBar } from "@web/search/search_bar/search_bar";
 import { session } from "@web/session";
@@ -236,16 +239,6 @@ beforeEach((test) => {
     if (viewFixtures.has(test.parent)) {
         return;
     }
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const ownerHeader = "X-Odoo-Menu-Owner";
-        if (request.headers.get(ownerHeader) !== "1") {
-            return;
-        }
-        const { db, userId } = MockServer.state;
-        return Response.json(await this.loadMenus(), {
-            headers: { [ownerHeader]: JSON.stringify([db, userId]) },
-        });
-    });
     const { localStorage, Storage } = browser;
     patchWithCleanup(browser, {
         requestIdleCallback: (callback) => queueMicrotask(callback),
@@ -656,6 +649,108 @@ test("Publish the lazy Kanban before mount and prepare only the latest rendered 
         expect(serialized).toEqual([[6]]);
     });
     expect(saved).toMatchObject({ teamId: 2, leadIds: [6] });
+});
+
+function pipelineRevalidationScope({ owner, companySelection }) {
+    return {
+        owner,
+        registryHash: session.registry_hash,
+        companyIds: companySelection,
+        allowedCompanyIds: companySelection,
+        revokedCompanyIds: [],
+        registryChanged: false,
+    };
+}
+
+for (const first of ["local", "peer"]) {
+    test.tags("desktop");
+    test(`Save the revalidated Kanban without waiting for idle (${first} check finishes first)`, async () => {
+        const h = await setupPipeline();
+        const { crm } = h;
+        const previous = await h.capture(() => h.open("kanban"));
+        const scope = pipelineRevalidationScope(crm);
+        const peer = new crm.constructor({ ...crm.env, bus: new EventBus() }, crm.env.services, {
+            offline: crm.offline,
+        });
+        peer.owner = crm.owner;
+        peer.state.ownerActive = true;
+        const peerStore = await peer.getStore();
+        const signature = "3a".repeat(32);
+        expect(await peerStore.clearReadData({ allCompanies: true })).toBe(true);
+        expect(await peerStore.saveAccessSignature(signature)).toBe(true);
+        crm.onPeerReadInvalidation(crm.owner.epoch);
+        mockGuardReadiness(scope, signature);
+
+        const idle = [];
+        let captured;
+        patchWithCleanup(browser, {
+            requestIdleCallback: (callback) => idle.push(callback),
+        });
+        patchWithCleanup(crm, {
+            async recordPipelineRender() {
+                captured = await super.recordPipelineRender(...arguments);
+                return captured;
+            },
+        });
+        let model;
+        const saved = await h.capture(async () => {
+            const checks = Object.entries({ local: crm, peer }).map(([name, tab]) => {
+                const gate = Promise.withResolvers();
+                after(gate.resolve);
+                patchWithCleanup(tab, {
+                    async requestReadiness() {
+                        await gate.promise;
+                        return super.requestReadiness(...arguments);
+                    },
+                });
+                tab.beginRevalidation();
+                return { name, gate, tab, task: tab.revalidate(scope) };
+            });
+            const early = checks.find(({ name }) => name === first);
+            const late = checks.find(({ name }) => name !== first);
+            for (const { gate, tab, task } of [early, late]) {
+                expect(tab.canCapture()).toBe(false);
+                gate.resolve();
+                expect((await task)?.registryHash).toBe(scope.registryHash);
+            }
+            model = h.kanban();
+            await waitUntil(() => captured !== undefined || model.crmPipelineCaptureScheduled);
+            expect(idle).toHaveLength(0);
+            if (idle.length) {
+                idle.shift()();
+                await waitUntil(() => captured !== undefined || idle.length);
+                idle.splice(0).forEach((callback) => callback());
+            }
+        });
+        expect(crm.isLoadCurrent(model.crmLoad)).toBe(true);
+        expect(await peerStore.getPipeline(previous)).toEqual(saved);
+    });
+}
+
+test("A changed reconnect signature purges the Pipeline and fences a stale tab", async () => {
+    const h = await setupPipeline();
+    const { crm, store } = h;
+    const stale = await h.capture(() => h.open("kanban"));
+    const scope = pipelineRevalidationScope(crm);
+    const peer = await store.forCompanyScope(scope.companyIds);
+    const { version: accessVersion } = await peer.getAccessVersion();
+    expect(await peer.saveAccessSignature("3a".repeat(32))).toBe(true);
+    const signature = "4b".repeat(32);
+    mockGuardReadiness(scope, signature);
+    const network = Promise.withResolvers();
+    after(network.resolve);
+    onRpc("crm.lead", GROUPED_READ, () => network.promise);
+
+    crm.beginRevalidation();
+    expect(crm.canUseSavedData()).toBe(false);
+    expect((await crm.revalidate(scope))?.registryHash).toBe(scope.registryHash);
+    expect(await peer.getAccessSignature()).toBe(signature);
+    expect((await peer.getAccessVersion()).version).not.toBe(accessVersion);
+    expect(await peer.getPipeline(stale)).toBe(undefined);
+    expect(await peer.savePipeline(stale, { accessVersion })).toBe(false);
+    expect(await peer.getPipeline(stale)).toBe(undefined);
+    const fresh = await h.capture(() => network.resolve());
+    expect(await peer.getPipeline(stale)).toEqual(fresh);
 });
 
 for (const firstSource of ["network", "disk"]) {
@@ -1214,7 +1309,7 @@ for (const signatureChanged of [false, true]) {
 }
 
 function rpcKey(url, params) {
-    return JSON.stringify({ url, params });
+    return getRPCDiskReference(url, params).key;
 }
 
 function guardReadiness(registryHash, accessSignature) {
@@ -2864,17 +2959,13 @@ test("Kanban shows a rejected edit only on the independently readable card", asy
     offline._notifyKeyed();
     await waitFor(`${edited} ${badge}:text('Waiting to send')`);
 
-    const error = {
-        code: 0,
-        exceptionName: "odoo.exceptions.AccessError",
-        data: {
-            arguments: [],
-            context: {
-                crm_offline_rejection: "target",
-                offline_refusal: { key: entry.key, code: "AccessError", replay: true },
-            },
+    const error = makeServerError({
+        type: "AccessError",
+        context: {
+            crm_offline_rejection: "target",
+            offline_refusal: { key: entry.key, code: "AccessError", replay: true },
         },
-    };
+    });
     const refusal = crmOfflineOperations.classify({ entry, error, resend: true });
     expect(refusal).toMatchObject({ state: "rejected", reason: "lead_unavailable" });
     rows = rows.map((row) => ({ ...row, ...refusal }));
@@ -3083,6 +3174,122 @@ test("Open the saved list at its last page and refuse an unsaved view", async ()
     }
     expect(".o_crm_offline_status_text").toHaveText(/Saved/);
 });
+
+for (const outcome of ["opened", "view unavailable", "data evicted during load", "newer refusal"]) {
+    test.tags("desktop");
+    test(`Saved Pipeline recovery after an unsaved List page (${outcome})`, async () => {
+        const h = await setupPipeline({ withDisk: true });
+        mockDate("2026-02-04T10:42:00", "Etc/UTC");
+        await h.capture(() => h.open("kanban"));
+        const board = await h.capture(
+            () => selectTeam("West"),
+            ({ teamId }) => teamId === 4
+        );
+        expect(board.leadIds).toEqual([]);
+        await h.waitForSavedDiskData(board.bootData);
+        mockDate("2026-02-04T10:43:00", "Etc/UTC");
+        await h.capture(() => switchView("list"));
+        await h.capture(
+            () => selectTeam("North"),
+            ({ teamId }) => teamId === 1
+        );
+        const list = await h.capture(
+            () => pagerNext(),
+            ({ extent }) => extent.offset === 2
+        );
+        await h.waitForSavedDiskData(list.bootData);
+
+        h.goOffline();
+        h.crm.offline.setOffline(true);
+        await h.useDiskOnlyCache();
+        await h.open("list");
+        const savedChoice = 'a[data-crm-offline-action="saved_state"]:text("Pipeline: West")';
+        const status = ".o_crm_offline_status_text";
+        const rows = ".o_data_row td[name='name']";
+        const notSaved = /Not saved on this device\./;
+        await waitFor(savedChoice);
+        const names = queryAllTexts(rows);
+        const requestCount = h.requests.length;
+        expect(getPagerValue()).toEqual([3, 4]);
+        await pagerNext();
+        expect(status).toHaveText(notSaved);
+        expect(getPagerValue()).toEqual([3, 4]);
+        expect(queryAllTexts(rows)).toEqual(names);
+
+        const loading = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        const activation = Promise.withResolvers();
+        const presentation = Promise.withResolvers();
+        after(release.resolve);
+        patchWithCleanup(CrmOfflineHelper.prototype, {
+            openAlternative(...args) {
+                const open = super.openAlternative(...args);
+                activation.resolve(open);
+                return open;
+            },
+        });
+        patchWithCleanup(h.crm, {
+            async loadPipelineViews() {
+                loading.resolve();
+                await release.promise;
+                if (outcome === "view unavailable") {
+                    throw new ConnectionLostError(PIPELINE_VIEWS_URL);
+                }
+                if (outcome === "data evicted during load") {
+                    const { table, key } = board.bootData.find(
+                        ({ table }) => table === GROUPED_READ
+                    );
+                    await h.disk.delete(table, key);
+                }
+                return super.loadPipelineViews(...arguments);
+            },
+            onViewPresented(token) {
+                if (outcome === "opened") {
+                    presentation.resolve(() => super.onViewPresented(token));
+                } else {
+                    super.onViewPresented(token);
+                }
+            },
+        });
+        const open = contains(savedChoice).click();
+        await loading.promise;
+        expect(status).toHaveText(notSaved);
+        if (outcome === "newer refusal") {
+            await pagerNext();
+        }
+        release.resolve();
+        await open;
+        await activation.promise;
+        if (outcome === "opened") {
+            expect(h.crm.state.reason).toBe(getCrmOfflineReason("not_saved"));
+            (await presentation.promise)();
+        }
+        if (outcome === "view unavailable") {
+            expect(h.crm.state.navigationReason).toBe(getCrmOfflineReason("not_saved"));
+            expect(h.crm.state.reason).toBe(getCrmOfflineReason("not_saved"));
+            expect(getPagerValue()).toEqual([3, 4]);
+            expect(queryAllTexts(rows)).toEqual(names);
+        } else if (outcome === "data evicted during load") {
+            await waitFor(".o_crm_offline_helper [role=status]");
+            await animationFrame();
+            expect(status).toHaveText(notSaved);
+            expect(status).not.toHaveText(/Saved at/);
+        } else {
+            await waitFor(".o_kanban_group_nocontent");
+            await animationFrame();
+            expect(h.search().getSavedPipeline()).toEqual(board);
+            expect(".o_kanban_record").toHaveCount(0);
+            expect(status).toHaveText(/Saved at 10:42/);
+            if (outcome === "opened") {
+                expect(status).toHaveText(/Waiting for the connection\./);
+                expect(status).not.toHaveText(notSaved);
+            } else {
+                expect(status).toHaveText(notSaved);
+            }
+        }
+        expect(h.requests).toHaveLength(requestCount);
+    });
+}
 
 for (const mobile of [false, true]) {
     for (const saved of [true, false]) {
@@ -4237,15 +4444,15 @@ test("Cold boot restores a committed column expansion before shell proof republi
         const savedAt = entry.timestamp + 100;
         await h.disk.write(page.table, page.key, { ...entry, savedAt });
         expect(await probe(context)).toBe(true);
-        const bootKeys = new Set(expanded.bootData.map(({ key }) => key));
-        const pageReads = [];
+        const bootKeys = new Set([inputs.view.key, ...expanded.bootData.map(({ key }) => key)]);
+        const payloadReads = [];
         patchWithCleanup(h.disk, {
             async read(table, key) {
                 if (table === VERSION_TABLE) {
                     await animationFrame();
                 }
                 if (bootKeys.has(key)) {
-                    pageReads.push(key);
+                    payloadReads.push(key);
                 }
                 return super.read(table, key);
             },
@@ -4257,20 +4464,120 @@ test("Cold boot restores a committed column expansion before shell proof republi
         await waitUntil(() => getKanbanRecordTexts().length === cards.length);
         expect(getKanbanRecordTexts()).toEqual(cards);
         expect(h.search().getSavedPipeline()).toEqual(expanded);
-        expect(pageReads).toEqual([]);
+        expect(payloadReads).toEqual([inputs.view.key]);
 
         const { url, params } = JSON.parse(page.key);
         const sources = [];
         await rpc(url, params, {
             cache: { type: "disk", onSource: (source) => sources.push(source) },
         });
-        expect(pageReads).toEqual([page.key]);
+        expect(payloadReads).toEqual([inputs.view.key, page.key]);
         expect(sources).toEqual([{ source: "disk", savedAt }]);
         expect.verifySteps([]);
     } finally {
         history.replaceState(original.state, "", original.url);
     }
 });
+
+for (const change of ["model fields", "search filters", "company selection"]) {
+    test.tags("desktop");
+    test(`Cold Pipeline mounts after a same-key view replacement: ${change}`, async () => {
+        browser.localStorage.setItem(LEGACY_TEAM, "1");
+        const h = await setupPipeline({ withDisk: true });
+        const lead = MockServer.env["crm.lead"];
+        const { search, ...views } = lead._views;
+        patchWithCleanup(lead, { _views: { ...views, "search,43": search } });
+        lead._filters = [
+            {
+                action_id: ACTION,
+                id: 1,
+                name: "Saved quotes",
+                domain: "[('name', 'ilike', 'Quote')]",
+                context: "{}",
+                sort: "[]",
+                user_ids: [],
+                is_default: false,
+            },
+        ];
+        const saved = await h.capture(() => h.open("list", {}, "crm"));
+        const { context, inputs } = await h.saveBootReadiness();
+        const { table, key } = inputs.view;
+        const action = getService("action");
+        const history = Reflect.get(globals, "history", window);
+        const original = {
+            state: history.state,
+            url: Reflect.get(globals, "location", window).href,
+        };
+        const warmSearch = h.search();
+        await action.doAction(useTestClientAction());
+        const cache = await h.useDiskOnlyCache();
+        setRPCCache(cache, { diskOnly: true });
+        const entry = await h.disk.read(table, key);
+        const reply = await cache.crypto.decrypt(entry.data);
+        expect(reply.views.list.id).toBe(LIST_VIEW_ID);
+        expect(reply.views.search.id).toBe(43);
+        const replacement = structuredClone(reply);
+        const field = replacement.models["crm.lead"].fields.name;
+        const filters = replacement.views.search.filters;
+        if (change === "search filters") {
+            filters[0].name = "Refreshed quotes";
+        } else {
+            field.string = "Refreshed opportunity name";
+        }
+        const data = await cache.crypto.encrypt(replacement);
+        const viewReads = [];
+        patchWithCleanup(h.disk, {
+            read(diskTable, diskKey) {
+                if (diskTable === table) {
+                    viewReads.push(diskKey);
+                }
+                return super.read(diskTable, diskKey);
+            },
+        });
+        markOfflineBoot(context);
+        history.replaceState(original.state, "", PATH);
+        browser.history.replaceState(null, "", PATH);
+        h.crm.state.bootOffline = true;
+        h.goOffline();
+        h.crm.offline.setOffline(true);
+        onRpc("crm.lead", "get_views", () => expect.step("views network request"));
+        const header = ".o_list_view th[data-name='name']";
+        try {
+            const check = registry.category("offline_boot_checks").get("crm");
+            expect(await check(context)).toBe(true);
+            expect(viewReads.splice(0)).toEqual([key]);
+            const stamp = await h.disk.read(VERSION_TABLE, RPC_ACCESS_STAMP);
+            await h.disk.write(table, key, { ...entry, data });
+            expect(await h.disk.read(VERSION_TABLE, RPC_ACCESS_STAMP)).toBe(stamp);
+            bindCrmOfflineBootRoute(action, h.crm.offline);
+            if (change === "company selection") {
+                patchWithCleanup(user, {
+                    get context() {
+                        const context = super.context;
+                        return {
+                            ...context,
+                            allowed_company_ids: [...context.allowed_company_ids, 999],
+                        };
+                    },
+                });
+                await expect(action.loadState()).rejects.toThrow(ConnectionLostError);
+                expect(viewReads).toEqual([]);
+                expect(header).toHaveCount(0);
+            } else {
+                expect(await action.loadState()).toBe(true);
+                expect(viewReads).toEqual([key]);
+                expect(await waitFor(header)).toHaveText(field.string);
+                expect(h.search()).not.toBe(warmSearch);
+                expect(h.search().searchViewFields.name.string).toBe(field.string);
+                expect(h.search().irFilters).toEqual(filters);
+                expect(h.search().getSavedPipeline()).toEqual(saved);
+            }
+            expect.verifySteps([]);
+        } finally {
+            history.replaceState(original.state, "", original.url);
+        }
+    });
+}
 
 for (const scenario of [
     "current",
@@ -5425,10 +5732,10 @@ for (const evicted of [false, true]) {
     });
 }
 
-for (const evictWhileMounted of [false, true]) {
-    test(`Saved views rechecks an evicted pipeline ${
-        evictWhileMounted ? "on activation" : "on mount"
-    }`, async () => {
+for (const check of ["on mount", "on activation", "when the store is unavailable on activation"]) {
+    const evictWhileMounted = check !== "on mount";
+    const storeUnavailable = check === "when the store is unavailable on activation";
+    test(`Saved views rechecks an evicted pipeline ${check}`, async () => {
         browser.localStorage.setItem(LEGACY_TEAM, "1");
         mockDate("2026-02-04T10:42:00", "Etc/UTC");
         const h = await setupPipeline({ withDisk: true });
@@ -5465,12 +5772,27 @@ for (const evictWhileMounted of [false, true]) {
         expect(h.crm.state.pipelines.some(({ teamId }) => teamId === north.teamId)).toBe(true);
 
         if (evictWhileMounted) {
+            if (storeUnavailable) {
+                const load = h.kanban().crmLoad;
+                patchWithCleanup(h.crm, {
+                    async readSaved(method, args, token) {
+                        if (method === "listPipelineChoices" && token === load) {
+                            return;
+                        }
+                        return super.readSaved(method, args, token);
+                    },
+                });
+            }
             h.crm.announce("search_unavailable");
             await contains(northLink).click();
             await waitUntil(() =>
                 queryOne(status).textContent.includes("Not saved on this device.")
             );
             expect(String(h.crm.state.reason)).toBe("Search needs a connection.");
+            if (storeUnavailable) {
+                expect(`${northLink}, ${southLink}`).toHaveCount(0);
+                return;
+            }
         } else {
             await openMissing(north);
         }
@@ -5988,7 +6310,7 @@ for (const {
             const url = actionMissing ? PIPELINE_ACTION_URL : PIPELINE_VIEWS_URL;
             const params = actionMissing ? actionParams : viewParams;
             const { table, key } = getRPCDiskReference(url, params);
-            const wrong = JSON.parse(JSON.stringify(params));
+            const wrong = deepCopy(params);
             if (actionMissing) {
                 wrong.context.allowed_company_ids = [999];
             } else {
@@ -8288,6 +8610,60 @@ describeViewFixture("In-page render parity", () => {
             } finally {
                 stop();
             }
+        });
+    }
+
+    for (const folded of [false, true]) {
+        test(`The desktop drag fence ${folded ? "skips" : "finds"} a placeholder in a ${
+            folded ? "folded" : "visible"
+        } nested group`, async () => {
+            const groupList = (groups) =>
+                Object.assign(Object.create(RelationalModel.DynamicGroupList.prototype), {
+                    groups,
+                });
+            const column = (list, isFolded = false) => ({
+                isFolded,
+                list,
+                get records() {
+                    return this.list.records;
+                },
+            });
+            const placeholder = { id: "local_create", crmPlaceholder: "local_create" };
+            const laterColumn = {
+                isFolded: false,
+                get list() {
+                    expect.step("read later column");
+                    return { records: [] };
+                },
+                get records() {
+                    return this.list.records;
+                },
+            };
+            const root = groupList([
+                column(groupList([column({ records: [placeholder] }, folded)])),
+                laterColumn,
+            ]);
+            root.model = {
+                crmOffline: {
+                    isPhoneOrApp: () => false,
+                    isDegraded: () => false,
+                    pendingCreate: () => false,
+                },
+                orm: {},
+                notification: { add: () => expect.step("refused") },
+            };
+            patchWithCleanup(RelationalModel.DynamicGroupList.prototype, {
+                _moveRecords() {
+                    expect.step("stock move");
+                },
+            });
+            await CrmKanbanDynamicGroupList.prototype._moveRecords.call(
+                root,
+                [placeholder.id],
+                null,
+                "target"
+            );
+            expect.verifySteps(folded ? ["read later column", "stock move"] : ["refused"]);
         });
     }
 

@@ -1643,14 +1643,6 @@ async function makeNativeSender({ checkInitialReadiness = false, loseTraceEviden
 }
 
 test("The keyed sender keeps CRM writes durable, ordered and bound to their owner", async () => {
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const header = "X-Odoo-Menu-Owner";
-        const { uid } = this.env;
-        if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
-            const proof = JSON.stringify([serverState.db, uid]);
-            return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
-        }
-    });
     const fixture = await makeNativeSender({ checkInitialReadiness: true });
     const {
         readiness,

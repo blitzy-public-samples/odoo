@@ -170,17 +170,6 @@ defineActions([
     },
 ]);
 
-onRpc("/web/webclient/load_menus", async function (request) {
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    if (request.headers.get(ownerHeader) !== "1") {
-        return;
-    }
-    const { db, userId } = MockServer.state;
-    return Response.json(await this.loadMenus(), {
-        headers: { [ownerHeader]: JSON.stringify([db, userId]) },
-    });
-});
-
 function isolateOfflineStorage() {
     const crypto = Reflect.get(globals, "crypto", window);
     const factory = Reflect.get(globals, "indexedDB", window);
@@ -362,14 +351,6 @@ async function openLead({
     });
     onRpc("crm.lead", "web_save", ({ args, kwargs }) => {
         calls.push({ route: "lead save", params: { args, kwargs } });
-    });
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    onRpc("/web/webclient/load_menus", async (request) => {
-        if (request.headers.get(ownerHeader) === "1") {
-            return Response.json(await MockServer.current.loadMenus(), {
-                headers: { [ownerHeader]: JSON.stringify([session.db, user.userId]) },
-            });
-        }
     });
 
     await mountWebClient();

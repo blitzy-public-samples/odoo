@@ -175,6 +175,13 @@ def _body_size(headers, default):
     return default
 
 
+def _chunk_size(line):
+    if not _CHUNK.fullmatch(line):
+        message = 'Invalid HTTP chunk size or unsupported extension.'
+        raise _FramingError(message)
+    return int(line[:-2], 16)
+
+
 async def _body(reader, size):
     while size is None or size > 0:
         data = await reader.read(_BLOCK if size is None else min(size, _BLOCK))
@@ -190,11 +197,8 @@ async def _body(reader, size):
         return
     while True:
         line = await reader.readuntil(b'\r\n')
-        if not _CHUNK.fullmatch(line):
-            message = 'Invalid HTTP chunk size or unsupported extension.'
-            raise _FramingError(message)
+        size = _chunk_size(line)
         yield line, b''
-        size = int(line[:-2], 16)
         if not size:
             break
         async for part in _body(reader, size):
@@ -590,8 +594,8 @@ class FixtureProxy:
 
     @contextmanager
     def fence_guarded(self):
-        """Keep guarded writes off the upstream until the intake window ends."""
-        self._intake_fence = itertools.chain((True,), itertools.repeat(False))
+        """Reset transport copies of the first guarded RPC and hold later RPCs."""
+        self._intake_fence = {}
         try:
             yield
         except BaseException:
@@ -797,7 +801,8 @@ class FixtureProxy:
         buffered, request, fault = await self._candidate(reader, size, method, target, headers)
         self._emit('received', request_id, request, rpc_id=request.rpc_id)
         if self._intake_fence is not None and _GUARDED.fullmatch(request.route):
-            reset = next(self._intake_fence)
+            attempt = (request.op, request.rpc_id, request.span_id)
+            reset = request.rpc_id is not None and attempt == self._intake_fence.setdefault('first_attempt', attempt)
             await self._reject_intake(raw, size, buffered, request_id, request, reader, writer, reset=reset)
             return False
         mode = fault.kind if fault else None

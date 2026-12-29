@@ -31,11 +31,11 @@ import {
 import { advanceFrame, click, queryAll } from "@odoo/hoot-dom";
 import { markup, Resource, signal } from "@odoo/owl";
 import {
-    MockServer,
     contains as containsWeb,
     destroyApp,
     getService,
     makeMockServer,
+    makeServerError,
     makeTestApp,
     mockService,
     onRpc,
@@ -43,13 +43,7 @@ import {
 } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
-import {
-    ConnectionLostError,
-    makeErrorFromResponse,
-    RPCError,
-    rpc,
-    rpcBus,
-} from "@web/core/network/rpc";
+import { ConnectionLostError, makeErrorFromResponse, rpc, rpcBus } from "@web/core/network/rpc";
 import { OfflineUnavailableError } from "@web/core/offline/offline_plugin";
 import { getOfflineJournal, prepareQueueKey } from "@web/core/offline/offline_scope";
 import { Registry, registry } from "@web/core/registry";
@@ -57,6 +51,7 @@ import { services } from "@web/core/services";
 import { user } from "@web/core/user";
 import { Mutex } from "@web/core/utils/concurrency";
 import { IndexedDB } from "@web/core/utils/indexed_db";
+import { deepCopy } from "@web/core/utils/objects";
 import { session } from "@web/session";
 
 const LEAD = "crm.lead";
@@ -70,17 +65,6 @@ const AFTERNOON = "2026-02-03T14:00:00Z";
 const CHATTER_FORM = `<form><sheet><field name="name"/></sheet><chatter/></form>`;
 
 defineCrmModels();
-
-onRpc("/web/webclient/load_menus", async function (request) {
-    const ownerHeader = "X-Odoo-Menu-Owner";
-    if (request.headers.get(ownerHeader) !== "1") {
-        return;
-    }
-    const { db, userId } = MockServer.state;
-    return Response.json(await this.loadMenus(), {
-        headers: { [ownerHeader]: JSON.stringify([db, userId]) },
-    });
-});
 
 beforeEach(() => {
     patchWithCleanup(browser, { requestIdleCallback: (callback) => queueMicrotask(callback) });
@@ -998,6 +982,60 @@ for (const mode of ["saved", "invalidated", "healthy", "phone", "recovered"]) {
     });
 }
 
+test("Load More reaches the oldest captured note through the offline gate", async () => {
+    const { lead, crm, mail, store } = await setupChatter();
+    patchWithCleanup(crm, { isPhoneOrApp: () => true });
+    await store.saveLead(lead, {
+        specification: { name: {}, display_name: {} },
+        records: [{ id: lead, name: "Saved Harbor", display_name: "Saved Harbor" }],
+    });
+    const rows = Array.from({ length: 65 }, (_, index) => {
+        const id = 65 - index;
+        return message(id, lead, `Note ${id}`);
+    });
+    await store.saveHistory(lead, [
+        { window: { limit: 30, messages: rows.slice(0, 30) } },
+        { window: { before: 36, limit: 30, messages: rows.slice(30, 60) } },
+        { window: { before: 6, limit: 30, messages: rows.slice(60) } },
+    ]);
+    const requests = [];
+    mountReply(requests, lead);
+    const detail = Promise.withResolvers();
+    after(detail.resolve);
+    onRpc(LEAD, "web_read", async ({ parent }) => {
+        await detail.promise;
+        return parent();
+    });
+    crm.state.bootOffline = true;
+    await openFormView(LEAD, lead, {
+        arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
+    });
+    const body = ".o-mail-Thread .o-mail-Message-body";
+    await contains(body, { count: 30 });
+    await Promise.all([mail.isReadyPromise, mail.messagingMenu.initializeCountersFetcher.fetch()]);
+    onRpc("/web/webclient/version_info", () => new Response("", { status: 502 }));
+    await crm.offline.checkConnection();
+    expect(crm.offline.isOffline()).toBe(true);
+
+    const pager = '.o-mail-Thread:not([aria-busy="true"]) button:text("Load More")';
+    const availablePager = `${pager}[data-available-offline][data-crm-offline-action="recovery"]:not(:disabled)`;
+    for (const [beforeCount, afterCount] of [
+        [30, 60],
+        [60, 65],
+    ]) {
+        await contains(body, { count: beforeCount });
+        await contains(availablePager);
+        await click(availablePager);
+        await contains(body, { count: afterCount });
+    }
+    expect(queryAll(body).map((node) => node.textContent.trim())).toEqual(
+        rows.map(({ id }) => `Note ${id}`)
+    );
+    expect(pager).toHaveCount(0);
+    expect(".o_crm_offline_history_gap").toHaveCount(0);
+    expect(requests).toEqual([]);
+});
+
 for (const concurrent of [false, true]) {
     test(`Capture independent windows at idle from ${
         concurrent ? "out-of-order replies" : "one reply"
@@ -1756,32 +1794,55 @@ for (const [flow, denied] of [
 
 test("A cold CRM form reloads chatter after revalidation unmounts its renderer", async () => {
     const { lead, crm, mail, store } = await setupChatter();
-    const offlineRead = Promise.withResolvers();
+    const diskDetails = Promise.withResolvers();
+    const diskMetadata = Promise.withResolvers();
+    const diskMetadataRead = Promise.withResolvers();
     const onlineRead = Promise.withResolvers();
     const metadataReply = Promise.withResolvers();
     after(() => {
-        offlineRead.resolve();
+        diskDetails.resolve();
+        diskMetadata.resolve();
         onlineRead.resolve();
         metadataReply.resolve();
     });
-    let leadReads = 0;
-    onRpc(LEAD, "web_read", async ({ parent }) => {
-        await (++leadReads === 1 ? offlineRead.promise : onlineRead.promise);
+    const leadReads = [];
+    onRpc(LEAD, "web_read", async ({ args, parent }) => {
+        leadReads.push(args[0]);
+        await onlineRead.promise;
         return parent();
     });
+    mockDate(AFTERNOON);
+    const detailsTime = Date.parse("2026-02-03T08:00:00Z");
+    const historyTime = Date.parse(MORNING);
+    const activitiesTime = Date.parse(AFTERNOON);
     expect(
-        await store.saveLead(lead, {
-            specification: { display_name: {}, name: {} },
-            records: [{ id: lead, display_name: "Saved Harbor", name: "Saved Harbor" }],
-        })
+        await store.saveLead(
+            lead,
+            {
+                specification: { display_name: {}, name: {} },
+                records: [{ id: lead, display_name: "Saved Harbor", name: "Saved Harbor" }],
+            },
+            { savedAt: detailsTime }
+        )
     ).toBe(true);
     expect(
-        await store.saveHistory(lead, {
-            window: {
-                limit: 30,
-                messages: [{ ...message(80, lead, "Saved note"), related: {} }],
+        await store.saveHistory(
+            lead,
+            {
+                window: {
+                    limit: 30,
+                    messages: [{ ...message(80, lead, "Saved note"), related: {} }],
+                },
             },
-        })
+            { savedAt: historyTime }
+        )
+    ).toBe(true);
+    expect(
+        await store.saveHistory(
+            lead,
+            { activities: [activity(83, lead, "Saved activity")] },
+            { savedAt: activitiesTime }
+        )
     ).toBe(true);
     const requests = [];
     captureReply(requests, async (chatter) => {
@@ -1813,50 +1874,81 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
         };
     });
     crm.state.bootOffline = true;
-    const diskDetails = Promise.withResolvers();
-    after(diskDetails.resolve);
     const savedReads = [];
+    let holdSavedMetadata = false;
     patchWithCleanup(crm, {
-        async readSaved(method, ...args) {
-            savedReads.push(method);
+        async readSaved(method, args, token) {
+            if (method === "getLead" || method.startsWith("getHistory")) {
+                savedReads.push([method, args[0]]);
+            }
             if (method === "getLead") {
                 await diskDetails.promise;
             }
-            return super.readSaved(method, ...args);
+            const saved = await super.readSaved(method, args, token);
+            if (holdSavedMetadata && method === "getHistoryMetadata") {
+                diskMetadataRead.resolve(saved);
+                await diskMetadata.promise;
+            }
+            return saved;
         },
     });
     const opening = openFormView(LEAD, lead, {
         arch: CHATTER_FORM.replace("<form>", '<form js_class="crm_form">'),
     });
-    await waitUntil(() => savedReads.includes("getLead"));
-    expect(savedReads.filter((name) => name.startsWith("getHistory"))).toEqual([
-        "getHistoryPage",
-        "getHistoryMetadata",
-    ]);
+    await waitUntil(() => savedReads.length > 0);
+    expect(savedReads).toEqual([["getLead", lead]]);
+    expect(leadReads).toEqual([]);
+    expect(requests).toEqual([]);
     diskDetails.resolve();
     await opening;
     const name = '.o_field_widget[name="name"]';
     await contains(".o-mail-Message-body", { text: "Saved note" });
+    await contains(".o-mail-Activity", { text: "Saved activity" });
     expect(name).toHaveText("Saved Harbor");
+    await contains(".o_crm_offline_status_text", { text: formatSavedAge(detailsTime) });
+    expect(".o_crm_offline_history_age").toHaveText(`History: ${formatSavedAge(historyTime)}`);
+    expect(".o_crm_offline_activity_age").toHaveText(
+        `Activities: ${formatSavedAge(activitiesTime)}`
+    );
+    expect(savedReads).toEqual([
+        ["getLead", lead],
+        ["getHistoryPage", lead],
+        ["getHistoryMetadata", lead],
+    ]);
+    expect(leadReads).toEqual([]);
     expect(requests).toEqual([]);
+
+    const threadKey = { model: LEAD, id: lead };
+    holdSavedMetadata = true;
+    const retiredMetadata = mail[THREAD].get(threadKey).fetchThreadData(["activities"]);
+    const heldMetadata = await diskMetadataRead.promise;
+    expect(heldMetadata.activities.value.map(({ id }) => id)).toEqual([83]);
 
     crm.beginRevalidation();
     await contains(".o-mail-Chatter", { count: 0 });
     crm.invalidateReads();
-    expect(mail[THREAD].get({ model: LEAD, id: lead })).toBe(undefined);
+    expect(mail[THREAD].get(threadKey)).toBe(undefined);
+    expect(name).toHaveCount(0);
+    expect(leadReads).toEqual([]);
+    expect(requests).toEqual([]);
     Object.assign(crm.state, {
         bootOffline: false,
         savedScopeBlocked: false,
         savedCompanyScopeChecked: true,
     });
     crm.finishRevalidation();
-    await waitUntil(() => leadReads === 2);
+    await waitUntil(() => leadReads.length > 0);
+    expect(leadReads).toEqual([[lead]]);
     expect(".o-mail-Chatter").toHaveCount(0);
     expect(requests).toEqual([]);
 
     onlineRead.resolve();
     await contains(`${name} input`, { value: "Harbor" });
     await contains(".o-mail-Message-body", { text: "Current note" });
+    diskMetadata.resolve();
+    await retiredMetadata;
+    expect(mail[ACTIVITY].get(83)).toBe(undefined);
+    expect(".o-mail-Activity").toHaveCount(0);
     expect(".o-mail-Message-body").toHaveText("Current note");
     expect(
         ".o-mail-Message .o-mail-AttachmentContainer, .o-mail-Message img[alt='Withheld image']"
@@ -1874,7 +1966,8 @@ test("A cold CRM form reloads chatter after revalidation unmounts its renderer",
     expect(mail["ir.attachment"].get(82)?.name).toBe(undefined);
     expect(".o-mail-Message img[alt='Withheld image']").toHaveCount(0);
     expect(".o-mail-Chatter").not.toHaveText(/Note with a withheld file|Withheld file/);
-    expect(".o_crm_offline_history_age").toHaveCount(0);
+    expect(".o_crm_offline_history_age, .o_crm_offline_activity_age").toHaveCount(0);
+    expect(leadReads).toEqual([[lead]]);
     expect(requests.filter(([route]) => route === MESSAGES_ROUTE)).toHaveLength(1);
     const metadata = requests.filter(([route]) => route === THREAD);
     expect(metadata).toHaveLength(1);
@@ -2095,7 +2188,7 @@ test("Queue a saved lead note on cold boot with the normal mail parameters", asy
     installSender(crm, ({ request }, op) => {
         expect(op.intake).toBe("offline");
         expect(request.url).toBe("/crm/offline/message_post");
-        expect(JSON.parse(JSON.stringify(request.params))).toEqual(baseline[0]);
+        expect(deepCopy(request.params)).toEqual(baseline[0]);
         expect.step("queued");
         return Promise.resolve({ queued: true });
     });
@@ -2592,7 +2685,7 @@ test("Degraded note formatting matches every loaded canonical emoji alias", asyn
     crm.state.bootOffline = true;
     const degraded = await mail.getMessagePostParams({ body, postData, thread });
     expect(aliases.length).toBeGreaterThan(0);
-    expect(JSON.parse(JSON.stringify(degraded))).toEqual(JSON.parse(JSON.stringify(online)));
+    expect(deepCopy(degraded)).toEqual(deepCopy(online));
 });
 
 function mockChatterReadiness() {
@@ -2690,8 +2783,9 @@ for (const outcome of ["authorized", "field denied", "lead missing"]) {
                     return [];
                 }
                 if (fieldDenied && specification.partner_id) {
-                    throw Object.assign(new Error("Partner is not readable"), {
-                        exceptionName: "odoo.exceptions.AccessError",
+                    throw makeServerError({
+                        type: "AccessError",
+                        message: "Partner is not readable",
                     });
                 }
                 return [specification.name ? { id, name: "Old reply" } : { id }];
@@ -2852,8 +2946,9 @@ for (const owner of ["the same lead", "another lead"]) {
                             )
                         ).toBe(true);
                     }
-                    throw Object.assign(new Error("Phone is not readable"), {
-                        exceptionName: "odoo.exceptions.AccessError",
+                    throw makeServerError({
+                        type: "AccessError",
+                        message: "Phone is not readable",
                     });
                 }
                 return ids.map((id) => ({
@@ -3188,9 +3283,7 @@ describe("Background lead freshness", () => {
     }
 
     function accessError() {
-        const error = new RPCError();
-        error.exceptionName = "odoo.exceptions.AccessError";
-        return error;
+        return makeServerError({ type: "AccessError" });
     }
 
     for (const partial of [false, true]) {
@@ -4370,16 +4463,36 @@ for (const retired of [false, true]) {
         const continuation = Promise.withResolvers();
         const continued = Promise.withResolvers();
         after(continuation.resolve);
+        let holdMetadataBatch = true;
+        const sendBatch = mail._fetchStoreDataDebounced.bind(mail);
+        patchWithCleanup(mail, {
+            _fetchStoreDataDebounced() {
+                if (
+                    holdMetadataBatch &&
+                    this.fetchParams.some(
+                        ([name, params]) => name === THREAD && params.thread_id === lead
+                    )
+                ) {
+                    return;
+                }
+                return sendBatch();
+            },
+        });
         patchWithCleanup(Chatter.prototype, {
             async finishCrmOpeningPage() {
+                holdMetadataBatch = false;
                 try {
-                    return await super.finishCrmOpeningPage(...arguments);
+                    const finishing = super.finishCrmOpeningPage(...arguments);
+                    mail._fetchStoreDataDebounced();
+                    return await finishing;
                 } finally {
                     continued.resolve();
                 }
             },
         });
         const pages = [];
+        let continuationBatch;
+        const summary = "Call Harbor about the offer";
         const notes = [85, 84, 83, 82, 81, 80].map((id) => message(id, lead, `Note ${id}`));
         onRpc("/mail/store", async (request) => {
             const { id, params } = await request.json();
@@ -4389,16 +4502,26 @@ for (const retired of [false, true]) {
             if (!chatter.length) {
                 return;
             }
-            const response = { [THREAD]: [], [MESSAGE]: [], DataResponse: [] };
+            const response = { [THREAD]: [], [MESSAGE]: [], [ACTIVITY]: [], DataResponse: [] };
             for (const [name, fields, responseId] of chatter) {
+                const sameLead = fields.thread_id === lead;
                 if (name === THREAD) {
-                    response[THREAD].push(threadRow(fields.thread_id));
+                    response[THREAD].push(
+                        threadRow(fields.thread_id, {
+                            activities: sameLead ? [11] : [],
+                        })
+                    );
+                    if (sameLead) {
+                        response[ACTIVITY].push(activity(11, lead, summary));
+                    }
                 } else if (name === MESSAGES_ROUTE) {
                     const { before, limit } = fields.fetch_params;
-                    const sameLead = fields.thread_id === lead;
                     if (sameLead) {
                         pages.push(fields.fetch_params);
                         if (before && pages.length <= 3) {
+                            continuationBatch ??= params.fetch_params.map((entry) =>
+                                Array.isArray(entry) ? entry[0] : entry
+                            );
                             await continuation.promise;
                             return chatterRpcError(
                                 id,
@@ -4428,6 +4551,8 @@ for (const retired of [false, true]) {
         const older = '.o-mail-Thread button:text("Load More")';
         await contains(".o-mail-Message-body", { count: 3 });
         await waitUntil(() => pages.length === 2);
+        expect(continuationBatch).toEqual([MESSAGES_ROUTE]);
+        await contains(".o-mail-Activity", { text: summary });
         const thread = mail[THREAD].get({ model: LEAD, id: lead });
         if (retired) {
             await openFormView(LEAD, other, { arch: CHATTER_FORM });

@@ -17,7 +17,11 @@ import { NonSecureContextError } from "@web/core/errors/non_secure_context_error
 import { _t } from "@web/core/l10n/translation";
 import { normalize } from "@web/core/l10n/utils";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
-import { isRetiredRPCRead, observeRPCCacheCallbackCopy } from "@web/core/network/rpc_cache";
+import {
+    CacheIndexedDB,
+    isRetiredRPCRead,
+    observeRPCCacheCallbackCopy,
+} from "@web/core/network/rpc_cache";
 import { NotificationPlugin } from "@web/core/notifications/notification_plugin";
 import { randomUUID } from "@web/core/offline/offline_journal";
 import {
@@ -53,7 +57,6 @@ import { registry } from "@web/core/registry";
 import { services } from "@web/core/services";
 import { Mutex } from "@web/core/utils/concurrency";
 import { useService } from "@web/core/utils/hooks";
-import { IndexedDB } from "@web/core/utils/indexed_db";
 import { shallowEqual } from "@web/core/utils/objects";
 import { patch } from "@web/core/utils/patch";
 import { user, userBus } from "@web/core/user";
@@ -299,7 +302,7 @@ export class OfflinePlugin extends Plugin {
     orm = usePlugin(ORM);
 
     _idb = window.isSecureContext
-        ? markRaw(new IndexedDB("offline", session.registry_hash + CRYPTO_ALGO))
+        ? markRaw(new CacheIndexedDB("offline", session.registry_hash + CRYPTO_ALGO))
         : new FakeIndexedDB();
     _crypto =
         window.isSecureContext &&
@@ -472,12 +475,15 @@ export class OfflinePlugin extends Plugin {
 
         // When the "CLEAR-CACHES" event is triggered, the rpc cache is wiped out, so we must also
         // clear the information about elements that are available offline, as they aren't anymore.
-        useListener(rpcBus, "CLEAR-CACHES", () => {
+        useListener(rpcBus, "CLEAR-CACHES", ({ detail }) => {
+            const owner = detail === "/web/action/load" ? getBoundOfflineOwner() : null;
+            const many2xPrefix = OfflinePlugin.MANY2X_TABLE_PREFIX;
             this._idb.invalidate([
                 OfflinePlugin.VISITED_UI_TABLE_NAME,
                 OfflinePlugin.VISITED_UI_TABLE_NAME_DEBUG,
-                new RegExp(`^${OfflinePlugin.MANY2X_TABLE_PREFIX}`),
+                new RegExp(`^${many2xPrefix}${owner ? "(?!:)" : ""}`),
                 ...this._scopedReadTables().slice(0, 2),
+                ...(owner ? [this._scopedReadTables(owner)[2]] : []),
             ]);
             this.retireSavedReadState();
         });
@@ -2766,7 +2772,7 @@ export class OfflinePlugin extends Plugin {
         ) {
             return { state: "pending", reason: "mismatch" };
         }
-        return handler.classify({ entry, error, result, status, resend: trace.resend });
+        return handler.classify({ entry, error, result, resend: trace.resend });
     }
 
     async _receiveKeyed(attempt, response, delivered = hasKeyedReply(attempt.xhr)) {

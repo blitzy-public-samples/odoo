@@ -103,16 +103,17 @@
     </t>
     <t t-name="crm.KanbanRenderer" t-inherit="web.KanbanRenderer" t-inherit-mode="primary">
         <xpath expr="//div[hasclass('o_kanban_renderer')]" position="before">
-            <t t-set="emptyHelpAfterColumns" t-value="this.showEmptyHelpAfterColumns"/>
+            <t t-set="crmDegraded" t-value="this.env.crmOffline?.isDegraded()"/>
+            <t t-set="emptyHelpAfterColumns" t-value="crmDegraded and this.showEmptyHelpAfterColumns"/>
         </xpath>
         <xpath expr="//div[hasclass('o_kanban_renderer')]" position="attributes">
             <attribute name="t-att-class">{ 'o_crm_kanban_empty_columns': emptyHelpAfterColumns }</attribute>
-            <attribute name="t-att-data-crm-offline-refusal">this.stageDragRefusal</attribute>
-            <attribute name="t-att-data-crm-offline-refused-kind">this.env.crmOffline?.isDegraded() ? 'stage_drag' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmDegraded ? this.stageDragRefusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmDegraded ? 'stage_drag' : undefined</attribute>
         </xpath>
         <xpath expr="//t[@t-foreach='this.getGroupsOrRecords()']" position="before">
-            <t t-set="savedColumnNotices" t-value="this.savedCrmColumnNotices"/>
-            <t t-set="canDragCards" t-value="!this.env.crmOffline?.isDegraded() or this.canMoveRecords"/>
+            <t t-set="savedColumnNotices" t-value="crmDegraded and this.savedCrmColumnNotices"/>
+            <t t-set="canDragCards" t-value="!crmDegraded or this.canMoveRecords"/>
             <t t-set="cardMountLimit" t-value="this.crmCardMountLimit()"/>
             <t t-call="crm.PendingKanbanLane" pendingCards="this.pendingCrmCards"
                 cardArchInfo="this.props.archInfo.cardArchInfo" Compiler="this.props.Compiler"/>
@@ -133,7 +134,7 @@
             <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>
         </xpath>
         <xpath expr="//div[hasclass('o_kanban_group')]/t[@t-elif='this.uiService.isSmall']" position="after">
-            <t t-set="columnNotice" t-value="this.crmColumnNotice(group, savedColumnNotices)"/>
+            <t t-set="columnNotice" t-value="savedColumnNotices and this.crmColumnNotice(group, savedColumnNotices)"/>
             <p t-if="columnNotice and (!group.isFolded or this.uiService.isSmall)"
                 class="o_crm_kanban_unsaved_count small text-body mt-3 mb-0 text-break" t-out="columnNotice"/>
         </xpath>

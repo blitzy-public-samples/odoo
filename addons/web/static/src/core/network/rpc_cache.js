@@ -41,6 +41,78 @@ export const RPC_ACCESS_STAMP = "__rpcAccessStamp__";
 
 const accessKey = (database) => `rpc-cache-access:${database}`;
 
+export async function withCacheDBLock(name, mode, work, unavailable = () => undefined) {
+    const { locks } = browser.navigator;
+    if (!locks) {
+        return work();
+    }
+    let operation;
+    try {
+        await locks.request(`idb-access:${name}`, { mode }, () => {
+            operation = Promise.resolve().then(work);
+            return operation;
+        });
+    } catch (error) {
+        if (operation || !(error instanceof DOMException)) {
+            throw error;
+        }
+        return unavailable();
+    }
+    return operation;
+}
+
+const ADD_TABLES = Symbol();
+
+export function lockCacheIndexedDB(Base) {
+    // Chromium can stall a schema change if another tab reopens the database
+    // while IndexedDB is waiting for its old connections to close.
+    return class extends Base {
+        async _execute(callback, version) {
+            if (!browser.navigator.locks) {
+                return super._execute(callback, version);
+            }
+            if (version !== undefined) {
+                this._nextCacheVersion = version;
+                return ADD_TABLES;
+            }
+            const unavailable = () => callback();
+            const result = await withCacheDBLock(
+                this.name,
+                "shared",
+                () => super._execute(callback),
+                unavailable
+            );
+            return result === ADD_TABLES
+                ? withCacheDBLock(
+                      this.name,
+                      "exclusive",
+                      () => this._openWithTables(callback),
+                      unavailable
+                  )
+                : result;
+        }
+
+        async _openWithTables(callback, version) {
+            const result = await super._execute(callback, version);
+            return result === ADD_TABLES
+                ? this._openWithTables(callback, this._nextCacheVersion)
+                : result;
+        }
+
+        async _deleteDatabase(callback) {
+            if (!browser.navigator.locks) {
+                return super._deleteDatabase(callback);
+            }
+            await withCacheDBLock(this.name, "exclusive", () =>
+                super._deleteDatabase(() => undefined)
+            );
+            return callback();
+        }
+    };
+}
+
+export const CacheIndexedDB = lockCacheIndexedDB(IndexedDB);
+
 function getSharedLocalStorage() {
     const storage = browser.localStorage;
     return storage instanceof Storage ? storage : undefined;
@@ -115,6 +187,15 @@ export function registerRPCReadAccess(matches, onRevoke) {
 }
 
 function clearRPCDisk(database, token, recovery) {
+    return withCacheDBLock(
+        database,
+        "shared",
+        () => clearExistingRPCDisk(database, token, recovery),
+        () => false
+    );
+}
+
+function clearExistingRPCDisk(database, token, recovery) {
     return new Promise((resolve, reject) => {
         const open = browser.indexedDB.open(database);
         open.onerror = () => resolve(false);
@@ -244,7 +325,7 @@ export function setRPCCache(cache, { diskOnly = false } = {}) {
 export function revokeRPCCache(registryHash, { scopedReadsOnly = false } = {}) {
     const db =
         rpcCache?.indexedDB ??
-        (registryHash && new IndexedDB(RPC_DATABASE, registryHash + CRYPTO_ALGO));
+        (registryHash && new CacheIndexedDB(RPC_DATABASE, registryHash + CRYPTO_ALGO));
     const purge = db && revokeDisk(db);
     if (rpcCache) {
         rpcCache.accessGeneration++;
@@ -411,7 +492,7 @@ class RPCReadCache {
     constructor(name, version, secret) {
         this.crypto = new Crypto(secret);
         this.diskVersion = version + CRYPTO_ALGO;
-        this.indexedDB = new IndexedDB(name, this.diskVersion);
+        this.indexedDB = new CacheIndexedDB(name, this.diskVersion);
         this.ramCache = new RamCache();
         this.pendingRequests = {};
         this.accessGeneration = 0;

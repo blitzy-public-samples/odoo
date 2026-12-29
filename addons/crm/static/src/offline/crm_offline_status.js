@@ -117,11 +117,20 @@ export class CrmOfflineStatus extends Component {
         if (!projected?.visible) {
             return { visible: false };
         }
-        const { ownerActive, paused, pending, rejected, sending, reason, age, guardUnavailable } =
-            projected;
+        const {
+            ownerActive,
+            paused,
+            rejected,
+            reason,
+            age,
+            guardUnavailable,
+            firstSubmission,
+            sending,
+        } = projected;
         if (!ownerActive || paused) {
             return { visible: true, messages: formatQueueStatus({ ownerActive, paused }) };
         }
+        const pending = firstSubmission && !sending ? 0 : projected.pending;
         return {
             visible: true,
             messages: formatQueueStatus({ ownerActive, pending, rejected, sending }),

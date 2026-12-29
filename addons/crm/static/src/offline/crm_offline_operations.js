@@ -5,6 +5,7 @@ import {
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { x2ManyCommands } from "@web/core/orm_plugin";
 import { user } from "@web/core/user";
+import { isObject } from "@web/core/utils/objects";
 
 export const CRM_OFFLINE_HANDLER = "crm";
 
@@ -376,10 +377,20 @@ function validateIntake({ kind, request: { params } }) {
     if (
         kind === "call_kw" &&
         SAVE_METHODS.has(params.method) &&
-        !isRecord(params.kwargs?.specification)
+        !isObject(params.kwargs?.specification)
     ) {
         return getCrmOfflineReason("unsupported");
     }
+}
+
+function hasOnlineOnlyNoteInput(postData) {
+    return (
+        INLINE_NOTE_IMAGE.test(postData.body ?? "") ||
+        NOTE_ONLINE_ONLY.some((key) => {
+            const values = postData[key] ?? [];
+            return !Array.isArray(values) || values.length > 0;
+        })
+    );
 }
 
 function hasOnlineOnlyInput(kind, params) {
@@ -387,13 +398,7 @@ function hasOnlineOnlyInput(kind, params) {
         return params.lead_ids.length !== 1;
     }
     if (kind === "message_post") {
-        return (
-            INLINE_NOTE_IMAGE.test(params.post_data.body ?? "") ||
-            NOTE_ONLINE_ONLY.some((key) => {
-                const values = params.post_data[key] ?? [];
-                return !Array.isArray(values) || values.length > 0;
-            })
-        );
+        return hasOnlineOnlyNoteInput(params.post_data);
     }
     return Boolean(
         params.kwargs?.attachment_ids?.length || params.kwargs?.attachment_tokens?.length
@@ -516,7 +521,7 @@ function classifyError(entry, error) {
     }
     const guardError = error.exceptionName === `${GUARD}OfflineOperationRefused`;
     if (
-        !isRecord(proof) ||
+        !isObject(proof) ||
         Object.keys(proof).length !== 3 ||
         proof.key !== entry.key ||
         typeof proof.replay !== "boolean"
@@ -558,12 +563,28 @@ function classifyError(entry, error) {
     return PENDING;
 }
 
-function isRecord(result) {
-    return Boolean(result) && typeof result === "object" && !Array.isArray(result);
-}
-
 function isId(id) {
     return Number.isInteger(id) && id > 0 && id <= 2147483647;
+}
+
+function hasReceiptShape(receipt) {
+    return (
+        isObject(receipt) &&
+        Object.keys(receipt).length === 3 &&
+        isObject(receipt.res_ids) &&
+        Object.keys(receipt.res_ids).length === 1 &&
+        typeof receipt.withheld === "boolean"
+    );
+}
+
+function hasExpectedReceiptIds(ids, targets, count, withheld) {
+    return (
+        Array.isArray(ids) &&
+        ids.every(isId) &&
+        new Set(ids).size === ids.length &&
+        (!targets || ids.every((id) => targets.includes(id))) &&
+        !(withheld ? ids.length >= count : ids.length !== count)
+    );
 }
 
 function classifyReceipt(entry, receipt) {
@@ -576,23 +597,23 @@ function classifyReceipt(entry, receipt) {
     const targets = !returnsMessage && !entry.creates && (params.lead_ids ?? params.args[0]);
     const count = targets ? targets.length : 1;
     if (
-        !isRecord(receipt) ||
-        Object.keys(receipt).length !== 3 ||
-        receipt.key !== entry.key ||
-        !isRecord(receipt.res_ids) ||
-        Object.keys(receipt.res_ids).length !== 1 ||
-        typeof receipt.withheld !== "boolean" ||
-        !Array.isArray(ids) ||
-        !ids.every(isId) ||
-        new Set(ids).size !== ids.length ||
-        (targets && !ids.every((id) => targets.includes(id))) ||
-        (receipt.withheld ? ids.length >= count : ids.length !== count)
+        !hasReceiptShape(receipt) ||
+        !hasExpectedReceiptIds(ids, targets, count, receipt.withheld)
     ) {
         return PENDING;
     }
     return (entry.creates || kind === "message_post") && ids.length
         ? { state: "retired", resId: ids[0] }
         : { state: "retired", withheld: receipt.withheld };
+}
+
+function matchesSavedRecord(record, targets, index, fields) {
+    return (
+        isObject(record) &&
+        isId(record.id) &&
+        (!targets.length || record.id === targets[index]) &&
+        fields.every((field) => Object.hasOwn(record, field))
+    );
 }
 
 function classifySave(entry, result, resend) {
@@ -603,13 +624,7 @@ function classifySave(entry, result, resend) {
     if (
         !Array.isArray(result) ||
         result.length !== (targets.length || 1) ||
-        !result.every(
-            (record, index) =>
-                isRecord(record) &&
-                isId(record.id) &&
-                (!targets.length || record.id === targets[index]) &&
-                fields.every((field) => Object.hasOwn(record, field))
-        )
+        !result.every((record, index) => matchesSavedRecord(record, targets, index, fields))
     ) {
         return PENDING;
     }
@@ -618,33 +633,31 @@ function classifySave(entry, result, resend) {
         : { state: "retired" };
 }
 
-function isPostedNote(result, { thread_model, thread_id }) {
-    const rows = result?.store_data?.[MESSAGE];
+function hasPostedMessage(rows, messageId, model, id) {
     return (
-        isRecord(result) &&
-        isRecord(result.store_data) &&
-        isId(result.message_id) &&
         Array.isArray(rows) &&
-        rows.some(
-            (row) =>
-                row?.id === result.message_id &&
-                row.model === thread_model &&
-                row.res_id === thread_id
-        )
+        rows.some((row) => row?.id === messageId && row.model === model && row.res_id === id)
     );
 }
 
-function classify({ entry, error, result, resend, status }) {
+function isPostedNote(result, { thread_model, thread_id }) {
+    const rows = result?.store_data?.[MESSAGE];
+    return (
+        isObject(result) &&
+        isObject(result.store_data) &&
+        isId(result.message_id) &&
+        hasPostedMessage(rows, result.message_id, thread_model, thread_id)
+    );
+}
+
+function classify({ entry, error, result, resend }) {
     if (!entry?.key) {
-        return PENDING;
-    }
-    if (status !== undefined && status !== 200) {
         return PENDING;
     }
     if (error) {
         return classifyError(entry, error);
     }
-    if (isRecord(result) && Object.hasOwn(result, "offline_applied")) {
+    if (isObject(result) && Object.hasOwn(result, "offline_applied")) {
         return Object.keys(result).length === 1
             ? classifyReceipt(entry, result.offline_applied)
             : PENDING;
@@ -669,7 +682,7 @@ function classify({ entry, error, result, resend, status }) {
             ? result === false
             : params.method === "action_set_won_rainbowman"
             ? result === false ||
-              (isRecord(result) &&
+              (isObject(result) &&
                   result.effect?.type === "rainbow_man" &&
                   typeof result.effect.message === "string")
             : params.method === "web_unlink"
@@ -684,12 +697,10 @@ function retirementDetails({ value }, result) {
     if (value.kind !== "message_post") {
         return;
     }
-    const receipt = result?.offline_applied;
-    const messageId = receipt ? receipt.res_ids?.[MESSAGE]?.[0] : result?.message_id;
-    if (isId(messageId)) {
-        const { context, thread_id: leadId } = value.request.params;
-        return { leadId, messageId, companies: context.allowed_company_ids };
-    }
+    const receipt = result.offline_applied;
+    const messageId = receipt ? receipt.res_ids[MESSAGE][0] : result.message_id;
+    const { context, thread_id: leadId } = value.request.params;
+    return { leadId, messageId, companies: context.allowed_company_ids };
 }
 
 export function getCrmOperationLeadIds({ kind, request: { params }, activityLeadId }) {

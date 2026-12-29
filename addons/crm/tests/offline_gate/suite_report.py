@@ -566,7 +566,7 @@ _BUNDLES = ('web.assets_unit_tests', 'web.assets_tests')
 
 
 def _native_event(log, origin, source=None):
-    if not isinstance(log, dict) or not isinstance(log.get('message'), str):
+    if not isinstance(log.get('message'), str):
         return None
     message, logger = log['message'], log.get('name')
     if logger == 'odoo.tests.result' and (match := _NATIVE_SUMMARY.fullmatch(message)):
@@ -3753,7 +3753,7 @@ def _guard_findings(path, source, evidence, guards, *, edits=None):
     whole = {key: [(body[0][0], body[-1][1])] for key, body in symbols.items() if key[0] in required and body}
     bounds = {key: [*body, *explicit.get(key, ())] for key, body in symbols.items()}
     measured = {}
-    complete = isinstance(guards, list)
+    complete = guards is not None
     for guard in guards if complete else ():
         measurement = _guard_measurement(guard, bounds, source)
         if measurement is None or measurement[0] in measured:
@@ -3817,33 +3817,30 @@ def _verified_provider(use, source, references, pin_definitions, extension):
     return (path, symbol) if (symbol, definition) in pin_definitions(path) else None
 
 
+def _reuse_entry_complete(entry, required, verify):
+    if not isinstance(entry, dict) or entry.get('approved') is not True or not isinstance(entry.get('uses'), list):
+        return False
+    uses = entry['uses']
+    if entry.get('disposition') == 'no_provider':
+        return not uses and not required and _nonblank(entry.get('reason'))
+    if entry.get('disposition') != 'reused' or not uses:
+        return False
+    providers = {verify(use) for use in uses}
+    return None not in providers and required <= providers
+
+
 def _reuse_complete(path, reuse, source, evidence, pin_definitions):
-    if not isinstance(reuse, dict) or reuse.keys() != set(_REUSE_KINDS):
+    if reuse.keys() != set(_REUSE_KINDS):
         return False
     required = _REUSE_PROVIDERS.get(path, {})
     references = set(map(tuple, evidence.get('references', ())))
-    extension = Path(path).suffix
-    for kind in _REUSE_KINDS:
-        entry = reuse[kind]
-        if not isinstance(entry, dict) or entry.get('approved') is not True or not isinstance(entry.get('uses'), list):
-            return False
-        uses = entry['uses']
-        if entry.get('disposition') == 'no_provider':
-            if uses or required.get(kind) or not _nonblank(entry.get('reason')):
-                return False
-        elif entry.get('disposition') == 'reused' and uses:
-            providers = {_verified_provider(use, source, references, pin_definitions, extension) for use in uses}
-            if None in providers or not required.get(kind, set()) <= providers:
-                return False
-        else:
-            return False
-    return True
+    verify = partial(_verified_provider, source=source, references=references,
+                     pin_definitions=pin_definitions, extension=Path(path).suffix)
+    return all(_reuse_entry_complete(reuse[kind], required.get(kind, set()), verify) for kind in _REUSE_KINDS)
 
 
 def _volume_audit(repo, paths, review, eslint, *, hunks=None):
-    review = review if isinstance(review, dict) else {}
     paths = sorted(path for path in paths if Path(path).suffix in _LANGUAGES)
-    records = {path: review[path] if isinstance(review.get(path), dict) else {} for path in paths}
     sources = _read_blobs(repo, [f':{path}' for path in paths if path.endswith(('.py', '.js'))])
     edits = {}
     for hunk in hunks or ():
@@ -3864,18 +3861,19 @@ def _volume_audit(repo, paths, review, eslint, *, hunks=None):
         return definitions[path]
 
     pending, violations, reuse_pending = [], [], []
-    for path, record in records.items():
+    for path in paths:
+        record = review.get(path, {})
         ref = f':{path}'
         source, evidence = _source_evidence(path, sources[ref], javascript.get(ref, {})) if ref in sources else ([], {})
         complete, over_limit = _guard_findings(path, source, evidence, record.get('guards'),
                                               edits=edits.get(path, ()) if hunks is not None else None)
         revalidation, mechanisms = record.get('revalidation'), record.get('unnamed_mechanisms')
-        if not (complete and record.get('approved') is True and _nonblank(record.get('reason'))
-                and 'max_input_guard_lines' not in record and _strings(revalidation) and _strings(mechanisms)):
+        if not (complete and record.get('approved') is True and record.get('reason', '').strip()
+                and 'max_input_guard_lines' not in record and revalidation is not None and mechanisms is not None):
             pending.append(path)
-        if over_limit or (_strings(revalidation) and revalidation) or (_strings(mechanisms) and mechanisms):
+        if over_limit or revalidation or mechanisms:
             violations.append(path)
-        if not _reuse_complete(path, record.get('reuse'), source, evidence, pin_definitions):
+        if not _reuse_complete(path, record.get('reuse', {}), source, evidence, pin_definitions):
             reuse_pending.append(path)
     return pending, violations, reuse_pending
 

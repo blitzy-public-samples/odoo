@@ -8,6 +8,7 @@ import {
     formatSavedAge,
 } from "@crm/offline/crm_offline_reasons";
 import { getCrmBootResources } from "@crm/offline/crm_offline_service";
+import { openCrmOfflineStore } from "@crm/offline/crm_offline_store";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
 import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
@@ -75,10 +76,16 @@ import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
 import { isRetiredRPCRead, RPCCache, setRPCCache } from "@web/core/network/rpc_cache";
 import { openOfflineJournal } from "@web/core/offline/offline_journal";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
-import { getOfflineJournal, registerOnlineOwner } from "@web/core/offline/offline_scope";
+import {
+    getOfflineJournal,
+    registerOnlineOwner,
+    retainOfflineMenuScope,
+} from "@web/core/offline/offline_scope";
+import { registry } from "@web/core/registry";
 import { x2ManyCommands } from "@web/core/orm_plugin";
 import { user } from "@web/core/user";
 import { session } from "@web/session";
+import { SearchModel } from "@web/search/search_model";
 import { WebClient } from "@web/webclient/webclient";
 
 const LEAD = "crm.lead";
@@ -921,22 +928,6 @@ beforeEach((test) => {
     if (test.parent.name === WORKER_LIFECYCLE) {
         return;
     }
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const header = "X-Odoo-Menu-Owner";
-        const { uid } = this.env;
-        if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
-            const proof = JSON.stringify([serverState.db, uid]);
-            return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
-        }
-    });
-    onRpc("/web/webclient/load_menus", async (request) => {
-        const ownerHeader = "X-Odoo-Menu-Owner";
-        if (request.headers.get(ownerHeader) === "1") {
-            return Response.json(await MockServer.current.loadMenus(), {
-                headers: { [ownerHeader]: JSON.stringify([session.db, user.userId]) },
-            });
-        }
-    });
     const { localStorage, Storage } = browser;
     patchWithCleanup(browser, {
         Storage: {
@@ -1085,7 +1076,7 @@ function clearDurableFixtureRows(db) {
     });
 }
 
-async function startDurableReview() {
+async function startDurableReview({ startOnline = false } = {}) {
     durableStorage.setup();
     const crypto = Reflect.get(globals, "crypto", window);
     const readSecret = "31".repeat(32);
@@ -1127,7 +1118,9 @@ async function startDurableReview() {
         await journal.updateKeys(owner, { readKey: await importReadKey(readSecret) }, revision)
     ).toBe(true);
     expect((await offline.revalidateKeyed(CRM_OFFLINE_HANDLER))?.ready).toBe(true);
-    await setOffline(true);
+    if (!startOnline) {
+        await setOffline(true);
+    }
     const reader = await openOfflineJournal({ makeCodec: (key) => new Crypto(key) });
     after(() => reader.close());
     const read = () => reader.list(owner);
@@ -1150,7 +1143,83 @@ async function startDurableReview() {
         ).toEqual({ queued: true });
         return entry;
     }
-    return { crm, journal, owner, read, enqueue };
+    return { crm, journal, owner, read, enqueue, setOffline };
+}
+
+for (const abort of [false, true]) {
+    test(`Manual Save ${
+        abort
+            ? "retains the draft when intake aborts"
+            : "publishes after durable intake without replacing form data"
+    }`, async () => {
+        const { crm, journal, read, setOffline } = await startDurableReview({ startOnline: true });
+        const currentController = { action: { res_model: LEAD } };
+        patchWithCleanup(crm.action, {
+            get currentController() {
+                return currentController;
+            },
+        });
+        const [lead] = MockServer.env[LEAD].create([{ name: "Harbor" }]);
+        const view = await mountView({
+            type: "form",
+            resModel: LEAD,
+            resId: lead,
+            arch: `<form js_class="crm_form"><field name="name" widget="text"/></form>`,
+        });
+        const controller = findComponent(view, (component) => "getOfflineLeadHelper" in component);
+        const record = controller.model.root;
+        const data = record.data;
+        await setOffline(true);
+        await waitFor(LIVE);
+        const entered = Promise.withResolvers();
+        const release = Promise.withResolvers();
+        after(release.resolve);
+        patchWithCleanup(journal, {
+            async intake() {
+                entered.resolve();
+                await release.promise;
+                if (abort) {
+                    throw new DOMException("", "AbortError");
+                }
+                return super.intake(...arguments);
+            },
+        });
+        const routes = watchProtectedRequests();
+        const name = '.o_field_widget[name="name"] textarea';
+        await contains(name).edit("Harbor West", { confirm: false });
+        expect(name).toHaveValue("Harbor West");
+        expect(controller.statusIndicator.props().isDirty).toBe(true);
+        expect(".o_form_status_indicator_buttons").not.toHaveClass("invisible");
+        const button = queryOne(".o_form_button_save");
+        button.click();
+        await entered.promise;
+        expect(record.dirty).toBe(true);
+        expect(record._values.name).toBe("Harbor");
+        expect(liveMessages()).not.toInclude("Waiting to send: Opportunity");
+        expect(await read()).toEqual([]);
+        release.resolve();
+        if (abort) {
+            await waitFor(
+                '.o_notification:contains("This change could not be saved on this device")'
+            );
+            expect(record.dirty).toBe(true);
+            expect(liveMessages()).not.toInclude("Waiting to send: Opportunity");
+            expect(await read()).toEqual([]);
+        } else {
+            await waitFor(`${LIVE} span:text("Waiting to send: Opportunity")`);
+            expect(record.dirty).toBe(false);
+            expect(record._values.name).toBe("Harbor West");
+            expect(record.data).toBe(data);
+            expect(await read()).toMatchObject([
+                {
+                    state: "pending",
+                    value: { request: { params: { args: [[lead], { name: "Harbor West" }] } } },
+                },
+            ]);
+        }
+        expect(routes).toEqual([]);
+        expect(crm.isDegraded()).toBe(true);
+    });
 }
 
 test.tags("desktop");
@@ -1326,6 +1395,8 @@ test("Discarding a refusal does not drop a peer guard hold", async () => {
 test.tags("desktop");
 test("A peer's healthy first attempt is not shown as backlog", async () => {
     const { crm, scope } = await startStatus();
+    const age = signal("");
+    patchWithCleanup(crm, { savedAge: age });
     const post = durableStorage.connectPeer();
     const flight = {
         epoch: scope.epoch,
@@ -1342,6 +1413,14 @@ test("A peer's healthy first attempt is not shown as backlog", async () => {
     await animationFrame();
     expect(crm.getStatus()).toMatchObject({ pending: 1, visible: false });
     expect(STATUS).toHaveCount(0);
+
+    age.set("Saved at 10:42");
+    await animationFrame();
+    expect(liveMessages()).toEqual(["Sending 1 of 1", "Saved at 10:42"]);
+    crm.state.sending = null;
+    await animationFrame();
+    expect(liveMessages()).toEqual(["Saved at 10:42"]);
+    age.set("");
 
     await post({
         epoch: scope.epoch,
@@ -1433,8 +1512,10 @@ test("Publish a committed offline save before waiting for the journal projection
     expect(await read()).toMatchObject([{ key: queued.key, state: "pending" }]);
     await animationFrame();
     expect(liveMessages()).toInclude("Waiting to send: Priority");
+    const projected = crm.state.entries[0];
     project.resolve();
     await crm.refreshEntries(offline.keyedRevision());
+    expect(crm.state.entries[0]).toBe(projected);
 });
 
 test("Pending state controls check only state actions on the requested lead", async () => {
@@ -2638,16 +2719,24 @@ for (const state of ["saved", "blank", "saved without display name"]) {
             freshRead.resolve();
         });
         let reads = 0;
-        onRpc(LEAD, "web_read", async ({ args, kwargs, parent }) => {
-            if (args[0][0] !== lead) {
+        onRpc(LEAD, "*", async ({ method, args, kwargs, parent }) => {
+            if (saved) {
+                expect.step(method);
+            }
+            if (method !== "web_read" || args[0][0] !== lead) {
                 return parent();
             }
             expect(kwargs.context.allowed_company_ids).toEqual(user.context.allowed_company_ids);
-            if (++reads === 1) {
+            reads++;
+            if (!saved && reads === 1) {
                 offlineStarted.resolve();
                 await offlineRead.promise;
                 return [{ id: lead, name: staleName, display_name: staleName }];
             }
+            if (saved && (crm.isDegraded() || crm.isFormReadWithheld())) {
+                return parent();
+            }
+            expect(args[0]).toEqual([lead]);
             revalidationStarted.resolve();
             await freshRead.promise;
             return parent();
@@ -2665,6 +2754,7 @@ for (const state of ["saved", "blank", "saved without display name"]) {
             expect(model.root.data.name).toBe("Saved Harbor");
             expect(nameWidget).toHaveCount(1);
             expect(displayName).toBe("Saved Harbor");
+            expect(liveMessages()).toInclude("Saved at 10:42");
             if (nameOnly) {
                 crm.state.keyAvailable = true;
                 patchWithCleanup(crm.offline, {
@@ -2685,10 +2775,21 @@ for (const state of ["saved", "blank", "saved without display name"]) {
             expect(helper).toHaveText("This needs the connection.");
         }
         expect(model.isCrmFormLoadCurrent(model.crmFormLoad)).toBe(true);
-        await offlineStarted.promise;
+        if (saved) {
+            expect.verifySteps([]);
+            crm.beginRevalidation();
+        } else {
+            await offlineStarted.promise;
+        }
 
         keepLeadUnsaved = false;
         crm.state.crmLost = false;
+        if (saved) {
+            await waitFor(helper);
+            expect(nameWidget).toHaveCount(0);
+            expect(displayName).toBe("");
+            expect.verifySteps([]);
+        }
         crm.finishRevalidation();
         await revalidationStarted.promise;
         await waitFor(helper);
@@ -2700,12 +2801,17 @@ for (const state of ["saved", "blank", "saved without display name"]) {
         expect(field).toHaveValue("Harbor West");
         expect(displayName).toBe("Harbor West");
 
-        offlineRead.resolve();
-        await lateResponse.promise;
-        await animationFrame();
-        expect(field).toHaveValue("Harbor West");
-        expect(displayName).toBe("Harbor West");
-        expect(reads).toBe(2);
+        if (saved) {
+            expect(liveMessages()).not.toInclude("Saved at 10:42");
+            expect.verifySteps(["web_read"]);
+        } else {
+            offlineRead.resolve();
+            await lateResponse.promise;
+            await animationFrame();
+            expect(field).toHaveValue("Harbor West");
+            expect(displayName).toBe("Harbor West");
+            expect(reads).toBe(2);
+        }
     });
 }
 
@@ -5918,4 +6024,436 @@ describe(WORKER_LIFECYCLE, () => {
         expect(".o_list_view .o_data_row").toHaveCount(8);
         expect.verifySteps(["switchView", "beforeLeave", "get_views"]);
     });
+});
+
+describe("Lead snapshot capture", () => {
+    const form = registry.category("views").get("crm_form").Model.prototype;
+
+    for (const event of [
+        "navigation",
+        "retired reply",
+        "scope invalidation",
+        "owner change",
+        "access version change",
+        "capture failure",
+    ]) {
+        test(`An online lead snapshot handles ${event} before a saved reopen`, async () => {
+            await makeTestApp();
+            const crm = getService("crm_offline");
+            const owner = {};
+            let version = "original";
+            let degraded = false;
+            const data = { specification: { name: {} }, records: [{ id: 41, name: "Harbor" }] };
+            const previous = event === "capture failure" ? { data, savedAt: 1200 } : undefined;
+            let stored = previous;
+            const store = {
+                getAccessVersion: async () => ({ version }),
+                async saveLead(id, data, options) {
+                    expect(id).toBe(41);
+                    if (event === "capture failure") {
+                        throw new Error("Capture failed");
+                    }
+                    if (options.isCurrent() && options.accessVersion === version) {
+                        stored = { data, savedAt: options.savedAt };
+                        return true;
+                    }
+                    return false;
+                },
+                getLead: async () => stored ?? false,
+                getEvictionNotice: async () => false,
+            };
+            patchWithCleanup(crm, {
+                owner,
+                get ownerActive() {
+                    return true;
+                },
+                isCurrent: (generation) => generation === crm.generation,
+                isDegraded: () => degraded,
+                isPhoneOrApp: () => false,
+                getStore: async () => store,
+            });
+            let idle;
+            patchWithCleanup(browser, {
+                requestIdleCallback(callback) {
+                    idle = callback;
+                    return 1;
+                },
+                cancelIdleCallback: () => {},
+            });
+            const token = crm.beginLoad();
+            if (event === "retired reply") {
+                crm.beginLoad();
+            }
+            const capture = crm
+                .capture("saveLead", [41, data], token, 1234)
+                .catch((error) => error);
+            expect(stored).toBe(previous);
+            crm.beginLoad();
+            if (event === "scope invalidation") {
+                crm.retireLoads();
+            } else if (event === "owner change") {
+                crm.owner = {};
+            } else if (event === "access version change") {
+                await token.access;
+                version = "changed";
+            }
+            degraded = true;
+            const reopened = await crm.readSaved("getLead", [41], crm.beginLoad());
+            expect(reopened).toEqual(event === "navigation" ? { data, savedAt: 1234 } : previous);
+            idle?.();
+            const result = await capture;
+            expect(event === "capture failure" ? result.message : result).toBe(
+                event === "capture failure" ? "Capture failed" : event === "navigation"
+            );
+        });
+    }
+
+    describe("Lead capture during cache invalidation", () => {
+        const data = { specification: { name: {} }, records: [{ id: 41, name: "Harbor" }] };
+        const activities = [{ id: 15, res_model: "crm.lead", res_id: 41, summary: "Call Harbor" }];
+        const board = { path: "/odoo/crm", viewType: "kanban", teamId: 1, leadIds: [41] };
+
+        before(() => {
+            const nativeCrypto = Reflect.get(globals, "crypto", window);
+            const factory = window.indexedDB;
+            const connections = new Map();
+            const suffix = nativeCrypto.randomUUID();
+            patchWithCleanup(window, {
+                get crypto() {
+                    return nativeCrypto;
+                },
+            });
+            patchWithCleanup(factory, {
+                open(name, ...args) {
+                    if (!["offline_queue", "crm_offline"].includes(name)) {
+                        return super.open(name, ...args);
+                    }
+                    const request = super.open(`${name}-${suffix}`, ...args);
+                    request.addEventListener("success", () =>
+                        connections.set(name, request.result)
+                    );
+                    return request;
+                },
+            });
+            const releaseScope = retainOfflineMenuScope();
+            after(async () => {
+                releaseScope();
+                for (const [name, db] of connections) {
+                    if (name === "offline_queue") {
+                        db.close();
+                    }
+                    await new Promise((resolve, reject) => {
+                        const request = factory.deleteDatabase(db.name);
+                        request.onsuccess = resolve;
+                        request.onerror = () => reject(request.error);
+                    });
+                }
+            });
+        });
+
+        async function setup() {
+            onRpc("ir.filters", "create_filter", () => [7]);
+            await resize({ width: 1024, height: 768 });
+            await makeMockServer();
+            const owner = await registerOnlineOwner();
+            const journal = await getOfflineJournal();
+            const { revision } = await journal.getKeys(owner);
+            expect(
+                await journal.updateKeys(
+                    owner,
+                    { readKey: await importReadKey("31".repeat(32)) },
+                    revision
+                )
+            ).toBe(true);
+            await makeTestApp();
+            const crm = getService("crm_offline");
+            await crm.initialization;
+            const store = await openCrmOfflineStore({ owner, getCompanyIds: () => [1] });
+            const scopes = [store, await store.forCompanyScope([2])];
+            let degraded = false;
+            patchWithCleanup(crm, {
+                getStore: async () => store,
+                isDegraded: () => degraded,
+            });
+            expect(await store.clearReadData({ allCompanies: true })).toBe(true);
+            for (const scope of scopes) {
+                expect(await scope.saveHistory(41, { activities }, { savedAt: 1220 })).toBe(true);
+                expect(await scope.savePipeline(board)).toBe(true);
+            }
+            return {
+                crm,
+                scopes,
+                store,
+                setDegraded: () => (degraded = true),
+                saveFavorite: () =>
+                    SearchModel.prototype._createIrFilters.call(
+                        { orm: getService("orm") },
+                        { name: "Harbor", model_id: "crm.lead" }
+                    ),
+            };
+        }
+
+        for (const scenario of ["view clear committed", "view clear pending", "peer full purge"]) {
+            test(`Reopen an admitted lead after Back and a favorite (${scenario})`, async () => {
+                const { crm, scopes, store, setDegraded, saveFavorite } = await setup();
+                const accessChanged = scenario === "peer full purge";
+                const held = scenario === "view clear pending";
+                const releaseView = Promise.withResolvers();
+                after(releaseView.resolve);
+                let refreshedHistory;
+                if (held) {
+                    crm.env.bus.addEventListener(
+                        "CRM_OFFLINE:HISTORY_INVALIDATED",
+                        () => (refreshedHistory = crm.readSaved("getHistoryMetadata", [41])),
+                        { once: true }
+                    );
+                    patchWithCleanup(store, {
+                        async clearReadData(options) {
+                            await releaseView.promise;
+                            return super.clearReadData(options);
+                        },
+                    });
+                }
+                let runIdle;
+                patchWithCleanup(browser, {
+                    requestIdleCallback(callback) {
+                        runIdle = callback;
+                        return 1;
+                    },
+                    cancelIdleCallback: () => {},
+                });
+                after(() => runIdle?.());
+                const form = crm.beginLoad();
+                const capture = crm.capture("saveLead", [41, data], form, 1234);
+                const { version } = await form.access;
+                expect(await store.getLead(41)).toBe(undefined);
+                const back = crm.beginPipelineLoad();
+                const { onSource } = crm.cacheOptions(back);
+                await saveFavorite();
+                const viewClear = crm.historyClear;
+                if (!held) {
+                    expect(await viewClear).toBe(true);
+                }
+                expect(crm.isLoadCurrent(form)).toBe(false);
+                expect(crm.isLoadCurrent(back)).toBe(false);
+                onSource({ source: "disk", savedAt: 1234 });
+                expect(crm.state.ages[back.channel]).toBe(undefined);
+                expect(await crm.capture("saveLead", [41, data], form, 1240)).toBe(false);
+                if (accessChanged) {
+                    expect(await scopes[1].clearReadData({ allCompanies: true })).toBe(true);
+                }
+                setDegraded();
+                const reopened = crm.readSaved("getLead", [41], crm.beginLoad());
+                expect(await reopened).toEqual(accessChanged ? undefined : { data, savedAt: 1234 });
+                expect(await capture).toBe(!accessChanged);
+                if (held) {
+                    expect(await crm.readSaved("getPipeline", [board])).toBe(undefined);
+                    releaseView.resolve();
+                    expect(await viewClear).toBe(true);
+                }
+                for (const scope of scopes) {
+                    expect(await scope.getPipeline(board)).toBe(undefined);
+                    expect(await scope.savePipeline(board, { accessVersion: version })).toBe(false);
+                    expect(await scope.saveLead(41, data, { accessVersion: version })).toBe(false);
+                }
+                const history = await (held
+                    ? refreshedHistory
+                    : crm.readSaved("getHistoryMetadata", [41]));
+                expect(history?.activities).toEqual(
+                    accessChanged ? undefined : { value: activities, savedAt: 1220 }
+                );
+            });
+        }
+
+        for (const first of ["full", "view"]) {
+            for (const fullFails of [false, true]) {
+                test(`A ${first}-first overlap ${
+                    fullFails
+                        ? "withholds saved data if the full purge fails"
+                        : "purges lead and chatter data"
+                }`, async () => {
+                    const { crm, scopes, store, setDegraded, saveFavorite } = await setup();
+                    for (const scope of scopes) {
+                        expect(await scope.saveLead(41, data, { savedAt: 1234 })).toBe(true);
+                    }
+                    const fullStarted = Promise.withResolvers();
+                    const releaseFull = Promise.withResolvers();
+                    const viewStarted = Promise.withResolvers();
+                    const releaseView = Promise.withResolvers();
+                    after(() => {
+                        releaseFull.resolve();
+                        releaseView.resolve();
+                    });
+                    patchWithCleanup(store, {
+                        async clearReadData(options) {
+                            if (options.viewsOnly) {
+                                viewStarted.resolve();
+                                await releaseView.promise;
+                            } else {
+                                fullStarted.resolve();
+                                await releaseFull.promise;
+                                if (fullFails) {
+                                    return false;
+                                }
+                            }
+                            return super.clearReadData(options);
+                        },
+                    });
+                    let viewClear;
+                    if (first === "view") {
+                        await saveFavorite();
+                        viewClear = crm.viewsClear;
+                        await viewStarted.promise;
+                    }
+                    rpcBus.trigger("CLEAR-CACHES");
+                    const fullClear = crm.historyClear;
+                    await fullStarted.promise;
+                    if (first === "full") {
+                        await saveFavorite();
+                    }
+                    expect(crm.historyClear).toBe(fullClear);
+                    expect(crm.requiresNetworkRead()).toBe(true);
+                    expect(await crm.capture("saveLead", [41, data], crm.beginLoad())).toBe(false);
+                    releaseView.resolve();
+                    if (viewClear) {
+                        expect(await viewClear).toBe(false);
+                    }
+                    releaseFull.resolve();
+                    expect(await fullClear).toBe(!fullFails);
+                    if (fullFails) {
+                        await saveFavorite();
+                        expect(await crm.viewsClear).toBe(true);
+                    }
+                    for (const scope of scopes) {
+                        expect(await scope.getPipeline(board)).toBe(undefined);
+                        expect(await scope.getLead(41)).toEqual(
+                            fullFails ? { data, savedAt: 1234 } : undefined
+                        );
+                        expect(Boolean(await scope.getHistoryMetadata(41))).toBe(fullFails);
+                    }
+                    setDegraded();
+                    expect(crm.canUseSavedData()).toBe(!fullFails);
+                    expect(await crm.readSaved("getLead", [41], crm.beginLoad())).toBe(undefined);
+                    expect(await crm.readSaved("getHistoryMetadata", [41])).toBe(undefined);
+                    if (fullFails) {
+                        expect(await crm.capture("saveLead", [41, data], crm.beginLoad())).toBe(
+                            false
+                        );
+                    }
+                });
+            }
+        }
+    });
+
+    for (const saved of [true, false]) {
+        test(`A degraded form ${
+            saved ? "opens a snapshot without RPC" : "starts a read on a miss"
+        }`, async () => {
+            allowTranslations();
+            const record = { id: 41, name: "Harbor" };
+            const config = { resId: 41, isRoot: true, isMonoRecord: true, context: {} };
+            const load = { id: 41, token: {} };
+            const model = Object.assign(Object.create(form), {
+                crmFormLoad: load,
+                crmFormState: {},
+                crmLoadConfigs: new WeakMap([[config, load]]),
+                crmIsAlive: () => true,
+                canPaintCrmLead: () => true,
+                crmOffline: {
+                    state: { readRevision: 0 },
+                    mail: { FETCH_LIMIT: 30 },
+                    canUseSavedData: () => true,
+                    isReadDegraded: () => true,
+                    isLeadRevoked: () => false,
+                    beginHistoryLoad: () => ({}),
+                    cacheOptions: () => ({
+                        onSource: ({ savedAt }) => expect.step(["age", savedAt]),
+                    }),
+                    async readSaved(method) {
+                        expect.step(method);
+                        if (method === "getLead" && saved) {
+                            return { data: { records: [record] }, savedAt: 1234 };
+                        }
+                    },
+                },
+                showCrmLeadHelper: (_, reason) => expect.step(reason),
+                refreshCrmFieldChoices: () => {},
+            });
+            patchWithCleanup(Object.getPrototypeOf(form), {
+                _loadData() {
+                    expect.step("network");
+                    return Promise.resolve(record);
+                },
+            });
+            expect(await model._loadData(config)).toEqual(saved ? record : {});
+            expect(Boolean(config.loadId)).toBe(true);
+            expect.verifySteps(
+                saved
+                    ? [
+                          "held_read",
+                          "getLead",
+                          "getHistoryPage",
+                          "getHistoryMetadata",
+                          ["age", 1234],
+                      ]
+                    : ["held_read", "getLead", "held_read", "network"]
+            );
+        });
+    }
+
+    for (const changed of [false, true]) {
+        test(`A ${
+            changed ? "changed" : "fresh"
+        } Web response keeps its snapshot separate from form parsing`, async () => {
+            const records = [{ id: 41, name: "Harbor" }];
+            const rootLoad = Promise.withResolvers();
+            const token = {};
+            const saved = [];
+            const config = { isRoot: true, resId: 41, isMonoRecord: true, context: user.context };
+            const root = { config: { loadId: "root" }, _values: {} };
+            const model = Object.assign(Object.create(form), {
+                withCache: true,
+                orm: {},
+                offlinePlugin: { isOffline: () => false },
+                root,
+                crmFormState: {},
+                crmLoadConfigs: new WeakMap(),
+                crmIsAlive: () => true,
+                drainCrmLeadRead: () => {},
+                captureCrmPartnerSnapshot: () => {},
+                crmOffline: {
+                    beginLoad: () => token,
+                    isLeadRevoked: () => false,
+                    isLoadCurrent: () => true,
+                    isReadDegraded: () => false,
+                    isFormReadWithheld: () => false,
+                    requiresNetworkRead: () => false,
+                    isPhoneOrApp: () => false,
+                    cacheOptions: () => ({ onSource: () => {} }),
+                    capture(_method, [, snapshot]) {
+                        saved.push(snapshot.records);
+                    },
+                },
+            });
+            patchWithCleanup(Object.getPrototypeOf(form), {
+                _getCacheParams() {
+                    return {
+                        callback(data, update) {
+                            expect(data === records).toBe(!changed);
+                            expect(update).toBe(changed);
+                            if (update) {
+                                data[0].name = "Parsed";
+                            }
+                        },
+                    };
+                },
+            });
+            const cache = model._getCacheParams(config, rootLoad.promise);
+            model.crmFormLoad.specification = { name: {} };
+            rootLoad.resolve({ root, loadId: root.config.loadId });
+            await cache.callback(records, changed);
+            expect(saved[0]).toBe(records);
+            expect(saved[0][0].name).toBe("Harbor");
+        });
+    }
 });

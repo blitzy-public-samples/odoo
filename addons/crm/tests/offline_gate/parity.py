@@ -105,6 +105,7 @@ _PROBE = r'''(() => {
     const crmTransactions = new WeakMap();
     const rpcTransactions = new WeakMap();
     const menuTransactions = new WeakMap();
+    const menuOwnerReads = new Map();
     const menuStore = 'menu';
     const menuVersions = '__DBVersion__';
     const menuVersionKey = '__version__';
@@ -145,7 +146,19 @@ _PROBE = r'''(() => {
     });
     wrap(IDBObjectStore.prototype, 'get', function (native, args) {
         const request = native.apply(this, args);
-        const menu = menuTransactions.get(this.transaction);
+        const tx = this.transaction;
+        if (tx.db.name === 'offline_queue' && tx.mode === 'readonly' && tx.objectStoreNames.length === 1 &&
+                this.name === 'scope' && Array.isArray(args[0]) && args[0].length === 1 && args[0][0] === 'active' &&
+                !menuOwnerReads.has(tx)) {
+            menuOwnerReads.set(tx, null);
+            request.addEventListener('success', event => {
+                if (event.isTrusted) menuOwnerReads.set(tx, request.result);
+            }, {once: true});
+            const forget = () => menuOwnerReads.delete(tx);
+            tx.addEventListener('complete', forget, {once: true});
+            tx.addEventListener('abort', forget, {once: true});
+        }
+        const menu = menuTransactions.get(tx);
         if (menu && this.name === menuVersions && args[0] === menuVersionKey) {
             request.addEventListener('success', event => {
                 const version = globalThis.odoo?.loader?.modules.get('@web/session')?.session.registry_hash;
@@ -234,15 +247,18 @@ _PROBE = r'''(() => {
             return menu.versionChanged && value === session?.registry_hash ? {menuKind: 'version'} : {};
         }
         const uid = modules?.get('@web/core/user')?.user.userId;
-        const owner = modules?.get('@web/core/offline/offline_scope')?.getBoundOfflineOwner();
-        if (!session?.registry_hash || owner?.state !== 'active' || owner.db !== session.db || owner.uid !== uid) return {};
+        if (!session?.registry_hash) return {};
+        const owners = [...menuOwnerReads.values()].filter(owner => owner?.state === 'active' &&
+            owner.db === session.db && owner.uid === uid && owner.registryHash === session.registry_hash);
+        if (!owners.length) return {};
         const scopedKey = debug => JSON.stringify({debug, db: session.db, uid});
         const menuDebug = key === scopedKey(true);
         if (key !== scopedKey(menuDebug)) return {};
         if (store === menuStore && typeof value === 'string' && value === menuResponse?.payload) {
             return {menuKind: 'payload', menuDebug, menuRequest: menuResponse.request};
         }
-        if (store === menuVersions && value?.epoch === owner.epoch && value.registryHash === session.registry_hash) {
+        if (store === menuVersions && value?.ownerVerified === true && value.registryHash === session.registry_hash &&
+                owners.some(owner => owner.epoch === value.epoch)) {
             return {menuKind: 'stamp', menuDebug};
         }
         return {};
@@ -371,7 +387,13 @@ _PROBE = r'''(() => {
         });
     }
     const seenCaches = new WeakSet();
-    let storage;
+    const clientNavigations = new Map();
+    let storage, clientWrites = 0;
+    async function isOnlineClientBinding(response) {
+        const value = await response.clone().json();
+        return value && Object.keys(value).length === 4 && epochPattern.test(value.epoch) &&
+            value.scope === rootScope && typeof value.registryHash === 'string' && Array.isArray(value.declarations);
+    }
     function watchCache(cache, name) {
         if (seenCaches.has(cache)) return;
         seenCaches.add(cache);
@@ -397,6 +419,24 @@ _PROBE = r'''(() => {
                                epoch: keys.length === 1 ? keys[0].epoch : undefined,
                                generation: keys.length === 1 ? keys[0].generation : undefined,
                                urls: keys.flatMap(key => key.url ? [key.url] : [])};
+                if (op === 'put' && name === 'odoo-sw-cache' && keys.length === 1 && keys[0].kind === 'client') {
+                    const clientWrite = ++clientWrites;
+                    const navigation = clientNavigations.get(urls[0].pathname);
+                    const navigationProof = navigation && {navigationAt: navigation.at, urls: [navigation.url]};
+                    emit('cache', {...event, ...navigationProof, clientWrite});
+                    const proof = !source && navigation && isOnlineClientBinding(args[1]).catch(() => false);
+                    const report = async failed => emit('cache-client-result', {clientWrite, failed,
+                        source: await proof ? 'captureNavigation' : source});
+                    let result;
+                    try {
+                        result = native.apply(this, args);
+                    } catch (error) {
+                        void report(true);
+                        throw error;
+                    }
+                    result.then(() => report(false), () => report(true));
+                    return result;
+                }
                 if (op === 'delete' || (op === 'put' && source === 'cacheAsset')) {
                     const start = clock();
                     const result = native.apply(this, args);
@@ -428,7 +468,15 @@ _PROBE = r'''(() => {
             watchCacheStorage();
             emit('worker-' + stage, {});
         });
-        addEventListener('fetch', watchCacheStorage);
+        addEventListener('fetch', event => {
+            watchCacheStorage();
+            const {request, resultingClientId: id, clientId, replacesClientId} = event;
+            if (request.method !== 'GET' || request.mode !== 'navigate' || request.destination !== 'document' ||
+                    !id || id === clientId || id === replacesClientId) return;
+            const url = new URL(request.url);
+            if (url.origin !== location.origin || (url.pathname !== rootScope && !url.pathname.startsWith(rootScope + '/'))) return;
+            clientNavigations.set(`/.odoo-offline-worker/v1/client/${encodeURIComponent(id)}`, {url: url.href, at: clock()});
+        });
         addEventListener('message', event => {
             watchCacheStorage();
             if (event.source?.type === 'window') {
@@ -854,9 +902,6 @@ def _interval(differences, rng):
 
 def timing_verdict(pin, control, branch, *, seed=SEED):
     """Compare paired timings in milliseconds against the pinned resolution."""
-    if not pin or len(pin) != len(control) or len(pin) != len(branch):
-        message = 'Supply one pinned, control and branch timing for each pair.'
-        raise ValueError(message)
     if any(not math.isfinite(value) or value < 0 for series in (pin, control, branch) for value in series):
         message = 'Supply finite, nonnegative timings in milliseconds.'
         raise ValueError(message)
@@ -2281,6 +2326,28 @@ def _pipeline_ref_delete_addresses(commits, writes, puts, receipts):
     return allowed
 
 
+def _client_binding_document(row, page):
+    if row.get('failed') is not False or row.get('source') not in ('bindShell', 'captureNavigation'):
+        return None
+    navigation = row.get('navigationAt')
+    matches = []
+    for request in page:
+        document = _page_document(request)
+        if not document or request.get('method') != 'GET' or request['state'] != 'finished' or not _shell_version(request):
+            continue
+        start, end = request['wall_time_ms'], _finished_at(request)
+        if not start <= row['at'] <= end + SETTLE_SECONDS * 1000:
+            continue
+        if navigation is None:
+            if row['source'] != 'bindShell':
+                continue
+        elif (not request.get('from_worker') or row['urls'] != [request['url']]
+              or not start <= navigation <= min(row['at'], end + 1)):
+            continue
+        matches.append(document)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _storage_costs(pin, branch, precache, windows, lifecycle):
     def signature(row):
         fields = ('type', 'target_type', 'db', 'store', 'op', 'kind', 'state', 'handoff', 'cache', 'kinds', 'urls',
@@ -2302,8 +2369,11 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
     rpc_commits = {}
     journal_commits = {}
     journal_writes = defaultdict(list)
+    client_results = defaultdict(list)
     owner_idle = {}
     for event in branch['activity']:
+        if event['type'] == 'cache-client-result' and _root_worker(event):
+            client_results[event['target_id'], event['clientWrite']].append(event)
         if document := _page_document(event):
             if event['type'] == 'crm-capture':
                 captures[document, event['step'], event['method']].append(event)
@@ -2422,7 +2492,8 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
             else:
                 accepted['webclient_menu'] += 1
             continue
-        if row.get('kind') != 'pipelineRef-exact' and baseline[sign]:
+        client_put = row['type'] == 'cache' and row.get('op') == 'put' and row.get('kinds') == ['client']
+        if not client_put and row.get('kind') != 'pipelineRef-exact' and baseline[sign]:
             baseline[sign] -= 1
             continue
         logout = step in _LOGOUT_STEPS
@@ -2537,8 +2608,14 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                             and window['end'] <= event['at'] <= row['at'] <= event['at'] + SETTLE_SECONDS * 1000]
                 if len(attempts) == 1:
                     limit, scope = 1, attempts[0]
-            elif op == 'put' and (kinds, source) in ((['candidate'], 'saveCandidate'), (['client'], 'bindShell')):
+            elif op == 'put' and (kinds, source) == (['candidate'], 'saveCandidate'):
                 limit = sum(_shell_version(req) is not None for req in page)
+            elif client_put:
+                results = client_results[row['target_id'], row.get('clientWrite')]
+                if len(results) == 1 and row['at'] <= results[0]['at']:
+                    row = row | {key: results[0].get(key) for key in ('failed', 'source')}
+                    if document := _client_binding_document(row, page):
+                        limit, scope, sign = 1, document, 'online client binding'
             elif op == 'delete' and logout and kinds in (['candidate'], ['client'], ['boot']):
                 limit = 1
         group = (sign, scope)

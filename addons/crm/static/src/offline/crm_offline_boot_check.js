@@ -23,13 +23,16 @@ import {
     registerLocalOwnerEnd,
 } from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
+import { isObject } from "@web/core/utils/objects";
 import { session } from "@web/session";
 import { CRM_MENU_XML_ID } from "./crm_offline_capabilities";
 import {
     isCrmPipelineAction,
+    isCrmPipelineViewRequest,
     PIPELINE_VIEWS_URL,
     previousCrmPipeline,
     readRecoverableCrmPipeline,
+    sameCompanies,
     savedCrmPipelineSearchState,
     savedCrmPipelineViewReader,
 } from "./crm_offline_helper";
@@ -43,7 +46,6 @@ export const PIPELINE_XML_ID = "crm.crm_lead_action_pipeline";
 export const PIPELINE_ACTION_URL = "/web/action/load";
 const BOOT_QUERY_KEYS = ["db", "debug", "lang", "cache"];
 const PIPELINE_VIEWS = ["kanban", "list"];
-const sameCompanies = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
 let redirectedEpoch;
 let savedBootRoute;
 const mixedViewportBoards = new WeakMap();
@@ -58,7 +60,7 @@ function clearActionRecovery() {
 function readActionRecovery(key) {
     try {
         const value = JSON.parse(browser.sessionStorage.getItem(key));
-        return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+        return isObject(value) ? value : null;
     } catch {
         return null;
     }
@@ -135,9 +137,7 @@ export function pipelineBootRequests({ actionParams, viewParams }, actionId, com
         ["crm", PIPELINE_XML_ID, actionId].includes(actionParams?.action_id) &&
         scoped(actionParams?.context) &&
         scoped(viewParams?.kwargs?.context) &&
-        viewParams?.model === "crm.lead" &&
-        viewParams.method === "get_views" &&
-        viewParams.kwargs?.options?.action_id === actionId && [
+        isCrmPipelineViewRequest(PIPELINE_VIEWS_URL, viewParams, actionId) && [
             [PIPELINE_ACTION_URL, actionParams],
             [PIPELINE_VIEWS_URL, viewParams],
         ]
@@ -245,6 +245,16 @@ export function bindCrmOfflineBootRoute(action, offline) {
     };
 }
 
+function isSavedPipelineLeadSource(controller, description) {
+    return (
+        !controller?.virtual &&
+        PIPELINE_VIEWS.includes(controller?.view?.type) &&
+        isExactPipelineAction(description, description?.id) &&
+        description.target !== "new" &&
+        !controller.currentEmbeddedActionId
+    );
+}
+
 export function openCrmBootPipelineLead(
     crm,
     leadId,
@@ -258,11 +268,7 @@ export function openCrmBootPipelineLead(
         !crm.canUseSavedData() ||
         (!route &&
             (!isSelectionCurrent ||
-                controller?.virtual ||
-                !PIPELINE_VIEWS.includes(controller?.view?.type) ||
-                !isExactPipelineAction(description, description?.id) ||
-                description.target === "new" ||
-                controller.currentEmbeddedActionId ||
+                !isSavedPipelineLeadSource(controller, description) ||
                 !crm.isLeadSaved(leadId)))
     ) {
         return;
@@ -276,6 +282,10 @@ export function openCrmBootPipelineLead(
         readonly,
         isSelectionCurrent
     );
+}
+
+function isPipelineBackEntry(entry, viewType, pipelineState, route) {
+    return !entry.resId && entry.action === pipelineState.action && viewType === route.viewType;
 }
 
 async function openSavedPipelineLead(
@@ -353,15 +363,13 @@ async function openSavedPipelineLead(
         const returnURL = location.href;
         const entry = state && (state.actionStack?.at(-1) ?? state);
         const viewType = entry?.view_type ?? state?.view_type ?? description.views[0][1];
-        if (
-            state &&
-            (state !== router.current ||
-                returnURL !== href ||
-                entry.resId ||
-                entry.action !== pipelineState.action ||
-                viewType !== route.viewType)
-        ) {
-            return;
+        if (state) {
+            if (state !== router.current || returnURL !== href) {
+                return;
+            }
+            if (!isPipelineBackEntry(entry, viewType, pipelineState, route)) {
+                return;
+            }
         }
         const isReturnCurrent = () =>
             action.currentController === form &&
@@ -715,12 +723,18 @@ function hasScopedPipelineData(pipeline, companies) {
     );
 }
 
+function isSavedPipelineBookmark(pipeline) {
+    return (
+        pipeline?.path === PIPELINE_PATH &&
+        pipeline.actionId &&
+        PIPELINE_VIEWS.includes(pipeline.viewType)
+    );
+}
+
 async function verifyPipelineBoot(readiness, pipeline, companies, registryHash, readKey) {
     const { action, view, data } = readiness?.inputs ?? {};
     if (
-        pipeline?.path !== PIPELINE_PATH ||
-        !pipeline.actionId ||
-        !PIPELINE_VIEWS.includes(pipeline.viewType) ||
+        !isSavedPipelineBookmark(pipeline) ||
         !action ||
         !view ||
         !data?.length ||
@@ -799,14 +813,19 @@ async function checkCrmOfflineBoot({
         sameCompanies(getCompanyIds(), companies) &&
         sameCompanies(user.context.allowed_company_ids, companies);
     const store = await openCrmOfflineStore({ owner, getCompanyIds });
+    if (!store || !isCurrent()) {
+        return false;
+    }
     const options = { isCurrent };
-    const readiness = await store?.getReadiness(
-        { registryHash, scope, generation, resources },
-        options
-    );
-    const latest = readiness && (await store.getPipeline(null, options));
-    const readKey = latest && (await getReadKey());
-    const handoff = latest && prepareRPCDiskHandoff(registryHash);
+    const [readiness, latest, readKey] = await Promise.all([
+        store.getReadiness({ registryHash, scope, generation, resources }, options),
+        store.getPipeline(null, options),
+        getReadKey(),
+    ]);
+    if (!readiness || !latest || !readKey || !isCurrent()) {
+        return false;
+    }
+    const handoff = prepareRPCDiskHandoff(registryHash);
     const proof = await verifyPipelineBoot(readiness, latest, companies, registryHash, readKey);
     if (!proof || !isCurrent()) {
         return false;
@@ -928,12 +947,10 @@ async function openSavedCrmRoute({
         }
         throw error;
     }
-    if (
-        !diskAction ||
-        !(await isOwnerActive(owner)) ||
-        !isCurrent() ||
-        current.href !== location.href
-    ) {
+    if (!diskAction || !(await isOwnerActive(owner))) {
+        return false;
+    }
+    if (!isCurrent() || current.href !== location.href) {
         return false;
     }
     if (diskAction.url.href !== current.href) {

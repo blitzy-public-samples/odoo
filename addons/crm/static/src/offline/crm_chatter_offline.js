@@ -46,6 +46,7 @@ const ACTIVITY = "mail.activity";
 const ATTACHMENT = "ir.attachment";
 const THREAD_MESSAGES = "/mail/thread/messages";
 const CRM_OPENING_MESSAGE_LIMIT = 3;
+const CRM_OPENING_CONTINUATION = Symbol();
 const NOTE_ROUTE = "/mail/message/post";
 const ACCESS_ERROR = "odoo.exceptions.AccessError";
 const SESSION_ERRORS = new Set([
@@ -431,21 +432,57 @@ function beginLiveHistoryLoad(crm, id, thread) {
     return token;
 }
 
+function requestCrmOpeningPage(store, token, route, params, requestId, silent) {
+    const request = markRaw(params);
+    token.requestOrder = nextHistoryRequestOrder();
+    historyRequests.set(request, token);
+    return store._fetchStoreDataRpc([[route, request, requestId]], silent);
+}
+
 export function prepareLiveCrmChatter(crm, id) {
     const store = crm.mail;
     const limit = Math.min(CRM_OPENING_MESSAGE_LIMIT, store.FETCH_LIMIT);
     const token = beginLiveHistoryLoad(crm, id);
-    const request = markRaw({ thread_id: id, thread_model: LEAD, fetch_params: { limit } });
     const response = store.DataResponse.createRequest();
     const requestId = response.id;
     response.delete();
-    token.requestOrder = nextHistoryRequestOrder();
-    historyRequests.set(request, token);
-    const page = store._fetchStoreDataRpc([[THREAD_MESSAGES, request, requestId]]).then(
+    const params = { thread_id: id, thread_model: LEAD, fetch_params: { limit } };
+    const page = requestCrmOpeningPage(store, token, THREAD_MESSAGES, params, requestId).then(
         (value) => ({ value }),
         (error) => ({ error })
     );
     return { page, token, requestId, limit };
+}
+
+async function fetchCrmOpeningContinuation(
+    thread,
+    crm,
+    { fetchParams: { before, limit }, routeParams }
+) {
+    const { store } = thread;
+    const token = beginLiveHistoryLoad(crm, thread.id, thread);
+    const response = store.DataResponse.createRequest();
+    const params = {
+        ...thread.getFetchParams(),
+        ...routeParams,
+        fetch_params: { before, limit },
+    };
+    try {
+        const data = await requestCrmOpeningPage(
+            store,
+            token,
+            thread.getFetchRoute(),
+            params,
+            response.id,
+            true
+        );
+        store.insert(data);
+        return await response._resultResolvers.promise;
+    } finally {
+        if (response.exists()) {
+            response.delete();
+        }
+    }
 }
 
 function isHistoryOwnerScopeCurrent(crm, token) {
@@ -948,7 +985,9 @@ patch(Thread.prototype, {
         }
         let result;
         try {
-            result = await super.fetchMessagesData(...arguments);
+            result = options?.fetchParams?.[CRM_OPENING_CONTINUATION]
+                ? await fetchCrmOpeningContinuation(this, crm, options)
+                : await super.fetchMessagesData(...arguments);
         } catch (error) {
             if (error instanceof ConnectionLostError && crm.isReadDegraded()) {
                 return restoreMessages(this, crm, options);
@@ -2393,7 +2432,7 @@ patch(Chatter.prototype, {
         let messages;
         try {
             messages = await thread.fetchMessages({
-                fetchParams: { before, limit },
+                fetchParams: { before, limit, [CRM_OPENING_CONTINUATION]: true },
                 routeParams: this.messageFetchRouteParams,
             });
         } catch (error) {
@@ -2647,6 +2686,20 @@ patch(MailThread.prototype, {
 
     get showLoadOlder() {
         return !this.crmMountingInitialMessages && super.showLoadOlder;
+    },
+
+    get crmCanLoadOlderOffline() {
+        const { crmOffline: crm, inChatter } = this.env;
+        const { thread } = this.props;
+        const history = thread.crmOfflineHistoryState;
+        return Boolean(
+            inChatter &&
+                thread.model === LEAD &&
+                history &&
+                !history.missing &&
+                crm?.canMarkLead(thread.id) &&
+                crm.isLoadCurrent(history.token)
+        );
     },
 
     get shouldTriggerLoadOnVisible() {

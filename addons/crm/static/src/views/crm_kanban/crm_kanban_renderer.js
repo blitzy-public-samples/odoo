@@ -3,6 +3,7 @@ import {
     onMounted,
     onPatched,
     onWillDestroy,
+    onWillUpdateProps,
     signal,
     useEffect,
     useListener,
@@ -46,6 +47,34 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
     setup() {
         super.setup();
+        onWillUpdateProps(({ list, progressBarState }) => {
+            const crm = this.env.crmOffline;
+            if (!crm || crm.isDegraded() || crm.isPhoneOrApp()) {
+                return;
+            }
+            if (
+                !list.isGrouped ||
+                list.id === this.props.list.id ||
+                list !== list.model.root ||
+                list.model.useSampleModel ||
+                !progressBarState
+            ) {
+                return;
+            }
+            const load = list.model.crmLoad;
+            if (
+                load?.pipeline &&
+                load.rendered &&
+                load.networkRendered &&
+                !Object.keys(progressBarState.activeBars).length
+            ) {
+                for (const group of list.groups) {
+                    if (!group.isFolded) {
+                        progressBarState.getGroupInfo(group);
+                    }
+                }
+            }
+        });
         useListener(this.rootRef, "focusin", ({ target }) => {
             if (target.matches(".o_kanban_record")) {
                 target.querySelector(PENDING_LEAD_BUTTON)?.focus();
@@ -196,11 +225,10 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
             return;
         }
         this.refusedDrag = null;
-        if (
-            ev.button !== 0 ||
-            !(ev.target instanceof Element) ||
-            !this.rootRef()?.contains(ev.target)
-        ) {
+        if (ev.button !== 0 || !(ev.target instanceof Element)) {
+            return;
+        }
+        if (!this.rootRef()?.contains(ev.target)) {
             return;
         }
         this.trackStageTouch(ev);

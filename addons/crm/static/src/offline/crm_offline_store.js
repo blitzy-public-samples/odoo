@@ -9,6 +9,7 @@ import {
     registerPurge,
     withOfflineOwner,
 } from "@web/core/offline/offline_scope";
+import { shallowEqual } from "@web/core/utils/arrays";
 
 const DATABASE = "crm_offline";
 const STORE = "records";
@@ -436,7 +437,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
 
     async function run(
         mode,
-        { isCurrent = () => true, accessVersion } = {},
+        { isCurrent = () => true, accessVersion, captureVersion } = {},
         work,
         { scoped = true, useKey = true, createScope = false, allowEmptyScope = false } = {}
     ) {
@@ -451,11 +452,18 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         const codec = useKey && new Crypto(readKey);
         const value = await withOfflineOwner(owner, () =>
             transact(mode, current, async (records, resume) => {
-                if (accessVersion !== undefined) {
-                    const version = await resultOf(records.get(versionKey));
-                    if ((version?.value ?? null) !== accessVersion) {
+                let currentVersion = accessVersion;
+                if (accessVersion !== undefined || captureVersion !== undefined) {
+                    const row = await resultOf(records.get(versionKey));
+                    const { value = null, captureVersion: currentCapture = value } = row ?? {};
+                    if (
+                        captureVersion !== undefined
+                            ? captureVersion !== currentCapture
+                            : accessVersion !== value
+                    ) {
                         return;
                     }
+                    currentVersion = value;
                 }
                 const localCodec = codec && {
                     encrypt: (value) => resume(codec.encrypt(value)),
@@ -468,7 +476,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                         mode,
                     }));
                 if (!scoped || scope || (scope === null && allowEmptyScope)) {
-                    return work(records, localCodec, scope);
+                    return work(records, localCodec, scope, currentVersion);
                 }
             })
         );
@@ -605,11 +613,12 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         return changed;
     }
 
-    async function evictOldest({ isCurrent = () => true, accessVersion } = {}) {
+    async function evictOldest({ isCurrent = () => true, accessVersion, captureVersion } = {}) {
         if (!isCurrent()) {
             return false;
         }
-        const result = await run("readwrite", { accessVersion }, async (records, codec, scope) => {
+        const version = { accessVersion, captureVersion };
+        const result = await run("readwrite", version, async (records, codec, scope) => {
             const { keyFor, prefix } = scope;
             const oldest = await resultOf(
                 records.index("snapshotByTime").getAllKeys(prefixRange(prefix), EVICTION_BATCH_SIZE)
@@ -692,7 +701,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
     async function invalidate(
         options,
         remove,
-        { scoped = true, useKey = scoped, nextAccessVersion } = {}
+        { scoped = true, useKey = scoped, nextAccessVersion, viewsOnly = false } = {}
     ) {
         const outcome = await allowUnavailable(() =>
             run(
@@ -706,6 +715,11 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                             key: versionKey,
                             value: nextAccessVersion ?? randomUUID(),
                         };
+                        if (viewsOnly) {
+                            const row = await resultOf(records.get(versionKey));
+                            const { value = null, captureVersion = value } = row ?? {};
+                            version.captureVersion = captureVersion;
+                        }
                         await resultOf(records.put(version));
                         return { ...result, accessVersion: version.value };
                     }
@@ -916,9 +930,11 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         getAccessVersion(options) {
             return read(
                 options,
-                async (records) => ({
-                    version: (await resultOf(records.get(versionKey)))?.value ?? null,
-                }),
+                async (records) => {
+                    const row = await resultOf(records.get(versionKey));
+                    const { value: version = null, captureVersion } = row ?? {};
+                    return captureVersion === undefined ? { version } : { version, captureVersion };
+                },
                 { scoped: false }
             );
         },
@@ -1018,46 +1034,49 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 ...options
             } = {}
         ) {
-            const result = await writeResult(options, async (records, codec, scope) => {
-                const target = await scope.leadKey(id);
-                const key = scope.keyFor("lead", target);
-                const previous = await resultOf(records.get(key));
-                const incoming = { savedAt, requestOrder };
-                const newer = previous && hasNewerRequest(incoming, previous);
-                const stale =
-                    previous &&
-                    !newer &&
-                    (hasNewerRequest(previous, incoming) || previous.savedAt > savedAt);
-                const replaced = snapshot && !matchesSnapshot(previous?.data, snapshot);
-                const authorizedReplacement =
-                    replaced && hasAuthorizedReplacement(previous, options);
-                const canSave =
-                    !stale && (!replaced || (replaceOlder && authorizedReplacement && newer));
-                const redacted =
-                    previous && deniedFields?.size
-                        ? await removeDeniedFields(codec, previous, id, deniedFields)
-                        : undefined;
-                const accessVersion = redacted ? randomUUID() : options.accessVersion;
-                if (canSave) {
-                    await put(records, key, await codec.encrypt({ data, savedAt }), {
-                        savedAt,
-                        requestOrder,
-                        accessVersion,
-                    });
-                    await indexSnapshot(records, codec, scope, target, id, savedAt);
-                } else if (redacted) {
-                    await resultOf(
-                        records.put({ ...previous, data: await codec.encrypt(redacted) })
-                    );
+            const result = await writeResult(
+                options,
+                async (records, codec, scope, currentVersion) => {
+                    const target = await scope.leadKey(id);
+                    const key = scope.keyFor("lead", target);
+                    const previous = await resultOf(records.get(key));
+                    const incoming = { savedAt, requestOrder };
+                    const newer = previous && hasNewerRequest(incoming, previous);
+                    const stale =
+                        previous &&
+                        !newer &&
+                        (hasNewerRequest(previous, incoming) || previous.savedAt > savedAt);
+                    const replaced = snapshot && !matchesSnapshot(previous?.data, snapshot);
+                    const authorizedReplacement =
+                        replaced && hasAuthorizedReplacement(previous, options);
+                    const canSave =
+                        !stale && (!replaced || (replaceOlder && authorizedReplacement && newer));
+                    const redacted =
+                        previous && deniedFields?.size
+                            ? await removeDeniedFields(codec, previous, id, deniedFields)
+                            : undefined;
+                    const accessVersion = redacted ? randomUUID() : currentVersion;
+                    if (canSave) {
+                        await put(records, key, await codec.encrypt({ data, savedAt }), {
+                            savedAt,
+                            requestOrder,
+                            accessVersion,
+                        });
+                        await indexSnapshot(records, codec, scope, target, id, savedAt);
+                    } else if (redacted) {
+                        await resultOf(
+                            records.put({ ...previous, data: await codec.encrypt(redacted) })
+                        );
+                    }
+                    if (redacted) {
+                        await resultOf(records.put({ key: versionKey, value: accessVersion }));
+                    }
+                    return {
+                        saved: canSave || (!stale && authorizedReplacement),
+                        accessVersion: redacted && accessVersion,
+                    };
                 }
-                if (redacted) {
-                    await resultOf(records.put({ key: versionKey, value: accessVersion }));
-                }
-                return {
-                    saved: canSave || (!stale && authorizedReplacement),
-                    accessVersion: redacted && accessVersion,
-                };
-            });
+            );
             if (result && deniedFields?.size) {
                 onDenialChecked?.(result.accessVersion);
             }
@@ -1393,8 +1412,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 ready.generation === generation &&
                 ready.registryHash === registryHash &&
                 ready.scope === scope &&
-                resources.length === ready.resources.length &&
-                resources.every((url, i) => url === ready.resources[i])
+                shallowEqual(resources, ready.resources)
             ) {
                 return ready;
             }
@@ -1416,6 +1434,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         async clearReadData({
             allCompanies = false,
             preserveAccessSignature = false,
+            viewsOnly = false,
             nextAccessVersion,
             ...options
         } = {}) {
@@ -1423,6 +1442,25 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 await invalidate(
                     options,
                     async (records, _codec, scope) => {
+                        if (viewsOnly) {
+                            const prefixes = allCompanies
+                                ? (await resultOf(records.getAllKeys(prefixRange(catalog)))).map(
+                                      (key) => dataPrefix(key.at(-1))
+                                  )
+                                : [scope.prefix];
+                            for (const prefix of prefixes) {
+                                for (const kind of [
+                                    "pipeline",
+                                    "pipelineChoice",
+                                    "pipelineRef",
+                                    "latestPipeline",
+                                    "readiness",
+                                ]) {
+                                    await resultOf(records.delete(prefixRange([...prefix, kind])));
+                                }
+                            }
+                            return { changed: Boolean(prefixes.length), bootChanged: true };
+                        }
                         const range = prefixRange(allCompanies ? namespace : scope.prefix);
                         const first = await resultOf(records.getKey(range));
                         if (first === undefined) {
@@ -1441,7 +1479,7 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                         }
                         return { changed: true, bootChanged: true };
                     },
-                    { scoped: !allCompanies, nextAccessVersion }
+                    { scoped: !allCompanies, nextAccessVersion, viewsOnly }
                 )
             );
         },

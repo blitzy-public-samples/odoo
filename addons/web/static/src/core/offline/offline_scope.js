@@ -9,6 +9,7 @@ import {
     getRPCReadToken,
     isRPCDiskCurrent,
     RPC_ACCESS_STAMP,
+    withCacheDBLock,
     withRPCDiskAccess,
 } from "@web/core/network/rpc_cache";
 import {
@@ -155,10 +156,7 @@ function isAuthenticationReply(id, error) {
     );
 }
 
-function isKeyedReply(body, id) {
-    if (body?.jsonrpc !== "2.0") {
-        return false;
-    }
+function hasKeyedReplyPayload(body, id) {
     const { error } = body;
     const matches = id !== undefined && body.id === id;
     if (Object.hasOwn(body, "result")) {
@@ -169,6 +167,10 @@ function isKeyedReply(body, id) {
         Number.isInteger(error?.code) &&
         typeof error.message === "string"
     );
+}
+
+function isKeyedReply(body, id) {
+    return body?.jsonrpc === "2.0" && hasKeyedReplyPayload(body, id);
 }
 
 function readKeyedFrame(xhr, id) {
@@ -611,13 +613,17 @@ async function bindShell(identity, bootEpoch, readSecret) {
         owner = Object.freeze(active);
         readSetupTask = (async () => {
             if (readSecret) {
-                const readKey = await importReadKey(readSecret);
-                if (live()) {
-                    await updateKeys(journal, active, ({ readKeyAt }) =>
-                        navigationAt > (readKeyAt ?? 0)
-                            ? { readKey, readKeyAt: navigationAt }
-                            : null
-                    );
+                const digest = await browser.crypto.subtle.digest(
+                    "SHA-256",
+                    new TextEncoder().encode(readSecret)
+                );
+                const readKeyId = btoa(String.fromCharCode(...new Uint8Array(digest)));
+                const keys = await journal.getKeys(active);
+                if (live() && (!keys.readKey || keys.readKeyId !== readKeyId)) {
+                    const readKey = await importReadKey(readSecret);
+                    if (live()) {
+                        await journal.setReadKey(active, readKey, readKeyId, navigationAt);
+                    }
                 }
             }
             if (live() && getOfflineWorkerScope()) {
@@ -1192,6 +1198,13 @@ function isSessionCompanyMap(companies) {
     );
 }
 
+function hasSessionCompanyScope(info) {
+    return (
+        (!info.is_internal_user && info.user_companies === undefined) ||
+        isSessionCompanyMap(info.user_companies)
+    );
+}
+
 function isSessionScope(info) {
     return (
         isObject(info) &&
@@ -1201,8 +1214,7 @@ function isSessionScope(info) {
         typeof info.is_internal_user === "boolean" &&
         typeof info.registry_hash === "string" &&
         Boolean(info.registry_hash.trim()) &&
-        ((!info.is_internal_user && info.user_companies === undefined) ||
-            isSessionCompanyMap(info.user_companies))
+        hasSessionCompanyScope(info)
     );
 }
 
@@ -1379,6 +1391,11 @@ function useExistingCacheTables(name, tables, mode, work) {
     if (!browser.indexedDB) {
         return Promise.resolve(undefined);
     }
+    const open = () => openExistingCacheTables(name, tables, mode, work);
+    return name === "rpc" ? withCacheDBLock(name, "shared", open) : open();
+}
+
+function openExistingCacheTables(name, tables, mode, work) {
     return new Promise((resolve) => {
         // Aborting the initial upgrade can strand concurrent opens in Chromium.
         const open = browser.indexedDB.open(name);
@@ -1729,20 +1746,32 @@ export async function runOfflineBootChecks(context = {}) {
     return false;
 }
 
+function hasBootAssetOrigin(url) {
+    return (
+        url.origin === browser.location.origin &&
+        /^https?:$/.test(url.protocol) &&
+        !url.username &&
+        !url.password
+    );
+}
+
+function isBootAssetPath(path) {
+    return (
+        !/^\/(?:crm\/offline|mail\/(?:store|message|thread))(?:\/|$)/.test(path) &&
+        !/^\/web\/(?:action|binary|content|dataset|image|session)(?:\/|$)/.test(path) &&
+        !/^\/web\/webclient\/(?:load_menus|translations)(?:\/|$)/.test(path) &&
+        !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+    );
+}
+
 export function getOfflineBootAssetURL(value) {
     try {
         const url = new URL(value, browser.location.href);
         const path = decodeURIComponent(url.pathname);
         url.hash = "";
-        return url.origin === browser.location.origin &&
-            /^https?:$/.test(url.protocol) &&
-            !url.username &&
-            !url.password &&
+        return hasBootAssetOrigin(url) &&
             !url.searchParams.has("access_token") &&
-            !/^\/(?:crm\/offline|mail\/(?:store|message|thread)|web\/(?:action|binary|content|dataset|image|session|webclient\/(?:load_menus|translations)))(?:\/|$)/.test(
-                path
-            ) &&
-            !/\.assets_[\w]*lazy\b|\/views\/forecast_(?:graph|pivot)\//.test(path)
+            isBootAssetPath(path)
             ? url.href
             : null;
     } catch {
@@ -1757,11 +1786,8 @@ function isGeneration(value) {
     );
 }
 
-function validPrecacheAck({ generation, previousGeneration, registryHash, resources }, urls) {
+function isOrderedPrecacheInventory(resources) {
     return (
-        registryHash === session.registry_hash &&
-        isGeneration(generation) &&
-        (previousGeneration === null || isGeneration(previousGeneration)) &&
         Array.isArray(resources) &&
         resources.length > 0 &&
         resources.every(
@@ -1769,7 +1795,16 @@ function validPrecacheAck({ generation, previousGeneration, registryHash, resour
                 typeof url === "string" &&
                 getOfflineBootAssetURL(url) === url &&
                 (!i || resources[i - 1] < url)
-        ) &&
+        )
+    );
+}
+
+function validPrecacheAck({ generation, previousGeneration, registryHash, resources }, urls) {
+    return (
+        registryHash === session.registry_hash &&
+        isGeneration(generation) &&
+        (previousGeneration === null || isGeneration(previousGeneration)) &&
+        isOrderedPrecacheInventory(resources) &&
         urls.every((url) => resources.includes(url))
     );
 }
@@ -1932,13 +1967,13 @@ export async function restoreOfflinePrecache(ready, assets = []) {
     const workers = serviceWorkers();
     const active = await getActiveOwner();
     const { scope, epoch, generation, registryHash, resources } = ready ?? {};
+    if (!workers || !active || active.epoch !== epoch) {
+        return null;
+    }
+    if (!scope || scope !== getOfflineWorkerScope() || getOfflineBootEpoch() !== null) {
+        return null;
+    }
     if (
-        !workers ||
-        !active ||
-        active.epoch !== epoch ||
-        !scope ||
-        scope !== getOfflineWorkerScope() ||
-        getOfflineBootEpoch() !== null ||
         !isGeneration(generation) ||
         registryHash !== session.registry_hash ||
         !Array.isArray(resources)

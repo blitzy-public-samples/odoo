@@ -575,6 +575,17 @@
         return [db, uid, epoch, format, v, key, journal, seq, time, dependency ?? null, creates];
     }
 
+    function hasValidEntryIdentity({ format, v, epoch, key, journal, seq }) {
+        return (
+            hasReplayableFormat({ format, v }) &&
+            isSequence(v) &&
+            isUUID(epoch) &&
+            isUUID(key) &&
+            isUUID(journal) &&
+            isSequence(seq)
+        );
+    }
+
     function validEntry({
         epoch,
         key,
@@ -589,12 +600,7 @@
         state,
     }) {
         return (
-            hasReplayableFormat({ format, v }) &&
-            isSequence(v) &&
-            isUUID(epoch) &&
-            isUUID(key) &&
-            isUUID(journal) &&
-            isSequence(seq) &&
+            hasValidEntryIdentity({ format, v, epoch, key, journal, seq }) &&
             Number.isSafeInteger(time) &&
             time >= 0 &&
             time <= 253402300799999 &&
@@ -605,21 +611,25 @@
         );
     }
 
+    function isOperationRequest(request) {
+        return (
+            typeof request?.url === "string" &&
+            request.url.startsWith("/") &&
+            !request.url.startsWith("//") &&
+            isRecord(request.params)
+        );
+    }
+
+    function isNamedIntake(intake, name) {
+        return ["online", "offline"].includes(intake) && typeof name === "string" && Boolean(name);
+    }
+
     function validValue(value) {
         if (!isRecord(value)) {
             return false;
         }
         const { intake, name, request } = value;
-        return (
-            intake === undefined ||
-            (["online", "offline"].includes(intake) &&
-                typeof name === "string" &&
-                Boolean(name) &&
-                typeof request?.url === "string" &&
-                request.url.startsWith("/") &&
-                !request.url.startsWith("//") &&
-                isRecord(request.params))
-        );
+        return intake === undefined || (isNamedIntake(intake, name) && isOperationRequest(request));
     }
 
     function sealEntry(codec, entry, value) {
@@ -1571,7 +1581,10 @@
                             ? record.epochAfter ?? record.joinAfter ?? 0
                             : boundary,
                         bootAt,
-                        ...(reuseEpoch && { readKeyAt: record.readKeyAt }),
+                        ...(reuseEpoch && {
+                            readKeyAt: record.readKeyAt,
+                            readKeyId: record.readKeyId,
+                        }),
                     },
                     ACTIVE
                 );
@@ -1708,7 +1721,8 @@
                 "readonly",
                 function* ({ scope }, record) {
                     const revision = (yield scope.get(keySlot(owner, "revision"))) || 0;
-                    const result = { revision, readKeyAt: record.readKeyAt };
+                    const { readKeyAt, readKeyId } = record;
+                    const result = { revision, readKeyAt, readKeyId };
                     for (const slot of KEY_SLOTS) {
                         result[slot] = yield scope.get(keySlot(owner, slot));
                     }
@@ -1729,6 +1743,22 @@
             return { ...values, usableQueueKey };
         }
 
+        setReadKey(owner, readKey, readKeyId, navigationAt) {
+            return this._owned(owner, [], "readwrite", function* ({ scope }, record) {
+                const slot = keySlot(owner, "readKey");
+                if (
+                    navigationAt < (record.bootAt ?? 0) ||
+                    navigationAt <= (record.readKeyAt ?? 0) ||
+                    (record.readKeyId === readKeyId && (yield scope.getKey(slot)))
+                ) {
+                    return;
+                }
+                yield scope.put({ ...record, readKeyAt: navigationAt, readKeyId }, ACTIVE);
+                yield scope.put(readKey, slot);
+                yield* bumpKeyRevision(scope, owner);
+            });
+        }
+
         async updateKeys(owner, changes, expectedRevision, { requireEmpty = false } = {}) {
             const changesPair = ["queueKey", "wrappedKey", "recoveryKey"].some((slot) =>
                 Object.hasOwn(changes, slot)
@@ -1738,7 +1768,7 @@
                 owner,
                 requireEmpty ? ["queue"] : [],
                 "readwrite",
-                function* ({ scope, queue }, record) {
+                function* ({ scope, queue }) {
                     const revisionKey = keySlot(owner, "revision");
                     const revision = (yield scope.get(revisionKey)) || 0;
                     if (revision !== expectedRevision) {
@@ -1746,9 +1776,6 @@
                     }
                     if (requireEmpty && (yield queue.getKey(prefix(...ownerKey(owner))))) {
                         throw new OfflineJournalError("intake_key_unavailable");
-                    }
-                    if (changes.readKeyAt !== undefined) {
-                        yield scope.put({ ...record, readKeyAt: changes.readKeyAt }, ACTIVE);
                     }
                     for (const slot of KEY_SLOTS) {
                         if (Object.hasOwn(changes, slot)) {
@@ -2044,12 +2071,10 @@
     }
 
     function* writeBootReadiness({ scope }, name, epoch, ready, expectedGeneration, current) {
-        if (
-            ready &&
-            ready !== true &&
-            ready.registryHash !== (yield scope.get(ACTIVE)).registryHash
-        ) {
-            return false;
+        if (ready && ready !== true) {
+            if (ready.registryHash !== (yield scope.get(ACTIVE)).registryHash) {
+                return false;
+            }
         }
         const key = ["boot", epoch, name];
         if (expectedGeneration !== undefined) {

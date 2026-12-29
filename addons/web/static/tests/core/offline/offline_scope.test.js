@@ -39,7 +39,7 @@ import { LocalizationPlugin } from "@web/core/l10n/localization_plugin";
 import { _t } from "@web/core/l10n/translation";
 import { jsToPyLocale } from "@web/core/l10n/utils";
 import { ConnectionLostError, rpc, rpcBus, RPCError } from "@web/core/network/rpc";
-import { getRPCDiskReference } from "@web/core/network/rpc_cache";
+import * as rpcCacheModule from "@web/core/network/rpc_cache";
 import * as offlineJournal from "@web/core/offline/offline_journal";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import * as offlineScope from "@web/core/offline/offline_scope";
@@ -101,6 +101,7 @@ function requestResult(request) {
 function nativeStorage() {
     const crypto = Reflect.get(globals, "crypto", window);
     const indexedDB = Reflect.get(globals, "indexedDB", window);
+    const { locks } = Reflect.get(globals, "navigator", window);
     const prefix = `hoot-offline-scope-${crypto.randomUUID()}-`;
     const databases = new Set();
     const journals = [];
@@ -108,9 +109,16 @@ function nativeStorage() {
     let menuCache;
     const BroadcastChannel = browser.BroadcastChannel;
     const translate = (name) => {
-        databases.add(prefix + name);
+        databases.add(name);
         return prefix + name;
     };
+    patchWithCleanup(browser.navigator.locks, {
+        request(name, ...args) {
+            return name.startsWith("idb-access:")
+                ? locks.request(prefix + name, ...args)
+                : super.request(name, ...args);
+        },
+    });
     patchWithCleanup(browser, {
         crypto,
         BroadcastChannel: class extends BroadcastChannel {
@@ -144,7 +152,12 @@ function nativeStorage() {
             }
         }
         await Promise.all(
-            [...databases].map((name) => requestResult(indexedDB.deleteDatabase(name)))
+            [...databases].map((name) => {
+                const remove = () => requestResult(indexedDB.deleteDatabase(prefix + name));
+                return name === "offline" || name === "rpc"
+                    ? locks.request(`${prefix}idb-access:${name}`, remove)
+                    : remove();
+            })
         );
     });
     async function readStore(table, read) {
@@ -211,7 +224,7 @@ function newPage(
         "@web/core/offline/offline_journal": { ...offlineJournal, ...journalOverrides },
         "@web/core/utils/indexed_db": nativeIndexedDBModule,
         "@web/core/network/rpc": { rpc, rpcBus: pageBus, RPCError },
-        "@web/core/network/rpc_cache": { getRPCDiskReference },
+        "@web/core/network/rpc_cache": rpcCacheModule,
     });
     return { scope, pageRegistry };
 }
@@ -693,6 +706,71 @@ test("A late read-key import cannot replace the newer shell's key in the same ep
         expect((await journal.list(owner)).map(({ value }) => value)).toEqual([
             { name: "Pending draft" },
         ]);
+    } finally {
+        release.resolve();
+        await pending;
+    }
+});
+
+test("An unchanged read key stays stored and fences an older pending rotation", async () => {
+    const storage = nativeStorage();
+    workerBoundary();
+    onlineIdentity();
+    const { scope: first } = newPage();
+    const journal = await storage.journal(first);
+    const owner = await first.registerOnlineOwner();
+    const key = await first.getReadKey();
+    const snapshot = await new Crypto(key).encrypt("Saved snapshot");
+    const original = await journal.getKeys(owner);
+
+    onlineIdentity("scope_test", 27, NEXT_READ_SECRET);
+    const { scope: tied } = newPage(original.readKeyAt - browser.performance.timeOrigin);
+    await storage.journal(tied);
+    expect(await tied.registerOnlineOwner()).toEqual(owner);
+    expect(await new Crypto(await tied.getReadKey()).decrypt(snapshot)).toBe("Saved snapshot");
+
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    patchWithCleanup(browser.crypto.subtle, {
+        async importKey(...args) {
+            if (
+                args[1] instanceof ArrayBuffer &&
+                new Uint8Array(args[1]).every((byte) => byte === 2)
+            ) {
+                started.resolve(true);
+                await release.promise;
+            }
+            return super.importKey(...args);
+        },
+    });
+    const { scope: older } = newPage();
+    await storage.journal(older);
+    const pending = older.registerOnlineOwner();
+    try {
+        expect(await Promise.race([started.promise, pending])).toBe(true);
+        let puts = 0;
+        patchWithCleanup(IDBObjectStore.prototype, {
+            put(...args) {
+                if (this.transaction.db.name === storage.journalName && this.name === "scope") {
+                    puts++;
+                }
+                return super.put(...args);
+            },
+        });
+        onlineIdentity();
+        const { scope: latest } = newPage();
+        await storage.journal(latest);
+        expect(await latest.registerOnlineOwner()).toEqual(owner);
+        release.resolve();
+        await pending;
+        const [latestKey, olderKey] = await Promise.all([latest.getReadKey(), older.getReadKey()]);
+        expect(await new Crypto(latestKey).decrypt(snapshot)).toBe("Saved snapshot");
+        expect(await new Crypto(olderKey).decrypt(snapshot)).toBe("Saved snapshot");
+        expect(await journal.getKeys(owner)).toMatchObject({
+            readKeyAt: original.readKeyAt,
+            revision: original.revision,
+        });
+        expect(puts).toBe(1);
     } finally {
         release.resolve();
         await pending;
@@ -1900,6 +1978,8 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     const network = [];
     const assetRequests = [];
     let cacheCalls = 0;
+    let cacheScans = 0;
+    let clientBindingPuts = 0;
     let notices = [];
     let failedNotices = [];
     let ownerEndAborts = [];
@@ -1922,8 +2002,16 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
     }
     const responseURLHeader = "X-Hoot-Response-URL";
     const storage = realm.caches;
+    const nativeCacheKeys = realm.Cache.prototype.keys;
+    realm.Cache.prototype.keys = function (...args) {
+        cacheScans++;
+        return nativeCacheKeys.apply(this, args);
+    };
     const nativeCachePut = realm.Cache.prototype.put;
     realm.Cache.prototype.put = async function (key, response) {
+        if (typeof key === "string" && key.includes("/v1/client/")) {
+            clientBindingPuts++;
+        }
         if (fenceWriteFails && typeof key === "string" && key.includes("/redirect-fence/")) {
             fenceWriteFailures++;
             throw new DOMException("Cache quota exceeded", "QuotaExceededError");
@@ -2133,6 +2221,8 @@ function isolatedWorker({ origin, path, namespace, journalName, asset, neutral }
                 intercepted: Boolean(result),
                 network: network.slice(count),
                 cacheCalls,
+                cacheScans,
+                clientBindingPuts,
                 assetRequests: assetRequests.slice(assetCount),
                 body: await response?.text?.(),
                 mime: response?.headers?.get("content-type"),
@@ -2651,6 +2741,32 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
                 request: { url: asset, destination: "script" },
             })
         ).toMatchObject({ body: "/* saved asset */", network: [] });
+    });
+}
+
+for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
+    test(`A proved online binding at ${path} is reused for owner and precache messages`, async () => {
+        const f = await workerFixture(path);
+        const { epoch } = f.owner;
+        const navigation = await f.navigate({
+            windows: [f.precursor],
+            resultingClientId: f.precursor.id,
+            webResponse: { shell: f.copy },
+        });
+        expect(navigation.clientBindingPuts).toBe(1);
+        expect(navigation.cacheScans).toBe(1);
+
+        const binding = await f.run("message", {
+            source: f.precursor.id,
+            message: { type: "offline_owner", epoch, state: "active" },
+        });
+        expect(binding.clientBindingPuts).toBe(navigation.clientBindingPuts);
+        expect(binding.cacheScans).toBe(navigation.cacheScans);
+        const prepared = await f.prepare();
+        expect(prepared.clientBindingPuts).toBe(navigation.clientBindingPuts);
+        expect(prepared.ack).toMatchObject({ ready: true, scope: path });
+        expect(await f.journal.setBootReady(f.owner, path, prepared.ack, null)).toBe(true);
+        expect((await f.navigate()).body).toInclude(prepared.ack.generation);
     });
 }
 
@@ -4011,7 +4127,10 @@ function useNativeAutocompleteStorage(scope) {
         [SCOPE]: scope,
         "@web/core/registry": { registry: new Registry() },
         "@web/core/services": { services: { add() {} } },
-        "@web/core/utils/indexed_db": nativeIndexedDBModule,
+        "@web/core/network/rpc_cache": {
+            ...rpcCacheModule,
+            CacheIndexedDB: rpcCacheModule.lockCacheIndexedDB(IndexedDB),
+        },
     });
     ScopedOfflinePlugin.sequence = OfflinePlugin.sequence - 1;
     patchWithCleanup(services, {
@@ -4688,7 +4807,7 @@ test("Ending the local owner cancels a pending view read without publishing or s
     const owner = await scope.registerOnlineOwner();
     const url = "/test/pending-view";
     const params = { method: "get_views" };
-    const { table, key } = getRPCDiskReference(url, params);
+    const { table, key } = rpcCacheModule.getRPCDiskReference(url, params);
     const requested = Promise.withResolvers();
     const reply = Promise.withResolvers();
     const showRead = signal(false);

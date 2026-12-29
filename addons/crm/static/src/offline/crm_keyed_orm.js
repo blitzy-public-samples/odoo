@@ -156,17 +156,21 @@ function dispatchCrmWrite(crmOffline, offlinePlugin, op, options, handleResult) 
         });
 }
 
+function isDisplayableBusinessRefusal(error, context) {
+    const code = context?.offline_refusal?.code;
+    return (
+        error instanceof RPCError &&
+        context?.crm_offline_rejection === "business" &&
+        (code === "UserError" || code === "ValidationError") &&
+        error.exceptionName === `odoo.exceptions.${code}`
+    );
+}
+
 export function getCrmRefusalMessage({ error, safeMessage }) {
     const { context, message } = error?.data ?? {};
-    const proof = context?.offline_refusal;
-    const code = proof?.code;
     if (
         safeMessage != null &&
-        error instanceof RPCError &&
-        proof?.replay === false &&
-        context.crm_offline_rejection === "business" &&
-        (code === "UserError" || code === "ValidationError") &&
-        error.exceptionName === `odoo.exceptions.${code}` &&
+        isDisplayableBusinessRefusal(error, context) &&
         typeof message === "string" &&
         message.trim()
     ) {
@@ -253,9 +257,11 @@ function trackRecordSaves(model, crmOffline) {
                 origin.epoch !== owner.epoch ||
                 entry.epoch !== owner.epoch ||
                 entry.db !== owner.db ||
-                entry.uid !== owner.uid ||
-                origin.resId !== record.resId
+                entry.uid !== owner.uid
             ) {
+                return;
+            }
+            if (origin.resId !== record.resId) {
                 return;
             }
             const { kind, request, expect } = entry.value;

@@ -499,7 +499,7 @@ class PgObserver:
         with self._cursor() as cursor:
             cursor.execute('SELECT partner_id FROM public.res_users WHERE id = %s', (user_id,))
             row = cursor.fetchone()
-            if not row or not row['partner_id']:
+            if not row:
                 message = 'The fixture user has no partner.'
                 raise LookupError(message)
             return row['partner_id']

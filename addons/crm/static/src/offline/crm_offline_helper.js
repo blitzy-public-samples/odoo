@@ -14,10 +14,11 @@ import { location } from "@web/core/browser/browser";
 import { router } from "@web/core/browser/router";
 import { makeContext } from "@web/core/context";
 import { ConnectionLostError, rpcBus } from "@web/core/network/rpc";
-import { isRetiredRPCRead, readCachedRPC } from "@web/core/network/rpc_cache";
+import { getRPCDiskReference, isRetiredRPCRead, readCachedRPC } from "@web/core/network/rpc_cache";
 import { CRM_OFFLINE_SCOPE, getReadKey } from "@web/core/offline/offline_scope";
 import { user } from "@web/core/user";
 import { session } from "@web/session";
+import { shallowEqual } from "@web/core/utils/arrays";
 import { deepEqual } from "@web/core/utils/objects";
 import { patch } from "@web/core/utils/patch";
 import { WebClient } from "@web/webclient/webclient";
@@ -92,6 +93,19 @@ function savedNavigation(crm, isCurrent, heldToken) {
         (crm.canUseSavedData() || (heldToken && crm.canNavigateHeldPipeline(heldToken)));
 }
 
+export function sameCompanies(actual, expected) {
+    return Array.isArray(actual) && shallowEqual(actual, expected);
+}
+
+export function isCrmPipelineViewRequest(url, params, actionId) {
+    return (
+        url === PIPELINE_VIEWS_URL &&
+        params?.model === "crm.lead" &&
+        params.method === "get_views" &&
+        params.kwargs?.options?.action_id === actionId
+    );
+}
+
 export function savedCrmPipelineViewReader({
     actionId,
     owner,
@@ -103,15 +117,13 @@ export function savedCrmPipelineViewReader({
         const request = JSON.parse(key);
         const { url, params } = request;
         const { context, options } = params?.kwargs ?? {};
+        if (!isCurrent() || !owner) {
+            throw new ConnectionLostError(PIPELINE_VIEWS_URL);
+        }
         if (
-            !isCurrent() ||
-            !owner ||
-            url !== PIPELINE_VIEWS_URL ||
-            params?.model !== "crm.lead" ||
-            params.method !== "get_views" ||
-            options?.action_id !== actionId ||
+            !isCrmPipelineViewRequest(url, params, actionId) ||
             context?.uid !== owner.uid ||
-            JSON.stringify(context.allowed_company_ids) !== JSON.stringify(companies) ||
+            !sameCompanies(context.allowed_company_ids, companies) ||
             (Object.hasOwn(options, "mobile") && options.mobile !== true) ||
             (viewSelection && key !== viewSelection.requested && key !== viewSelection.saved)
         ) {
@@ -158,7 +170,7 @@ export function savedCrmPipelineSearchState(
     });
 }
 
-async function openSavedCrmPipeline(crm, saved, canNavigate, { readState } = {}) {
+async function openSavedCrmPipeline(crm, saved, canNavigate, { readState, savedPageRefusal } = {}) {
     const { actionId, viewType, searchState } = saved;
     const { action } = crm;
     const controller = action.currentController;
@@ -210,6 +222,7 @@ async function openSavedCrmPipeline(crm, saved, canNavigate, { readState } = {})
         ...(readState && { globalState }),
     };
     const scope = crm.savedPipelineScope();
+    const finishRecovery = crm.trackSavedPageRecovery(savedPageRefusal);
     await crm.offline.withBootVisit(
         {
             owner: crm.owner,
@@ -237,7 +250,7 @@ async function openSavedCrmPipeline(crm, saved, canNavigate, { readState } = {})
         crm.ownerActive &&
         crm.savedPipelineScope() === scope;
     if (opened) {
-        crm.clearMissingNavigationNotice();
+        finishRecovery();
     }
     return opened;
 }
@@ -304,6 +317,7 @@ export async function recoverCrmPipeline(
         config,
         searchModel,
         exactChoice = false,
+        savedPageRefusal = crm.savedPageRefusal,
     } = {}
 ) {
     const canNavigate = savedNavigation(crm, isCurrent, heldToken);
@@ -336,7 +350,9 @@ export async function recoverCrmPipeline(
             if (result !== false) {
                 return true;
             }
-        } else if (await openSavedCrmPipeline(crm, saved, canNavigate, { readState })) {
+        } else if (
+            await openSavedCrmPipeline(crm, saved, canNavigate, { readState, savedPageRefusal })
+        ) {
             return true;
         }
     }
@@ -445,10 +461,6 @@ const pipelineReadMethods = new Set(["web_search_read", "web_read_group"]);
 const pipelineRefreshes = new Map();
 const pipelineRefreshRequests = new WeakMap();
 
-function refreshKey(url, params) {
-    return JSON.stringify({ url, params });
-}
-
 rpcBus.addEventListener("RPC:REQUEST", ({ detail: { data, url, settings } }) => {
     const { params } = data;
     if (
@@ -458,7 +470,7 @@ rpcBus.addEventListener("RPC:REQUEST", ({ detail: { data, url, settings } }) => 
     ) {
         return;
     }
-    const key = refreshKey(url, params);
+    const { key } = getRPCDiskReference(url, params);
     const refresh = Promise.withResolvers();
     pipelineRefreshes.set(key, refresh);
     pipelineRefreshRequests.set(data, { key, refresh });
@@ -479,7 +491,8 @@ rpcBus.addEventListener("RPC:RESPONSE", ({ detail }) => {
 rpcBus.addEventListener("CLEAR-CACHES", () => pipelineRefreshes.clear());
 
 export function getCrmPipelineRefresh(url, params) {
-    return pipelineRefreshes.get(refreshKey(url, params))?.promise;
+    const { key } = getRPCDiskReference(url, params);
+    return pipelineRefreshes.get(key)?.promise;
 }
 
 export function isCrmPipelineReadDenied(error) {
@@ -699,17 +712,21 @@ export class CrmOfflineHelper extends Component {
         if (!this.alternatives.includes(alternative)) {
             return;
         }
+        const { savedPageRefusal } = this.env.crmOffline;
         const choices = await this.refreshChoices(this.props.token);
-        if (!choices?.isCurrent() || !choices.pipelines) {
+        if (!choices?.isCurrent()) {
             return;
         }
-        const choice = choices.pipelines.find(
+        const choice = choices.pipelines?.find(
             (pipeline) => pipelineKey(pipeline) === alternative.key
         );
         if (!choice) {
             return this.env.crmOffline.announce("not_saved", { navigation: true });
         }
-        return this.recoverPipeline({ choices: [choice], exactChoice: true }, choices.isCurrent);
+        return this.recoverPipeline(
+            { choices: [choice], exactChoice: true, savedPageRefusal },
+            choices.isCurrent
+        );
     }
 
     recoverPipeline(options, isCurrent) {

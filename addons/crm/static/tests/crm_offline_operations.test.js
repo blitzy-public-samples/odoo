@@ -31,6 +31,7 @@ import {
     getFixture,
     globals,
     mockLocation,
+    mockMatchMedia,
     mockSendBeacon,
     press,
     queryOne,
@@ -52,9 +53,9 @@ import {
     findComponent,
     getService,
     makeMockServer,
+    makeServerError,
     makeTestApp,
     mockOffline,
-    MockServer,
     mockService,
     models,
     mountView,
@@ -93,24 +94,6 @@ beforeEach((test) => {
     if (test.parent.name === FORM_BEHAVIOR) {
         return;
     }
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const header = "X-Odoo-Menu-Owner";
-        const { uid } = this.env;
-        if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
-            const proof = JSON.stringify([serverState.db, uid]);
-            return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
-        }
-    });
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const ownerHeader = "X-Odoo-Menu-Owner";
-        if (request.headers.get(ownerHeader) !== "1") {
-            return;
-        }
-        const { db, userId } = MockServer.state;
-        return Response.json(await this.loadMenus(), {
-            headers: { [ownerHeader]: JSON.stringify([db, userId]) },
-        });
-    });
     patchWithCleanup(browser, { requestIdleCallback: (callback) => queueMicrotask(callback) });
 });
 
@@ -1442,9 +1425,7 @@ for (const failure of ["odoo.exceptions.AccessError", "odoo.exceptions.UserError
         expect(model.crmFormLoad).toBe(load);
         expect(crm.isLoadCurrent(load.token)).toBe(false);
         expect(load.isCurrentRead()).toBe(false);
-        request.reject(
-            Object.assign(new Error("Private server detail"), { exceptionName: failure })
-        );
+        request.reject(makeServerError({ errorName: failure, message: "Private server detail" }));
         await animationFrame();
         expect(crm.isLeadRevoked(RECORD_ID)).toBe(false);
         expect(crm.state.ages).toEqual({});
@@ -5935,6 +5916,97 @@ test("Project only relations that the saved form can represent", () => {
 });
 
 describe(FORM_BEHAVIOR, () => {
+    for (const [label, companyReloadPending, draft, steps, prevented] of [
+        ["company recovery with a clean withdrawn root", true, null, [], false],
+        [
+            "voluntary unload of a withdrawn root",
+            false,
+            null,
+            ["urgent save", "Missing required fields"],
+            true,
+        ],
+        [
+            "company recovery with a dirty withdrawn root",
+            true,
+            "withdrawn",
+            ["urgent save", "Missing required fields"],
+            true,
+        ],
+        [
+            "company recovery with a replacement lead",
+            true,
+            "replacement",
+            ["urgent save", "send beacon"],
+            false,
+        ],
+    ]) {
+        test(`CRM form unload: ${label}`, async () => {
+            allowTranslations();
+            const { Model, Controller } = registry.category("views").get("crm_form");
+            const config = {
+                resId: 66,
+                resModel: "crm.lead",
+                isMonoRecord: true,
+                isRoot: true,
+                context: {},
+                fields: { name: { type: "char" }, description: { type: "char" } },
+                activeFields: { name: { required: "True" }, description: {} },
+            };
+            const token = {};
+            const model = Object.assign(Object.create(Model.prototype), {
+                env: {},
+                bus: new owl.EventBus(),
+                useSendBeaconToSaveUrgently: true,
+                offlinePlugin: { isOffline: () => false },
+                crmOffline: {
+                    companyReloadPending,
+                    isLoadCurrent: (candidate) => candidate === token,
+                    isPhoneOrApp: () => true,
+                    isDegraded: () => false,
+                },
+                crmIsAlive: () => true,
+                crmFormLoad: { id: config.resId, token },
+                crmFormState: {},
+                hooks: {
+                    onRootUpdated: (root) => expect(root.data.name).toBe(""),
+                    onRecordChanged: (root) => expect(root.dirty).toBe(true),
+                },
+                notification: {
+                    add(message) {
+                        expect.step(String(message));
+                    },
+                },
+            });
+            model.root = model._createRoot(config, { name: "Saved lead" });
+            model.withholdCrmLead(config.resId, "lead_unavailable");
+            if (draft === "replacement") {
+                model.root = model._createRoot(config, { name: "Eligible lead" });
+            }
+            if (draft) {
+                await model.root._update(
+                    { description: "Unsaved edit" },
+                    { withoutOnchange: true }
+                );
+            }
+            model.bus.addEventListener("WILL_SAVE_URGENTLY", () => expect.step("urgent save"));
+            mockSendBeacon((url) => {
+                expect(url).toBe("/web/dataset/call_kw/crm.lead/web_save");
+                expect.step("send beacon");
+                return true;
+            });
+
+            const event = new Event("beforeunload", { cancelable: true });
+            await Controller.prototype.beforeUnload.call({ model }, event);
+
+            expect(event.defaultPrevented).toBe(prevented);
+            expect(model.root.dirty).toBe(draft === "withdrawn");
+            if (draft === "withdrawn") {
+                expect(model.root.data.description).toBe("Unsaved edit");
+            }
+            expect.verifySteps(steps);
+        });
+    }
+
     const {
         Model: { prototype: form, Record },
         Controller: { prototype: controller },
@@ -5943,15 +6015,6 @@ describe(FORM_BEHAVIOR, () => {
     const {
         StatusBarButtons: { prototype: statusBar },
     } = Renderer.components;
-
-    onRpc("/web/webclient/load_menus", async function (request) {
-        const header = "X-Odoo-Menu-Owner";
-        const { uid } = this.env;
-        if (request.headers.get(header) === "1" && uid && uid !== serverState.publicUserId) {
-            const proof = JSON.stringify([serverState.db, uid]);
-            return Response.json(await this.loadMenus(), { headers: { [header]: proof } });
-        }
-    });
 
     test("Queued Won closes without reloading before the guarded write settles", async () => {
         const context = { allowed_company_ids: [1] };
@@ -6615,7 +6678,7 @@ describe("Readiness and replay preflight", () => {
     const WRAP_KEY = "12".repeat(32);
     const ACCESS_VERSION = "checked-access-version";
 
-    function makeCoordinator() {
+    function makeCoordinator({ overrides = {}, pwa = {} } = {}) {
         const owner = { db: "crm_fixture", uid: 7, epoch: "test-epoch", state: "active" };
         const scope = { owner, registryHash: "current-registry", companyIds: [1] };
         const ready = {
@@ -6692,10 +6755,13 @@ describe("Readiness and replay preflight", () => {
         const { loader } = odoo;
         const { crmOfflineService } = loader.factories
             .get("@crm/offline/crm_offline_service")
-            .fn((name) => imports[name] ?? loader.require(name));
+            .fn((name) => {
+                const dependency = imports[name] ?? loader.require(name);
+                return overrides[name] ? { ...dependency, ...overrides[name] } : dependency;
+            });
         const crm = crmOfflineService.start(
             { bus: new owl.EventBus() },
-            { action: {}, orm: {}, pwa: {}, ui: {} }
+            { action: {}, orm: {}, pwa, ui: {} }
         );
         crm.owner = owner;
         crm.state.ownerActive = crm.state.availability = crm.strictDurability = true;
@@ -6735,6 +6801,64 @@ describe("Readiness and replay preflight", () => {
                 readQueueKey = read;
             },
         };
+    }
+
+    for (const [mode, pipelinePath] of [
+        ["browser", "/odoo/crm"],
+        ["standalone", "/scoped_app/crm"],
+    ]) {
+        for (const knownCompany of [true, false]) {
+            const update = knownCompany ? "activation" : "cookie fallback";
+            test(`Company revocation opens the ${mode} Pipeline after ${update}`, async () => {
+                mockLocation.assign(`${pipelinePath}/66?view_type=form`);
+                mockMatchMedia({ "display-mode": mode });
+                const selection = knownCompany ? [2, 1] : [2, 3];
+                const { crm, scope } = makeCoordinator({
+                    pwa: { isScopedApp: mode === "standalone" },
+                    overrides: {
+                        "@web/core/browser/browser": {
+                            browser: {
+                                navigator: {},
+                                location: {
+                                    replace: (path) => expect.step(["navigate", path]),
+                                    reload: () => expect.step("reload current record"),
+                                },
+                            },
+                        },
+                        "@web/core/browser/cookie": {
+                            cookie: { set: (...args) => expect.step(["set cookie", ...args]) },
+                        },
+                        "@web/core/offline/offline_scope": {
+                            invalidateBootReadiness: async () =>
+                                expect.step("invalidate readiness"),
+                        },
+                        "@web/core/user": {
+                            user: {
+                                context: { allowed_company_ids: selection },
+                                allowedCompanies: selection.map((id) => ({ id })),
+                                async activateCompanies(ids, options) {
+                                    await tick();
+                                    expect.step(["activate", ids, options]);
+                                },
+                            },
+                        },
+                    },
+                });
+                crm.allowedCompanies = new Set(scope.companyIds);
+                await crm.reloadRevokedCompanySelection(
+                    { ...scope, revokedCompanyIds: selection.filter((id) => id !== 1) },
+                    selection,
+                    () => true
+                );
+                expect.verifySteps([
+                    "invalidate readiness",
+                    knownCompany
+                        ? ["activate", [1], { includeChildCompanies: false, reload: false }]
+                        : ["set cookie", "cids", "1"],
+                    ["navigate", pipelinePath],
+                ]);
+            });
+        }
     }
 
     for (const [field, value, description = field] of [

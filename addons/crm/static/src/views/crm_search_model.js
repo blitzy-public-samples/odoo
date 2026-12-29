@@ -8,7 +8,7 @@ import {
     getBoundOfflineOwner,
     withBoundOfflineOwner,
 } from "@web/core/offline/offline_scope";
-import { deepEqual } from "@web/core/utils/objects";
+import { deepCopy, deepEqual } from "@web/core/utils/objects";
 import { SearchModel } from "@web/search/search_model";
 
 import { computed, proxy, signal, untrack, useListener, useScope } from "@odoo/owl";
@@ -332,7 +332,7 @@ export class CrmSearchModel extends SearchModel {
     _savedSearchState() {
         const pipeline = this.getSavedPipeline();
         if (pipeline) {
-            return JSON.parse(JSON.stringify(pipeline.searchState));
+            return deepCopy(pipeline.searchState);
         }
         return {
             query: [],
@@ -377,25 +377,23 @@ export class CrmSearchModel extends SearchModel {
             teams: team ? [team] : [],
             teamId,
         };
-        const pipeline = JSON.parse(
-            JSON.stringify({
-                actionId,
-                path: PIPELINE_PATH,
-                viewType,
-                teamId,
-                search: this.getCurrentSearch(),
-                searchState,
-                domain,
-                groupBy,
-                orderBy: orderBy ?? this.orderBy,
-                searchOrderBy: this.orderBy,
-                orderByCount: this.orderByCount,
-                extent,
-                readContext,
-                leadIds,
-                savedAt,
-            })
-        );
+        const pipeline = deepCopy({
+            actionId,
+            path: PIPELINE_PATH,
+            viewType,
+            teamId,
+            search: this.getCurrentSearch(),
+            searchState,
+            domain,
+            groupBy,
+            orderBy: orderBy ?? this.orderBy,
+            searchOrderBy: this.orderBy,
+            orderByCount: this.orderByCount,
+            extent,
+            readContext,
+            leadIds,
+            savedAt,
+        });
         const scope = offline.savedPipelineScope();
         if (
             !(await offline.recordPipelineRender(pipeline, token)) ||

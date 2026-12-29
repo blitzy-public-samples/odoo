@@ -15,61 +15,27 @@ import {
     registerLocalOwnerEnd,
     registerOnlineOwner,
     retainOfflineMenuScope,
-    sameIdentity,
     serializeOfflineMenuKey,
     shellIdentity,
 } from "@web/core/offline/offline_scope";
 import { OverlayPlugin } from "@web/core/overlay/overlay_plugin";
 import { registry } from "@web/core/registry";
 
-function parseMenuReplyOwner(proof) {
-    try {
-        const owner = proof && JSON.parse(proof);
-        const [db, uid] = Array.isArray(owner) && owner.length === 2 ? owner : [];
-        return typeof db === "string" && db && Number.isSafeInteger(uid) && uid > 0
-            ? { db, uid }
-            : null;
-    } catch {
-        return null;
-    }
-}
-
-const OWNER_HEADER = "X-Odoo-Menu-Owner";
-
 export const menuService = {
     dependencies: ["action"],
     async start(env, { action }) {
-        const shellOwner = shellIdentity();
         const eager = odoo.loadMenusPromise;
-        const bootstrap = odoo.scopedMenuBootstrap;
-        const eagerResponse = eager && bootstrap?.menus === eager ? bootstrap.response : null;
         void eager?.catch(() => null);
 
-        async function fetchMenus(captured, reload) {
-            const pairedResponse = !reload && eagerResponse;
-            if (!pairedResponse && !captured && !reload && eager) {
-                return { menus: await eager };
+        async function fetchMenus(reload) {
+            if (!reload && eager) {
+                return eager;
             }
-            let url = loadMenusUrl;
-            const options = { cache: "no-store" };
-            if (!pairedResponse && captured) {
-                options.mode = "same-origin";
-                options.redirect = "error";
-                options.headers = { [OWNER_HEADER]: "1" };
-                const lang = !reload && new URLSearchParams(window.location.search).get("lang");
-                if (lang) {
-                    url += `?${new URLSearchParams({ lang })}`;
-                }
-            }
-            const response = await (pairedResponse || fetch(url, options));
+            const response = await fetch(loadMenusUrl, { cache: "no-store" });
             if (!response.ok) {
                 throw new Error("Error while fetching menus");
             }
-            const replyOwner =
-                captured || pairedResponse
-                    ? parseMenuReplyOwner(response.headers.get(OWNER_HEADER))
-                    : undefined;
-            return { menus: pairedResponse ? await eager : await response.json(), replyOwner };
+            return response.json();
         }
 
         /**
@@ -97,12 +63,11 @@ export const menuService = {
         const emptyRoot = { children: [] };
         const menusData = signal({}, { type: t.record(t.string()) });
 
-        const table = "menu";
         const debug = usePlugin(DebugModePlugin).isActive();
         const overlay = usePlugin(OverlayPlugin);
         const offlineBoot = getOfflineBootEpoch() !== null;
         const scopedShell =
-            offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellOwner);
+            offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellIdentity());
         const version = getOfflineMenuVersion();
         const loadMenusUrl = `/web/webclient/load_menus`;
         let scopeTask;
@@ -110,6 +75,7 @@ export const menuService = {
         let active;
         let ended = false;
         let publishedPayload;
+        let menuSave;
         let releaseScope;
         let idleCallback;
         let bindingStarted = false;
@@ -195,15 +161,16 @@ export const menuService = {
             return done;
         }
 
-        async function saveMenus(captured, payload) {
+        function writeMenus(owner, previousVersion, payload) {
+            const db = new OfflineMenuDB(version, { previousVersion, epoch: owner.epoch });
+            return db.write("menu", serializeOfflineMenuKey(debug, owner), payload);
+        }
+
+        async function saveBootMenus(captured, payload) {
             await scope.run(captured, async () => {
                 const previousVersion = await getCacheVersion();
                 if (!ended) {
-                    const menuDB = new OfflineMenuDB(version, {
-                        previousVersion,
-                        epoch: captured.epoch,
-                    });
-                    return menuDB.write(table, serializeOfflineMenuKey(debug, captured), payload);
+                    await writeMenus(captured, previousVersion, payload);
                 }
             });
         }
@@ -235,33 +202,18 @@ export const menuService = {
         }
 
         async function updateMenus({ cache, reload = false } = {}) {
-            const compareEager = cache && eager && !eagerResponse;
-            if (compareEager) {
-                const menus = await eager.catch(() => null);
-                if (!menus || JSON.stringify(menus) === cache.payload) {
-                    return;
-                }
-            }
             const captured = !ended && scopedShell ? await captureNetworkOwner() : null;
             if (ended || (!captured && !canLoadOrdinaryMenus())) {
                 return;
             }
-            if ((reload || compareEager) && captured && !(await publish(() => true, captured))) {
+            if ((reload || !eager) && captured && !(await publish(() => true, captured))) {
                 return;
             }
-            const { menus, replyOwner } = await fetchMenus(captured, reload);
+            const menus = await fetchMenus(reload);
             const payload = menus && JSON.stringify(menus);
             const published = await publish(() => {
                 if (!captured && !canLoadOrdinaryMenus()) {
                     return;
-                }
-                if (replyOwner !== undefined) {
-                    if (!replyOwner) {
-                        throw new Error("Menu reply has no owner proof");
-                    }
-                    if (!sameIdentity(captured ?? shellOwner, replyOwner)) {
-                        throw new Error("Menu reply belongs to a different owner");
-                    }
                 }
                 if (reload || (payload && payload !== publishedPayload)) {
                     menusData.set(menus);
@@ -279,7 +231,10 @@ export const menuService = {
                 !reload &&
                 cache?.payload !== payload
             ) {
-                void saveMenus(captured, payload).catch(() => null);
+                menuSave ??= {
+                    native: true,
+                    done: saveBootMenus(captured, payload).catch(() => null),
+                };
             }
         }
 
@@ -288,6 +243,53 @@ export const menuService = {
                 menusData.set(cache.menus);
                 publishedPayload = cache.payload;
             }, captured);
+        }
+
+        async function prepareOfflineSnapshot(owner, registryHash, isCurrent, { refresh }) {
+            const current = () =>
+                !ended &&
+                scopedShell &&
+                version === registryHash &&
+                version === getOfflineMenuVersion() &&
+                isCurrent();
+            if (!version || !current()) {
+                return null;
+            }
+            await getScope();
+            return scope.run(owner, async () => {
+                const previousVersion = await readOfflineMenuVersion();
+                if (!refresh && !menuSave?.native && previousVersion === version) {
+                    const { menus, payload } = await readOfflineMenuCache(debug, owner);
+                    if (menus && (!publishedPayload || publishedPayload === payload)) {
+                        return null;
+                    }
+                }
+                if (!current()) {
+                    return null;
+                }
+                return async (snapshot) => {
+                    if (
+                        !current() ||
+                        snapshot?.owner !== `${owner.db}:${owner.uid}` ||
+                        snapshot.debug !== debug ||
+                        !Array.isArray(snapshot.menus?.root?.children)
+                    ) {
+                        return;
+                    }
+                    const pending = menuSave?.done;
+                    const payload = JSON.stringify(snapshot.menus);
+                    const done = (async () => {
+                        await pending?.catch(() => null);
+                        await scope.run(owner, () => {
+                            if (current()) {
+                                return writeMenus(owner, previousVersion, payload);
+                            }
+                        });
+                    })();
+                    menuSave = { native: false, done };
+                    await done;
+                };
+            });
         }
 
         if (offlineBoot) {
@@ -332,6 +334,7 @@ export const menuService = {
             async reload() {
                 await updateMenus({ reload: true });
             },
+            prepareOfflineSnapshot,
             async selectMenu(menu) {
                 menu = typeof menu === "number" ? getMenu(menu) : menu;
                 if (ended || !menu?.actionID) {

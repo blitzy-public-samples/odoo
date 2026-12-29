@@ -37,6 +37,10 @@
         </xpath>
     </t>
 
+    <t t-name="crm.FormSaveIndicator">
+        <CrmFormStatusIndicator t-props="this.props.getIndicatorProps()"/>
+    </t>
+
     <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
         <xpath expr="//Layout" position="before">
             <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
@@ -59,6 +63,9 @@
         </xpath>
         <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']/t[@t-if]" position="attributes">
             <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']//FormStatusIndicator" position="replace">
+            <CrmFormSaveIndicator getIndicatorProps="this.statusIndicator.props"/>
         </xpath>
         <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
             <CrmOfflineStatus t-if="this.shouldMountCrmOfflineStatus()"
