@@ -10,30 +10,19 @@ sequenceDiagram
     participant Access as CrmAccessModel
     participant Evidence as ConversionEvidenceHarness
 
-    User->>Flow: Convert lead from the form
-    Note over User,Flow: wrap: One active, non-Won, unlinked lead
-    Flow->>Match: Match by exact email
-    Note over Flow,Match: wrap: Reachable contacts in one sandbox company
+    User->>Flow: Convert an unlinked, active non-Won<br/>lead from the form
+    Flow->>Match: Exact email match<br/>in one sandbox company
     alt
-        Note over Flow,Convert: wrap: Convert only with exactly one reachable match
-        Match-->>Flow: Account and contact IDs
-        Note over Flow,Match: wrap: The matched customer is loaded by hand
+        Match-->>Flow: One reachable match<br/>Hand-loaded account and contact IDs
         Flow->>Convert: LeadConvert with matched IDs
-        Convert->>Records: Close lead, create opportunity
-        Note over Convert,Records: wrap: One opportunity on the matched account and contact
-        Records-->>Convert: Lead points to opportunity
-        Note over Convert,Records: wrap: Both carry the lead source ID
+        Convert->>Records: Close lead and create<br/>one linked opportunity
+        Records-->>Convert: Link the records<br/>Keep the source ID on both
         Convert-->>Flow: Opportunity ID
-        Evidence->>Access: Check assigned opportunity
-        Note over Access,Evidence: wrap: Check reads as the owner, all-records reader and own-records peer
-        Access-->>Evidence: Read results by role
-        Note over Access,Evidence: wrap: PC-001 and FR-005 define the expected reads
-        Evidence->>Records: Check linkage and lead trace
-        Note over Records,Evidence: wrap: Look for extra accounts, contacts or opportunities
-        Records-->>Evidence: Links, IDs and counts
-        Note over Records,Evidence: wrap: Manually compare before and after values and PC-001 reads with the recorded Odoo form outcome
+        Evidence->>Access: Check owner, all-records reader<br/>and own-records peer
+        Access-->>Evidence: Read results by role<br/>See PC-001 and FR-005
+        Evidence->>Records: Check linkage, trace and duplicates
+        Records-->>Evidence: Before and after links, IDs and counts<br/>for manual PC-001 comparison<br/>with the Odoo form outcome
     else
-        Note over Flow,Convert: wrap: Stop on zero or multiple reachable matches
-        Match-->>Flow: No single reachable customer
+        Match-->>Flow: Zero or multiple reachable matches
         Flow-->>User: Standard error, no conversion
     end

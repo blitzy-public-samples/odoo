@@ -2,7 +2,7 @@
 title: Connected CRM workflow interfaces
 ---
 flowchart TB
-    crm["Salesforce CRM: Proposed interface coverage"]
+    crm["Salesforce CRM workflow exchanges<br/>Proposed interface coverage"]
 
     int17["INT-17 Odoo quotation and order: Quotation context in; linked sales information back.
 INT-18 Project link within Odoo: Quotation defaults to the last linked project, if any. New order reference goes to eligible opportunity projects."]
@@ -27,14 +27,16 @@ Proposed after M-08 for confirmed CRM clients"]:::target
         sfShared -.->|CRM response| int25
     end
 
-    int17 <-->|INT-17| crm
-    int19 <-->|INT-19| crm
-    int23 <-->|INT-23| crm
-    int24 -->|INT-24| crm
-    crm -->|INT-20| int20
-    crm -->|INT-21| int21
-    crm -->|INT-22| int22
+    int17 quote@<-->|INT-17 both ways| crm
+    int19 portal@<-->|INT-19 both ways| crm
+    int23 calendar@<-->|INT-23 both ways| crm
+    int24 automation@-->|INT-24 to CRM| crm
+    crm mailing@-->|INT-20 from CRM| int20
+    crm sms@-->|INT-21 from CRM| int21
+    crm goals@-->|INT-22 from CRM| int22
 
+    classDef exchange stroke:#333333,stroke-width:2px;
+    class quote,portal,calendar,automation,mailing,sms,goals exchange;
     classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF;
     classDef odoo fill:#FFFFFF,stroke:#E69F00,color:#111111;
     classDef connected fill:#FFFFFF,stroke:#BBBBBB,color:#111111;
