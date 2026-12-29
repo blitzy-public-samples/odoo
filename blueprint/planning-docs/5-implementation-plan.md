@@ -6,13 +6,13 @@ Document 5 of 5; document 1 is the Technical Specification.
 
 The project replatforms the full in-scope Odoo CRM to Salesforce Lightning, with lead-to-opportunity conversion as the representative sample (see Implementation plan, Defined scope of delivery).
 
-CRM means customer relationship management. Salesforce owns leads and opportunities from M-04. Handoff uses a sandbox (nonproduction test environment).
+CRM means customer relationship management. Salesforce owns leads and opportunities from M-04. Handoff uses a sandbox (test environment).
 
 **Scope.** Dispositions (decisions to keep, change or retire capabilities) gate M-09.
 
 **Proof slice.** PC-001 checks whether Salesforce converts a lead matched to an existing customer, links the opportunity correctly and enforces sandbox visibility by role.
 
-**First project.** M-03 closes the full sample. Schedule comparison needs a recorded benchmark.
+**First project.** M-03 closes the full sample. Both roadmaps carry planning estimates. Measured comparison needs a recorded benchmark.
 
 **Evidence limits.** No sandbox result exists for the proposed proof; claims stop at exercised matching, linkage and visibility cases, and process sign-off remains open.
 
@@ -24,18 +24,17 @@ Scope: CRM behavior, data, access and interfaces through quotation handoff.
 
 ### Project and representative sample
 
-Odoo 20.0 final has no documentation site or documentation build configuration. Contributor agreements: `doc/cla/`.
-
 | Attribute | Value | Kind |
 | --- | --- | --- |
 | Project | Odoo CRM to Salesforce Lightning; retained-system boundaries require DEC-02 | Scope |
-| Estate source files and lines | Not stated in the plan | Gap |
+| Repository footprint | Odoo 20.0 at `ee8c13e`: 11.5M code lines across 40,258 files, including about 9.54M PO translation catalog lines. Excludes documentation, tests and generated directories. | Reported |
+| Estate source files and lines | Planning baseline: 31,745 code lines in 525 files across 26 add-ons | Measured |
 | Repository manifests | Platform: 641 under `addons/`; 657 with `odoo/addons/` | Measured |
 | Installed modules | Not stated in the plan | Gap |
 | Estate modules | 26 in 5 domains: `crm`, 23 direct or transitive product dependents, `sales_team`, `contacts` | Measured; grouping proposed |
 | CRM components | `crm.lead`, `crm.stage`, `crm.lost.reason`, `crm.lead.scoring.frequency`, `crm.team.member`. Model, field and relationship totals: not stated in the plan | Recorded, partial |
 | Current rules | 730 | Measured |
-| Sample source files and lines | Not stated in the plan | Gap |
+| Sample source files and lines | 20,099 code lines in 197 files across three sample-bearing add-ons, including behavior outside the sample | Measured |
 | Sample population | 47 current rules | Measured; selection proposed |
 | Sample work units | 11 packages, 24 backlog items and 85 checks | Proposed |
 
@@ -59,7 +58,7 @@ Odoo 20.0 final has no documentation site or documentation build configuration. 
 | Integrations | `event_crm`: 25; `crm_livechat`: 14; `website_crm`: 21; `crm_mail_plugin`: 12; `crm_sms`: 4; `event_crm_sale`: 3; `iap_crm`: 1; `crm_iap_mine`: 13; `website_crm_iap_reveal`: 22; `mass_mailing_crm`: 5; `mass_mailing_crm_sms`: 1; `survey_crm`: 5; `website_crm_livechat`: 4; `website_crm_sms`: 2; `website_event_crm`: 2 | 134 |
 | Shared data and access | `sales_team`: 35; `base`: 16; `base_automation`: 11; `base_import`: 8; `calendar`: 10; `data_recycle`: 10; `digest`: 3; `event_sale`: 1; `mail`: 25; `phone_validation`: 3; `sale`: 6; `utm`: 1; `website`: 1; `website_slides`: 1; `website_sms`: 1; `pos_sale`: 1; `framework`: 1 | 134 |
 
-A wave moves related capabilities together.
+A wave groups related capabilities.
 
 | Order | Domain | Delivery |
 | ---: | --- | --- |
@@ -71,7 +70,7 @@ A wave moves related capabilities together.
 
 **Design intent.** The sample fixes wave 1. Customers support quoting, partner access and intake matching. Quoting precedes channels: handoff needs the opportunity and customer.
 
-The sample choice reflects client consultation. Common catalog fields support the same method and tiers for modules with catalogued rules. Sample limits: volumes, channel use, other modules’ exceptions.
+The sample choice reflects client consultation. Shared catalog fields support the same method and tiers across catalogued modules. Sample limits: volumes, channel use and other modules’ exceptions.
 
 ### Basis of scope
 
@@ -85,9 +84,9 @@ Each check needs a recorded Odoo outcome (Requirements and acceptance, Functiona
 
 ### Exhaustively in scope
 
-Scope follows the domain order table. The [module inventory](data/5-module-inventory.csv) lists 67 reviewed modules, including five unmigrated test add-ons.
+The [module inventory](data/5-module-inventory.csv) lists 67 reviewed modules, including five unmigrated test add-ons.
 
-Integrations covers external channels and services; otherwise, business objects decide, not rule counts. `website_crm_partner_assign` extends partner accounts despite 15 assignment rules among 51. Paid-service exception `crm_iap_enrich` adds company name, address and phone to leads for customer creation. `gamification_sale_crm` measures leads and opportunities despite its `sale_crm` dependency.
+External channels and services define Integrations; otherwise, business objects decide, not rule counts. `website_crm_partner_assign` extends partner accounts despite 15 assignment rules among 51. Paid-service exception `crm_iap_enrich` adds lead company name, address and phone for customer creation. `gamification_sale_crm` measures leads and opportunities despite its `sale_crm` dependency.
 
 Cross-cutting covers CRM behavior, not whole connected modules.
 
@@ -124,7 +123,7 @@ Approved outcomes, data integrity, access and interface behavior must meet accep
 
 ### Source and target coexistence
 
-Odoo has authority (control of definitive records) through M-03. Salesforce enforces access on its records using Odoo role and company assignments from M-04 until M-08 (Target design, Target integration architecture).
+Odoo controls definitive records through M-03. Salesforce enforces access on its records using Odoo role and company assignments from M-04 until M-08 (Target design, Target integration architecture).
 
 | Step / phase gate | Serving platform and authority | Interim exchange and removal |
 | ---: | --- | --- |
@@ -149,7 +148,7 @@ Odoo has authority (control of definitive records) through M-03. Salesforce enfo
 
 ### Decisions that change scope
 
-All 23 evidenced modules have attributed catalog rules. Uncatalogued candidates await DEC-01 exclusion decisions. `contacts` adds navigation; `website_partnership` and `website_customer` publish public directories. Wave 2 moves customer records from `base` regardless. Only the customer changes domain order.
+Catalog rules cover 23 baseline modules. Three proposed exclusions await DEC-01: `contacts` adds navigation; `website_partnership` and `website_customer` publish public directories. Wave 2 moves `base` customer records regardless. Only the customer changes domain order.
 
 | ID | Decision | Accountable role | Effect |
 | --- | --- | --- | --- |
@@ -162,7 +161,7 @@ All 23 evidenced modules have attributed catalog rules. Uncatalogued candidates 
 
 ## Engineering backlog
 
-Estate waves assign work at entry; sample items are proposed.
+Waves assign work at entry; sample items are proposed.
 
 ![Backlog items by work package][chart-5-backlog]
 
@@ -209,13 +208,11 @@ Estate waves assign work at entry; sample items are proposed.
 | BL-023 | WP-10 | 3 | Coexistence bridge for customers and opportunities | BL-021; BL-022 | Reconciled exchanges; AC-036 |
 | BL-024 | WP-11 | 3 | Sample acceptance record | BL-001 to BL-023 | Full sample sign-off; AC-008 |
 
-BL-001 provision: M-01.
-
 **By step.** 1/12/11 starts; 7/30/48 checks before deferrals. Proof share: (20 BL-001 points + provision points)/170 (OQ-25).
 
 ## Effort estimation
 
-Wave entry confirms sizes (M-04 to M-07).
+Size classes are relative.
 
 ![Estate modules by proposed size class][chart-5-module-sizes]
 
@@ -249,11 +246,11 @@ Wave entry confirms sizes (M-04 to M-07).
 | Data volume and quality | Not stated in the plan; no points |
 | Standard and custom mix | Not stated in the plan; no points |
 
-Optional rules do not measure module mix. Only sample choices are proposed.
+Optional rules do not measure mix. Only sample choices are proposed.
 
-Classes: S 0 to 1, M 2 to 3, L 4 to 6, XL 7 or more. Exception text adds no points. DEC-01 candidates are unsized.
+Classes: S 0 to 1, M 2 to 3, L 4 to 6, XL 7 or more. Exception text adds no points; DEC-01 candidates remain unsized.
 
-`interface_review` flags later-phase link endpoints and modules with interface types without adding points. Wave entry gates confirm or raise provisional classes.
+`interface_review` flags later-phase link endpoints and modules with interface types but adds no points. Wave entry confirms or raises provisional classes.
 
 | Package | Checks: T1 / T2 / T3 | Points | Class |
 | --- | --- | ---: | --- |
@@ -269,11 +266,11 @@ Classes: S 0 to 1, M 2 to 3, L 4 to 6, XL 7 or more. Exception text adds no poin
 | WP-10 | 0 / 0 / 0 | 9 | M |
 | WP-11 | 0 / 0 / 0 | 1 | S |
 
-Packages: S up to 7, M 8 to 15, L 16 to 24, XL 25 or more. Tier weights 1/2/3 give 160 check points. Build (9) and acceptance (1) add 10: 170 total.
+Packages: S up to 7, M 8 to 15, L 16 to 24, XL 25 or more. Tier weights 1/2/3 yield 160 check points; build (9) and acceptance (1) bring the total to 170.
 
 ## Work breakdown structure
 
-Domains group modules; the sample adds packages. Prerequisites lead within domains; ready modules follow descending size points, then alphabetical tie-breaks. Candidates need only decisions. Modules close at phase gates (waves: M-04 to M-07).
+Domains group modules; packages break down the sample. Within domains, prerequisites lead; ready modules follow descending size points, then alphabetical order. Modules close at phase gates.
 
 ![Work breakdown outside the integration domain][chart-5-wbs-domains]
 
@@ -697,7 +694,7 @@ W, the finish week, is to be verified.
 
 ## Migration strategy
 
-Sandbox authority and rollback rehearsals: M-04 to M-07 by wave; M-08 estate-wide. Batch IDs mark records created by loads or conversions.
+Sandbox authority and rollback rehearsals: waves M-04 to M-07; estate-wide M-08. Batch IDs mark records from loads or conversions.
 
 ![Sandbox migration and return path][chart-5-migration-path]
 
@@ -780,6 +777,11 @@ M-09 requires retained Odoo and sandbox evidence.
 | Verification pod | Engineers responsible for runtime, data and comparison evidence for the sample |
 | Whitebox view | Internal building blocks and what each one depends on |
 | Measured | Count or record from the repository |
+| Reported figure | A count from a separate source that uses its own method |
+| Planning assumption | A provisional input used to calculate an estimate |
+| Planning estimate | A modeled result based on the scope, work breakdown and stated assumptions |
+| Target scenario | A goal shown for comparison, not a result |
+| Full-time equivalent (FTE) | Capacity expressed relative to one full-time engineer |
 | Design intent | Proposed behavior or extrapolation that needs approval or evidence |
 | Not stated in the plan | Evidence gap |
 
@@ -806,12 +808,18 @@ M-09 requires retained Odoo and sandbox evidence.
 | SRC-17 | `addons/sale_crm/models/crm_lead.py` at `e1c0e2abafef1ad03132db04037ac8a2d5bbd214`: L29 to L39, L77 to L96 | VERIFIED |
 | SRC-18 | `odoo/release.py`: L15 to L17, release series and status | VERIFIED |
 | SRC-19 | `doc/cla/`: folder listing, contributor agreements | VERIFIED |
+| SRC-20 | cloc 2.10 count of tracked Python, XML, JavaScript, TypeScript, SCSS and CSV files in the 26 baseline add-ons at `e1c0e2abafef1ad03132db04037ac8a2d5bbd214` | VERIFIED |
+| SRC-21 | Reported repository footprint for Odoo 20.0 at `ee8c13eaa57177845e36b2aee2d8717d013310dd`. The counter excludes documentation, test and generated directories and classifies PO translation catalog lines as code. | INFERRED |
+
+Odoo 20.0 final has no documentation site or documentation build configuration.
 
 ### How each figure was measured
 
 | Figure | Basis |
 | --- | --- |
-| Rules by domain and repository module | Rule counts measure size because code size is not recorded. Each rule goes to the first cited estate module, excluding tests, or its first cited add-on. The framework-only rule has its own segment. |
+| Rules by domain and repository module | The figure counts rules, not code lines. Each rule goes to the first cited estate module, excluding tests, or its first cited add-on. The framework-only rule has its own segment. |
+| Estate and sample add-on source counts | cloc 2.10 (SRC-20) counts tracked files in the six listed languages, including test folders. It excludes blank and comment lines and counts identical files once. The estate follows the 26 inventory rows with a size-class entry. A separate count covers `crm`, `website_crm_partner_assign` and `gamification_sale_crm` together. Unlike the repository footprint (SRC-21), neither count includes PO catalogs. |
+| Traceable sample boundary | The add-on count is not the size of the 47 rules. The boundary includes only source lines the pinned catalog (SRC-03) cites for those rules in the three add-ons, excluding tests. |
 | Backlog items by work package | Counts of proposed items by package ID. |
 | Estate modules by proposed size class | Counts from the Effort estimation rubric include unsized estate rows. Access rows are the data rows in each module's `security/ir.access.csv`, excluding the header. |
 | Sample work packages by proposed size class | Counts by class use summed check weights and rule-free work points for each package. |
@@ -828,7 +836,7 @@ M-09 requires retained Odoo and sandbox evidence.
 
 ### Assumptions and open questions
 
-The domain order, retained-system boundary and relative size classes are design intent. Effective deployments, data characteristics and approved outcomes determine the final dispositions.
+The domain order, retained-system boundary and relative size classes are design intent. Effective deployments, data characteristics and approved outcomes determine the final dispositions. Both roadmaps use provisional planning assumptions for the phase and capacity inputs below.
 
 | ID | Question and affected scope | Decision owner |
 | --- | --- | --- |
@@ -838,16 +846,22 @@ The domain order, retained-system boundary and relative size classes are design 
 | OQ-20 | Which customer field mappings and reference data need reconciliation under DEC-04? Scope: FSR-27, INT-04, `partnership` grades and `crm_iap_enrich` enrichment. | Customer Data Steward |
 | OQ-21 | Which estate exchanges and external providers or clients are used? Which need readiness decisions under DEC-05? Scope: INT-09 to INT-25. | Integration Owner |
 | OQ-22 | What are the customer call counts? Scope: INT-01 to INT-25. | Integration Owner |
-| OQ-25 | Does the proof fit its first-5% allocation? If not, must BL-001 narrow or receive customer acceptance at its larger size? The allocation is not verified and is checked once package sizes are approved. Scope: FSR-01 and FR-005. | Sales Operations Manager |
+| OQ-25 | The first-5% allocation is not verified. What evidence validates the allocation and BL-001 provisioning effort after package size approval? If the proof exceeds its allocation, does BL-001 narrow or need customer acceptance at the larger size? Scope: FSR-01 and FR-005. | Sales Operations Manager |
 | OQ-26 | Are the PC-001 conversion and access expectations approved? Which recorded Odoo form outcomes establish the baseline? Scope: FSR-01 and FR-005. | Sales Operations Manager and Security and Access Owner |
 | OQ-28 | Which web, chat, survey, event, visitor identification and lead mining entry points are used? How must their leads be routed and attributed (FSR-21)? | Marketing Operations Manager |
 | OQ-33 | Which users hold each CRM group and company assignment today? Scope: PC-001 reads, FSR-02 to FSR-04, FSR-17 and FSR-28. | Security and Access Owner |
-| OQ-34 | Which installed custom and licensed add-ons extend CRM beyond the repository inventory under DEC-01? | CRM System Administrator |
-| OQ-35 | What source inventory of lines, files, models, fields and relationships establishes the estate and sample size? | CRM System Administrator |
-| OQ-36 | What volumes and data quality affect CRM load, reconciliation and the return path under DEC-04? | Customer Data Steward |
+| OQ-34 | Which repository add-ons are installed, and which custom or licensed add-ons extend CRM? DEC-01 uses this inventory to confirm scope. | CRM System Administrator |
+| OQ-35 | Which models, fields and relationships belong to the estate and sample? | CRM System Administrator |
+| OQ-36 | Which data volumes, history, quality and load windows does DEC-04 approve for sandbox rehearsal? These inputs shape loading, reconciliation and the return path. | Customer Data Steward |
 | OQ-37 | Which wave fit assessments establish the standard and custom mix? | Salesforce platform owner |
-| OQ-38 | What benchmark record supports the codebase comparison? | Transformation lead |
+| OQ-38 | What is the exact PC-001 file and line boundary? What elapsed times does the benchmark record for analysis, implementation and verification, and what is the total calendar time? What effort do the integrator and Blitzy each record for the same scope, including human review and rework? Without that record, empirical throughput, benchmark-based slice equivalents and measured savings are not stated in the plan. | Transformation lead |
 | OQ-39 | Which domain order does the customer approve? | Sales Operations Manager |
+| OQ-43 | Which Salesforce repository and implementation branch does the build use? | Salesforce repository owner |
+| OQ-44 | Which sandbox is authorized for PC-001? Which equivalent access roles and controlled sample data are approved for M-01? | Salesforce platform owner, with the Security and Access Owner |
+| OQ-45 | What sandbox-only phase spans and permitted overlaps does the integrator confirm? What fixed and closing-phase effort does each approach need? These inputs set phase effort and milestone finishes. | Delivery planning lead |
+| OQ-46 | What parallel Blitzy capacity is available? It determines how much work can run together within permitted overlaps. | Transformation lead |
+| OQ-47 | When are reviewers available for decisions and evidence approval? Their availability affects gate closure. | Delivery planning lead |
+| OQ-48 | What productive capacity per full-time engineer is available? It determines how much effort the team can deliver in a phase. | Engineering resource manager |
 
 ### Data files
 
