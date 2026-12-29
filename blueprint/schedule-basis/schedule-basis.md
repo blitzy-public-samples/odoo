@@ -103,7 +103,7 @@ The ledger gives the human work components and scenario bounds for each rate. Re
 
 P1 analyzes the proof scope and its source dependencies. P3 opens with funded estate triage and fit dossiers before Wave 1 disposition approval. This preparation is not wave implementation.
 
-Hour displays use 50-hour quanta below 10,000 and 100-hour quanta from 10,000. Each positive cell can take its surrounding multiples, with a 50-hour minimum. The allocation minimizes absolute cell error among feasible aggregates and fixes the grand total at the raw total rounded half up. Phase totals stay within 150 hours of independent rounding. Published totals sum their displayed cells without another rounding step. Elapsed scheduling uses raw labor and does not consume the display allocation.
+Hour displays use 50-hour quanta below 10,000 and 100-hour quanta from 10,000. Each positive cell can take its surrounding multiples, with a 50-hour minimum. The allocation minimizes absolute cell error while keeping M-09 at the half-up rounded raw total. Phase totals stay within 150 hours of independent rounding. The same quanta apply separately to each phase total, each phase's fixed and scope-scaled subtotals, and the approach-wide fixed and scope-scaled totals. Published totals sum their displayed cells without another rounding step. Elapsed scheduling uses raw labor and does not consume the display allocation.
 
 The scenarios use complete assumption sets, not statistical bounds. Adding lows or highs assumes all corresponding drivers move together.
 
@@ -113,17 +113,17 @@ Low assumes simpler fits, fewer rehearsal cycles and ready reviewers. High allow
 | Phase | Scenario | Span from notice | Phase duration | Fixed hours | Scope-scaled hours | Person-hours | FTE | Milestones |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | P1 Discovery and target design | low | Notice to proceed to 2.2 weeks | 2.2 weeks | ~250 | ~200 | ~450 | 6.7 | M-01 |
-| P1 Discovery and target design | base | Notice to proceed to 4.3 weeks | 4.3 weeks | ~400 | ~250 | ~650 | 5.2 | M-01 |
-| P1 Discovery and target design | high | Notice to proceed to 10.0 weeks | 10.0 weeks | ~550 | ~450 | ~1,000 | 4.0 | M-01 |
-| P2 Salesforce foundation and lead conversion | low | 2.2 weeks to 10.0 weeks | 7.8 weeks | ~450 | ~2,200 | ~2,650 | 10.9 | M-02; M-03 |
-| P2 Salesforce foundation and lead conversion | base | 4.3 weeks to 5.1 months | 4.1 months | ~700 | ~3,650 | ~4,350 | 8.5 | M-02; M-03 |
-| P2 Salesforce foundation and lead conversion | high | 10.0 weeks to 13.2 months (Q5) | 10.9 months | ~1,050 | ~6,350 | ~7,400 | 6.2 | M-02; M-03 |
-| P3 Remaining CRM capability waves | low | 10.0 weeks to 7.2 months | 4.9 months | ~350 | ~7,500 | ~7,850 | 11.9 | M-04; M-05; M-06; M-07 |
-| P3 Remaining CRM capability waves | base | 5.1 months to 17.0 months (Q6) | 11.9 months | ~600 | ~13,300 | ~13,900 | 9.3 | M-04; M-05; M-06; M-07 |
-| P3 Remaining CRM capability waves | high | 13.2 months (Q5) to 48.9 months (Q17) | 35.7 months (Q12) | ~900 | ~24,300 | ~25,200 | 6.4 | M-04; M-05; M-06; M-07 |
-| P4 Sandbox rehearsal, acceptance and handoff | low | 4.3 weeks to 8.4 months | 7.4 months | ~450 | ~1,200 | ~1,650 | 1.7 | M-08; M-09 |
-| P4 Sandbox rehearsal, acceptance and handoff | base | 9.1 weeks to 19.2 months (Q7) | 17.1 months (Q6) | ~700 | ~2,300 | ~3,000 | 1.4 | M-08; M-09 |
-| P4 Sandbox rehearsal, acceptance and handoff | high | 5.5 months to 53.6 months (Q18) | 48.1 months (Q17) | ~1,100 | ~4,600 | ~5,700 | 1.1 | M-08; M-09 |
+| P1 Discovery and target design | base | Notice to proceed to 4.8 weeks | 4.8 weeks | ~400 | ~250 | ~650 | 4.7 | M-01 |
+| P1 Discovery and target design | high | Notice to proceed to 10.4 weeks | 10.4 weeks | ~550 | ~450 | ~1,000 | 3.8 | M-01 |
+| P2 Salesforce foundation and lead conversion | low | 2.2 weeks to 10.4 weeks | 8.3 weeks | ~450 | ~2,200 | ~2,650 | 10.3 | M-02; M-03 |
+| P2 Salesforce foundation and lead conversion | base | 4.8 weeks to 5.4 months | 4.3 months | ~700 | ~3,650 | ~4,350 | 8.1 | M-02; M-03 |
+| P2 Salesforce foundation and lead conversion | high | 10.4 weeks to 13.6 months (Q5) | 11.2 months | ~1,050 | ~6,350 | ~7,400 | 6.0 | M-02; M-03 |
+| P3 Remaining CRM capability waves | low | 10.4 weeks to 7.3 months | 4.9 months | ~350 | ~7,500 | ~7,850 | 11.9 | M-04; M-05; M-06; M-07 |
+| P3 Remaining CRM capability waves | base | 5.4 months to 16.9 months (Q6) | 11.5 months | ~600 | ~13,300 | ~13,900 | 9.7 | M-04; M-05; M-06; M-07 |
+| P3 Remaining CRM capability waves | high | 13.6 months (Q5) to 49.1 months (Q17) | 35.5 months (Q12) | ~900 | ~24,300 | ~25,200 | 6.5 | M-04; M-05; M-06; M-07 |
+| P4 Sandbox rehearsal, acceptance and handoff | low | 4.3 weeks to 8.5 months | 7.5 months | ~450 | ~1,200 | ~1,650 | 1.6 | M-08; M-09 |
+| P4 Sandbox rehearsal, acceptance and handoff | base | 10.4 weeks to 19.1 months (Q7) | 16.7 months (Q6) | ~700 | ~2,300 | ~3,000 | 1.4 | M-08; M-09 |
+| P4 Sandbox rehearsal, acceptance and handoff | high | 6.0 months to 53.9 months (Q18) | 47.9 months (Q16) | ~1,100 | ~4,600 | ~5,700 | 1.1 | M-08; M-09 |
 
 **M-09 effort range, planning estimate:** ~12,600 to ~39,300 person-hours (base ~21,900).
 
@@ -133,27 +133,27 @@ Low assumes simpler fits, fewer rehearsal cycles and ready reviewers. High allow
 | Phase | Scenario | Salesforce platform engineers hours / FTE | Data and integration engineers hours / FTE | Odoo CRM analysts hours / FTE | Parity and evidence engineers hours / FTE | Delivery and technical leads hours / FTE | Phase FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | P1 | low | ~100 / 1.5 | ~50 / 0.8 | ~150 / 2.2 | ~100 / 1.5 | ~50 / 0.7 | 6.7 |
-| P2 | low | ~900 / 3.7 | ~600 / 2.5 | ~400 / 1.6 | ~500 / 2.1 | ~250 / 1.0 | 10.9 |
+| P2 | low | ~900 / 3.5 | ~600 / 2.3 | ~400 / 1.6 | ~500 / 1.9 | ~250 / 1.0 | 10.3 |
 | P3 | low | ~2,450 / 3.7 | ~2,050 / 3.1 | ~1,350 / 2.1 | ~1,400 / 2.1 | ~600 / 0.9 | 11.9 |
-| P4 | low | ~350 / 0.4 | ~500 / 0.5 | ~150 / 0.1 | ~400 / 0.4 | ~250 / 0.3 | 1.7 |
-| P1 | base | ~150 / 1.2 | ~100 / 0.8 | ~200 / 1.6 | ~100 / 0.8 | ~100 / 0.8 | 5.2 |
-| P2 | base | ~1,500 / 2.9 | ~950 / 1.8 | ~650 / 1.3 | ~850 / 1.7 | ~400 / 0.8 | 8.5 |
-| P3 | base | ~4,300 / 2.9 | ~3,650 / 2.4 | ~2,350 / 1.6 | ~2,500 / 1.7 | ~1,100 / 0.7 | 9.3 |
+| P4 | low | ~350 / 0.3 | ~500 / 0.5 | ~150 / 0.2 | ~400 / 0.4 | ~250 / 0.2 | 1.6 |
+| P1 | base | ~150 / 1.1 | ~100 / 0.7 | ~200 / 1.5 | ~100 / 0.7 | ~100 / 0.7 | 4.7 |
+| P2 | base | ~1,500 / 2.8 | ~950 / 1.8 | ~650 / 1.2 | ~850 / 1.6 | ~400 / 0.7 | 8.1 |
+| P3 | base | ~4,300 / 3.0 | ~3,650 / 2.6 | ~2,350 / 1.6 | ~2,500 / 1.7 | ~1,100 / 0.8 | 9.7 |
 | P4 | base | ~600 / 0.3 | ~900 / 0.4 | ~250 / 0.1 | ~800 / 0.4 | ~450 / 0.2 | 1.4 |
-| P1 | high | ~250 / 1.0 | ~150 / 0.6 | ~350 / 1.4 | ~150 / 0.6 | ~100 / 0.4 | 4.0 |
-| P2 | high | ~2,500 / 2.1 | ~1,650 / 1.4 | ~1,100 / 0.9 | ~1,500 / 1.3 | ~650 / 0.5 | 6.2 |
-| P3 | high | ~7,800 / 2.0 | ~6,550 / 1.7 | ~4,300 / 1.1 | ~4,550 / 1.1 | ~2,000 / 0.5 | 6.4 |
+| P1 | high | ~250 / 0.9 | ~150 / 0.6 | ~350 / 1.3 | ~150 / 0.6 | ~100 / 0.4 | 3.8 |
+| P2 | high | ~2,500 / 2.0 | ~1,650 / 1.4 | ~1,100 / 0.9 | ~1,500 / 1.2 | ~650 / 0.5 | 6.0 |
+| P3 | high | ~7,800 / 2.0 | ~6,550 / 1.7 | ~4,300 / 1.1 | ~4,550 / 1.2 | ~2,000 / 0.5 | 6.5 |
 | P4 | high | ~1,150 / 0.2 | ~1,700 / 0.3 | ~500 / 0.1 | ~1,500 / 0.3 | ~850 / 0.2 | 1.1 |
 
 **Worked P1, base.** The minimum proof provision input is 150 hours. The rounded allocation is ~150 hours for provision and ~250 hours for governance and mobilization.
 
-~400 fixed plus ~250 scope-scaled equals ~650 person-hours. At 4.3 weeks / 1.0 month and 125 productive hours per FTE-month, P1 averages 5.2 FTE.
+~400 fixed plus ~250 scope-scaled equals ~650 person-hours. At 4.8 weeks / 1.1 months and 125 productive hours per FTE-month, P1 averages 4.7 FTE.
 
 ## With Blitzy phase sizing and cycle arithmetic
 
 Blitzy person-hours include only human decisions, integration, review, rework, evidence and governance. Autonomous build cycles consume elapsed time, not partner hours.
 
-Each ready task occupies one lane for its scheduling weight times provisional cycle length. A lane releases only when that task finishes.
+A ready task takes one lane for at least its scheduling weight times the provisional cycle length. Labor, review or a longer minimum can keep the lane occupied.
 
 The customer decision wait is identical by step. Neither roadmap books it as delivery effort.
 
@@ -162,16 +162,16 @@ The customer decision wait is identical by step. Neither roadmap books it as del
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | P1 Discovery and target design | low | Notice to proceed to 1.7 weeks | 1.7 weeks | ~150 | ~150 | ~300 | 5.6 | M-01 |
 | P1 Discovery and target design | base | Notice to proceed to 4.3 weeks | 4.3 weeks | ~250 | ~200 | ~450 | 3.6 | M-01 |
-| P1 Discovery and target design | high | Notice to proceed to 10.0 weeks | 10.0 weeks | ~400 | ~250 | ~650 | 2.6 | M-01 |
+| P1 Discovery and target design | high | Notice to proceed to 9.6 weeks | 9.6 weeks | ~400 | ~250 | ~650 | 2.7 | M-01 |
 | P2 Salesforce foundation and lead conversion | low | 1.7 weeks to 9.1 weeks | 7.4 weeks | ~300 | ~1,150 | ~1,450 | 6.3 | M-02; M-03 |
-| P2 Salesforce foundation and lead conversion | base | 4.3 weeks to 4.9 months | 3.9 months | ~450 | ~2,000 | ~2,450 | 5.0 | M-02; M-03 |
-| P2 Salesforce foundation and lead conversion | high | 10.0 weeks to 17.7 months (Q6) | 15.4 months (Q6) | ~800 | ~3,650 | ~4,450 | 2.6 | M-02; M-03 |
+| P2 Salesforce foundation and lead conversion | base | 4.3 weeks to 4.8 months | 3.8 months | ~450 | ~2,000 | ~2,450 | 5.2 | M-02; M-03 |
+| P2 Salesforce foundation and lead conversion | high | 9.6 weeks to 16.9 months (Q6) | 14.7 months (Q5) | ~800 | ~3,650 | ~4,450 | 2.8 | M-02; M-03 |
 | P3 Remaining CRM capability waves | low | 9.1 weeks to 6.4 months | 4.3 months | ~250 | ~4,200 | ~4,450 | 7.7 | M-04; M-05; M-06; M-07 |
-| P3 Remaining CRM capability waves | base | 4.9 months to 19.3 months (Q7) | 14.4 months (Q5) | ~400 | ~8,000 | ~8,400 | 4.7 | M-04; M-05; M-06; M-07 |
-| P3 Remaining CRM capability waves | high | 17.7 months (Q6) to 77.8 months (Q26) | 60.1 months (Q21) | ~600 | ~15,500 | ~16,100 | 2.4 | M-04; M-05; M-06; M-07 |
+| P3 Remaining CRM capability waves | base | 4.8 months to 19.0 months (Q7) | 14.2 months (Q5) | ~400 | ~8,000 | ~8,400 | 4.7 | M-04; M-05; M-06; M-07 |
+| P3 Remaining CRM capability waves | high | 16.9 months (Q6) to 76.9 months (Q26) | 60.0 months (Q20) | ~600 | ~15,500 | ~16,100 | 2.4 | M-04; M-05; M-06; M-07 |
 | P4 Sandbox rehearsal, acceptance and handoff | low | 3.9 weeks to 7.4 months | 6.5 months | ~350 | ~650 | ~1,000 | 1.1 | M-08; M-09 |
-| P4 Sandbox rehearsal, acceptance and handoff | base | 8.7 weeks to 21.2 months (Q8) | 19.2 months (Q7) | ~500 | ~1,300 | ~1,800 | 0.8 | M-08; M-09 |
-| P4 Sandbox rehearsal, acceptance and handoff | high | 7.3 months to 83.0 months (Q28) | 75.7 months (Q26) | ~800 | ~2,900 | ~3,700 | 0.4 | M-08; M-09 |
+| P4 Sandbox rehearsal, acceptance and handoff | base | 10.0 weeks to 20.9 months (Q7) | 18.6 months (Q7) | ~500 | ~1,300 | ~1,800 | 0.8 | M-08; M-09 |
+| P4 Sandbox rehearsal, acceptance and handoff | high | 7.7 months to 82.2 months (Q28) | 74.5 months (Q25) | ~800 | ~2,900 | ~3,700 | 0.5 | M-08; M-09 |
 
 **M-09 effort range, planning estimate:** ~7,200 to ~24,900 person-hours (base ~13,100).
 
@@ -185,13 +185,13 @@ The customer decision wait is identical by step. Neither roadmap books it as del
 | P3 | low | ~1,400 / 2.4 | ~1,150 / 2.0 | ~750 / 1.3 | ~800 / 1.4 | ~350 / 0.6 | 7.7 |
 | P4 | low | ~200 / 0.2 | ~300 / 0.3 | ~100 / 0.1 | ~250 / 0.3 | ~150 / 0.2 | 1.1 |
 | P1 | base | ~100 / 0.8 | ~50 / 0.4 | ~150 / 1.2 | ~100 / 0.8 | ~50 / 0.4 | 3.6 |
-| P2 | base | ~850 / 1.8 | ~550 / 1.1 | ~350 / 0.7 | ~500 / 1.0 | ~200 / 0.4 | 5.0 |
+| P2 | base | ~850 / 1.8 | ~550 / 1.2 | ~350 / 0.7 | ~500 / 1.1 | ~200 / 0.4 | 5.2 |
 | P3 | base | ~2,600 / 1.5 | ~2,200 / 1.2 | ~1,450 / 0.8 | ~1,500 / 0.8 | ~650 / 0.4 | 4.7 |
 | P4 | base | ~350 / 0.2 | ~550 / 0.2 | ~150 / 0.1 | ~450 / 0.2 | ~300 / 0.1 | 0.8 |
-| P1 | high | ~150 / 0.6 | ~100 / 0.4 | ~200 / 0.8 | ~100 / 0.4 | ~100 / 0.4 | 2.6 |
-| P2 | high | ~1,500 / 0.9 | ~1,000 / 0.6 | ~650 / 0.4 | ~900 / 0.5 | ~400 / 0.2 | 2.6 |
+| P1 | high | ~150 / 0.6 | ~100 / 0.4 | ~200 / 0.9 | ~100 / 0.4 | ~100 / 0.4 | 2.7 |
+| P2 | high | ~1,500 / 0.9 | ~1,000 / 0.6 | ~650 / 0.4 | ~900 / 0.6 | ~400 / 0.3 | 2.8 |
 | P3 | high | ~5,000 / 0.8 | ~4,150 / 0.6 | ~2,750 / 0.4 | ~2,900 / 0.4 | ~1,300 / 0.2 | 2.4 |
-| P4 | high | ~750 / 0.1 | ~1,100 / 0.1 | ~350 / 0.0 | ~950 / 0.1 | ~550 / 0.1 | 0.4 |
+| P4 | high | ~750 / 0.1 | ~1,100 / 0.1 | ~350 / 0.1 | ~950 / 0.1 | ~550 / 0.1 | 0.5 |
 
 **Worked P1, base.** The minimum proof provision input is 88 hours. The rounded allocation is ~100 hours for provision and ~150 hours for governance and mobilization.
 
@@ -199,46 +199,54 @@ The customer decision wait is identical by step. Neither roadmap books it as del
 
 ### Dependency and staffing method
 
-**Graph and waits.** Each `node_<step>_<id>` row names its predecessors and its weight or clock. `node_XC_*` denotes cross-cutting work. Named provisional weights multiply the approach's sample or wave task days to set minimum durations. A ready execution node takes a lane. Ready wave modules follow inventory priority and manifest prerequisites. Each customer gate consumes its own provisional entry or exit clock. Their sum is a budget, not a timing operand. Customer waits consume no delivery capacity.
+**Graph and waits.** Each `node_<step>_<id>` row names its predecessors and its weight or clock. `node_XC_*` denotes the reserved shared-work roster. A node becomes ready when all predecessors finish. Weighted nodes use the approach's sample task days in steps 1 to 3 and wave task days in steps 4 to 8, times the scenario weight. The shared, rehearsal and handoff nodes use their named minimum days. Mobilization has labor but no minimum clock. Customer waits and joins use no lane, book no labor and start immediately when ready. Each wait uses its named entry or exit clock; the combined step budget is not a timing operand.
+
+Admission takes ready execution nodes in ledger row order, which preserves relative inventory order among ready wave modules. Each uses one lane in its step until its engineering, review and minimum clock all finish. The sample and wave limits come from the ledger; handoff and shared work have one lane each. All events at the same time complete before new admissions. No delivery capacity carries across intervals.
 
 **Proof and sample.** Authorized proof provision, FSR-01 and FR-005 approvals, and all seven recorded Odoo form outcomes precede the sandbox comparison. SM-01 precedes difference classification and M-01 sign-off. Portfolio fit is not a proof or sample acceptance condition. P1 ends with M-01. After M-03, portfolio triage and fit use P3 staffing and supply the existing Wave 1 disposition gate. Step 2 requires the access decisions and evidence before access work. SM-02 accepts the 12 access checks; M-02 also requires BL-021, BL-022 and SM-03. The baseline schedules all first-pass checks as listed. SM-03 lists any permitted moves for an undecided rule or missing Odoo outcome. Each move transfers the funded baseline preparation and comparison to step 3. Step 3 handles the early FSR decisions first and requires an approved expectation and Odoo outcome before each comparison. Approved retirements replace comparisons only for retired rules. BL-024 follows SM-04 and SM-05; SM-06 closes M-03.
 
-For an isolated deferral check, moving all 18 eligible comparisons transfers raw allocations of 81 and 45 hours to step 3, respectively. Without Blitzy: M-02 12.6 weeks; M-03 5.2 months; M-09 19.3 months (Q7). With Blitzy: M-02 12.2 weeks; M-03 4.9 months; M-09 21.1 months (Q8). Total labor does not change; each moved check still needs an approved deferral reason.
+For an isolated deferral check, moving all 18 eligible comparisons transfers raw allocations of 81 and 45 hours to step 3, respectively. Without Blitzy: M-02 3.1 months; M-03 5.5 months; M-09 19.2 months (Q7). With Blitzy: M-02 11.7 weeks; M-03 4.7 months; M-09 20.9 months (Q7). Total labor does not change; each moved check still needs an approved deferral reason.
 
 **Wave entry and interface transitions.** Each wave waits for the previous milestone and its entry approvals. Wave 2 starts only after customer authority and all three DEC-01 dispositions are recorded. The base funds decision work, not candidate implementation. P3 entry preparation produces the candidate dossiers; the existing Wave 2 gate allowance funds their presentation and approval records. The inclusion sensitivity adds separate implementation paths in manifest order. Customer data stays in scope either way. Sandbox intake through BL-023 must work before M-04; confirmed target channels replace that forwarding at M-07. M-08 joins M-07 with shared work started at SM-02. INT-04 changes reference authority and reconciles references through the existing bridge before the full sandbox rehearsal. M-09 follows M-08 and the owners' exception decisions.
 
-**Work and review.** Timing uses unrounded step labor; rounding applies only to the published effort tables. Proof provision, estate discovery, parity checks and the named interface activities receive their proportional funded shares. The remaining hours follow the relative node weights. Review and rework are already included in scope-scaled hours. Each node enters review after its engineering work. Foreground and cross-cutting have separate staffed rosters but share one delivery reviewer queue. Every concurrent review draws on the same aggregate and five role ceilings. Foreground review takes priority. Cross-cutting can use spare reviewer capacity, including during customer waits. Work advances to the next completion or timer expiry, and a node releases its dependents only when labor, review and its minimum duration are complete.
+**Labor allocation.** Evaluate `cell_*` terms by step and kind before rounding. The ledger's `Allocation:` rows name exact reservations and recipient groups. Subtract reservations from each step and kind, then distribute its residue among the named recipients in proportion to their base node weights. Holding these allocation weights fixed isolates elapsed-floor changes from changes in human effort. For each check, the approach's tier rate funds preparation and comparison; `parity_preparation_share` splits them. Proof preparation is its recorded Odoo outcome. Conditional routing of those hours follows the ledger and never duplicates a check.
 
-**Staffing.** Full-time equivalent (FTE) is role or phase hours divided by (phase months × productive hours per FTE-month). These averages include waits; P4 spans SM-02 to M-09. Each named active roster sets FTE by role. Multiplying by productive hours per working day gives each role's daily capacity. Phase role shares describe labor demand, not availability. The normalized review-role points allocate review demand; engineering uses the remaining labor shares. Review and engineering both consume their staffed role capacity. Concurrent active FTE equals total simultaneous role hours per day divided by productive hours per day. The peak is the largest simultaneous sum, not a sum of individual role peaks. Capacity and availability remain provisional under OQ-45 through OQ-48.
+**Service and dispatch.** At each event, serve review first: a node enters review after all its engineering roles finish. Its simultaneous role mix is its share of the normalized `review_role_*` points. In order of foreground before shared work, review-ready time and then ledger order, give each review the smallest remaining limit: shared aggregate cap, its roster's aggregate cap, or either set of role caps divided by their respective mix fractions. Deduct that rate and its role consumption before considering the next review. Shared work can use spare review capacity, including during customer waits.
+
+After review, each roster shares every remaining role rate equally among its admitted nodes with unfinished hours for that role. If eligible role rates sum to more than the roster's remaining aggregate rate, scale all eligible rates proportionally first. Use constant rates until the earliest engineering-role balance, review balance or minimum or wait clock expires. Repeat with all ties handled at that event. This shares specialists without inventing per-node staffing caps or letting a late-arriving node jump a lane queue.
+
+**Staffing.** Role ceilings and aggregate roster FTE multiply productive hours per working day to give service limits. Each node's five phase-role shares apply to its total fixed plus scope-scaled labor. Review uses the approach's review fraction of scope-scaled labor. Subtract its role-mixed review from each role's total to obtain engineering demand. These are staffed hours, not extra review effort. Average phase FTE uses displayed hours divided by (displayed phase months × productive hours per FTE-month); role tenths reconcile to the phase total. Average partner FTE uses displayed estate effort and the full displayed M-09 horizon. The active peak is the largest simultaneous sum of actual role hours per day divided by productive hours per day; use the first interval if tied. Capacity and availability remain provisional under OQ-45 through OQ-48.
+
+**Replay trace.** In the ledger, `replay_node_<approach>_<node>` rows give all admitted baseline nodes, by scenario. A payload lists admission, engineering completion, review completion and final completion in working days; fixed and scope-scaled hours; five engineering-role hour amounts; then total review hours. The separators are ` | ` between groups and `; ` within a group. The `replay_intervals_<approach>_<scenario>_<batch>` rows hold consecutive half-open intervals in order. Each semicolon-separated interval is `start:end|step:platform:data:crm:parity:leads:review`, with another step group after `|` when both rosters work. Rates are hours per working day; `XC` denotes shared work. Idle intervals have no step group. Adjacent identical rate profiles are combined. The trace uses eight decimals to retain short intervals; source projections use unrounded arithmetic. Trace rows are outputs, not scheduling inputs.
 
 ### Range drivers and sensitivity
 
-Each row changes a single assumption from low to high, holding every other input at base. Hours and finishes are separate effects.
+Each row changes one assumption from low to high with all other inputs at base. The pool sweep treats all five role ceilings as one proportional availability change. Each base role ceiling is multiplied by the override divided by the base aggregate. This represents more or less time from the same reviewer roster, with no change in review mix. The CRM-only sweep changes only the CRM ceiling. Hours and finishes are separate effects.
 
 | Approach | Assumption | Input ID | Low to high inputs | Change in M-09 hours | M-09 finish |
 | --- | --- | --- | --- | --- | --- |
-| Without Blitzy | Estate rule fit | `i_estate_fit` | 2.5 to 6 | +~2,400 | 18.4 months (Q7) to 20.3 months (Q7) |
-| Without Blitzy | Estate acceptance evidence | `i_estate_evidence` | 2 to 5.2 | +~2,200 | 18.7 months (Q7) to 19.9 months (Q7) |
-| Without Blitzy | Rule closeout | `i_estate_build` | 0.8 to 2.75 | +~1,300 | 18.9 months (Q7) to 19.7 months (Q7) |
-| Without Blitzy | Custom implementation blocks | `i_custom` | 65 to 155 | +~1,300 | 18.9 months (Q7) to 19.7 months (Q7) |
-| Without Blitzy | Wave task minimum | `i_wave_task_days` | 7 to 17 | unchanged | 18.6 months (Q7) to 21.5 months (Q8) |
-| Without Blitzy | Sample task minimum | `i_sample_task_days` | 3 to 8 | unchanged | 18.5 months (Q7) to 20.8 months (Q7) |
-| Without Blitzy | Review and rework share | `i_review_share` | 0.15 to 0.3 | unchanged | 17.3 months (Q6) to 21.9 months (Q8) |
-| Without Blitzy | Delivery reviewer availability | `i_review_hours_day` | 26 to 16 | unchanged | 17.7 months (Q6) to 21.7 months (Q8) |
-| Without Blitzy | CRM analyst reviewer availability | `i_review_hours_day_role_3` | 4 to 2 | unchanged | 19.2 months (Q7) to 22.7 months (Q8) |
-| Without Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 18.9 months (Q7) to 19.7 months (Q7) |
-| Without Blitzy | Technical handoff minimum | `i_handoff_days` | 7 to 18 | unchanged | 19.2 months (Q7) to 19.4 months (Q7) |
-| With Blitzy | Estate rule fit | `b_estate_fit` | 1.4 to 4.4 | +~2,000 | 19.7 months (Q7) to 23.3 months (Q8) |
-| With Blitzy | Estate acceptance evidence | `b_estate_evidence` | 1.25 to 3.6 | +~1,600 | 20.5 months (Q7) to 22.4 months (Q8) |
-| With Blitzy | Rule closeout | `b_estate_build` | 0.5 to 1.7 | +~900 | 20.8 months (Q7) to 21.8 months (Q8) |
-| With Blitzy | Custom implementation blocks | `b_custom` | 30 to 84 | +~800 | 20.8 months (Q7) to 21.8 months (Q8) |
-| With Blitzy | Wave task minimum | `b_wave_task_days` | 3 to 9 | unchanged | 20.9 months (Q7) to 21.5 months (Q8) |
-| With Blitzy | Sample task minimum | `b_sample_task_days` | 1.8 to 5 | unchanged | 21.1 months (Q8) to 21.6 months (Q8) |
-| With Blitzy | Review and rework share | `b_review_share` | 0.26 to 0.48 | unchanged | 18.2 months (Q7) to 24.9 months (Q9) |
-| With Blitzy | Delivery reviewer availability | `b_review_hours_day` | 27 to 14 | unchanged | 18.1 months (Q7) to 26.6 months (Q9) |
-| With Blitzy | CRM analyst reviewer availability | `b_review_hours_day_role_3` | 3 to 1 | unchanged | 18.7 months (Q7) to 34.1 months (Q12) |
-| With Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 20.9 months (Q7) to 21.8 months (Q8) |
-| With Blitzy | Technical handoff minimum | `b_handoff_days` | 5 to 15 | unchanged | 21.2 months (Q8) to 21.3 months (Q8) |
+| Without Blitzy | Estate rule fit | `i_estate_fit` | 2.5 to 6 | +~2,400 | 18.3 months (Q7) to 20.2 months (Q7) |
+| Without Blitzy | Estate acceptance evidence | `i_estate_evidence` | 2 to 5.2 | +~2,200 | 18.7 months (Q7) to 19.7 months (Q7) |
+| Without Blitzy | Rule closeout | `i_estate_build` | 0.8 to 2.75 | +~1,300 | 18.9 months (Q7) to 19.5 months (Q7) |
+| Without Blitzy | Custom implementation blocks | `i_custom` | 65 to 155 | +~1,300 | 19.0 months (Q7) to 19.5 months (Q7) |
+| Without Blitzy | Wave task minimum | `i_wave_task_days` | 7 to 17 | unchanged | 18.5 months (Q7) to 21.8 months (Q8) |
+| Without Blitzy | Sample task minimum | `i_sample_task_days` | 3 to 8 | unchanged | 18.0 months (Q6) to 20.6 months (Q7) |
+| Without Blitzy | Review and rework share | `i_review_share` | 0.15 to 0.3 | unchanged | 17.6 months (Q6) to 21.9 months (Q8) |
+| Without Blitzy | Delivery reviewer availability | `i_review_hours_day` | 26 to 16 | unchanged | 18.1 months (Q7) to 21.6 months (Q8) |
+| Without Blitzy | CRM analyst reviewer availability | `i_review_hours_day_role_3` | 4 to 2 | unchanged | 19.1 months (Q7) to 22.6 months (Q8) |
+| Without Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 18.7 months (Q7) to 19.5 months (Q7) |
+| Without Blitzy | Technical handoff minimum | `i_handoff_days` | 7 to 18 | unchanged | 19.1 months (Q7) to 19.3 months (Q7) |
+| With Blitzy | Estate rule fit | `b_estate_fit` | 1.4 to 4.4 | +~2,000 | 19.5 months (Q7) to 23.0 months (Q8) |
+| With Blitzy | Estate acceptance evidence | `b_estate_evidence` | 1.25 to 3.6 | +~1,600 | 20.2 months (Q7) to 22.1 months (Q8) |
+| With Blitzy | Rule closeout | `b_estate_build` | 0.5 to 1.7 | +~900 | 20.6 months (Q7) to 21.6 months (Q8) |
+| With Blitzy | Custom implementation blocks | `b_custom` | 30 to 84 | +~800 | 20.5 months (Q7) to 21.5 months (Q8) |
+| With Blitzy | Wave task minimum | `b_wave_task_days` | 3 to 9 | unchanged | 20.7 months (Q7) to 21.2 months (Q8) |
+| With Blitzy | Sample task minimum | `b_sample_task_days` | 1.8 to 5 | unchanged | 20.8 months (Q7) to 21.7 months (Q8) |
+| With Blitzy | Review and rework share | `b_review_share` | 0.26 to 0.48 | unchanged | 18.1 months (Q7) to 24.6 months (Q9) |
+| With Blitzy | Delivery reviewer availability | `b_review_hours_day` | 27 to 14 | unchanged | 17.9 months (Q6) to 26.3 months (Q9) |
+| With Blitzy | CRM analyst reviewer availability | `b_review_hours_day_role_3` | 3 to 1 | unchanged | 18.6 months (Q7) to 33.8 months (Q12) |
+| With Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 20.6 months (Q7) to 21.5 months (Q8) |
+| With Blitzy | Technical handoff minimum | `b_handoff_days` | 5 to 15 | unchanged | 20.9 months (Q7) to 21.0 months (Q7) |
 
 Pending `contacts`, `website_partnership` and `website_customer` carry decision effort only under DEC-01. Customer data remains in scope regardless.
 
@@ -246,10 +254,10 @@ INT-07 and INT-08 also carry decision effort only. M-03 requires accepted eviden
 
 | Conditional input | Approach | Incremental estimate and finishes (low / base / high rates) |
 | --- | --- | --- |
-| DEC-01 includes all three candidates in migration | Without Blitzy | +~600 hours; M-03 5.1 months; M-09 20.7 months (Q7) / +~1,050 hours; M-03 5.1 months; M-09 20.9 months (Q7) / +~1,800 hours; M-03 5.1 months; M-09 20.9 months (Q7) |
-| DEC-01 includes all three candidates in migration | With Blitzy | +~350 hours; M-03 4.9 months; M-09 21.9 months (Q8) / +~650 hours; M-03 4.9 months; M-09 22.3 months (Q8) / +~1,100 hours; M-03 4.9 months; M-09 23.0 months (Q8) |
-| INT-07 and INT-08 are both retained | Without Blitzy | +~250 hours; M-03 5.2 months; M-09 19.3 months (Q7) / +~400 hours; M-03 5.3 months; M-09 19.4 months (Q7) / +~700 hours; M-03 5.4 months; M-09 19.4 months (Q7) |
-| INT-07 and INT-08 are both retained | With Blitzy | +~150 hours; M-03 5.1 months; M-09 21.4 months (Q8) / +~250 hours; M-03 5.2 months; M-09 21.5 months (Q8) / +~450 hours; M-03 5.5 months; M-09 21.8 months (Q8) |
+| DEC-01 includes all three candidates in migration | Without Blitzy | +~600 hours; M-03 5.4 months; M-09 20.4 months (Q7) / +~1,050 hours; M-03 5.4 months; M-09 20.6 months (Q7) / +~1,800 hours; M-03 5.4 months; M-09 20.8 months (Q7) |
+| DEC-01 includes all three candidates in migration | With Blitzy | +~350 hours; M-03 4.8 months; M-09 21.6 months (Q8) / +~650 hours; M-03 4.8 months; M-09 22.1 months (Q8) / +~1,100 hours; M-03 4.8 months; M-09 22.7 months (Q8) |
+| INT-07 and INT-08 are both retained | Without Blitzy | +~250 hours; M-03 5.5 months; M-09 19.2 months (Q7) / +~400 hours; M-03 5.6 months; M-09 19.3 months (Q7) / +~700 hours; M-03 5.8 months; M-09 19.6 months (Q7) |
+| INT-07 and INT-08 are both retained | With Blitzy | +~150 hours; M-03 5.0 months; M-09 21.1 months (Q8) / +~250 hours; M-03 5.1 months; M-09 21.2 months (Q8) / +~450 hours; M-03 5.4 months; M-09 21.5 months (Q8) |
 
 Conditional comparisons keep the other inputs at base and add approved-scope work to its dependency paths. Actual scope or additional dependencies require replanning.
 
@@ -262,14 +270,14 @@ Staffing compares average delivery-team FTE across the full elapsed horizon. Rat
 | Scenario | Metric | Planning target | Modeled result | Gap from target |
 | --- | --- | --- | --- | --- |
 | low | P1 elapsed, Without / With | 5× | 1.29× | 3.71× below |
-| low | P2 to P4 elapsed, Without / With | 5× | 1.13× | 3.87× below |
+| low | P2 to P4 elapsed, Without / With | 5× | 1.14× | 3.86× below |
 | low | Average staffing, With / Without | 0.25 | 0.65 | 0.40 above |
-| base | P1 elapsed, Without / With | 5× | 1.00× | 4.00× below |
+| base | P1 elapsed, Without / With | 5× | 1.12× | 3.88× below |
 | base | P2 to P4 elapsed, Without / With | 5× | 0.90× | 4.10× below |
 | base | Average staffing, With / Without | 0.25 | 0.54 | 0.29 above |
-| high | P1 elapsed, Without / With | 5× | 1.00× | 4.00× below |
+| high | P1 elapsed, Without / With | 5× | 1.08× | 3.92× below |
 | high | P2 to P4 elapsed, Without / With | 5× | 0.64× | 4.36× below |
-| high | Average staffing, With / Without | 0.25 | 0.40 | 0.15 above |
+| high | Average staffing, With / Without | 0.25 | 0.42 | 0.17 above |
 
 With Blitzy reaches M-03 later in the high scenario. At M-09 it finishes earlier in low and later in base and high. No scenario reaches a planning target.
 
@@ -300,21 +308,21 @@ Finishes are planning estimates from notice to proceed. Sequence steps are ordin
 
 | Milestone | Step | Finish basis | Without low / base / high | With low / base / high |
 | --- | --- | --- | --- | --- |
-| M-01 | 1 | Authorized proof provision, seven Odoo form outcomes and FSR-01 / FR-005 approvals precede PC-001; after SM-01, classify differences and accept the proof. | 2.2 weeks / 4.3 weeks / 10.0 weeks | 1.7 weeks / 4.3 weeks / 10.0 weeks |
-| M-02 | 2 | Accept all 12 access checks at SM-02 and require BL-021, BL-022 and SM-03 evidence or listed eligible moves before first-pass closure. | 6.1 weeks / 3.0 months / 7.1 months | 5.6 weeks / 12.6 weeks / 9.2 months |
-| **M-03** | 3 | After M-02, close applicable decisions, approve expectations and record Odoo outcomes before comparisons. SM-04 and SM-05 precede BL-024 and SM-06. | **10.0 weeks / 5.1 months / 13.2 months (Q5)** | **9.1 weeks / 4.9 months / 17.7 months (Q6)** |
-| M-04 | 4 | After M-03, complete funded P3 triage and fit dossiers for wave disposition approval; reconcile lead and opportunity work and interim INT-09 through INT-15 forwarding over BL-023. | 4.6 months / 10.9 months / 30.1 months (Q11) | 4.2 months / 12.5 months (Q5) / 47.9 months (Q16) |
-| M-05 | 5 | After M-04, customer authority and all three DEC-01 dispositions are required before Wave 2 starts; accepted customer and partner reconciliation closes it. | 5.4 months / 12.7 months (Q5) / 36.0 months (Q12) | 4.9 months / 14.5 months (Q5) / 56.4 months (Q19) |
-| M-06 | 6 | After M-05 and approval of the retained quoting boundary, accept the quotation handoff. | 5.9 months / 13.7 months (Q5) / 39.5 months (Q14) | 5.3 months / 15.8 months (Q6) / 62.2 months (Q21) |
-| M-07 | 7 | After M-06 and confirmation of channels, accept their target interfaces and remove interim intake forwarding. | 7.2 months / 17.0 months (Q6) / 48.9 months (Q17) | 6.4 months / 19.3 months (Q7) / 77.8 months (Q26) |
-| M-08 | 8 | Join M-07 and shared work started at SM-02; use BL-023 to reconcile the INT-04 reference transition before accepting the full rehearsal. | 7.9 months / 18.3 months (Q7) / 51.6 months (Q18) | 7.0 months / 20.3 months (Q7) / 80.7 months (Q27) |
-| **M-09** | 9 | After M-08 and exception resolution or owner approval, accept the approved dispositions and sandbox evidence for business handoff. | **8.4 months / 19.2 months (Q7) / 53.6 months (Q18)** | **7.4 months / 21.2 months (Q8) / 83.0 months (Q28)** |
-| SM-01 | 1 | Record the seven PC-001 Salesforce outcomes and compare them to the seven recorded Odoo form outcomes after approvals and readiness. | 1.3 weeks / 3.0 weeks / 7.4 weeks | 1.3 weeks / 3.0 weeks / 7.0 weeks |
-| SM-02 | 2 | After FSR-02 to FSR-04 decisions and Odoo evidence, accept all 12 access checks; release cross-cutting work. | 4.3 weeks / 9.1 weeks / 5.5 months | 3.9 weeks / 8.7 weeks / 7.3 months |
-| SM-03 | 2 | Record all 18 non-access first-pass comparisons in the baseline; list any eligible checks moved for undecided rules or missing Odoo outcomes. | 5.6 weeks / 12.2 weeks / 6.8 months | 5.2 weeks / 11.7 weeks / 8.9 months |
-| SM-04 | 3 | Close exception, partner and applicable route cases, including any moved checks; unretained rules require approved retirement. | 9.1 weeks / 4.8 months / 12.4 months (Q5) | 8.3 weeks / 4.6 months / 16.9 months (Q6) |
-| SM-05 | 3 | Reconcile sample data and bridge exchanges after BL-023 and write-back evidence. | 7.8 weeks / 4.0 months / 10.5 months | 7.4 weeks / 4.2 months / 14.4 months (Q5) |
-| SM-06 | 3 | Accept full sample evidence under BL-024 after SM-04 and SM-05; this sign-off closes M-03. | 10.0 weeks / 5.1 months / 13.2 months (Q5) | 9.1 weeks / 4.9 months / 17.7 months (Q6) |
+| M-01 | 1 | Authorized proof provision, seven Odoo form outcomes and FSR-01 / FR-005 approvals precede PC-001; after SM-01, classify differences and accept the proof. | 2.2 weeks / 4.8 weeks / 10.4 weeks | 1.7 weeks / 4.3 weeks / 9.6 weeks |
+| M-02 | 2 | Accept all 12 access checks at SM-02 and require BL-021, BL-022 and SM-03 evidence or listed eligible moves before first-pass closure. | 6.5 weeks / 3.2 months / 7.5 months | 5.6 weeks / 12.2 weeks / 8.5 months |
+| **M-03** | 3 | After M-02, close applicable decisions, approve expectations and record Odoo outcomes before comparisons. SM-04 and SM-05 precede BL-024 and SM-06. | **10.4 weeks / 5.4 months / 13.6 months (Q5)** | **9.1 weeks / 4.8 months / 16.9 months (Q6)** |
+| M-04 | 4 | After M-03, complete funded P3 triage and fit dossiers for wave disposition approval; reconcile lead and opportunity work and interim INT-09 through INT-15 forwarding over BL-023. | 4.7 months / 11.1 months / 30.5 months (Q11) | 4.3 months / 12.2 months (Q5) / 47.1 months (Q16) |
+| M-05 | 5 | After M-04, customer authority and all three DEC-01 dispositions are required before Wave 2 starts; accepted customer and partner reconciliation closes it. | 5.5 months / 12.9 months (Q5) / 36.4 months (Q13) | 4.9 months / 14.3 months (Q5) / 55.6 months (Q19) |
+| M-06 | 6 | After M-05 and approval of the retained quoting boundary, accept the quotation handoff. | 6.1 months / 14.0 months (Q5) / 39.9 months (Q14) | 5.3 months / 15.6 months (Q6) / 61.4 months (Q21) |
+| M-07 | 7 | After M-06 and confirmation of channels, accept their target interfaces and remove interim intake forwarding. | 7.3 months / 16.9 months (Q6) / 49.1 months (Q17) | 6.4 months / 19.0 months (Q7) / 76.9 months (Q26) |
+| M-08 | 8 | Join M-07 and shared work started at SM-02; use BL-023 to reconcile the INT-04 reference transition before accepting the full rehearsal. | 8.0 months / 18.1 months (Q7) / 51.8 months (Q18) | 7.0 months / 20.0 months (Q7) / 80.0 months (Q27) |
+| **M-09** | 9 | After M-08 and exception resolution or owner approval, accept the approved dispositions and sandbox evidence for business handoff. | **8.5 months / 19.1 months (Q7) / 53.9 months (Q18)** | **7.4 months / 20.9 months (Q7) / 82.2 months (Q28)** |
+| SM-01 | 1 | Record the seven PC-001 Salesforce outcomes and compare them to the seven recorded Odoo form outcomes after approvals and readiness. | 1.7 weeks / 3.5 weeks / 8.7 weeks | 1.3 weeks / 3.5 weeks / 7.8 weeks |
+| SM-02 | 2 | After FSR-02 to FSR-04 decisions and Odoo evidence, accept all 12 access checks; release cross-cutting work. | 4.3 weeks / 10.4 weeks / 6.0 months | 3.9 weeks / 10.0 weeks / 7.7 months |
+| SM-03 | 2 | Record all 18 non-access first-pass comparisons in the baseline; list any eligible checks moved for undecided rules or missing Odoo outcomes. | 6.1 weeks / 3.0 months / 7.2 months | 5.2 weeks / 11.3 weeks / 8.2 months |
+| SM-04 | 3 | Close exception, partner and applicable route cases, including any moved checks; unretained rules require approved retirement. | 9.6 weeks / 5.0 months / 12.8 months (Q5) | 8.3 weeks / 4.5 months / 16.1 months (Q6) |
+| SM-05 | 3 | Reconcile sample data and bridge exchanges after BL-023 and write-back evidence. | 8.7 weeks / 4.2 months / 10.1 months | 7.8 weeks / 3.8 months / 12.4 months (Q5) |
+| SM-06 | 3 | Accept full sample evidence under BL-024 after SM-04 and SM-05; this sign-off closes M-03. | 10.4 weeks / 5.4 months / 13.6 months (Q5) | 9.1 weeks / 4.8 months / 16.9 months (Q6) |
 
 ### Active staffing peaks
 
@@ -322,39 +330,39 @@ Average partner FTE includes waits. Active peak FTE is the simultaneous total at
 
 | Approach | Scenario | Average FTE | Peak FTE | Active work at peak | Platform | Data | CRM | Parity | Leads | Review hours/day at peak / cap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Without Blitzy | low | 11.1 | 33.5 | step 4 + cross-cutting | 10.5 | 8.8 | 5.7 | 5.9 | 2.6 | 23.8 / 26.0 |
-| Without Blitzy | base | 9.1 | 29.5 | step 4 + cross-cutting | 9.2 | 8.3 | 4.8 | 4.9 | 2.4 | 0.0 / 21.0 |
-| Without Blitzy | high | 6.7 | 24.4 | step 4 + cross-cutting | 7.8 | 7.0 | 4.0 | 3.7 | 1.8 | 0.0 / 16.0 |
-| With Blitzy | low | 7.2 | 21.2 | step 4 + cross-cutting | 6.8 | 5.7 | 3.7 | 3.5 | 1.6 | 20.0 / 27.0 |
-| With Blitzy | base | 4.9 | 14.4 | step 2 + cross-cutting | 4.5 | 3.5 | 1.9 | 2.9 | 1.5 | 13.3 / 20.0 |
-| With Blitzy | high | 2.7 | 12.1 | step 6 + cross-cutting | 4.2 | 3.5 | 2.2 | 1.5 | 0.7 | 6.7 / 14.0 |
+| Without Blitzy | low | 11.0 | 36.7 | step 4 + cross-cutting | 11.9 | 8.8 | 6.6 | 6.0 | 3.4 | 23.8 / 26.0 |
+| Without Blitzy | base | 9.2 | 32.2 | step 4 + cross-cutting | 9.8 | 7.7 | 5.5 | 5.9 | 3.4 | 19.0 / 21.0 |
+| Without Blitzy | high | 6.6 | 26.5 | step 4 + cross-cutting | 8.6 | 6.5 | 4.4 | 4.7 | 2.3 | 13.3 / 16.0 |
+| With Blitzy | low | 7.2 | 26.1 | step 4 + cross-cutting | 7.7 | 5.7 | 4.5 | 5.9 | 2.4 | 20.0 / 27.0 |
+| With Blitzy | base | 5.0 | 21.2 | step 4 + cross-cutting | 6.5 | 5.5 | 2.3 | 4.6 | 2.3 | 13.3 / 20.0 |
+| With Blitzy | high | 2.8 | 16.3 | step 4 + cross-cutting | 4.3 | 4.3 | 2.2 | 4.4 | 1.2 | 6.7 / 14.0 |
 
 ### Base staffing windows
 
-Hours are raw allocation inputs. Average FTE includes waits; active peak FTE is the largest staffed demand in that individual window. Peaks in different windows need not coincide.
+Hours are raw allocation inputs. Active working days count only intervals with positive delivery labor. Average FTE includes waits; active peak FTE is the largest staffed demand in that individual window. Peaks in different windows need not coincide.
 
 | Approach | Window | Start | Finish | Active working days | Allocated hours (raw) | Average FTE | Active peak FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Without Blitzy | 1 | Notice to proceed | 4.3 weeks | 10.6 | 671.7 | 5.5 | 12.6 |
-| Without Blitzy | 2 | 4.3 weeks | 3.0 months | 29.7 | 2,163.7 | 8.6 | 20.0 |
-| Without Blitzy | 3 | 3.0 months | 5.1 months | 30.8 | 2,205.2 | 8.2 | 20.0 |
-| Without Blitzy | 4 | 5.1 months | 10.9 months | 108.1 | 7,088.8 | 9.9 | 26.3 |
-| Without Blitzy | 5 | 10.9 months | 12.7 months (Q5) | 24.9 | 1,809.9 | 8.2 | 26.4 |
-| Without Blitzy | 6 | 12.7 months (Q5) | 13.7 months (Q5) | 16.3 | 1,193.7 | 8.9 | 26.5 |
-| Without Blitzy | 7 | 13.7 months (Q5) | 17.0 months (Q6) | 54.3 | 3,774.5 | 9.4 | 26.3 |
-| Without Blitzy | 8 | 17.0 months (Q6) | 18.3 months (Q7) | 12.0 | 420.0 | 2.6 | 6.5 |
-| Without Blitzy | 9 | 18.3 months (Q7) | 19.2 months (Q7) | 13.5 | 478.0 | 4.1 | 6.5 |
-| Without Blitzy | Cross-cutting | 9.1 weeks | 10.3 months | 93.6 | 2,090.7 | 2.0 | 3.9 |
-| With Blitzy | 1 | Notice to proceed | 4.3 weeks | 13.7 | 408.4 | 3.4 | 6.7 |
-| With Blitzy | 2 | 4.3 weeks | 12.6 weeks | 32.5 | 1,210.3 | 5.0 | 11.4 |
-| With Blitzy | 3 | 12.6 weeks | 4.9 months | 33.8 | 1,241.2 | 4.9 | 11.2 |
-| With Blitzy | 4 | 4.9 months | 12.5 months (Q5) | 149.6 | 4,404.2 | 4.7 | 11.4 |
-| With Blitzy | 5 | 12.5 months (Q5) | 14.5 months (Q5) | 32.6 | 1,063.3 | 4.2 | 11.5 |
-| With Blitzy | 6 | 14.5 months (Q5) | 15.8 months (Q6) | 21.1 | 700.4 | 4.3 | 11.5 |
-| With Blitzy | 7 | 15.8 months (Q6) | 19.3 months (Q7) | 63.5 | 2,216.8 | 5.1 | 11.5 |
-| With Blitzy | 8 | 19.3 months (Q7) | 20.3 months (Q7) | 10.8 | 278.0 | 2.2 | 5.2 |
-| With Blitzy | 9 | 20.3 months (Q7) | 21.2 months (Q8) | 12.6 | 328.6 | 3.0 | 5.2 |
-| With Blitzy | Cross-cutting | 8.7 weeks | 8.7 months | 79.8 | 1,265.9 | 1.5 | 2.9 |
+| Without Blitzy | 1 | Notice to proceed | 4.8 weeks | 11.1 | 671.7 | 4.9 | 15.0 |
+| Without Blitzy | 2 | 4.8 weeks | 3.2 months | 28.1 | 2,163.7 | 8.2 | 21.0 |
+| Without Blitzy | 3 | 3.2 months | 5.4 months | 28.7 | 2,205.2 | 8.0 | 21.0 |
+| Without Blitzy | 4 | 5.4 months | 11.1 months | 108.1 | 7,088.8 | 9.9 | 29.0 |
+| Without Blitzy | 5 | 11.1 months | 12.9 months (Q5) | 25.0 | 1,810.0 | 8.0 | 29.0 |
+| Without Blitzy | 6 | 12.9 months (Q5) | 14.0 months (Q5) | 16.3 | 1,193.7 | 8.7 | 29.0 |
+| Without Blitzy | 7 | 14.0 months (Q5) | 16.9 months (Q6) | 47.4 | 3,774.5 | 10.4 | 29.0 |
+| Without Blitzy | 8 | 16.9 months (Q6) | 18.1 months (Q7) | 12.0 | 420.0 | 2.8 | 8.0 |
+| Without Blitzy | 9 | 18.1 months (Q7) | 19.1 months (Q7) | 13.5 | 478.0 | 3.8 | 8.0 |
+| Without Blitzy | Cross-cutting | 10.4 weeks | 10.5 months | 93.6 | 2,090.7 | 2.1 | 7.0 |
+| With Blitzy | 1 | Notice to proceed | 4.3 weeks | 14.4 | 408.4 | 3.3 | 9.0 |
+| With Blitzy | 2 | 4.3 weeks | 12.2 weeks | 29.2 | 1,210.3 | 5.4 | 13.0 |
+| With Blitzy | 3 | 12.2 weeks | 4.8 months | 33.3 | 1,241.2 | 5.0 | 13.0 |
+| With Blitzy | 4 | 4.8 months | 12.2 months (Q5) | 149.5 | 4,404.2 | 4.8 | 19.0 |
+| With Blitzy | 5 | 12.2 months (Q5) | 14.3 months (Q5) | 32.7 | 1,063.3 | 4.1 | 19.0 |
+| With Blitzy | 6 | 14.3 months (Q5) | 15.6 months (Q6) | 21.1 | 700.4 | 4.3 | 19.0 |
+| With Blitzy | 7 | 15.6 months (Q6) | 19.0 months (Q7) | 63.5 | 2,216.8 | 5.2 | 19.0 |
+| With Blitzy | 8 | 19.0 months (Q7) | 20.0 months (Q7) | 10.8 | 278.0 | 2.2 | 7.0 |
+| With Blitzy | 9 | 20.0 months (Q7) | 20.9 months (Q7) | 12.6 | 328.6 | 2.9 | 7.0 |
+| With Blitzy | Cross-cutting | 10.0 weeks | 8.8 months | 79.8 | 1,265.9 | 1.6 | 5.0 |
 
 ## Workstream hours behind the person-hours table
 
@@ -406,26 +414,26 @@ The first-5% allocation is to be verified (OQ-25). It needs approved package siz
 
 [Arithmetic checks](data/arithmetic-check.csv) distinguish missing inputs from mismatches. The modeled figures reconcile across the source tables, refreshed figures and tagged PDF.
 
-| Check | Result | Evidence |
-| --- | --- | --- |
-| Size figures | FAIL | Partly run: Supported counts reconcile to the ledger and documented boundary. Model, field and relationship inventory is missing (OQ-35). |
-| Benchmark phase hours | FAIL | Not run: PC-001 boundaries and same-scope benchmark hours per slice are missing (OQ-38). |
-| Supplied phase basis | FAIL | Not run: No approved sandbox-only phase basis, overlaps or fixed hours were supplied (OQ-45). |
-| Phase and workstream totals | PASS | Compared 204 rounded workstream values, all phase sums and the Markdown tables in six approach/scenario pairs. |
-| Verification pod | PASS | The pod equals P1 plus P2. Base roles: 950, 600, 500, 600, 250 hours. |
-| Phase FTE | PASS | The phase quotient rounds to one decimal; apportioned role tenths total the displayed phase FTE. |
-| Benchmark stage days | FAIL | Not run: Analysis, implementation, verification and total calendar days are missing (OQ-38). |
-| Measured and modeled differences | FAIL | Partly run: Modeled differences and percentages use the displayed operands. Matched benchmark effort and calendar records are missing (OQ-38). |
-| Milestone source agreement | PASS | Program finishes rise in step order and stay within their owning phases. Same-step sample gates follow their prerequisites, not their numerical suffixes. |
-| Scenario order | PASS | Compared all phase totals and milestone finishes inside each approach; scenarios are not confidence intervals. |
-| Approach and scenario roll-up | PASS | Compared each approach and scenario separately. |
-| Fixed and scope-scaled split | PASS | Grouped worksheet cells by phase and effort kind. |
-| Role hours | PASS | Role allocations use 50-hour units. Each phase and all five pod groups add up. |
-| FTE and peak staffing | PASS | Role demand stays within its active staffed envelope; foreground and cross-cutting together use no more than one reviewer pool. |
-| Dependencies and overlap | PASS | Compared phase and milestone inputs, modeled graph finish windows and published gate sources. |
-| Target independence | PASS | Checked ledger operand selection, keeping reference and target kinds out of calculations. |
-| Modeled comparison and numeric publication | PASS | Compared displayed effort, staffing and finishes with the CSVs; recalculated comparison ratios, 304 isolated sweeps and the conditional overlays. |
-| Rendered figure and PDF agreement | PASS | The sources and both refreshed figures agree. The tagged PDF retains all 39 bookmark labels, eight portable CSV links, intact contract identifiers and the same printed schedule figures. |
+| Check | Expected | Actual | Result | Note |
+| --- | --- | --- | --- | --- |
+| Every size figure in the four sections equals the repository's counts | Reconcile sizes against pinned records and source publication | Estate 31,745 / 525; sample add-ons 20,099 / 197; cited boundary 935 / 15; 26 add-ons; 730 rules; 47 sample rules; 24 backlog items; 11.5M / 40,258 reported | FAIL | Partly run: Supported counts reconcile to the ledger and documented boundary. Model, field and relationship inventory is missing (OQ-35). |
+| Each phase's hours equal fixed hours plus slices times rate, with one rate per approach | Benchmark fixed-plus-slice arithmetic when measured | Work-breakdown fixed and scope-scaled estimates are populated instead | FAIL | Not run: PC-001 boundaries and same-scope benchmark hours per slice are missing (OQ-38). |
+| No fixed hours and no Without Blitzy span differ from the phase basis | Compare actual phase basis if supplied | Provisional fixed hours and dependency-based spans only | FAIL | Not run: No approved sandbox-only phase basis, overlaps or fixed hours were supplied (OQ-45). |
+| Phase rows sum to their Total, and workstream hours sum to the same totals | Phase, workstream and Markdown hours reconcile by approach and scenario | Without 12,600 / 21,900 / 39,300; With 7,200 / 13,100 / 24,900 | PASS | Compared 204 rounded workstream values, all phase sums and the Markdown tables in six approach/scenario pairs. |
+| The pod total equals P1 plus P2 With Blitzy | Five pod roles add to P1 plus P2 With Blitzy in each scenario | 1,750 / 2,900 / 5,100 person-hours | PASS | The pod equals P1 plus P2. Base roles: 950, 600, 500, 600, 250 hours. |
+| FTE counts match hours, or no FTE count appears when staffing is not given | Phase and role FTE match displayed effort, phase span and productive capacity | 24 phase and 120 role FTE values | PASS | The phase quotient rounds to one decimal; apportioned role tenths total the displayed phase FTE. |
+| The three stage durations sum to the benchmark days | Sum recorded PC-001 stage and total days | No benchmark calendar record | FAIL | Not run: Analysis, implementation, verification and total calendar days are missing (OQ-38). |
+| Every saving equals its difference, and percentages match the rounded figures | Verify modeled and matched benchmark differences and percentages | Modeled phase, milestone and total differences only | FAIL | Partly run: Modeled differences and percentages use the displayed operands. Matched benchmark effort and calendar records are missing (OQ-38). |
+| Milestone finishes rise in step order, sit inside their phases and match across catalog, chart and comparison | All 45 basis rows preserve gate order and agree with catalog and figure sources | 90 scenario finish values; two catalog views and nine diagram labels; base M-09 step title | PASS | Program finishes rise in step order and stay within their owning phases. Same-step sample gates follow their prerequisites, not their numerical suffixes. |
+| Scenario order | Low <= base <= high for modeled horizon and phase hours and milestone finishes | Both approaches preserve scenario ordering | PASS | Compared all phase totals and milestone finishes inside each approach; scenarios are not confidence intervals. |
+| Approach and scenario workstream totals | Phase total equals all rounded workstream cells | Six independent total comparisons agree | PASS | Compared each approach and scenario separately. |
+| Fixed and scope-scaled split | Each phase and its workstream effort kinds reconcile | 24 fixed and scope-scaled phase splits | PASS | Grouped worksheet cells by phase and effort kind. |
+| Role hours against phase hours | Role hours sum to phase hours, and P1 plus P2 role totals form the pod | 120 phase role-hour allocations | PASS | Role allocations use 50-hour units. Each phase and all five pod groups add up. |
+| FTE from hours, months and capacity | Phase and average FTE follow displayed effort, span and productive capacity; active peaks stay within both rosters and one shared review pool | 24 phase FTE, 120 additive role FTE and six active peaks; base peaks 32.2 Without Blitzy and 21.2 With Blitzy | PASS | Integrated 6,046 staffed or idle intervals. No role, roster or reviewer ceiling was exceeded. |
+| Finish dependencies and overlaps | P1 ends at M-01; P3 estate fit follows M-03; waves are sequential; shared work runs from SM-02 and joins before M-08 | 90 modeled milestone finishes and 1,668 node timings respect the gate graph | PASS | The milestone register agrees with the replay. No foreground work crosses its predecessor gate; shared work uses its reserved roster. |
+| Independence from target ratios | Targets and wider references are not calendar or effort operands | Only measured or scope operands and provisional planning assumptions feed the replay | PASS | Targets are applied only after independent schedules and staffing are calculated. |
+| Modeled differences, comparison targets and cross-form numeric cells | Replay outcomes agree with the source tables and chart labels; base and sensitivity arithmetic use the same rules | Six baseline projections, nine comparison ratios, 446 isolated approach/input pairs and 14 conditional cases | PASS | Corresponding milestones, staffing and reviewer sensitivities agree across the basis, Document 5 and chart sources. |
+| Rendered figure and PDF publication agreement | Agreement of the two milestone figures and printed schedule values with their sources | Both milestone figures and the printed schedule values match their sources | PASS | The program grid and milestone sequence match their milestone sources. The printed schedule values match the implementation plan. |
 
 ## Questions for human judgment
 

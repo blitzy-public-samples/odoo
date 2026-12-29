@@ -7,25 +7,25 @@ flowchart LR
 
     subgraph g1["Sample"]
         direction TB
-        m01["M-01: Proof comparison complete<br/>Without Blitzy: 4.3 weeks<br/>With Blitzy: 4.3 weeks"]:::sample
-        m02["M-02: First pass complete<br/>Without Blitzy: 3.0 months<br/>With Blitzy: 12.6 weeks"]:::sample
-        m03["M-03: First project complete<br/>Without Blitzy: 5.1 months<br/>With Blitzy: 4.9 months"]:::anchorSample
+        m01["M-01: Proof comparison complete<br/>Without Blitzy: 4.8 weeks<br/>With Blitzy: 4.3 weeks"]:::sample
+        m02["M-02: First pass complete<br/>Without Blitzy: 3.2 months<br/>With Blitzy: 12.2 weeks"]:::sample
+        m03["M-03: First project complete<br/>Without Blitzy: 5.4 months<br/>With Blitzy: 4.8 months"]:::anchorSample
         m01 --> m02 --> m03
     end
 
     subgraph g2["Capability waves I"]
         direction TB
-        m04["M-04: Lead and opportunity wave accepted<br/>Without Blitzy: 10.9 months<br/>With Blitzy: 12.5 months (Q5)"]:::program
-        m05["M-05: Customer and partner wave accepted<br/>Without Blitzy: 12.7 months (Q5)<br/>With Blitzy: 14.5 months (Q5)"]:::program
-        m06["M-06: Quotation handoff accepted<br/>Without Blitzy: 13.7 months (Q5)<br/>With Blitzy: 15.8 months (Q6)"]:::program
+        m04["M-04: Lead and opportunity wave accepted<br/>Without Blitzy: 11.1 months<br/>With Blitzy: 12.2 months (Q5)"]:::program
+        m05["M-05: Customer and partner wave accepted<br/>Without Blitzy: 12.9 months (Q5)<br/>With Blitzy: 14.3 months (Q5)"]:::program
+        m06["M-06: Quotation handoff accepted<br/>Without Blitzy: 14.0 months (Q5)<br/>With Blitzy: 15.6 months (Q6)"]:::program
         m04 --> m05 --> m06
     end
 
     subgraph g3["Capability waves II and handoff"]
         direction TB
-        m07["M-07: Confirmed channels accepted<br/>Without Blitzy: 17.0 months (Q6)<br/>With Blitzy: 19.3 months (Q7)"]:::program
-        m08["M-08: Shared data and access accepted<br/>Without Blitzy: 18.3 months (Q7)<br/>With Blitzy: 20.3 months (Q7)"]:::program
-        m09["M-09: Business accepts CRM handoff<br/>Without Blitzy: 19.2 months (Q7)<br/>With Blitzy: 21.2 months (Q8)"]:::anchorProgram
+        m07["M-07: Confirmed channels accepted<br/>Without Blitzy: 16.9 months (Q6)<br/>With Blitzy: 19.0 months (Q7)"]:::program
+        m08["M-08: Shared data and access accepted<br/>Without Blitzy: 18.1 months (Q7)<br/>With Blitzy: 20.0 months (Q7)"]:::program
+        m09["M-09: Business accepts CRM handoff<br/>Without Blitzy: 19.1 months (Q7)<br/>With Blitzy: 20.9 months (Q7)"]:::anchorProgram
         m07 --> m08 --> m09
     end
     g1 --> g2 --> g3
