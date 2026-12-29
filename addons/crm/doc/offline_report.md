@@ -105,17 +105,21 @@ See the [exact-pin widget comparisons](offline_pull_request.md#exact-pin-widget-
 
 Worker-served offline boots use saved scoped menus. Secure online pages that `startWebClient` marks as owner-backed use scoped menus if they have a trusted shell identity. Other pages keep their ordinary menu path without opening the scoped cache. Both paths clear their menus when the local owner ends.
 
-The connected page keeps the stock eager GET without a custom header or bootstrap property. A warm start shows saved menus first. After showing a changed native reply, the service saves it in the background under `{debug, db, uid}` while the captured epoch still holds. An identical reply or explicit reload writes nothing.
+The stock bootstrap starts the GET to `/web/webclient/load_menus` and gives the menu service its JSON promise. Neither the proof header nor the CRM shell adapter ships. A warm start shows valid saved menus first. After showing a changed native reply, the service can save it in `webclient_menu` under `{debug, db, uid}` while the captured epoch is active. An identical reply or explicit reload writes nothing.
 
-The GET does not name the session that produced it. The owner epoch is the boundary. Another person's online boot ends the old epoch and purges its row. If journal storage is unavailable and the page never established a fence, it can use ordinary live menus without saving them.
+The GET does not name the session that produced it. Another person's online boot ends the old epoch and purges its menu row. If journal storage is unavailable and the page never established an owner fence, it can use ordinary live menus without saving them.
 
-A fresh healthy desktop can save menus for cold launch without a readiness request. When a phone or CRM app first saves menus, the authenticated [readiness snapshot](../controllers/offline.py) supplies the final row. It must match the owner, epoch, debug mode and registry. A late native reply cannot replace that row. Readiness can also refresh it on reconnect.
+A fresh healthy desktop can save menus without a readiness request. On a phone or in the CRM app, the authenticated [readiness snapshot](../controllers/offline.py#L1824-L1838) supplies the final row when menus are first saved. The service checks the owner, epoch, debug mode and registry. A late native reply in the same tab cannot replace that row. Readiness can refresh it on reconnect.
 
-The December 28 focused Chrome run passed `_p1_menu_costs` and the parity write-attribution probe (`probe-smoke.log`). The first upgraded boot saw one stale version read and no stale menu row read. One native GET returned HTTP 200 with no owner header. One menu transaction committed after decode. The next boot hit the cache, made one HTTP 200 GET and wrote nothing. The parity probe credited the first write in the same document as the GET, before the page bound its owner. See `upgrade-menu-events.json` and `warm-menu-events.json`. This was not a P1 run.
+An earlier Chrome review found zero verified menu rows on a fresh healthy desktop, even though Contacts still opened online. That observation predates native boot saves. The [December 29 F1 run](#december-29-further-checks) tested cold launch after online use, not from an empty profile. Before the cut, the run waited for the [saved pipeline and lead inputs to commit](../tests/offline_gate/scenarios.py#L3235-L3257).
+
+#### December 28 native menu probe
+
+The focused Chrome run passed `_p1_menu_costs` and the parity write-attribution probe (`probe-smoke.log`). The first upgraded boot saw one stale version read and no stale menu row read. One native GET returned HTTP 200 with no owner header. One menu transaction committed after decode. The next boot hit the cache, made one HTTP 200 GET and wrote nothing. The parity probe credited the first write in the same document as the GET, before the page bound its owner. See `upgrade-menu-events.json` and `warm-menu-events.json`. This was not a P1 run.
 
 #### Earlier proof header and shell adapter
 
-The runs below predate `45e93da603a`, which removed the `X-Odoo-Menu-Owner` header from `home.py` and the CRM shell adapter that used it. They do not verify the current menu path.
+These runs examined the earlier proof-header path. The delivered change in `a8e642f2d93` removed the `X-Odoo-Menu-Owner` header from `home.py` and the CRM shell adapter that used it. The earlier runs do not verify the native path.
 
 The cost probe passed; the record does not identify its tested revision. It used the large CRM fixture from the pin, updated with `-u crm`. The first upgraded start sent one menu GET. The response returned HTTP 200 with owner proof. Decoding finished 38.7 ms after the request began.
 
@@ -178,9 +182,33 @@ A check has one verdict: **passed** (meets the condition), **failed** (does not 
 
 ### December 29, 2026 final run
 
-The run tested the code in this pull request. It ran the live gate's own operations part by part, in their defined order, not as a single command-line invocation. Each part used its own network namespace. The run used seed 148, committed PostgreSQL 16.16 fixtures, real TCP cuts, Chrome for Testing 152.0.7977.82 and installed-app Chrome 159.0.8154.58. Comparisons used the exact release pin named above.
+This run covers the code recorded in `a8e642f2d93`. It ran the live gate's operations in order, not as a single command-line invocation. Each part used its own network namespace. The run used seed 148, committed PostgreSQL 16.16 fixtures, real TCP cuts, Chrome for Testing 152.0.7977.82 and installed-app Chrome 159.0.8154.58. Comparisons used the exact release pin named above.
 
 The `crm-offline-f7gnzf41` record contains `checkpoints.json`, `primary.json`, `secondary.json`, `further.json`, `P2.json` and `P3.json`. Checkpoints A–D, the primary matrix, S1–S4 and F1–F11 took 14,996 s in total. P2 took 570 s. P3 stopped at its first check.
+
+The December 29 run outputs were not kept, and the fixture databases were dropped. The exact driver, commands, database names, installed module lists and effective server options cannot be recovered. A rerun is needed to record those details.
+
+The settings below come from the gate code at `a8e642f2d93`, not from the run. See [Run setup](#run-setup) for other defaults and the dependent add-on lists.
+
+- **Database names:** `crm_gate_<12 random hex digits>_<label>`.
+- **Server:** `-c` selects the Odoo config. The gate passes `--no-database-list` and an exact `--db-filter` for the named fixtures. It sets a private `--data-dir`, binds to `127.0.0.1` on the reserved base HTTP port and sets the gevent port to base + 1. It passes `--workers 0 --max-cron-threads 0`.
+- **Install:** `-i` names the selected modules, with `--stop-after-init --no-http`. The gate adds `--with-demo` for `crm_only`, `enrichment` and `dependents`. It passes `--skip-auto-install` for `crm_only`, `enrichment` and `gate`, and for `s3` only at initial install.
+- **Module selection:** `crm`, `crm_only` and `s3` select `crm`. `enrichment` adds `crm_iap_enrich` and `crm_livechat`. `gate` uses the reconnect selection in Run setup. `dependents` adds direct and indirect CRM dependents that can be installed.
+
+A focused fixture seeds 48 leads; a large fixture seeds 10,000.
+
+| Check | Fixture preset and size in the code |
+| --- | --- |
+| A | Focused `gate` and `enrichment` for native tests; focused `crm_only` for guard controls. |
+| B, F5 | Focused `crm_only` for phone and desktop checks, including B's native touch tours reused by F5. B's SMS checks start from focused `gate`. |
+| C, F1–F4, F7–F9 | Focused `gate`, including F2's before-update arm. |
+| D, F11 | Focused `crm_only` for the main and readiness control databases. |
+| Primary matrix | Focused `gate` for matrix cells and positional diagnostics; focused `crm_only` for the shared-stage drag control. |
+| Primary probes | G5 uses focused `gate`, `crm_only` and `enrichment`. G6 uses focused `enrichment`; G7 uses focused `gate`. |
+| S1–S4 | S1 uses focused `crm_only`. S2 uses focused `s3` for send restart and focused `gate` for client migration and server update. S3 uses focused `s3` for both owner sets. S4 uses large `gate`. |
+| F6 | Physical devices; no automated fixture. |
+| F10 | Focused `crm_only` for the term and theme checks; large `crm` and `dependents` for desktop rendering parity. |
+| P1, P2 | Large `crm` and `dependents`. |
 
 #### December 29 checkpoints
 
@@ -214,7 +242,7 @@ G1–G3 lack observations from the eight V7 cells and I9. G4 lacks the eight V7 
 #### December 29 secondary checks
 
 - **S1 passed.** A second salesperson edited the lead before and during replay. Each write committed once, tracking kept both authors, and the rep's changes won field by field without a prompt.
-- **S2 passed.** Send restart, client migration and the interrupted server update all passed. After the link returned, the first 25 keys settled in 4.53 s and all 50 in 5.63 s (limit 51.78 s). After the interrupted server update, all 20 changes settled in 3.51 s. See `s2-mid-send.json` and `upgrade-settlement.json` under `reconnection/`.
+- **S2 passed.** Send restart, client migration and the interrupted server update all passed in this run. After the link returned, the first 25 keys settled in 4.53 s and all 50 in 5.63 s (limit 51.78 s). After the interrupted server update, all 20 changes settled in 3.51 s. See `s2-mid-send.json`, `s2-client-migration.json` and `upgrade-settlement.json` under `reconnection/`.
 - **S3 passed.** All seven shared-device and revocation cases passed.
 - **S4 failed.** Each profile used 10,000 leads, a 375×667 viewport, 4× CPU slowdown and 200 edits. Each cold launch began with the link cut. The profiles used a 10 s cut, 36 s of flapping, or a weak link with a 400 ms round trip, 1% loss and 256 kbit/s. See the per-profile `performance.json` files. Peak resident memory (RSS) has no target.
 
@@ -231,7 +259,7 @@ All three profiles eventually drained all edits. Chrome could not attribute ever
 | Check | Verdict | Observation |
 | --- | --- | --- |
 | F1 · Cold launch | **passed** | Desktop and installed Chrome. |
-| F2 · Missing data and refusals | **passed** | Ten cases. |
+| F2 · Missing data and refusals | **passed** | Ten cases: five in phone-sized Chrome and five in degraded desktop Chrome. |
 | F3 · Saved lead context | **passed** | Saved details and history, including gaps and eviction. |
 | F4 · Freshness and queue state | **passed** | Six states. |
 | F5 · Touch layout | **passed** | Both native viewport tours. |
@@ -835,6 +863,10 @@ All 20 original changes stayed pending through the interruption (`interrupted-st
 
 An earlier run took 12.23 s. The report at `23308584f89` records it but does not identify the tested candidate. PostgreSQL again showed CRM update work with the module in `to upgrade`. The updater exited on SIGKILL and the recovery update exited 0. All 20 original keys applied in order after readiness returned with the new hash, leaving 20 tracking values and an empty journal.
 
+**December 27 QA: S2 passed.** On `0e764d051dc`, send restart, client migration and the interrupted server update passed in one run. After the link returned, the first 25 keys retired in 4.60 s and all 50 in 5.85 s. In the update case, all 20 changes settled 4.37 s after reconnection.
+
+QA stopped the gate after the secondary checks. The [December 29 result](#december-29-secondary-checks) supplies the current verdict.
+
 S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The profiles were a 10 s cut, 36 s of flapping at 2–10 s intervals, and a weak link with a 400 ms round trip, 1% loss and 256 kbit/s. Only the weak-only run identifies its tested revision; its artifacts are listed below. Peak resident memory had no pass target.
 
 | Profile | First card (<2 s) | Lead (<1 s) | Label (<200 ms) | Longest confirmed CRM task (≤200 ms) | Drain time / limit | Peak RSS |
@@ -859,8 +891,6 @@ The private run retained `focused-results.json` and `weak/0001-S4-weak/performan
 **Follow-up timings: failed.** With the same viewport, lead count and CPU slowdown, the first card took 3.1 to 3.2 s in fresh tabs under a real cut without restarting Chrome, versus 5.2 to 5.4 s cold (target: under 2 s). The saved lead took 1.8 to 3.3 s, including live replies when connected (target: under 1 s); the weak-link waiting label took 649 ms after Save (target: under 200 ms).
 
 After the first-load handoff stopped the repeated page reads, two runs of the unchanged S4 cut profile took 5.30 s and 5.28 s to show the first card. Chrome recorded `DOMContentLoaded` at 2.89 s and 2.88 s from navigation. The first run opened the saved lead in 2.95 s; the second could not reach the fixture control for that measurement. The waiting label took 341 ms and 304 ms. The first run measured an attributed offline task of at least 312 ms; attribution remained incomplete in both runs. All 200 queued edits drained in 11.02 s and 15.93 s against a 38 s window. Both cuts restored the saved pipeline, but neither met the first-card target. The other S4 profiles were not rerun for this fix.
-
-<a id="current-s4-long-task-evidence-focused-runs"></a>
 
 #### Earlier S4 long-task evidence (focused runs)
 

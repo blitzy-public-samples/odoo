@@ -96,7 +96,7 @@ Ending an epoch withholds its data and removes its usable keys. Inactive owners'
   In `controllers/offline.py`, `_validate_envelope` has nine body lines (897–905) and `_validate_intent` has eight (1056–1063). Envelope checks and the ORM's authorization of company IDs test different things. See the [source volume and reuse record](#source-volume-and-reuse-record).
 - Guarded calls reuse Odoo's dataset and mail handlers, the request user's authority, and `AccessError` and `UserError`. The ordinary routes keep their original signatures and dispatch. The optional button callback falls back to native RPC. Both logout hooks call the original POST after ending local ownership. The new service worker scope reuses the Web script; no second script or external sync package was added.
 - The named additions are same-key resends on existing signals, owner-scoped cached reads and feature telemetry. The legacy ping remains; the harness's time limits are test budgets, not runtime timers. No product manifest, dependency, mail file or dependent add-on file changed in the feature delta. Those facts are not blanket approval of all new fallback or configuration branches.
-- The [stable guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally rejects features and stored schema changes on released branches. REQ-6 names this feature and permits its two additive tables. The [access guideline](../../../skills/odoo-guidelines/guidelines/security.md) explains the default-deny and read-only grant; only `base.group_system` receives either new read grant. A server before `-u crm` kept ordinary online behavior and refused protected dispatch with `not_ready` in the scoped checks. The successful update exit did not make P2 pass.
+- The [stable guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally rejects features and stored schema changes on released branches. REQ-6 names this feature and permits its two additive tables. The [access guideline](../../../skills/odoo-guidelines/guidelines/security.md) explains the default-deny and read-only grant; only `base.group_system` receives either new read grant. A server before `-u crm` kept ordinary online behavior and refused protected dispatch with `not_ready` in the scoped checks. The scoped update exit alone was not evidence for P2.
 
 ### Decisions that govern the evidence
 
@@ -106,7 +106,7 @@ Focused passes do not clear failed or unrun cells on another revision. S2 needs 
 
 ## Release evidence
 
-The [December 29 record](offline_report.md#december-29-2026-final-run) covers the code in this pull request. The gate ran in parts, not in one command-line invocation. Separate suite runs and earlier focused checks do not replace acceptance evidence.
+The [December 29 record](offline_report.md#december-29-2026-final-run) covers the code recorded in `a8e642f2d93`. The gate ran in parts, not in one command-line invocation. Separate suite runs and earlier focused checks do not replace acceptance evidence.
 
 | Gate | Verdict | Review evidence |
 | --- | --- | --- |
@@ -116,11 +116,17 @@ The [December 29 record](offline_report.md#december-29-2026-final-run) covers th
 | Checkpoints A–D | **passed** | [Checkpoint C](offline_report.md#december-29-checkpoints) verified an installed-app launch and scoped worker control in Chrome. This does not verify F6. |
 | Primary reconnect matrix (CL1-F03) | **failed** | [193 passed, 9 failed, 0 not run, 2 inapplicable](offline_report.md#december-29-primary-matrix). Eight V7 cells lacked a supported multi-stage drag; mixed I9 needed that gesture. |
 | G1–G4 and G8 (CL1-F04–F08) | **not run** | [Pass / fail / not run counts](offline_report.md#december-29-primary-matrix): G1 and G2 each 190 / 0 / 9; G3 193 / 0 / 9; G4 190 / 0 / 8; G8 126 / 0 / 5. Missing observations came from V7 or I9. |
+| G5, G6, G7 and G9 | **passed** | [Assertions passed](offline_report.md#december-29-primary-matrix): G5 16/16, G6 5/5, G7 4/4 and G9 9/9. |
 | Whole-browser interruption (QA-B1-F05) | 45 passed, 2 failed | [I5 killed and relaunched Chrome](offline_report.md#december-29-primary-matrix), before forwarding and after commit. The two V7 cells lacked the required gesture; they did not reach replay. |
-| S1–S3: concurrency, interruptions and shared-device isolation | **passed** | [S2](offline_report.md#december-29-secondary-checks) passed send restart, client migration and interrupted server update. The first 25 keys settled in 4.53 s (CL5-F01); all 50 in 5.63 s (CL5-F02); the 20 update changes in 3.51 s (CL5-F03). |
+| S1: concurrent edits | **passed** | [December 29 S1](offline_report.md#december-29-secondary-checks): edits before and during replay committed once each and kept both authors. The rep's edits won without a prompt. |
+| S2: interrupted send and upgrade | **passed** | [December 29 S2](offline_report.md#december-29-secondary-checks) passed send restart, client migration and interrupted server update in one run. The first 25 keys settled in 4.53 s (CL5-F01); all 50 in 5.63 s (CL5-F02); the 20 update changes in 3.51 s (CL5-F03). |
+| S3: shared-device isolation | **passed** | [December 29 S3](offline_report.md#december-29-secondary-checks) passed all seven shared-device and revocation cases. |
 | S4: large-pipeline responsiveness (CL5-F10b) | **failed** | [S4](offline_report.md#december-29-secondary-checks) missed first-card, lead and label targets in all profiles. Only the weak link missed the drain window: 111.17 s against 32 s, with 57 of 200 applied on time (CL5-F07). See [Agreement 9](offline_report.md#limits-that-need-agreement). |
 | S4 peak browser memory (CL5-F06/F08/F09) | Measured; no target | [Peak RSS](offline_report.md#december-29-secondary-checks): 1,876,516,864 bytes on weak, 1,928,257,536 on flapping and 1,822,916,608 on cut. |
-| F1–F5 and F7–F8 | **passed** | [Final observations](offline_report.md#december-29-further-checks) include saved history and eviction (F3). |
+| F1, F4, F5 and F7 | **passed** | [December 29 further checks](offline_report.md#december-29-further-checks): cold launch in desktop and installed Chrome, six freshness and queue states, both native viewport tours and five session endings. |
+| F2: missing data and refusals | **passed** | [December 29 F2](offline_report.md#december-29-further-checks) passed ten cases across phone-sized and degraded desktop Chrome. |
+| F3: saved lead context | **passed** | [December 29 F3](offline_report.md#december-29-further-checks) verified saved details and history, including gaps and eviction. |
+| F8: guard compatibility | **passed** | [December 29 F8](offline_report.md#december-29-further-checks) confirmed that pending work stayed on the guarded path. |
 | F11: observability | **passed** | [All five local checks passed](offline_report.md#december-29-further-checks). |
 | F6: physical installation (QA-B2-F06) | **unverified** | [No Android Chrome or iPhone Safari recordings](offline_report.md#december-29-further-checks). |
 | F9: legacy queue exclusion | **failed** | Five of six [assertions](offline_report.md#december-29-further-checks) passed. IndexedDB returned the legacy CRM row, but it was neither listed nor sent. The partner row synced. |
@@ -141,13 +147,13 @@ Measured bundles grew from 7,787,154 to 8,674,933 bytes in CRM and from 10,648,4
 
 ### Earlier browser follow-up
 
-In the earlier I9 run, 20 entries from 19 variants retired in order within 2.73 seconds of the last restore, against a 51.78-second limit. The dependent move used the new lead ID, one priority webhook fired, and each of the three creates added one enrichment trigger.
+The earlier I9 diagnostic used a model call in place of the required drag. It retired 20 entries from 19 variants in order within 2.73 seconds of the last restore, against a 51.78-second limit. The dependent move used the new lead ID, one priority webhook fired, and each of the three creates added one enrichment trigger. The diagnostic does not replace the [December 29 I9 failure](offline_report.md#december-29-primary-matrix).
 
-The earlier I0 phone comparison failed after creation notices for the two grants shifted later message IDs. One stage sample also differed in duration tracking. The current code suppresses those notices only for the two grants during CRM loading, as recorded in the [decision log](offline_decision_log.md). The final I0 results are in the [reconnect matrix](offline_report.md#checkpoints-and-primary-gate).
+The earlier I0 phone comparison failed after creation notices for the two grants shifted later message IDs. One stage sample also differed in duration tracking. The current code suppresses those notices only for the two grants during CRM loading, as recorded in the [decision log](offline_decision_log.md). See the [December 29 matrix](offline_report.md#december-29-primary-matrix) for the current verdicts.
 
 F1 passed on desktop and in the installed app on `faec2fb05bd` (`gate-smoke11`). Both restored saved list and Kanban pages and opened three lead histories after relaunch without a connection. Each passed five fallback cases. F3 passed its 66-message history, gap, replacement and eviction checks. Two earlier checks read the chatter before it finished rendering. The same rerun passed all six F4 checks, all seven S3 cases and the [focused shared-view and replay cases](offline_report.md#supporting-runs-not-replacements-for-acceptance).
 
-F2 passed on phone-class and degraded desktop Chrome. Each run checked 12 controls, protected Won, the unsafe edit, pre-upgrade refusal, and a held lead read. The browser showed the connection helper and Back before the proxy forwarded the read. After release, the requested form rendered. The two supplemental Hoot commands timed out before reporting a case outcome; the F1 and F2 verdicts come from the real browser runs.
+F2 passed on phone-class and degraded desktop Chrome. Each run checked 12 controls, protected Won, the unsafe edit, pre-upgrade refusal, and a held lead read. The browser showed the connection helper and Back before the proxy forwarded the read. After release, the requested form rendered. The two supplemental Hoot commands timed out before reporting any case outcomes. The earlier F1 and F2 passes came from the real browser runs described here.
 
 | Earlier working-tree change | Requirement | Source at that checkpoint |
 | --- | --- | --- |
@@ -255,8 +261,8 @@ The worker fixtures in [offline_scope.test.js](../../web/static/tests/core/offli
 | Legacy queue startup can receive no IndexedDB list. The pin calls `.map` on that result. | The feature’s claimed-model filter also expected a list. The touched consumer keeps the last list and does not replay or publish from a retired mount. The storage wrapper is unchanged. |
 | CRB1-F05: claimed legacy rows are returned by the native bulk read | Declined a legacy queue rewrite under Minimal Change (Changes to existing code). The pinned format has no model metadata outside the JSON string. Rekeying old rows would still read them, and dropping the queue would lose unclaimed work. The plugin decodes only the top-level model selector for claimed rows; it does not parse their payload, list them, copy them to the journal or send them. Unclaimed replay and the shared wrapper stay unchanged. F9 still fails the native no-read condition. |
 | FE1-F14: two stock menu timeouts | Both [unchanged cases](#pinned-menu-cases) passed in the exact-pin selection and timed out in the branch's focused run. They also failed in the [December 29 desktop Web suite](offline_report.md#december-29-suite-results). The client neither reads nor writes the legacy rows they expect. These failures block P3 independently of ancestry. |
-| MENU-01: first-start desktop menu request count (REC-2) | The December 28 [focused probe](offline_report.md#scoped-menu-reply-evidence) saw one stock eager GET with no owner header on each boot. The first boot read one stale version, skipped the old menu row and wrote once after decode. The next boot hit the cache and wrote nothing. This was not a P1 run. |
-| MENU-03: menu controller outside the frozen file map | **Closed.** [`home.py`](../../web/controllers/home.py) matches the exact pin and the assigned base again. The proof header and the CRM render hook are gone. |
+| MENU-01: first-start desktop menu request count (REC-2) | The [earlier proof path](#earlier-menu-proof-hook-trace) sent two GETs on first start. The [adapter](#earlier-first-start-menu-fetch-trace) cut that to one by asking for proof on the eager GET. The separate [December 28 native probe](offline_report.md#december-28-native-menu-probe) saw one stock GET without an owner header on each boot. On the first boot it read one stale version, skipped the old menu row and recorded one write after decode. The next boot hit the cache and wrote nothing. This was not a P1 run. |
+| MENU-03: menu controller outside the frozen file map | **Closed.** [`home.py`](../../web/controllers/home.py) and the [bootstrap template](../../web/views/webclient_templates.xml) match the exact pin and the assigned base. The proof header and the CRM render hook are gone. |
 | QA-A1-F03: blanket refusal when stock `sms` is installed | Declined. AAP §§0.5.2 and 0.9.2 require supported actions on the combined registry. `base_automation` installs `sms`. AAP §0.6.2 read literally would refuse notes when stock `sms` is installed. The guard admits only the traced stock pass-through hooks. It still refuses SMS notification types, SMS actions, automation that sets `message_type` to `sms`, notes posted as SMS, and untraced overrides, including the hook reached by activity feedback. |
 | Pinned desktop Hoot timing flakes: `@web/webclient/navbar` “can adapt with 'more' menu sections behavior” (extra adapt step); `@web/webclient/clickbot` “clickbot show rpc error when an error dialog is detected” (dialog clock one second later); `@web/webclient/barcode/barcode_scanner` “Barcode scanner crop overlay” (wait for the crop icon). | Paired focused runs reproduced all three on the pre-feature base. Reported, not fixed under Minimal Change: none of these paths contains feature code. |
 | [Hoot lock mock](../../web/static/lib/hoot/mock/navigator.js): `MockLockManager.request` calls the callback but resolves to `undefined` without waiting for a promise the callback returns. A native Web Locks request resolves with the callback's result, waiting for a returned promise to settle. | Reported, not fixed. The mock matches the pin byte for byte. The WIP - Minimal Change 2 pre-existing-defect clause and AAP §§0.8.2 and 0.10.5 leave this test infrastructure unchanged. |
@@ -312,7 +318,7 @@ The report locators below are relative to the checkpoint's review and QA archive
 | `qa/testing/o001_6574fe970116944f.md:136,211` | Pinned mobile hotkey-sharing test `8cddc32b` has an existing TODO for the record-selector wait; the branch and pin both recorded one TODO, not a pass or a skip. | Reported. AAP §0.9.1/P3 and Rule 5 prohibit changing the existing test or its disposition. |
 | `cr/feedback/o012_628737c032bba1dd-first-start-menu-fetch.md:60`; `qa/feedback/o002_a845a9ef8f3d3408.md:83,857` (startup, PB-1) | After integration, QA saw a mock menu response without owner proof and noted a generic teardown issue after startup failed. An earlier proposal would change the shared Hoot mock server for menu tests. | Reported the teardown issue and left shared test infrastructure unchanged under AAP §0.9.1/P3 and Rule 5. The menu fix stayed in production menu code. Four new CRM suites fixed their own fixtures without bypassing owner proof. The cited desktop and mobile Hoot runs passed without touching the shared mock. |
 | `qa/feedback/o002_a845a9ef8f3d3408.md:858,872` (MSF-3) | The stock language override puts the language in the menu URL path instead of the query string. Chrome recorded one HTTP 404 on warm startup, with no retry or cache write. The verified menu stayed visible. | Reported the inherited defect. Rule 5 leaves it unchanged; INV-7 and AAP §0.9.1/P1 require the pinned request. |
-| `qa/feedback/o002_a845a9ef8f3d3408.md:859` (REC-2 scope) | QA verified the menu request change after upgrading only CRM on a database with the stock shell. The adapter requires the stock assignment that starts the menu fetch. | Declined changing Web-only shells or custom or stale templates that lack that assignment. Rule 5 and AAP §§0.6.6 and 0.8.1–0.8.2 limit the change to the stock CRM-installed shell. |
+| `qa/feedback/o002_a845a9ef8f3d3408.md:859` (REC-2 scope) | QA tested the earlier proof adapter after upgrading only CRM on a database with the stock shell. That adapter relied on the stock assignment that starts the menu fetch. | Declined extending the adapter to Web-only shells or custom or stale templates under Rule 5 and AAP §§0.6.6 and 0.8.1–0.8.2. The delivered code no longer uses the adapter. |
 | `cr/review/o001_207a5e0a52d58841.md:265` (P01); `cr/review/o002_573fdac60812732e.md:280` (P02); `qa/testing/o003_22a90c11730f88f7.md:173` (PD2) | Proposed using the old unscoped menu key or altering the pinned fixtures to clear their failures. The two cases pass at the pin and fail on the branch. | Declined fallback, fixture changes and skips under AAP §§0.5.3, 0.6.4 and 0.9.1/P3 and Rule 5. The two cases are regressions, not inherited nonpasses; P3 remains blocked. |
 | `qa/testing/o001_3691a6d1ca908295.md:187`; `qa/testing/o001_c2340179caad633c.md:193`; `qa/testing/o003_765e1214cc01a7f3.md:99,226` | Matched stock UI observations: Plugins modal lets Tab reach background controls; team tooltip can obscure its menu and consume Escape; facet removal is not in the normal Tab order; the activity toggle has no name. Small targets, pale placeholders, stock form-label warnings, narrow Settings and Discuss clipping, and the neutral fallback's inherited controls and offline favicon were also noted. | Reported, not fixed. Rule 5 and AAP §§0.5.4, 0.6.6 and 0.10.5 preserve the standard views and neutral fallback. New controls are judged separately. |
 | `qa/testing/o000_0a0fce394d1ad002.md:274–282`; `qa/testing/o000_bdcd20ddaa319043.md:342–344` | Public installer startup fails on both pin and branch in the matched 91-module fixture. A CRM-only pin fixture rendered the page. | Reported as configuration-dependent, not as a new failure or proof of installation. Rule 5 and AAP §§0.5.4, 0.8.2 and 0.9.4/F6 preserve the shared installer and require real devices. |
@@ -520,7 +526,7 @@ This PR description uses section ranges instead of line offsets so the inventory
 | `addons/web/static/src/webclient/menus/menu_service.js` | `-1 +1`; `-2,0 +3,19`; `-4,2 +22,0`; `-48,4 +66,6`; `-52,0 +73,104` | REQ-4, INV-4, D4 · Mixed: use the shared menu store, choose scope from the starting shell, and track the active owner until teardown. |
 | `addons/web/static/src/webclient/menus/menu_service.js` | `-10,3 +27,3`; `-14,2 +31,2`; `-17,2 +34,2`; `-21 +38` | REQ-1/4/5, INV-4/7, D4 · Outside §0.7.1: hold the stock eager promise from startup. Reuse it on the first load and send the ordinary GET on reload. |
 | `addons/web/static/src/webclient/menus/menu_service.js` | `-28 +45`; `-36 +53`; `-46 +63,2`; `-82 +329`; `-93 +340` | REQ-1/4, INV-4/7, D4 · Outside §0.7.1: start with empty menus, handle missing entries, and stop app changes and menu actions at owner end. |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `-54,8 +178,44`; `-64,0 +225,67`; `-66 +293,12`; `-68,4 +306,13`; `-88,2 +335`; `-90,0 +337` | REQ-1/4/5, INV-4/7, D4 · Mixed: read valid saved menus first and save a changed native boot reply under the captured epoch after showing it. `prepareOfflineSnapshot` checks the authenticated owner, debug mode, registry and epoch; its snapshot can supersede the native save. Explicit reload does not write. Offline startup requires saved menus. |
+| `addons/web/static/src/webclient/menus/menu_service.js` | `-54,8 +178,44`; `-64,0 +225,67`; `-66 +293,12`; `-68,4 +306,13`; `-88,2 +335`; `-90,0 +337` | REQ-1/4/5, INV-4/7, D4 · Mixed: show valid saved menus first. Save a changed native boot reply after showing it, under the captured active epoch. `prepareOfflineSnapshot` checks the authenticated owner, debug mode, registry and epoch. Its snapshot supplies the final row when a phone tab or the CRM app first saves menus. It can refresh the row on reconnect. Explicit reload does not write. Offline startup requires saved menus. |
 | `addons/web/static/src/webclient/user_menu/user_menu_items.js` | `-12,0 +13`; `-123 +124,2`; `-125,0 +128`; `-127 +130` | REQ-4, INV-4, D16 · User-menu logout: end the offline owner around the existing logout request. |
 | `addons/web/static/tests/core/autocomplete.test.js` | `-17 +17`; `-162,0 +163,34` | REQ-7, INV-7 · Outside path map; restored from the pin: import the stock signal and restore the case for selection during a pending search. |
 
@@ -559,8 +565,8 @@ Each added file has one hunk against the assigned base. Its range covers the who
 | `addons/crm/controllers/offline.py` | 1–1903 | REQ-2/3/4/5/7, INV-3/4/5 · Server: guarded routes, readiness, metrics and worker endpoint. Admit only the listed stock SMS hooks on ordinary notification paths. Refuse SMS-specific or untraced paths. |
 | `addons/crm/doc/offline_dashboard.json` | 1–216 | REQ-7/8 · Documents: Grafana template for the required local signals. |
 | `addons/crm/doc/offline_decision_log.md` | 1–528 | REQ-8 · Documents: alternatives, reasons, risks and deviations. Includes the cache database lock (line 198), the phone's separate older-message request (line 294) and the saved-history pager (line 448). |
-| `addons/crm/doc/offline_pull_request.md` | 1–2880 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
-| `addons/crm/doc/offline_report.md` | 1–1027 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
+| `addons/crm/doc/offline_pull_request.md` | 1–2933 | REQ-8 · Documents: hunk and prose evidence, reported defects and declines. |
+| `addons/crm/doc/offline_report.md` | 1–1057 | REQ-8 · Documents: capabilities, external paths, data changes, evidence and limits. |
 | `addons/crm/doc/offline_traceability.md` | 1–226 | REQ-4/6/8 · Documents: map persisted records and keys in both directions. |
 | `addons/crm/models/crm_offline_journal.py` | 1–17 | REQ-3/6, INV-3/6 · CRM server: journal sequence fence. |
 | `addons/crm/models/crm_offline_operation.py` | 1–150 | REQ-3/6/7, INV-3 · CRM server: unique operation ledger, retention and metric queries. |
@@ -661,13 +667,13 @@ The table records the December 27, 2026 menu patch, including its startup repair
 | [`webclient_templates.xml`](../../web/views/webclient_templates.xml) | 294 (1) | REQ-4/5, INV-4/7, D4 · Restore the stock eager JSON promise. The full template blob equals the exact pin. |
 | [Stock menu cases](../../web/static/tests/webclient/menu_service.test.js) | No hunks | REQ-7 · The fixture blob equals the exact pin. Its two failures are not waived. |
 
-The [scoped evidence](offline_report.md#scoped-menu-reply-evidence) records two GETs on the first start and one on warm starts for that patch. The [next revision](#earlier-first-start-menu-fetch-trace) checked proof on the eager reply, so a stock CRM first start needed only one GET. `45e93da603a` then removed the proof header and closed MENU-03. The [decision log](offline_decision_log.md) explains the current menu design.
+The [December 27 evidence](offline_report.md#earlier-proof-header-and-shell-adapter) records two GETs on the first start and one on warm starts for that patch. The [later proof adapter](#earlier-first-start-menu-fetch-trace) checked proof on the first reply, so a stock CRM first start needed only one GET. The [delivered menu path](offline_report.md#scoped-menu-reply-evidence) keeps the single stock eager GET without the proof header or adapter.
 
 The harness at that revision matched the verified menu cache write to the GET that supplied it (`parity.py:112,243,471,2226–2263`). The upgrade probe closed the restored tab before the upgraded server started. It then checked owner proof, the cache write and the warm start (`run_gate.py:1011–1018,1113–1145,1196–1234`).
 
 ### Earlier first-start menu fetch trace
 
-This trace compares an earlier working tree with checkpoint `11afa7e881f`, not the release pin. `45e93da603a` later removed the adapter, the proof header and their tests; see [Modified paths](#modified-paths) for the current menu hunks. Each row records one hunk from `git diff --unified=0 --diff-algorithm=minimal 11afa7e881f`. Negative ranges refer to the checkpoint; positive ranges refer to that working tree. The [earlier menu trace](#earlier-menu-proof-hook-trace) describes a different patch.
+This historical trace compares the proof adapter's working tree with checkpoint `11afa7e881f`, not the release pin. Each row records one hunk from `git diff --unified=0 --diff-algorithm=minimal 11afa7e881f`. Negative ranges refer to the checkpoint; positive ranges refer to that working tree. See [Modified paths](#modified-paths) for the delivered menu hunks. The [earlier menu trace](#earlier-menu-proof-hook-trace) covers the two-GET patch.
 
 | Path | Hunk range | Requirement or defect · integration point |
 | --- | --- | --- |
@@ -696,7 +702,9 @@ This trace compares an earlier working tree with checkpoint `11afa7e881f`, not t
 | [`addons/web/static/tests/core/offline/offline_store_scoping.test.js`](../../web/static/tests/core/offline/offline_store_scoping.test.js) | `-1756,4 +1878,6` | REQ-7, INV-4, D4 · The retired-owner cases add an opted-in warm start alongside the existing cache-hit and cache-miss cases. |
 | [`addons/web/static/tests/core/offline/offline_store_scoping.test.js`](../../web/static/tests/core/offline/offline_store_scoping.test.js) | `-1773,0 +1898,3` | REQ-7, INV-4, D4 · The opted-in case starts the eager fetch before testing whether a late reply can publish or write after owner end. |
 
-In that revision, the adapter applied only on CRM-installed databases and only to rendered bootstrap responses with the stock eager code. It left the bare `&lang` suffix unchanged. Custom or stale templates without that code kept their existing path. [`home.py`](../../web/controllers/home.py), the stored [bootstrap template](../../web/views/webclient_templates.xml), and the shared [Hoot mock](../../web/static/tests/_framework/mock_server/mock_server.js) had no checkpoint hunks. The proof header stayed in Home (MENU-03). The [menu evidence](offline_report.md#scoped-menu-reply-evidence) records the native probe separately from these earlier results.
+The earlier adapter changed the rendered bootstrap on CRM databases only when it found the stock eager fetch. Custom or stale templates without that fetch kept their ordinary path. The adapter left the bare `&lang` suffix unchanged. [`home.py`](../../web/controllers/home.py), the stored [bootstrap template](../../web/views/webclient_templates.xml) and the shared [Hoot mock](../../web/static/tests/_framework/mock_server/mock_server.js) had no checkpoint hunks.
+
+The proof header was still in Home (MENU-03). The loader could raise “Menu reply has no owner proof” or “Menu reply belongs to a different owner”. The delivered code in `a8e642f2d93` removed the adapter, the header and both diagnostics. The [December 28 native probe](offline_report.md#december-28-native-menu-probe) is separate from these earlier results.
 
 ### Pipeline and acceptance source notes
 
@@ -1029,7 +1037,7 @@ An override changes only the named scores; its excerpt is the worst instance of 
 
 ### Technical inventory: documents and dashboard
 
-This inventory describes earlier copies. See [the final document blobs](#technical-text-source-volume-record-and-design-rows) for the current locations. Git blob IDs identify the earlier copies reviewed: report `7d3013e47c7fec9874a5464fa8838d942619f7d7`, decision log `4540109a6771cdfccf83578c5c92a5a445cf3612`, dashboard `aa6086ba8ea7dfe01cf19b4a9e55641110a65902` and traceability matrix `2ecc9ae21cfc8dd1e9149dadc200032d0b3829ef`. The [read-invalidation review](#final-technical-prose-evidence-verdicts-and-read-invalidation-mapping) covers S12 and B20.
+This inventory describes earlier copies. See the [final document inventory](#final-document-prose-inventory) for the current locations. Git blob IDs identify the earlier copies reviewed: report `7d3013e47c7fec9874a5464fa8838d942619f7d7`, decision log `4540109a6771cdfccf83578c5c92a5a445cf3612`, dashboard `aa6086ba8ea7dfe01cf19b4a9e55641110a65902` and traceability matrix `2ecc9ae21cfc8dd1e9149dadc200032d0b3829ef`. The [read-invalidation review](#final-technical-prose-evidence-verdicts-and-read-invalidation-mapping) covers S12 and B20.
 
 The earlier PR narrative spans lines 1–984, including the blank line before `## Prose validation` at line 985. Those lines alone hash to Git blob `72702d5d11aa1311fab12ef31a66c87f4896e7b6`. The Markdown extractor found 2,315 narrative text locations. Each range below is inclusive.
 
@@ -1136,13 +1144,13 @@ Use `suite_report.py`'s `_gate_python_prose` on the closing QA blobs. A locator 
 
 ### Source diagnostics beyond the project extractor
 
-This supplement checks added or changed text in the 60 JavaScript and 21 Python paths in the assigned-base diff through `0e764d051dc`. It includes errors, console lines, test failure messages, synthetic error replies and browser code embedded in Python. The project extractor covers translated terms and CLI/report text; a separate syntax scan and source review cover these other message producers and trace arguments back to literals. Every located human message receives profile S (Short-form; V2, V3 and V6 pass), unless an override below says otherwise. The supplemental scan located 307 standalone JavaScript, 40 injected JavaScript and 65 non-gate Python message arguments before exclusions. Source review also followed indirect messages to their definitions. These are source locations, not unique strings or executed cases. Protocol keys, stock quotations, runner control tokens, test operands, and forwarded or interpolated values are not scored as new prose.
+This supplement checks added or changed text in the 60 JavaScript and 21 Python paths in the assigned-base diff through `0e764d051dc`. It includes errors, console lines, test failure messages, synthetic error replies and browser code embedded in Python. The project extractor covers translated terms and CLI/report text; a separate syntax scan and source review cover these other message producers and trace arguments back to literals. Every located human message receives profile S (Short-form; V2, V3 and V6 pass), unless an override below says otherwise. The supplemental scan located 307 standalone JavaScript, 40 injected JavaScript and 65 non-gate Python message arguments before exclusions. Source review also followed indirect messages to their definitions. These are source locations, not unique strings or executed cases. The delivered menu row records the loader at `a8e642f2d93` instead of the earlier QA source. Protocol keys, stock quotations, runner control tokens, test operands, and forwarded or interpolated values are not scored as new prose.
 
 #### Runtime diagnostics
 
 | Source | Locators and context | Score |
 | --- | --- | --- |
-| `addons/web/static/src/webclient/menus/menu_service.js` | `260`: “Menu reply has no owner proof” when a scoped reply returns without the proof. `263`: “Menu reply belongs to a different owner” when the reply identity does not match the captured or shell identity. `301`: “Saved menus are unavailable” when the offline load cannot supply saved menus. | S at all three. Each names a different failure precisely in the menu loader. Keep the errors and their contexts unchanged. The generic fetch error at `66` is stock. |
+| [`addons/web/static/src/webclient/menus/menu_service.js`](../../web/static/src/webclient/menus/menu_service.js) (delivered) | `36`: “Error while fetching menus” on a non-OK direct GET. `303`: “Saved menus are unavailable” when offline startup cannot load or show saved menus. | The direct fetch error is stock. S for the saved-menus error. The two [earlier proof errors](#earlier-first-start-menu-fetch-trace) do not ship. |
 | `addons/web/static/src/service_worker.js` | `32`: “Offline page unavailable” when installation cannot fetch the offline page. | S; names the missing fallback. The `1037` message-type error is inherited. |
 | `addons/crm/static/src/offline/crm_offline_service.js` | `4314`: “Review projection unavailable” when Review cannot get the queue projection. | S. The registration error prefix at `520` is attributed to the pinned `addons/web/static/src/webclient/webclient.js:197`; the appended exception is runtime data. |
 | `addons/crm/static/src/views/` | `crm_form/crm_form.js:89`: “CRM form load retired”; `crm_kanban/crm_kanban_model.js:44`: “CRM kanban load retired”. These exceptions signal that a superseded load cannot publish. | S for each terse internal signal. |
@@ -1297,7 +1305,7 @@ Technical review gives V2, V3, V6 and V7 priority, with V1 and V5 at reduced wei
 
 ### Technical text: menu startup and final evidence
 
-**CLEAN.** This review covers the changed report, decision log, traceability matrix and pull request text. It gives V2, V3, V6 and V7 the most weight and V1 and V5 less. The first pass also scored **CLEAN**, with two soft passages to shorten or split.
+**CLEAN.** This historical review covers the report, decision log, traceability matrix and PR text for the earlier menu proof path. It gives V2, V3, V6 and V7 the most weight and V1 and V5 less. The first pass also scored **CLEAN**, with two soft passages to shorten or split.
 
 | Principles | Final score | Basis |
 | --- | --- | --- |
@@ -1315,7 +1323,7 @@ The sentences revised to merge this text with the later offline fixes also score
 
 ### Technical text: final menu delivery record
 
-**CLEAN.** This Asimov review covers the changed menu evidence and inventory in the report, the PR's menu and audit notes, and the two menu decisions. It does not revise the historical scorecards or release verdicts. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
+**CLEAN.** This historical review covers the report's menu evidence and inventory, the PR's audit notes, and two menu decisions for the proof-header revision. It does not change the release verdicts. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
 
 | Principles | Score | Basis |
 | --- | --- | --- |
@@ -1328,7 +1336,7 @@ No prose violations remain. No rewrites were required by the review.
 
 ### Technical text: eager menu proof and request count
 
-**CLEAN (Technical, Asimov).** The review covers the changed menu text in this review, the report, the decision log and the traceability matrix.
+**CLEAN (Technical, Asimov).** This historical review covers the PR, report, decision log and traceability matrix for the earlier eager proof adapter.
 
 | Principles | Score | Basis |
 | --- | --- | --- |
@@ -2799,7 +2807,9 @@ The technical review uses the Asimov lens. V2, V3, V6 and V7 carry the most weig
 
 ### Technical text: merged menu, suite and scope evidence
 
-This Asimov review covers the text rewritten when the chatter, guard, recovery and gate changes merged: the current scope, MENU-01 and MENU-03, the menu hunk rows and trace introductions, and the P3 suite summary in this PR; the menu evidence, suite records and device limits in the report; and rows S04 and B04 in the traceability matrix. V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. A7 does not apply. On the final read, V1–V12, A1–A6 and A8–A10 pass for every item.
+This historical Asimov review predates [native menu persistence](offline_report.md#scoped-menu-reply-evidence). It covers text from the chatter, guard, recovery and gate merge. In this PR it covers the scope, MENU-01, MENU-03, the menu hunks and traces, and the P3 summary. In the report it covers menu evidence, suite records and device limits. It also covers traceability rows S04 and B04.
+
+V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less. A7 does not apply. On the final read, V1–V12, A1–A6 and A8–A10 passed for every item.
 
 | Text | First pass | Final verdict |
 | --- | --- | --- |
@@ -2877,4 +2887,47 @@ The December 29 draft scored **CLEAN** with two soft findings. The P1 draft scor
 | “The two V7 cells failed for lack of the required gesture, not for loss on restart.” | A8 · Anticipate Reader Questions | “The two V7 cells lacked the required gesture; they did not reach replay.” | Says why these cases provide no restart evidence. |
 | “No pixel differed in all 42 steps of either configuration.” | V6 · Say what you mean | “Rendering matched in all 42 steps of both configurations. Not one unmasked pixel differed.” | Makes clear that every step matched, not just that no pixel differed at every step. |
 
-Final document blobs: report `83bc88111bd1e91110134bea30048423fb35b649`, decision log `c107556d6a46dfab46c0ac0c783a5e0a2cb8868f`, traceability matrix `c28168393dbd8010e35befbb8891eeac75b0803a`, and unchanged dashboard `aa6086ba8ea7dfe01cf19b4a9e55641110a65902`. The pull request narrative spans lines 1–1014, before `## Prose validation` at line 1015. Its blob is `f2619c11673fb08a8e233b916558ed4a44ba82bf`.
+### Technical text: closing verdicts and native menu lineage
+
+**NEEDS WORK → CLEAN.** This review covers the revised release evidence, menu history, delivery inventory, and menu rows in the traceability matrix and decision log. It does not change a test verdict or rescore earlier snapshots. Technical prose uses the Asimov rubric, with V2, V3, V6 and V7 weighted highest. The retained stock error is not new copy; the saved-menus diagnostic passes short-form V2, V3 and V6.
+
+| Principles | Final score | Basis |
+| --- | --- | --- |
+| V2, V3, V6, V7; A1–A3, A8–A10 | Pass | Each check names its run. The menu rows separate live JSON, the tab's owner epoch and the authenticated snapshot. |
+| V1, V4, V5, V8–V12; A4–A6 | Pass | The notes lead with the release verdict and preserve earlier observations without giving them a new verdict. |
+| A7 | Not applicable | No dialogue. |
+
+The first read found the following issues. Unlisted principles passed. No issues remain in the revised passages.
+
+| Draft | Principle | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| “In the earlier I9 run, 20 entries from 19 variants retired in order within 2.73 seconds of the last restore, against a 51.78-second limit.” | A8 · Anticipate Reader Questions (soft) | “The earlier I9 diagnostic used a model call in place of the required drag. It retired 20 entries from 19 variants in order within 2.73 seconds of the last restore, against a 51.78-second limit.” | Explains why the earlier result does not satisfy the acceptance condition. |
+| “Without a verified saved menu or a proved reply, the scoped path cannot publish a menu.” | V6 · Say what you mean (hard) | “Without a verified saved menu, the scoped path can show the native GET's JSON only while the captured owner epoch is active. An authenticated readiness snapshot can supply the saved row but does not publish menus directly.” | Names the authority for live publication and the distinct source of the snapshot. |
+
+### Technical text: run setup, S2 evidence and menu lineage
+
+**NEEDS WORK → CLEAN.** Scope: the December 29 setup note, the December 27 S2 note and the reciprocal menu rows. For technical text, V2, V3, V6 and V7 carry the most weight; V1 and V5 carry less.
+
+| Principles | Final score | Basis |
+| --- | --- | --- |
+| V2, V3, V6, V7; A1–A3, A8–A10 | Pass | The report separates known results from code settings and leads with what a rerun must capture. The matrix names both inputs to the saved menu row. |
+| V1, V4, V5, V8–V12; A4–A6 | Pass | The S2 note keeps the measurements and points to the current verdict. The setup table groups checks that use the same fixture. |
+| A7 | Not applicable | No dialogue. |
+
+| Earlier passage | Principle | Applied rewrite | Why |
+| --- | --- | --- | --- |
+| “To fill these gaps, retrieve the driver and launch records” | V7 · Pity the reader (hard) | “The December 29 run outputs were not kept, and the fixture databases were dropped. The exact driver, commands, database names, installed module lists and effective server options cannot be recovered. A rerun is needed to record those details.” | Tells readers what is missing and what can be recorded on a new run. |
+| “in the checkpoint archive” | V7 · Pity the reader (hard) | “QA stopped the gate after the secondary checks. The December 29 result supplies the current verdict.” | Drops the inaccessible citation and keeps the usable reference. |
+| “**New** owner authority and boot pointer, `J04`; key slots, `J05`; notification pulse, `B14`; worker retirement marker, `B15`; redirect fence and later shell proof, `B18`.” | A8 · Anticipate Reader Questions (soft) | “For the menu cache (`B04`), the shell supplies the database and user for the key, and the active owner record (`J04`) supplies the epoch stamp.” | Names the two inputs where readers look for the owner's downstream uses. |
+
+### Final document prose inventory
+
+The ranges are inclusive. The counts come from the Markdown and dashboard extractors in `suite_report.py`. Each Git blob ID hashes the bytes in its range. The PR range includes the blank line before `## Prose validation` and excludes that heading and the validator record after it.
+
+| Document | Lines | Git blob ID | Text locations |
+| --- | --- | --- | ---: |
+| `offline_report.md` | 1–1057 | `36279084ff9ef6e59efdae58ce20823f7c6d1f26` | 1,819 |
+| `offline_decision_log.md` | 1–528 | `cf3cc66067104bfc7a94ff3d7dc45256a7dc4637` | 2,617 |
+| `offline_traceability.md` | 1–226 | `ce83f1f355ada766aa4214bed5342735344698da` | 328 |
+| `offline_pull_request.md` | 1–1022 | `247f4871e34e541f6a82861f2aad19ea851cc20b` | 2,347 |
+| `offline_dashboard.json` | 1–216 | `aa6086ba8ea7dfe01cf19b4a9e55641110a65902` | 20 |
