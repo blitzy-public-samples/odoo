@@ -79,7 +79,7 @@ Fixed effort covers readiness, environments, runtime setup, governance and closi
 
 Source triage and fit decisions for later waves stay in P1. Their build, contract adaptation, rehearsal and acceptance effort stays with the later phase.
 
-Each cell rounds first: nearest 50 below 10,000 hours and nearest 100 from 10,000 hours. Add printed cells, not unrounded inputs.
+Each cell rounds first: nearest 50 below 10,000 hours and nearest 100 from 10,000 hours. Add printed cells, not unrounded inputs. Sums are not rounded again.
 
 The scenarios use complete assumption sets, not statistical bounds. Adding lows or highs assumes all corresponding drivers move together.
 
@@ -108,18 +108,18 @@ Low assumes simpler fits, fewer rehearsal cycles and ready reviewers. High allow
 
 | Phase | Scenario | Salesforce platform engineers hours / FTE | Data and integration engineers hours / FTE | Odoo CRM analysts hours / FTE | Parity and evidence engineers hours / FTE | Delivery and technical leads hours / FTE | Phase FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| P1 | low | ~587 / 3.3 | ~332 / 1.9 | ~867 / 4.9 | ~433 / 2.5 | ~331 / 1.9 | 14.5 |
-| P2 | low | ~901 / 3.9 | ~583 / 2.5 | ~398 / 1.7 | ~530 / 2.3 | ~238 / 1.1 | 11.5 |
-| P3 | low | ~2,480 / 3.8 | ~2,080 / 3.2 | ~1,360 / 2.1 | ~1,440 / 2.2 | ~640 / 1.0 | 12.3 |
-| P4 | low | ~450 / 0.5 | ~675 / 0.7 | ~203 / 0.2 | ~585 / 0.6 | ~337 / 0.3 | 2.3 |
-| P1 | base | ~886 / 3.1 | ~501 / 1.7 | ~1,309 / 4.6 | ~654 / 2.3 | ~500 / 1.7 | 13.4 |
-| P2 | base | ~1,479 / 3.8 | ~957 / 2.5 | ~653 / 1.7 | ~870 / 2.2 | ~391 / 1.0 | 11.2 |
-| P3 | base | ~4,340 / 3.8 | ~3,640 / 3.1 | ~2,380 / 2.1 | ~2,520 / 2.2 | ~1,120 / 1.0 | 12.2 |
-| P4 | base | ~770 / 0.5 | ~1,155 / 0.7 | ~347 / 0.2 | ~1,001 / 0.6 | ~577 / 0.3 | 2.3 |
-| P1 | high | ~1,369 / 2.4 | ~774 / 1.4 | ~2,023 / 3.5 | ~1,011 / 1.8 | ~773 / 1.3 | 10.4 |
-| P2 | high | ~2,533 / 3.4 | ~1,639 / 2.2 | ~1,118 / 1.5 | ~1,490 / 2.0 | ~670 / 0.9 | 10.0 |
-| P3 | high | ~7,766 / 2.9 | ~6,513 / 2.4 | ~4,258 / 1.6 | ~4,509 / 1.7 | ~2,004 / 0.8 | 9.4 |
-| P4 | high | ~1,370 / 0.4 | ~2,055 / 0.5 | ~617 / 0.2 | ~1,781 / 0.5 | ~1,027 / 0.3 | 1.9 |
+| P1 | low | ~600 / 3.4 | ~350 / 2.0 | ~850 / 4.8 | ~450 / 2.6 | ~300 / 1.7 | 14.5 |
+| P2 | low | ~900 / 3.9 | ~600 / 2.6 | ~400 / 1.7 | ~500 / 2.2 | ~250 / 1.1 | 11.5 |
+| P3 | low | ~2,500 / 3.8 | ~2,050 / 3.2 | ~1,350 / 2.1 | ~1,450 / 2.2 | ~650 / 1.0 | 12.3 |
+| P4 | low | ~450 / 0.5 | ~650 / 0.7 | ~200 / 0.2 | ~600 / 0.6 | ~350 / 0.3 | 2.3 |
+| P1 | base | ~900 / 3.1 | ~500 / 1.8 | ~1,300 / 4.5 | ~650 / 2.3 | ~500 / 1.7 | 13.4 |
+| P2 | base | ~1,500 / 3.9 | ~950 / 2.4 | ~650 / 1.7 | ~850 / 2.2 | ~400 / 1.0 | 11.2 |
+| P3 | base | ~4,350 / 3.8 | ~3,650 / 3.2 | ~2,400 / 2.1 | ~2,500 / 2.2 | ~1,100 / 0.9 | 12.2 |
+| P4 | base | ~750 / 0.4 | ~1,150 / 0.7 | ~350 / 0.2 | ~1,000 / 0.6 | ~600 / 0.4 | 2.3 |
+| P1 | high | ~1,350 / 2.4 | ~800 / 1.4 | ~2,000 / 3.5 | ~1,000 / 1.7 | ~800 / 1.4 | 10.4 |
+| P2 | high | ~2,550 / 3.4 | ~1,650 / 2.2 | ~1,100 / 1.5 | ~1,500 / 2.0 | ~650 / 0.9 | 10.0 |
+| P3 | high | ~7,800 / 2.9 | ~6,500 / 2.4 | ~4,250 / 1.6 | ~4,500 / 1.7 | ~2,000 / 0.8 | 9.4 |
+| P4 | high | ~1,350 / 0.4 | ~2,050 / 0.6 | ~600 / 0.1 | ~1,800 / 0.5 | ~1,050 / 0.3 | 1.9 |
 
 
 | Scenario | Productive hours per FTE-month | Average partner FTE | Concurrent peak FTE | Peak window | Cross-cutting FTE |
@@ -165,18 +165,18 @@ The customer decision wait is identical by step. Neither roadmap books it as del
 
 | Phase | Scenario | Salesforce platform engineers hours / FTE | Data and integration engineers hours / FTE | Odoo CRM analysts hours / FTE | Parity and evidence engineers hours / FTE | Delivery and technical leads hours / FTE | Phase FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| P1 | low | ~334 / 2.1 | ~189 / 1.2 | ~493 / 3.0 | ~246 / 1.5 | ~188 / 1.2 | 9.0 |
-| P2 | low | ~527 / 3.3 | ~341 / 2.1 | ~233 / 1.4 | ~310 / 1.9 | ~139 / 0.9 | 9.6 |
-| P3 | low | ~1,287 / 3.3 | ~1,079 / 2.8 | ~705 / 1.8 | ~747 / 1.9 | ~332 / 0.8 | 10.6 |
-| P4 | low | ~260 / 0.4 | ~390 / 0.6 | ~117 / 0.2 | ~338 / 0.5 | ~195 / 0.3 | 2.0 |
-| P1 | base | ~575 / 1.8 | ~325 / 1.1 | ~850 / 2.7 | ~425 / 1.4 | ~325 / 1.0 | 8.0 |
-| P2 | base | ~833 / 2.6 | ~539 / 1.7 | ~368 / 1.2 | ~490 / 1.6 | ~220 / 0.7 | 7.8 |
-| P3 | base | ~2,418 / 2.5 | ~2,028 / 2.1 | ~1,326 / 1.4 | ~1,404 / 1.4 | ~624 / 0.6 | 8.0 |
-| P4 | base | ~450 / 0.3 | ~675 / 0.5 | ~203 / 0.2 | ~585 / 0.4 | ~337 / 0.2 | 1.6 |
-| P1 | high | ~955 / 1.3 | ~540 / 0.8 | ~1,411 / 1.9 | ~705 / 1.0 | ~539 / 0.7 | 5.7 |
-| P2 | high | ~1,513 / 1.9 | ~979 / 1.3 | ~668 / 0.9 | ~890 / 1.1 | ~400 / 0.5 | 5.7 |
-| P3 | high | ~4,666 / 1.6 | ~3,913 / 1.4 | ~2,558 / 0.9 | ~2,709 / 0.9 | ~1,204 / 0.4 | 5.2 |
-| P4 | high | ~840 / 0.2 | ~1,260 / 0.3 | ~378 / 0.1 | ~1,092 / 0.3 | ~630 / 0.2 | 1.1 |
+| P1 | low | ~300 / 1.9 | ~200 / 1.2 | ~500 / 3.1 | ~250 / 1.6 | ~200 / 1.2 | 9.0 |
+| P2 | low | ~500 / 3.1 | ~350 / 2.2 | ~250 / 1.5 | ~300 / 1.9 | ~150 / 0.9 | 9.6 |
+| P3 | low | ~1,300 / 3.3 | ~1,050 / 2.7 | ~700 / 1.8 | ~750 / 1.9 | ~350 / 0.9 | 10.6 |
+| P4 | low | ~250 / 0.4 | ~400 / 0.6 | ~100 / 0.2 | ~350 / 0.5 | ~200 / 0.3 | 2.0 |
+| P1 | base | ~600 / 1.9 | ~350 / 1.1 | ~850 / 2.7 | ~400 / 1.3 | ~300 / 1.0 | 8.0 |
+| P2 | base | ~850 / 2.7 | ~550 / 1.8 | ~350 / 1.1 | ~500 / 1.6 | ~200 / 0.6 | 7.8 |
+| P3 | base | ~2,400 / 2.5 | ~2,050 / 2.1 | ~1,350 / 1.4 | ~1,400 / 1.4 | ~600 / 0.6 | 8.0 |
+| P4 | base | ~450 / 0.3 | ~650 / 0.5 | ~200 / 0.1 | ~600 / 0.4 | ~350 / 0.3 | 1.6 |
+| P1 | high | ~950 / 1.3 | ~550 / 0.8 | ~1,400 / 1.9 | ~700 / 1.0 | ~550 / 0.7 | 5.7 |
+| P2 | high | ~1,500 / 1.9 | ~1,000 / 1.3 | ~650 / 0.8 | ~900 / 1.2 | ~400 / 0.5 | 5.7 |
+| P3 | high | ~4,700 / 1.6 | ~3,900 / 1.4 | ~2,550 / 0.9 | ~2,700 / 0.9 | ~1,200 / 0.4 | 5.2 |
+| P4 | high | ~850 / 0.2 | ~1,250 / 0.3 | ~350 / 0.1 | ~1,100 / 0.3 | ~650 / 0.2 | 1.1 |
 
 
 | Scenario | Productive hours per FTE-month | Average partner FTE | Concurrent peak FTE | Peak window | Cross-cutting FTE |
@@ -372,11 +372,11 @@ M-01 is only the proposed proof. The minimum BL-001 provision is a provisional f
 
 | First project through M-03 | Low | Base | High |
 | --- | --- | --- | --- |
-| Salesforce platform engineers | ~861 | ~1,408 | ~2,468 |
-| Data and integration engineers | ~530 | ~864 | ~1,519 |
-| Odoo CRM analysts | ~726 | ~1,218 | ~2,079 |
-| Parity and evidence engineers | ~556 | ~915 | ~1,595 |
-| Delivery and technical leads | ~327 | ~545 | ~939 |
+| Salesforce platform engineers | ~800 | ~1,450 | ~2,450 |
+| Data and integration engineers | ~550 | ~900 | ~1,550 |
+| Odoo CRM analysts | ~750 | ~1,200 | ~2,050 |
+| Parity and evidence engineers | ~550 | ~900 | ~1,600 |
+| Delivery and technical leads | ~350 | ~500 | ~950 |
 | **With Blitzy total** | ~3,000 | ~4,950 | ~8,600 |
 | **Without Blitzy same-scope total** | ~5,200 | ~8,200 | ~13,400 |
 
@@ -388,22 +388,23 @@ The first-5% allocation is to be verified (OQ-25). It needs approved package siz
 
 | Check | Result | Evidence |
 | --- | --- | --- |
-| Size figures | FAIL | Partly run: Source and basis counts agree. Document 5 comparison belongs to publication. Complete models, fields and relationships require the customer inventory (OQ-35). |
+| Size figures | FAIL | Partly run: All supported size figures reconcile. Model, field and relationship inventory is missing (OQ-35). |
 | Benchmark phase hours | FAIL | Not run: PC-001 boundaries and same-scope benchmark hours per slice are missing (OQ-38). |
 | Supplied phase basis | FAIL | Not run: No approved sandbox-only phase basis, overlaps or fixed hours were supplied (OQ-45). |
-| Phase and workstream totals | PASS | Recalculated each rounded workstream cell and grouped by phase and approach. |
-| Verification pod | PASS | Summed role hours in P1 and P2 against the same phase totals. |
-| Phase FTE | PASS | Compared the computed FTEs and the displayed phase role totals. |
+| Phase and workstream totals | PASS | Rebuilt 228 rounded workstream values and compared all printed phase and workstream amounts in both forms. |
+| Verification pod | PASS | Pod rows match both forms; base roles are 1,450, 900, 1,200, 900 and 500 hours. |
+| Phase FTE | PASS | Computed FTE from ledger hours and durations. Additive role tenths reconcile in Markdown and PDF. |
 | Benchmark stage days | FAIL | Not run: Analysis, implementation, verification and total calendar days are missing (OQ-38). |
 | Measured savings | FAIL | Not run: Matched benchmark effort and calendar records are missing (OQ-38). |
-| Milestone publication agreement | FAIL | Partly run: Basis identities, step order and containment agree. Document 5, figure and PDF comparison belongs to publication. |
+| Milestone publication agreement | PASS | Compared phase bounds, gate IDs, order, exact register exits and scenario finishes. The step grid retains steps 1 to 9 and the With Blitzy base M-09 finish. |
 | Scenario order | PASS | Checked both approaches across all scenarios. |
 | Approach and scenario roll-up | PASS | Compared columns separately for low, base and high. |
 | Fixed and scope-scaled split | PASS | Checked assignment by each workstream and effort kind. |
-| Role hours | PASS | Assigned integer hours by largest remainder. |
-| FTE and peak staffing | PASS | Checked additive role tenths and the concurrent step envelope with cross-cutting. |
-| Dependencies and overlap | PASS | Verified sample ordering, sequential wave gates, and longest path join at M-08. |
+| Role hours | PASS | Used largest remainder with ties in phase CSV column order. Pod role sums equal P1 plus P2. |
+| FTE and peak staffing | PASS | Phase and role tenths match publication; basis peaks use the concurrent step envelope with cross-cutting. |
+| Dependencies and overlap | PASS | Replayed named cell equations, staffed and review paths, gate waits and the longest-path join at M-08. |
 | Target independence | PASS | Only numeric scope, measurements and explicit planning assumptions feed the model; workstream and phase ratios vary. |
+| Modeled comparison and numeric publication | PASS | Compared each printed number by table, row and field; ratios and differences use the shared modeled scope and are not benchmark savings. |
 
 ## Questions for human judgment
 

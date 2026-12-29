@@ -1,21 +1,36 @@
 ---
-title: Program milestone gate order under both approaches
+title: Program milestone gate order and base finish estimates under both approaches
 ---
-flowchart TB
-    accTitle: Program milestone gate order under both approaches
-    accDescr: Arrows show the order in which gates close, not when work starts.
+flowchart LR
+    accTitle: Program milestone gate order and base finish estimates under both approaches
+    accDescr: Arrows show gate order. Labels give base planning estimates from notice to proceed.
 
-    m01["M-01: Proof comparison complete"]:::sample
-    m02["M-02: First pass complete"]:::sample
-    m03["M-03: First project complete"]:::sample
-    m04["M-04: Lead and opportunity wave accepted"]:::program
-    m05["M-05: Customer and partner wave accepted"]:::program
-    m06["M-06: Quotation handoff accepted"]:::program
-    m07["M-07: Confirmed channels accepted"]:::program
-    m08["M-08: Shared data and access accepted"]:::program
-    m09["M-09: Business accepts CRM handoff"]:::program
+    subgraph g1["Sample"]
+        direction TB
+        m01["M-01: Proof comparison complete<br/>Without Blitzy: 10.0 weeks<br/>With Blitzy: 10.9 weeks"]:::sample
+        m02["M-02: First pass complete<br/>Without Blitzy: 4.0 months<br/>With Blitzy: 3.6 months"]:::sample
+        m03["M-03: First project complete<br/>Without Blitzy: 5.4 months<br/>With Blitzy: 5.0 months"]:::anchorSample
+        m01 --> m02 --> m03
+    end
 
-    m01 --> m02 --> m03 --> m04 --> m05 --> m06 --> m07 --> m08 --> m09
+    subgraph g2["Capability waves I"]
+        direction TB
+        m04["M-04: Lead and opportunity wave accepted<br/>Without Blitzy: 8.6 months<br/>With Blitzy: 7.9 months"]:::program
+        m05["M-05: Customer and partner wave accepted<br/>Without Blitzy: 10.8 months<br/>With Blitzy: 9.3 months"]:::program
+        m06["M-06: Quotation handoff accepted<br/>Without Blitzy: 11.9 months<br/>With Blitzy: 10.2 months"]:::program
+        m04 --> m05 --> m06
+    end
+
+    subgraph g3["Capability waves II and handoff"]
+        direction TB
+        m07["M-07: Confirmed channels accepted<br/>Without Blitzy: 14.6 months (Q5)<br/>With Blitzy: 12.8 months (Q5)"]:::program
+        m08["M-08: Shared data and access accepted<br/>Without Blitzy: 15.5 months (Q6)<br/>With Blitzy: 13.6 months (Q5)"]:::program
+        m09["M-09: Business accepts CRM handoff<br/>Without Blitzy: 16.3 months (Q6)<br/>With Blitzy: 14.3 months (Q5)"]:::anchorProgram
+        m07 --> m08 --> m09
+    end
+    g1 --> g2 --> g3
 
     classDef sample fill:#E69F00,stroke:#333333,color:#111111
     classDef program fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef anchorSample fill:#E69F00,stroke:#333333,stroke-width:2px,color:#111111,font-weight:bold
+    classDef anchorProgram fill:#0072B2,stroke:#333333,stroke-width:2px,color:#FFFFFF,font-weight:bold
