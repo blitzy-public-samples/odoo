@@ -111,6 +111,7 @@ The scenarios use complete assumption sets, not statistical bounds. Adding lows 
 
 Low assumes simpler fits, fewer rehearsal cycles and ready reviewers. High allows harder fits, more reconciliation, leaner available capacity and longer approvals.
 
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
 
 | Phase | Scenario | Span from notice | Phase duration | Fixed hours | Scope-scaled hours | Person-hours | FTE | Milestones |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -131,6 +132,7 @@ Low assumes simpler fits, fewer rehearsal cycles and ready reviewers. High allow
 
 **M-03 effort range, planning estimate:** ~3,100 to ~8,400 person-hours (base ~5,000).
 
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
 
 | Phase | Scenario | Salesforce platform engineers hours / FTE | Data and integration engineers hours / FTE | Odoo CRM analysts hours / FTE | Parity and evidence engineers hours / FTE | Delivery and technical leads hours / FTE | Phase FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -159,6 +161,7 @@ A ready task takes one lane for at least its scheduling weight times the provisi
 
 The customer decision wait is identical by step. Neither roadmap books it as delivery effort.
 
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
 
 | Phase | Scenario | Span from notice | Phase duration | Fixed hours | Scope-scaled hours | Person-hours | FTE | Milestones |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -179,6 +182,7 @@ The customer decision wait is identical by step. Neither roadmap books it as del
 
 **M-03 effort range, planning estimate:** ~1,800 to ~5,150 person-hours (base ~2,900).
 
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
 
 | Phase | Scenario | Salesforce platform engineers hours / FTE | Data and integration engineers hours / FTE | Odoo CRM analysts hours / FTE | Parity and evidence engineers hours / FTE | Delivery and technical leads hours / FTE | Phase FTE |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -227,40 +231,42 @@ After review, each roster shares every remaining role rate equally among its adm
 
 Each row changes one assumption from low to high with all other inputs at base. The pool sweep treats all five role ceilings as one proportional availability change. Each base role ceiling is multiplied by the override divided by the base aggregate. This represents more or less time from the same reviewer roster, with no change in review mix. The CRM-only sweep changes only the CRM ceiling. Hours and finishes are separate effects.
 
-| Approach | Assumption | Input ID | Low to high inputs | Change in M-09 hours | M-09 finish |
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
+
+| Approach | Assumption | M-09 finish | Change in M-09 hours | Low to high inputs | Input ID |
 | --- | --- | --- | --- | --- | --- |
-| Without Blitzy | Estate rule fit | `i_estate_fit` | 2.5 to 6 | +~2,400 | 18.4 months (Q7) to 20.3 months (Q7) |
-| Without Blitzy | Estate acceptance evidence | `i_estate_evidence` | 2 to 5.2 | +~2,300 | 18.8 months (Q7) to 19.8 months (Q7) |
-| Without Blitzy | Rule closeout | `i_estate_build` | 0.8 to 2.75 | +~1,400 | 19.0 months (Q7) to 19.6 months (Q7) |
-| Without Blitzy | Custom implementation blocks | `i_custom` | 65 to 155 | +~1,400 | 19.1 months (Q7) to 19.6 months (Q7) |
-| Without Blitzy | Wave task minimum | `i_wave_task_days` | 7 to 17 | unchanged | 18.6 months (Q7) to 21.9 months (Q8) |
-| Without Blitzy | Sample task minimum | `i_sample_task_days` | 3 to 8 | unchanged | 18.1 months (Q7) to 20.7 months (Q7) |
-| Without Blitzy | Review and rework share | `i_review_share` | 0.15 to 0.3 | unchanged | 17.8 months (Q6) to 22.0 months (Q8) |
-| Without Blitzy | Delivery reviewer availability | `i_review_hours_day` | 26 to 16 | unchanged | 18.2 months (Q7) to 21.7 months (Q8) |
-| Without Blitzy | CRM analyst reviewer availability | `i_review_hours_day_role_3` | 4 to 2 | unchanged | 19.2 months (Q7) to 22.7 months (Q8) |
-| Without Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 18.8 months (Q7) to 19.6 months (Q7) |
-| Without Blitzy | Technical handoff minimum | `i_handoff_days` | 7 to 18 | unchanged | 19.1 months (Q7) to 19.4 months (Q7) |
-| With Blitzy | Estate rule fit | `b_estate_fit` | 1.4 to 4.4 | +~2,000 | 19.5 months (Q7) to 23.1 months (Q8) |
-| With Blitzy | Estate acceptance evidence | `b_estate_evidence` | 1.25 to 3.6 | +~1,600 | 20.2 months (Q7) to 22.2 months (Q8) |
-| With Blitzy | Rule closeout | `b_estate_build` | 0.5 to 1.7 | +~800 | 20.6 months (Q7) to 21.6 months (Q8) |
-| With Blitzy | Custom implementation blocks | `b_custom` | 30 to 84 | +~800 | 20.6 months (Q7) to 21.5 months (Q8) |
-| With Blitzy | Wave task minimum | `b_wave_task_days` | 3 to 9 | unchanged | 20.8 months (Q7) to 21.2 months (Q8) |
-| With Blitzy | Sample task minimum | `b_sample_task_days` | 1.8 to 5 | unchanged | 20.8 months (Q7) to 21.8 months (Q8) |
-| With Blitzy | Review and rework share | `b_review_share` | 0.26 to 0.48 | unchanged | 18.2 months (Q7) to 24.7 months (Q9) |
-| With Blitzy | Delivery reviewer availability | `b_review_hours_day` | 27 to 14 | unchanged | 18.0 months (Q6) to 26.3 months (Q9) |
-| With Blitzy | CRM analyst reviewer availability | `b_review_hours_day_role_3` | 3 to 1 | unchanged | 18.7 months (Q7) to 34.1 months (Q12) |
-| With Blitzy | Productive hours per FTE-month | `productive_hours` | 135 to 110 | unchanged | 20.6 months (Q7) to 21.6 months (Q8) |
-| With Blitzy | Technical handoff minimum | `b_handoff_days` | 5 to 15 | unchanged | 20.9 months (Q7) to 21.1 months (Q8) |
-| Without Blitzy | Shared early preparation share | `xc_early_share` | 20% to 35% | unchanged | 19.2 months (Q7) to 19.2 months (Q7) |
-| Without Blitzy | Shared post-fit prerequisites share | `xc_prerequisite_share` | 15% to 35% | unchanged | 19.2 months (Q7) to 19.2 months (Q7) |
-| Without Blitzy | Wave 2 entry packet share | `wave2_entry_governance_share` | 25% to 60% | unchanged | 19.2 months (Q7) to 19.2 months (Q7) |
-| Without Blitzy | Wave 2 standard bundles, no directories | `w2_decl` | 3 to 7 | +~100 | 19.2 months (Q7) to 19.2 months (Q7) |
-| Without Blitzy | Technical exception-closure share of mixed handoff work | `handoff_exception_share` | 35% to 75% | unchanged | 19.2 months (Q7) to 19.2 months (Q7) |
-| With Blitzy | Shared early preparation share | `xc_early_share` | 20% to 35% | unchanged | 20.9 months (Q7) to 20.9 months (Q7) |
-| With Blitzy | Shared post-fit prerequisites share | `xc_prerequisite_share` | 15% to 35% | unchanged | 20.9 months (Q7) to 20.9 months (Q7) |
-| With Blitzy | Wave 2 entry packet share | `wave2_entry_governance_share` | 25% to 60% | unchanged | 20.9 months (Q7) to 20.9 months (Q7) |
-| With Blitzy | Wave 2 standard bundles, no directories | `w2_decl` | 3 to 7 | unchanged | 20.9 months (Q7) to 21.0 months (Q7) |
-| With Blitzy | Technical exception-closure share of mixed handoff work | `handoff_exception_share` | 35% to 75% | unchanged | 20.9 months (Q7) to 20.9 months (Q7) |
+| Without Blitzy | Estate rule fit | 18.4 months (Q7) to 20.3 months (Q7) | +~2,400 | 2.5 to 6 | `i_estate_fit` |
+| Without Blitzy | Estate acceptance evidence | 18.8 months (Q7) to 19.8 months (Q7) | +~2,300 | 2 to 5.2 | `i_estate_evidence` |
+| Without Blitzy | Rule closeout | 19.0 months (Q7) to 19.6 months (Q7) | +~1,400 | 0.8 to 2.75 | `i_estate_build` |
+| Without Blitzy | Custom implementation blocks | 19.1 months (Q7) to 19.6 months (Q7) | +~1,400 | 65 to 155 | `i_custom` |
+| Without Blitzy | Wave task minimum | 18.6 months (Q7) to 21.9 months (Q8) | unchanged | 7 to 17 | `i_wave_task_days` |
+| Without Blitzy | Sample task minimum | 18.1 months (Q7) to 20.7 months (Q7) | unchanged | 3 to 8 | `i_sample_task_days` |
+| Without Blitzy | Review and rework share | 17.8 months (Q6) to 22.0 months (Q8) | unchanged | 0.15 to 0.3 | `i_review_share` |
+| Without Blitzy | Delivery reviewer availability | 18.2 months (Q7) to 21.7 months (Q8) | unchanged | 26 to 16 | `i_review_hours_day` |
+| Without Blitzy | CRM analyst reviewer availability | 19.2 months (Q7) to 22.7 months (Q8) | unchanged | 4 to 2 | `i_review_hours_day_role_3` |
+| Without Blitzy | Productive hours per FTE-month | 18.8 months (Q7) to 19.6 months (Q7) | unchanged | 135 to 110 | `productive_hours` |
+| Without Blitzy | Technical handoff minimum | 19.1 months (Q7) to 19.4 months (Q7) | unchanged | 7 to 18 | `i_handoff_days` |
+| With Blitzy | Estate rule fit | 19.5 months (Q7) to 23.1 months (Q8) | +~2,000 | 1.4 to 4.4 | `b_estate_fit` |
+| With Blitzy | Estate acceptance evidence | 20.2 months (Q7) to 22.2 months (Q8) | +~1,600 | 1.25 to 3.6 | `b_estate_evidence` |
+| With Blitzy | Rule closeout | 20.6 months (Q7) to 21.6 months (Q8) | +~800 | 0.5 to 1.7 | `b_estate_build` |
+| With Blitzy | Custom implementation blocks | 20.6 months (Q7) to 21.5 months (Q8) | +~800 | 30 to 84 | `b_custom` |
+| With Blitzy | Wave task minimum | 20.8 months (Q7) to 21.2 months (Q8) | unchanged | 3 to 9 | `b_wave_task_days` |
+| With Blitzy | Sample task minimum | 20.8 months (Q7) to 21.8 months (Q8) | unchanged | 1.8 to 5 | `b_sample_task_days` |
+| With Blitzy | Review and rework share | 18.2 months (Q7) to 24.7 months (Q9) | unchanged | 0.26 to 0.48 | `b_review_share` |
+| With Blitzy | Delivery reviewer availability | 18.0 months (Q6) to 26.3 months (Q9) | unchanged | 27 to 14 | `b_review_hours_day` |
+| With Blitzy | CRM analyst reviewer availability | 18.7 months (Q7) to 34.1 months (Q12) | unchanged | 3 to 1 | `b_review_hours_day_role_3` |
+| With Blitzy | Productive hours per FTE-month | 20.6 months (Q7) to 21.6 months (Q8) | unchanged | 135 to 110 | `productive_hours` |
+| With Blitzy | Technical handoff minimum | 20.9 months (Q7) to 21.1 months (Q8) | unchanged | 5 to 15 | `b_handoff_days` |
+| Without Blitzy | Shared early preparation share | 19.2 months (Q7) to 19.2 months (Q7) | unchanged | 20% to 35% | `xc_early_share` |
+| Without Blitzy | Shared post-fit prerequisites share | 19.2 months (Q7) to 19.2 months (Q7) | unchanged | 15% to 35% | `xc_prerequisite_share` |
+| Without Blitzy | Wave 2 entry packet share | 19.2 months (Q7) to 19.2 months (Q7) | unchanged | 25% to 60% | `wave2_entry_governance_share` |
+| Without Blitzy | Wave 2 standard bundles, no directories | 19.2 months (Q7) to 19.2 months (Q7) | +~100 | 3 to 7 | `w2_decl` |
+| Without Blitzy | Technical exception-closure share of mixed handoff work | 19.2 months (Q7) to 19.2 months (Q7) | unchanged | 35% to 75% | `handoff_exception_share` |
+| With Blitzy | Shared early preparation share | 20.9 months (Q7) to 20.9 months (Q7) | unchanged | 20% to 35% | `xc_early_share` |
+| With Blitzy | Shared post-fit prerequisites share | 20.9 months (Q7) to 20.9 months (Q7) | unchanged | 15% to 35% | `xc_prerequisite_share` |
+| With Blitzy | Wave 2 entry packet share | 20.9 months (Q7) to 20.9 months (Q7) | unchanged | 25% to 60% | `wave2_entry_governance_share` |
+| With Blitzy | Wave 2 standard bundles, no directories | 20.9 months (Q7) to 21.0 months (Q7) | unchanged | 3 to 7 | `w2_decl` |
+| With Blitzy | Technical exception-closure share of mixed handoff work | 20.9 months (Q7) to 20.9 months (Q7) | unchanged | 35% to 75% | `handoff_exception_share` |
 
 Pending `contacts`, `website_partnership` and `website_customer` carry decision effort only under DEC-01. Customer data remains in scope regardless.
 
@@ -346,6 +352,8 @@ Finishes are planning estimates from notice to proceed. Sequence steps are ordin
 ### Active staffing peaks
 
 Average partner FTE includes waits. Active peak FTE is the simultaneous total at the busiest staffed interval. Role tenths are rounded independently in this peak table.
+
+Swipe left for more columns, or focus the table with Tab and press Right Arrow.
 
 | Approach | Scenario | Average FTE | Peak FTE | Active work at peak | Platform | Data | CRM | Parity | Leads | Review hours/day at peak / cap |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
