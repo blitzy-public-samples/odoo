@@ -1,0 +1,34 @@
+---
+title: Proposed CRM application containers
+---
+flowchart TB
+    subgraph sf["Salesforce sandbox org"]
+        direction LR
+        ui["Salesforce Lightning UI"]:::target
+        automation["Declarative automation"]:::target
+        runtime["Proposed custom runtime"]:::target
+        records[("Standard CRM records")]:::target
+
+        ui --> automation
+        ui --> records
+        automation --> records
+        automation --> runtime
+        runtime --> records
+    end
+
+    bridge["Coexistence bridge: typed contracts, current JSON-2"]:::target
+    evidence["Verification and evidence tooling"]:::support
+
+    subgraph odoo["Proposed retained Odoo scope"]
+        direction LR
+        business["Odoo business systems"]:::current
+        channels["Odoo channels"]:::current
+    end
+
+    sf <--> bridge
+    bridge <--> odoo
+    sf -.->|Sandbox outcomes| evidence
+
+    classDef target fill:#FFFFFF,stroke:#0072B2,stroke-width:2px,color:#111111;
+    classDef current fill:#FFFFFF,stroke:#E69F00,stroke-width:2px,color:#111111;
+    classDef support fill:#FFFFFF,stroke:#BBBBBB,stroke-width:2px,color:#111111;

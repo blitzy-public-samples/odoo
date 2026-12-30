@@ -1,0 +1,16 @@
+---
+title: Acceptance evidence lifecycle
+---
+flowchart LR
+    accTitle: Acceptance evidence lifecycle
+    accDescr: Proposed sequence of acceptance evidence states.
+
+    subgraph lifecycle["Proposed lifecycle"]
+        proposed["proposed"] --> approved["expectation approved"]
+        approved --> recorded["case recorded"]
+        recorded --> classified["difference classified"]
+        classified --> signedOff["signed off"]
+    end
+
+    classDef panel fill:#FFFFFF,stroke:#BBBBBB,color:#111111
+    class lifecycle panel

@@ -1,0 +1,27 @@
+---
+title: Lead conversion interfaces
+---
+flowchart LR
+    customers["Odoo customers: Authority until M-05"]:::current
+    reference["Odoo salespeople, teams and companies: Authority until M-08"]:::current
+    crm["Salesforce CRM sandbox: Proposed interfaces"]:::target
+    quotations["Odoo quotations"]:::current
+    assignment["Sandbox assignment job: Odoo job serves Odoo leads until M-04"]:::target
+    partner["Sandbox partner portal: Odoo portal serves its records
+until M-05"]:::target
+    caller["Authorized caller: Use unconfirmed"]:::conditional
+    goals["Goals reporting: Use unconfirmed"]:::conditional
+
+    customers -->|"INT-01 Customer match and link. Hand load for proof; sandbox copy at step 2. Bridge at step 3."| crm
+    crm -->|"INT-02 Customer creation, and email and phone write-back. Step 1: existing customer by hand; no creation. Step 2: loaded copy with source IDs. Mark new customers as created in the sandbox and keep them there. No exchange in steps 1 and 2. From step 3: new customers, email and phone changes. Salesforce sandbox to Odoo via the bridge."| customers
+    crm <-->|"INT-03 Opportunity to quotation handoff. With linked customer: context to Odoo. Odoo opens new prefilled form. Proposed bridge returns form link.
+No linked customer: Odoo opens customer selection. Target awaits FSR-29. Bridge at step 3; target form at M-06."| quotations
+    reference -->|"INT-04 Salesperson, team and company reference data. Hand load for proof; sandbox copy at step 2. Bridge at step 3; target form at M-08."| crm
+    assignment -->|"INT-05 Conversion by the assignment job. Loaded sandbox leads at step 3."| crm
+    partner -->|"INT-06 Partner acceptance and partner-created opportunities. Loaded sandbox data at step 3."| crm
+    caller -.->|"INT-07 Signed conversion route. If kept; form undecided. Step 3. Odoo serves its leads until M-04."| crm
+    crm -.->|"INT-08 Time-to-qualify measure. If kept; form undecided. Step 3. Read only. Odoo supplies its goal until M-04."| goals
+
+    classDef current fill:#E69F00,stroke:#333333,color:#111111
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef conditional fill:#F0E442,stroke:#333333,color:#111111

@@ -1,0 +1,119 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "title": "Planned parity cases by scenario and verification status",
+  "background": "#FFFFFF",
+  "width": 510,
+  "height": {"step": 32},
+  "padding": 12,
+  "data": {
+    "values": [
+      {"scenario_class": "matched customer", "check_status": "planned, expectation asserted by a test of the same caller", "count": 1},
+      {"scenario_class": "matched customer", "check_status": "planned, expectation from source or a related test", "count": 8},
+      {"scenario_class": "matched customer", "check_status": "planned, expectation awaits a decision", "count": 4},
+      {"scenario_class": "no matching customer", "check_status": "planned, expectation asserted by a test of the same caller", "count": 0},
+      {"scenario_class": "no matching customer", "check_status": "planned, expectation from source or a related test", "count": 2},
+      {"scenario_class": "no matching customer", "check_status": "planned, expectation awaits a decision", "count": 4},
+      {"scenario_class": "duplicates and merge", "check_status": "planned, expectation asserted by a test of the same caller", "count": 3},
+      {"scenario_class": "duplicates and merge", "check_status": "planned, expectation from source or a related test", "count": 10},
+      {"scenario_class": "duplicates and merge", "check_status": "planned, expectation awaits a decision", "count": 0},
+      {"scenario_class": "batch and assignment", "check_status": "planned, expectation asserted by a test of the same caller", "count": 7},
+      {"scenario_class": "batch and assignment", "check_status": "planned, expectation from source or a related test", "count": 4},
+      {"scenario_class": "batch and assignment", "check_status": "planned, expectation awaits a decision", "count": 7},
+      {"scenario_class": "access by role and company", "check_status": "planned, expectation asserted by a test of the same caller", "count": 0},
+      {"scenario_class": "access by role and company", "check_status": "planned, expectation from source or a related test", "count": 1},
+      {"scenario_class": "access by role and company", "check_status": "planned, expectation awaits a decision", "count": 10},
+      {"scenario_class": "partner access", "check_status": "planned, expectation asserted by a test of the same caller", "count": 0},
+      {"scenario_class": "partner access", "check_status": "planned, expectation from source or a related test", "count": 5},
+      {"scenario_class": "partner access", "check_status": "planned, expectation awaits a decision", "count": 4},
+      {"scenario_class": "route, measure and data", "check_status": "planned, expectation asserted by a test of the same caller", "count": 0},
+      {"scenario_class": "route, measure and data", "check_status": "planned, expectation from source or a related test", "count": 0},
+      {"scenario_class": "route, measure and data", "check_status": "planned, expectation awaits a decision", "count": 6}
+    ]
+  },
+  "transform": [
+    {"filter": "datum.count > 0"},
+    {"calculate": "indexof(['planned, expectation asserted by a test of the same caller', 'planned, expectation from source or a related test', 'planned, expectation awaits a decision'], datum.check_status)", "as": "status_order"},
+    {
+      "stack": "count",
+      "groupby": ["scenario_class"],
+      "sort": [{"field": "status_order", "order": "ascending"}],
+      "as": ["start", "end"]
+    }
+  ],
+  "encoding": {
+    "y": {
+      "field": "scenario_class",
+      "type": "nominal",
+      "sort": [
+        "matched customer",
+        "no matching customer",
+        "duplicates and merge",
+        "batch and assignment",
+        "access by role and company",
+        "partner access",
+        "route, measure and data"
+      ],
+      "axis": {"title": null, "domain": false, "ticks": false, "labelPadding": 10, "labelLimit": 205}
+    }
+  },
+  "layer": [
+    {
+      "mark": {"type": "bar", "size": 24, "stroke": "#FFFFFF", "strokeWidth": 1},
+      "encoding": {
+        "x": {
+          "field": "end",
+          "type": "quantitative",
+          "scale": {"domain": [0, 18]},
+          "axis": {"title": "Planned cases", "values": [0, 3, 6, 9, 12, 15, 18], "format": "d"}
+        },
+        "x2": {"field": "start"},
+        "color": {
+          "field": "check_status",
+          "type": "nominal",
+          "scale": {
+            "domain": [
+              "planned, expectation asserted by a test of the same caller",
+              "planned, expectation from source or a related test",
+              "planned, expectation awaits a decision"
+            ],
+            "range": ["#0072B2", "#BBBBBB", "#F0E442"]
+          },
+          "legend": {
+            "title": null,
+            "orient": "bottom",
+            "direction": "horizontal",
+            "columns": 3,
+            "columnPadding": 16,
+            "labelExpr": "datum.label === 'planned, expectation asserted by a test of the same caller' ? 'A: Same-caller test assertion' : datum.label === 'planned, expectation from source or a related test' ? 'B: Source or related test' : 'C: Awaits a decision'",
+            "labelFontSize": 14,
+            "labelLimit": 220,
+            "symbolSize": 121
+          }
+        },
+        "tooltip": [
+          {"field": "scenario_class", "type": "nominal", "title": "Scenario"},
+          {"field": "check_status", "type": "nominal", "title": "Verification status"},
+          {"field": "count", "type": "quantitative", "title": "Planned cases", "format": "d"}
+        ]
+      }
+    },
+    {
+      "transform": [
+        {"calculate": "(datum.start + datum.end) / 2", "as": "midpoint"},
+        {"calculate": "['A', 'B', 'C'][datum.status_order] + ' ' + datum.count", "as": "segment_label"}
+      ],
+      "mark": {"type": "text", "fontSize": 14, "fontWeight": "bold", "aria": false},
+      "encoding": {
+        "x": {"field": "midpoint", "type": "quantitative"},
+        "text": {"field": "segment_label", "type": "nominal"},
+        "fill": {"condition": {"test": "datum.status_order === 0", "value": "#FFFFFF"}, "value": "#111111"}
+      }
+    }
+  ],
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "title": {"anchor": "start", "fontSize": 20, "offset": 14},
+    "view": {"stroke": null},
+    "axis": {"labelFontSize": 14, "titleFontSize": 14, "titlePadding": 8, "gridColor": "#E5E5E5"}
+  }
+}

@@ -1,0 +1,28 @@
+---
+title: Proposed proof sequence for lead conversion
+---
+sequenceDiagram
+    actor User as Lead owner
+    participant Flow as LeadConversionFlow
+    participant Convert as LeadConversionAction
+    participant Records as Lead and opportunity records
+    participant Match as CustomerMatchService
+    participant Access as CrmAccessModel
+    participant Evidence as ConversionEvidenceHarness
+
+    User->>Flow: Convert an unlinked, active non-Won<br/>lead from the form
+    Flow->>Match: Exact email match<br/>in one sandbox company
+    alt
+        Match-->>Flow: One reachable match<br/>Hand-loaded account and contact IDs
+        Flow->>Convert: LeadConvert with matched IDs
+        Convert->>Records: Close lead and create<br/>one linked opportunity
+        Records-->>Convert: Link the records<br/>Keep the source ID on both
+        Convert-->>Flow: Opportunity ID
+        Evidence->>Access: Check owner, all-records reader<br/>and own-records peer
+        Access-->>Evidence: Read results by role<br/>See PC-001 and FR-005
+        Evidence->>Records: Check linkage, trace and duplicates
+        Records-->>Evidence: Before and after links, IDs and counts<br/>for manual PC-001 comparison<br/>with the Odoo form outcome
+    else
+        Match-->>Flow: Zero or multiple reachable matches
+        Flow-->>User: Standard error, no conversion
+    end

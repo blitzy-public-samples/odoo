@@ -1,0 +1,32 @@
+---
+title: Intake and paid data interfaces
+---
+flowchart LR
+    subgraph intake["Intake channels"]
+        web["INT-09: Web form and visitor"]
+        chat["INT-10: Live chat"]
+        plugin["INT-11: Mail plug-in"]
+        events["INT-12: Events"]
+        surveys["INT-13: Surveys"]
+        mail["INT-14: Inbound mail gateway (platform)"]
+        sheet["INT-15: Spreadsheet import (platform)"]
+    end
+    subgraph paid["Paid data services"]
+        enrich["INT-16: Enrichment, mining and visitor identification"]
+    end
+
+    current["Odoo channel operation: Proposed to remain in Odoo"]:::currentSide
+    target["Salesforce CRM sandbox: Proposed interfaces for confirmed use. Subject to M-07 acceptance."]:::targetSide
+
+    web -->|Form and visitor data| target
+    chat -->|Chat intake| target
+    plugin <-->|CRM receives intake and returns permitted search results| target
+    events -->|Event registrations| target
+    surveys -->|Survey answers and session outcomes| target
+    mail -->|Inbound mail| target
+    sheet -->|Spreadsheet data| target
+    enrich <-->|CRM requests data and receives service results| target
+    current -.->|Interim lead intake through the bridge from M-04| target
+
+    classDef currentSide fill:#E69F00,stroke:#333333,color:#111111
+    classDef targetSide fill:#0072B2,stroke:#333333,color:#FFFFFF

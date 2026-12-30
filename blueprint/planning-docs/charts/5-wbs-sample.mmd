@@ -1,0 +1,37 @@
+---
+title: Lead conversion packages by repository module
+---
+flowchart LR
+    crm["crm"]
+    website_crm_partner_assign["website_crm_partner_assign"]
+    gamification_sale_crm["gamification_sale_crm"]
+
+    WP01["WP-01 Access foundation"]
+    WP02["WP-02 Single conversion"]
+    WP03["WP-03 Customer matching and creation"]
+    WP04["WP-04 Batch conversion"]
+    WP05["WP-05 Merge during conversion"]
+    WP06["WP-06 Assignment during conversion"]
+    WP07["WP-07 Team-dependent fields"]
+    WP08["WP-08 Partner conversion"]
+    WP09["WP-09 Conversion route and measure"]
+    WP10["WP-10 Runtime, data and coexistence"]
+    WP11["WP-11 Sample acceptance"]
+
+    crm --> WP01
+    crm --> WP02
+    crm --> WP03
+    crm --> WP04
+    crm --> WP05
+    crm --> WP06
+    crm --> WP07
+    website_crm_partner_assign --> WP08
+    crm --> WP09
+    gamification_sale_crm --> WP09
+    crm --> WP10
+    crm --> WP11
+
+    classDef module fill:#FFFFFF,stroke:#0072B2,stroke-width:2px,color:#111111;
+    classDef sample fill:#E69F00,stroke:#111111,color:#111111,white-space:nowrap;
+    class crm,website_crm_partner_assign,gamification_sale_crm module;
+    class WP01,WP02,WP03,WP04,WP05,WP06,WP07,WP08,WP09,WP10,WP11 sample;

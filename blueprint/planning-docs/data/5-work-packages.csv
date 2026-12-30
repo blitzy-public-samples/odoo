@@ -1,0 +1,12 @@
+work_package_id,name,modules,backlog_items,rules,checks_t1,checks_t2,checks_t3,effort_points,size_class
+WP-01,Access foundation,crm,BL-002; BL-003; BL-004,6,1,11,0,23,L
+WP-02,Single conversion,crm,BL-001; BL-005,4,0,12,0,24,L
+WP-03,Customer matching and creation,crm,BL-006; BL-007; BL-008,8,7,11,0,29,XL
+WP-04,Batch conversion,crm,BL-009; BL-010,4,3,4,0,11,M
+WP-05,Merge during conversion,crm,BL-011; BL-012,7,1,8,0,17,L
+WP-06,Assignment during conversion,crm,BL-013; BL-014; BL-015,8,6,6,0,18,L
+WP-07,Team-dependent fields,crm,BL-016,1,2,1,0,4,S
+WP-08,Partner conversion,website_crm_partner_assign,BL-017; BL-018,7,0,0,9,27,XL
+WP-09,Conversion route and measure,crm; gamification_sale_crm,BL-019; BL-020,2,0,2,1,7,S
+WP-10,"Runtime, data and coexistence",crm,BL-021; BL-022; BL-023,0,0,0,0,9,M
+WP-11,Sample acceptance,crm,BL-024,0,0,0,0,1,S

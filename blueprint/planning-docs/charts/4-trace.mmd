@@ -1,0 +1,13 @@
+---
+title: Trace from the matched-customer requirement to sign-off
+---
+flowchart LR
+    rule["FSR-01"]:::main --> requirement["FR-001"]:::main
+    requirement --> backlog["BL-001"]:::main
+    backlog --> parity["PC-001"]:::main
+    parity --> criterion["AC-016 (open)"]:::open
+    criterion --> signoff["Sales Operations Manager"]
+
+    classDef default font-size:24px
+    classDef main fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef open fill:#F0E442,stroke:#333333,color:#111111

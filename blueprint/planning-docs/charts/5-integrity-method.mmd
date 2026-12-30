@@ -1,0 +1,39 @@
+---
+title: Planned behavior and data integrity checks
+---
+flowchart LR
+    accTitle: Planned behavior and data integrity checks
+    accDescr: Planned comparison of recorded Odoo and Salesforce sandbox outcomes against approved expectations and dispositions.
+
+    subgraph collection["Prepare and record"]
+        direction TB
+        route{"PC-001 assigned-record access check?"}:::conditional
+        route -->|Yes| proof{"FR-005 and expectation approved?"}:::conditional
+        route -->|No| approval{"Disposition decided and expectation approved?"}:::conditional
+        proof -->|Yes| inputs["Equivalent inputs, starting states and roles"]
+        approval -->|Yes| inputs
+        proof -->|No| hold["Hold the case"]:::remainder
+        approval -->|No| hold
+        inputs --> evidence["Both platforms: record IDs, relevant field values, counts, relationships, permission and interface effects"]
+        evidence --> odoo["Odoo: before capture, planned action, after capture, outcome record"]:::source
+        odoo --> sandbox["Salesforce sandbox: before capture, planned action, after capture, outcome record"]:::target
+    end
+
+    subgraph comparison["Compare and reconcile"]
+        direction TB
+        reconcile["Reconcile outcomes and data against approved expectations"]
+        reconcile --> meets{"As expected?"}:::conditional
+        meets -->|No| resolve["Resolve and recheck"]:::remainder
+        meets -->|Yes| difference{"Outcomes differ?"}:::conditional
+        difference -->|No| handoff["Retain case evidence for sandbox handoff"]:::target
+        difference -->|Yes| covered{"Approved disposition covers the difference?"}:::conditional
+        covered -->|Yes| handoff
+        covered -->|No| resolve
+    end
+
+    collection -->|Both outcomes and case evidence recorded| comparison
+
+    classDef source fill:#E69F00,stroke:#333333,color:#111111
+    classDef target fill:#0072B2,stroke:#333333,color:#FFFFFF
+    classDef conditional fill:#F0E442,stroke:#333333,color:#111111
+    classDef remainder fill:#BBBBBB,stroke:#333333,color:#111111

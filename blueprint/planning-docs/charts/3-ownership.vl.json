@@ -1,0 +1,118 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.21.0.json",
+  "title": {
+    "text": "Serving authority and interface form by phase",
+    "subtitle": [
+      "Proposed state after each milestone",
+      "Capabilities and data domains: O = Odoo, S = Salesforce",
+      "Interfaces: C = current form, T = target form, U = undecided"
+    ],
+    "anchor": "start",
+    "fontSize": 21,
+    "subtitleFontSize": 14,
+    "subtitleColor": "#333333",
+    "subtitlePadding": 7,
+    "offset": 13
+  },
+  "background": "#FFFFFF",
+  "width": 560,
+  "height": {"step": 22},
+  "padding": 12,
+  "data": {
+    "values": [
+      {"step": 1, "milestone_id": "M-01", "item_type": "capability", "odoo": 11, "salesforce": 0},
+      {"step": 1, "milestone_id": "M-01", "item_type": "data", "odoo": 6, "salesforce": 0},
+      {"step": 1, "milestone_id": "M-01", "item_type": "interface", "current": 23, "target": 0, "undecided": 2},
+      {"step": 2, "milestone_id": "M-02", "item_type": "capability", "odoo": 11, "salesforce": 0},
+      {"step": 2, "milestone_id": "M-02", "item_type": "data", "odoo": 6, "salesforce": 0},
+      {"step": 2, "milestone_id": "M-02", "item_type": "interface", "current": 23, "target": 0, "undecided": 2},
+      {"step": 3, "milestone_id": "M-03", "item_type": "capability", "odoo": 11, "salesforce": 0},
+      {"step": 3, "milestone_id": "M-03", "item_type": "data", "odoo": 6, "salesforce": 0},
+      {"step": 3, "milestone_id": "M-03", "item_type": "interface", "current": 19, "target": 4, "undecided": 2},
+      {"step": 4, "milestone_id": "M-04", "item_type": "capability", "odoo": 3, "salesforce": 8},
+      {"step": 4, "milestone_id": "M-04", "item_type": "data", "odoo": 5, "salesforce": 1},
+      {"step": 4, "milestone_id": "M-04", "item_type": "interface", "current": 18, "target": 5, "undecided": 2},
+      {"step": 5, "milestone_id": "M-05", "item_type": "capability", "odoo": 2, "salesforce": 9},
+      {"step": 5, "milestone_id": "M-05", "item_type": "data", "odoo": 4, "salesforce": 2},
+      {"step": 5, "milestone_id": "M-05", "item_type": "interface", "current": 17, "target": 6, "undecided": 2},
+      {"step": 6, "milestone_id": "M-06", "item_type": "capability", "odoo": 1, "salesforce": 10},
+      {"step": 6, "milestone_id": "M-06", "item_type": "data", "odoo": 4, "salesforce": 2},
+      {"step": 6, "milestone_id": "M-06", "item_type": "interface", "current": 14, "target": 9, "undecided": 2},
+      {"step": 7, "milestone_id": "M-07", "item_type": "capability", "odoo": 1, "salesforce": 10},
+      {"step": 7, "milestone_id": "M-07", "item_type": "data", "odoo": 4, "salesforce": 2},
+      {"step": 7, "milestone_id": "M-07", "item_type": "interface", "current": 4, "target": 19, "undecided": 2},
+      {"step": 8, "milestone_id": "M-08", "item_type": "capability", "odoo": 0, "salesforce": 11},
+      {"step": 8, "milestone_id": "M-08", "item_type": "data", "odoo": 2, "salesforce": 4},
+      {"step": 8, "milestone_id": "M-08", "item_type": "interface", "current": 0, "target": 23, "undecided": 2},
+      {"step": 9, "milestone_id": "M-09", "item_type": "capability", "odoo": 0, "salesforce": 11},
+      {"step": 9, "milestone_id": "M-09", "item_type": "data", "odoo": 2, "salesforce": 4},
+      {"step": 9, "milestone_id": "M-09", "item_type": "interface", "current": 0, "target": 23, "undecided": 2}
+    ]
+  },
+  "transform": [
+    {"fold": ["odoo", "salesforce", "current", "target", "undecided"], "as": ["status", "count"]},
+    {"filter": "datum.count > 0"},
+    {"calculate": "indexof(['capability', 'data', 'interface'], datum.item_type)", "as": "kind_order"},
+    {"calculate": "datum.step * 3 + datum.kind_order", "as": "row_order"},
+    {"calculate": "datum.milestone_id + ' · ' + ['Capabilities', 'Data domains', 'Interfaces'][datum.kind_order]", "as": "phase_and_kind"},
+    {"calculate": "datum.status === 'undecided' ? 2 : indexof(['salesforce', 'target'], datum.status) >= 0 ? 1 : 0", "as": "segment_order"},
+    {
+      "stack": "count",
+      "groupby": ["phase_and_kind"],
+      "sort": [{"field": "segment_order", "order": "ascending"}],
+      "as": ["start", "end"]
+    },
+    {"calculate": "(datum.start + datum.end) / 2", "as": "midpoint"},
+    {"calculate": "datum.count + ' ' + upper(slice(datum.status, 0, 1))", "as": "segment_label"},
+    {"calculate": "datum.item_type === 'interface' ? datum.status + ' form' : datum.status === 'odoo' ? 'Odoo' : 'Salesforce'", "as": "status_label"}
+  ],
+  "encoding": {
+    "y": {
+      "field": "phase_and_kind",
+      "type": "nominal",
+      "sort": {"field": "row_order", "op": "min", "order": "ascending"},
+      "axis": {"title": null, "domain": false, "ticks": false, "labelPadding": 10, "labelLimit": 180}
+    }
+  },
+  "layer": [
+    {
+      "mark": {"type": "bar", "size": 17, "stroke": "#FFFFFF", "strokeWidth": 1},
+      "encoding": {
+        "x": {
+          "field": "end",
+          "type": "quantitative",
+          "scale": {"domain": [0, 25], "nice": false},
+          "axis": {"title": "Items", "values": [0, 5, 10, 15, 20, 25], "format": "d"}
+        },
+        "x2": {"field": "start"},
+        "color": {
+          "field": "segment_order",
+          "type": "ordinal",
+          "scale": {"domain": [0, 1, 2], "range": ["#E69F00", "#0072B2", "#F0E442"]},
+          "legend": null
+        },
+        "tooltip": [
+          {"field": "phase_and_kind", "type": "nominal", "title": "Milestone and item kind"},
+          {"field": "status_label", "type": "nominal", "title": "Serving owner or interface form"},
+          {"field": "count", "type": "quantitative", "title": "Items", "format": "d"}
+        ]
+      }
+    },
+    {
+      "mark": {"type": "text", "fontSize": 13, "fontWeight": "bold", "aria": false},
+      "encoding": {
+        "x": {"field": "midpoint", "type": "quantitative"},
+        "text": {"field": "segment_label", "type": "nominal"},
+        "fill": {
+          "condition": {"test": "datum.segment_order === 1", "value": "#FFFFFF"},
+          "value": "#111111"
+        }
+      }
+    }
+  ],
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "view": {"stroke": null},
+    "axis": {"labelFontSize": 14, "titleFontSize": 14, "titlePadding": 8, "gridColor": "#E5E5E5"}
+  }
+}

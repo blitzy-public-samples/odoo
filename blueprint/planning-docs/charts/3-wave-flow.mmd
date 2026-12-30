@@ -1,0 +1,31 @@
+---
+title: How a capability wave is adopted
+---
+flowchart TB
+    entry["Confirm wave entry conditions"]:::gate
+    implement["Implement in the Salesforce sandbox"]
+    reconcile["Reconcile sandbox data"]
+    entry -->|When met| implement
+    implement --> reconcile
+
+    prerequisites["Review each check: approved rule disposition,<br/>approved expectation, and recorded Odoo outcome"]:::gate
+    compare["Compare Odoo and sandbox outcomes<br/>and classify differences"]
+    holdCheck["Keep the check open"]:::hold
+    prerequisites -->|All present| compare
+    prerequisites -->|Any missing| holdCheck
+
+    acceptance["Review wave acceptance: exit criteria met<br/>and exceptions resolved or accepted by their owners"]:::gate
+    evidence["Record sign-off and closing evidence"]:::target
+    advance["Open the next wave, if applicable"]
+    holdWave["Keep the wave open"]:::hold
+    acceptance -->|Met| evidence
+    acceptance -->|Unmet| holdWave
+    evidence --> advance
+
+    reconcile --> prerequisites
+    compare -->|Required comparisons complete| acceptance
+
+    classDef default white-space:nowrap
+    classDef gate fill:#F0E442,stroke:#333333,color:#111111
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF
+    classDef hold fill:#BBBBBB,stroke:#333333,color:#111111

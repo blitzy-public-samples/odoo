@@ -1,0 +1,47 @@
+---
+title: Connected CRM workflow interfaces
+---
+flowchart TB
+    crm["Salesforce CRM workflow exchanges<br/>Proposed interface coverage"]
+
+    int17["INT-17 Odoo quotation and order: Quotation context in; linked sales information back.
+INT-18 Project link within Odoo: Quotation defaults to the last linked project, if any. New order reference goes to eligible opportunity projects."]
+
+    int19["INT-19 Partner portal and directories: Portal and CRM exchange records. Candidate exclusions pending: website_partnership and website_customer"]
+    int23["INT-23 Calendar · Platform type: CRM activity to calendar; meeting links to CRM."]
+    int24["INT-24 Automation rules and webhooks · Platform type: Configured events to CRM actions."]
+
+    int20["INT-20 Mailing statistics: CRM matches to mailing statistics and variant selection."]
+    int21["INT-21 SMS: CRM and website visitor context to SMS composer."]
+    int22["INT-22 Goals: CRM data to goals reporting."]
+
+    subgraph api["API · Platform type"]
+        direction LR
+        int25["INT-25 External model API: Client use and routing open"]
+        odooJson2["Current Odoo JSON-2 endpoint: Boundary for new Odoo exchanges"]:::odoo
+        sfShared["Salesforce Shared data and access
+Proposed after M-08 for confirmed CRM clients"]:::target
+        int25 -->|Method call| odooJson2
+        odooJson2 -->|Method result| int25
+        int25 -.->|CRM request| sfShared
+        sfShared -.->|CRM response| int25
+    end
+
+    int17 quote@<-->|INT-17 both ways| crm
+    int19 portal@<-->|INT-19 both ways| crm
+    int23 calendar@<-->|INT-23 both ways| crm
+    int24 automation@-->|INT-24 to CRM| crm
+    crm mailing@-->|INT-20 from CRM| int20
+    crm sms@-->|INT-21 from CRM| int21
+    crm goals@-->|INT-22 from CRM| int22
+
+    classDef exchange stroke:#333333,stroke-width:2px;
+    class quote,portal,calendar,automation,mailing,sms,goals exchange;
+    classDef target fill:#0072B2,stroke:#0072B2,color:#FFFFFF;
+    classDef odoo fill:#FFFFFF,stroke:#E69F00,color:#111111;
+    classDef connected fill:#FFFFFF,stroke:#BBBBBB,color:#111111;
+    classDef pending fill:#F0E442,stroke:#BBBBBB,color:#111111;
+    class crm target;
+    class int17 odoo;
+    class int19 pending;
+    class int20,int21,int22,int23,int24,int25 connected;

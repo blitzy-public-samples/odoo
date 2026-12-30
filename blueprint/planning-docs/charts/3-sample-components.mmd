@@ -1,0 +1,29 @@
+---
+title: Proposed lead conversion components
+---
+flowchart TB
+    LeadConversionFlow[LeadConversionFlow]
+    ConversionBatchFlow[ConversionBatchFlow]
+    PartnerAcceptancePage[PartnerAcceptancePage]
+    AssignmentDistributor[AssignmentDistributor]
+    CustomerMatchService[CustomerMatchService]
+    LeadConversionAction[LeadConversionAction]
+    CrmAccessModel[CrmAccessModel]
+    OdooCoexistenceBridge[OdooCoexistenceBridge]
+    CrmRuntimeFoundation[CrmRuntimeFoundation]
+
+    LeadConversionFlow -->|ICustomerMatch| CustomerMatchService
+    LeadConversionFlow -->|ILeadConversion| LeadConversionAction
+    ConversionBatchFlow -->|ICustomerMatch| CustomerMatchService
+    ConversionBatchFlow -->|ILeadConversion| LeadConversionAction
+    ConversionBatchFlow -->|IAssignment| AssignmentDistributor
+    AssignmentDistributor -->|ILeadConversion| LeadConversionAction
+    PartnerAcceptancePage -->|ILeadConversion| LeadConversionAction
+    PartnerAcceptancePage -->|IRecordAccess| CrmAccessModel
+    CustomerMatchService -. ICoexistenceSync when available .-> OdooCoexistenceBridge
+    CustomerMatchService -->|IRuntime| CrmRuntimeFoundation
+    LeadConversionAction -->|IRuntime| CrmRuntimeFoundation
+    OdooCoexistenceBridge -->|IRuntime| CrmRuntimeFoundation
+
+    classDef sample fill:#E69F00,color:#111111;
+    class LeadConversionFlow,ConversionBatchFlow,PartnerAcceptancePage,AssignmentDistributor,CustomerMatchService,LeadConversionAction,CrmAccessModel,OdooCoexistenceBridge,CrmRuntimeFoundation sample;

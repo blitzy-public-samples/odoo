@@ -1,0 +1,183 @@
+{
+  "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+  "title": {
+    "text": "Rules by domain and repository module",
+    "subtitle": "Module labels follow stack order",
+    "anchor": "start",
+    "fontSize": 21,
+    "subtitleFontSize": 14,
+    "subtitleColor": "#333333",
+    "subtitlePadding": 6,
+    "offset": 12
+  },
+  "background": "#FFFFFF",
+  "padding": 12,
+  "width": 735,
+  "height": 542,
+  "data": {
+    "values": [
+      {"domain": "Lead and opportunity management", "module": "crm", "count": 363, "group": "Holds sample rules", "order": 1},
+      {"domain": "Lead and opportunity management", "module": "gamification_sale_crm", "count": 5, "group": "Holds sample rules", "order": 2},
+      {"domain": "Accounts and contacts", "module": "crm_iap_enrich", "count": 14, "group": "Other estate module", "order": 1},
+      {"domain": "Accounts and contacts", "module": "partnership", "count": 1, "group": "Other estate module", "order": 2},
+      {"domain": "Accounts and contacts", "module": "website_crm_partner_assign", "count": 51, "group": "Holds sample rules", "order": 3},
+      {"domain": "Quoting and connected workflows", "module": "sale_crm", "count": 26, "group": "Other estate module", "order": 1},
+      {"domain": "Quoting and connected workflows", "module": "crm_sale_project", "count": 2, "group": "Other estate module", "order": 2},
+      {"domain": "Integrations", "module": "event_crm", "count": 25, "group": "Other estate module", "order": 1},
+      {"domain": "Integrations", "module": "crm_livechat", "count": 14, "group": "Other estate module", "order": 2},
+      {"domain": "Integrations", "module": "website_crm", "count": 21, "group": "Other estate module", "order": 3},
+      {"domain": "Integrations", "module": "crm_mail_plugin", "count": 12, "group": "Other estate module", "order": 4},
+      {"domain": "Integrations", "module": "crm_sms", "count": 4, "group": "Other estate module", "order": 5},
+      {"domain": "Integrations", "module": "event_crm_sale", "count": 3, "group": "Other estate module", "order": 6},
+      {"domain": "Integrations", "module": "iap_crm", "count": 1, "group": "Other estate module", "order": 7},
+      {"domain": "Integrations", "module": "crm_iap_mine", "count": 13, "group": "Other estate module", "order": 8},
+      {"domain": "Integrations", "module": "website_crm_iap_reveal", "count": 22, "group": "Other estate module", "order": 9},
+      {"domain": "Integrations", "module": "mass_mailing_crm", "count": 5, "group": "Other estate module", "order": 10},
+      {"domain": "Integrations", "module": "mass_mailing_crm_sms", "count": 1, "group": "Other estate module", "order": 11},
+      {"domain": "Integrations", "module": "survey_crm", "count": 5, "group": "Other estate module", "order": 12},
+      {"domain": "Integrations", "module": "website_crm_livechat", "count": 4, "group": "Other estate module", "order": 13},
+      {"domain": "Integrations", "module": "website_crm_sms", "count": 2, "group": "Other estate module", "order": 14},
+      {"domain": "Integrations", "module": "website_event_crm", "count": 2, "group": "Other estate module", "order": 15},
+      {"domain": "Shared data and access", "module": "sales_team", "count": 35, "group": "Other estate module", "order": 1},
+      {"domain": "Shared data and access", "module": "base", "count": 16, "group": "Connected platform behavior", "order": 2},
+      {"domain": "Shared data and access", "module": "base_automation", "count": 11, "group": "Connected platform behavior", "order": 3},
+      {"domain": "Shared data and access", "module": "base_import", "count": 8, "group": "Connected platform behavior", "order": 4},
+      {"domain": "Shared data and access", "module": "calendar", "count": 10, "group": "Connected platform behavior", "order": 5},
+      {"domain": "Shared data and access", "module": "data_recycle", "count": 10, "group": "Connected platform behavior", "order": 6},
+      {"domain": "Shared data and access", "module": "digest", "count": 3, "group": "Connected platform behavior", "order": 7},
+      {"domain": "Shared data and access", "module": "event_sale", "count": 1, "group": "Connected platform behavior", "order": 8},
+      {"domain": "Shared data and access", "module": "mail", "count": 25, "group": "Connected platform behavior", "order": 9},
+      {"domain": "Shared data and access", "module": "phone_validation", "count": 3, "group": "Connected platform behavior", "order": 10},
+      {"domain": "Shared data and access", "module": "sale", "count": 6, "group": "Connected platform behavior", "order": 11},
+      {"domain": "Shared data and access", "module": "utm", "count": 1, "group": "Connected platform behavior", "order": 12},
+      {"domain": "Shared data and access", "module": "website", "count": 1, "group": "Connected platform behavior", "order": 13},
+      {"domain": "Shared data and access", "module": "website_slides", "count": 1, "group": "Connected platform behavior", "order": 14},
+      {"domain": "Shared data and access", "module": "website_sms", "count": 1, "group": "Connected platform behavior", "order": 15},
+      {"domain": "Shared data and access", "module": "pos_sale", "count": 1, "group": "Connected platform behavior", "order": 16},
+      {"domain": "Shared data and access", "module": "framework", "count": 1, "group": "Connected platform behavior", "order": 17}
+    ]
+  },
+  "transform": [
+    {
+      "calculate": "indexof(['Lead and opportunity management', 'Accounts and contacts', 'Quoting and connected workflows', 'Integrations', 'Shared data and access'], datum.domain)",
+      "as": "domain_order"
+    },
+    {
+      "joinaggregate": [
+        {"op": "count", "as": "segments"},
+        {"op": "sum", "field": "count", "as": "total"}
+      ],
+      "groupby": ["domain"]
+    },
+    {"calculate": "ceil(datum.segments / 3) + 2.5", "as": "domain_span"},
+    {"calculate": "datum.order === 1 ? datum.domain_span : 0", "as": "first_span"},
+    {
+      "window": [{"op": "sum", "field": "first_span", "as": "domain_end"}],
+      "sort": [{"field": "domain_order"}, {"field": "order"}],
+      "frame": [null, 0]
+    },
+    {"calculate": "datum.domain_end - datum.domain_span", "as": "domain_y"},
+    {"calculate": "datum.domain_y + 0.85", "as": "bar_y"},
+    {"calculate": "datum.domain_y + 1.74 + floor((datum.order - 1) / 3)", "as": "label_y"},
+    {"calculate": "3 + (datum.order - 1) % 3 * 134", "as": "label_x"},
+    {"calculate": "datum.domain + ' (' + format(datum.total, ',d') + ')'", "as": "heading"},
+    {"calculate": "datum.module + ': ' + format(datum.count, ',d')", "as": "module_label"},
+    {
+      "stack": "count",
+      "groupby": ["domain"],
+      "sort": [{"field": "order", "order": "ascending"}],
+      "as": ["start", "end"]
+    }
+  ],
+  "layer": [
+    {
+      "mark": {"type": "bar", "size": 14, "stroke": "#FFFFFF", "strokeWidth": 0.6},
+      "encoding": {
+        "x": {
+          "field": "end",
+          "type": "quantitative",
+          "scale": {"domain": [0, 400], "nice": false},
+          "axis": {"title": "Attributed rules", "values": [0, 100, 200, 300, 400], "grid": false}
+        },
+        "x2": {"field": "start"},
+        "y": {
+          "field": "bar_y",
+          "type": "quantitative",
+          "scale": {"nice": false, "zero": false, "reverse": true, "padding": 10},
+          "axis": null
+        },
+        "color": {
+          "field": "group",
+          "type": "nominal",
+          "scale": {
+            "domain": ["Holds sample rules", "Other estate module", "Connected platform behavior"],
+            "range": ["#E69F00", "#0072B2", "#BBBBBB"]
+          },
+          "legend": {
+            "title": null,
+            "orient": "top",
+            "direction": "horizontal",
+            "columns": 3,
+            "columnPadding": 20,
+            "labelFontSize": 14,
+            "labelLimit": 220,
+            "symbolType": "square"
+          }
+        },
+        "tooltip": [
+          {"field": "domain", "type": "nominal", "title": "Domain"},
+          {"field": "module", "type": "nominal", "title": "Module or framework"},
+          {"field": "count", "type": "quantitative", "title": "Rules", "format": ",d"}
+        ]
+      }
+    },
+    {
+      "transform": [{"filter": "datum.order === 1"}],
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "fontSize": 16, "fontWeight": "bold"},
+      "encoding": {
+        "x": {"datum": 0, "type": "quantitative", "axis": null},
+        "y": {"field": "domain_y", "type": "quantitative", "axis": null},
+        "text": {"field": "heading"}
+      }
+    },
+    {
+      "mark": {"type": "square", "filled": true, "opacity": 1, "size": 64, "aria": false},
+      "encoding": {
+        "x": {"field": "label_x", "type": "quantitative", "axis": null},
+        "y": {"field": "label_y", "type": "quantitative", "axis": null},
+        "color": {"field": "group", "type": "nominal"}
+      }
+    },
+    {
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "dx": 10, "fontSize": 14},
+      "encoding": {
+        "x": {"field": "label_x", "type": "quantitative", "axis": null},
+        "y": {"field": "label_y", "type": "quantitative", "axis": null},
+        "text": {"field": "module_label"}
+      }
+    },
+    {
+      "transform": [
+        {"filter": "datum.domain === 'Accounts and contacts' && datum.order === 1"},
+        {"calculate": "['contacts', 'website_partnership', 'website_customer']", "as": "candidate_modules"},
+        {"flatten": ["candidate_modules"], "as": ["candidate_module"]},
+        {"calculate": "datum.label_x + indexof(datum.candidate_modules, datum.candidate_module) * 134", "as": "candidate_x"},
+        {"calculate": "datum.domain_end - 0.88", "as": "candidate_y"},
+        {"calculate": "datum.candidate_module + ': not assessed'", "as": "candidate_label"}
+      ],
+      "mark": {"type": "text", "align": "left", "baseline": "middle", "dx": 10, "fontSize": 14},
+      "encoding": {
+        "x": {"field": "candidate_x", "type": "quantitative", "axis": null},
+        "y": {"field": "candidate_y", "type": "quantitative", "axis": null},
+        "text": {"field": "candidate_label"}
+      }
+    }
+  ],
+  "resolve": {"axis": {"x": "independent"}},
+  "config": {
+    "font": "Liberation Sans, Arial, sans-serif",
+    "view": {"stroke": null},
+    "text": {"color": "#111111"},
+    "axis": {"labelFontSize": 13, "titleFontSize": 14, "titlePadding": 7}
+  }
+}

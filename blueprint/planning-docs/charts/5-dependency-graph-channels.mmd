@@ -1,0 +1,34 @@
+---
+title: Declared CRM channel and engagement dependencies
+---
+flowchart LR
+    crm["crm"]:::sample
+    website_crm["website_crm"]
+    website_crm_livechat["website_crm_livechat"]
+    crm_livechat["crm_livechat"]
+    crm_mail_plugin["crm_mail_plugin"]
+    event_crm["event_crm"]
+    event_crm_sale["event_crm_sale"]
+    website_event_crm["website_event_crm"]
+    survey_crm["survey_crm"]
+    mass_mailing_crm["mass_mailing_crm"]
+    mass_mailing_crm_sms["mass_mailing_crm_sms"]
+    crm_sms["crm_sms"]
+    website_crm_sms["website_crm_sms"]
+
+    website_crm_livechat --> website_crm
+    website_crm_livechat --> crm_livechat
+    website_crm --> crm
+    crm_livechat --> crm
+    crm_mail_plugin --> crm
+    event_crm_sale --> event_crm
+    website_event_crm --> event_crm
+    event_crm --> crm
+    survey_crm --> crm
+    mass_mailing_crm_sms --> mass_mailing_crm
+    mass_mailing_crm --> crm
+    crm_sms --> crm
+    website_crm_sms --> crm
+
+    classDef default fill:#FFFFFF,stroke:#0072B2,color:#111111
+    classDef sample fill:#E69F00,stroke:#333333,color:#111111,padding:56px

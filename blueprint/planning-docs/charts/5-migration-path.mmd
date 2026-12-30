@@ -1,0 +1,35 @@
+---
+title: Sandbox migration and return path
+---
+block
+    columns 10
+    space:4 correct["Correct load<br/>mismatches"]:2 space:4
+    space load["Load with source IDs<br/>and a batch ID"]:2 space:4 reconcile{{"Counts and links<br/>reconcile?"}}:2 space
+    space:10
+    space resume{{"Checks pass and<br/>cause recorded?"}}:2 space:4 switchAuthority["Switch sandbox<br/>authority"]:2 space
+    space:4 accept["Accept at<br/>the milestone"]:2 space:4
+    review["Counts by type match last reconciliation.<br/>No links to removed records. Return cause recorded.<br/>Reloaded leads have no opportunities."]:4 space:3 restore["Restore Odoo<br/>authority"]:2 space
+    space:10
+    reload["Reload leads from Odoo as open.<br/>Do not reopen converted leads."]:4 space clean["Reset sandbox, or use batch ID to remove:<br/>Target records and dependent links. Include converted leads<br/>and conversion-created accounts, contacts and opportunities."]:5
+
+    load --> reconcile
+    reconcile -- "Yes" --> switchAuthority
+    switchAuthority -- "Exit criteria<br/>met" --> accept
+    reconcile -- "No" --> correct
+    correct --> load
+    switchAuthority -- "Return before<br/>milestone closes" --> restore
+    restore --> clean
+    clean --> reload
+    reload --> review
+    review --> resume
+    resume -- "No: hold wave<br/>and recheck ↓" --> review
+    resume -- "Yes: retry wave" --> load
+
+    classDef target fill:#0072B2,color:#FFFFFF,stroke:#005480
+    classDef source fill:#E69F00,color:#111111,stroke:#865C00
+    classDef cleanup fill:#BBBBBB,color:#111111,stroke:#676767
+    classDef conditional fill:#F0E442,color:#111111,stroke:#726A00
+    class load,switchAuthority,accept,review target
+    class restore,reload source
+    class clean,correct cleanup
+    class reconcile,resume conditional
