@@ -1,0 +1,269 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="web.views.ViewButton" t-inherit-mode="extension">
+        <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="before">
+            <t t-set="crmCanMarkButton" t-value="this.env.crmOffline?.isDegraded() and !this.disabled"/>
+            <t t-set="crmForm" t-value="crmCanMarkButton and this.env.crmFormController"/>
+            <t t-set="crmFormButton" t-value="crmForm and this.props.record === crmForm.model.root and !this.props.onClick"/>
+            <t t-set="crmMarker" t-value="crmCanMarkButton and (crmFormButton ? crmForm.crmHeaderMarker(this.props.clickParams) : this.env.crmOffline.viewButtonMarker(this.props))"/>
+        </xpath>
+        <xpath expr="//t[@t-tag='this.props.tag'][@t-custom-click.stop='this.onClick']" position="attributes">
+            <attribute name="t-att">crmMarker?.available ? { ...this.props.attrs, 'data-available-offline': crmMarker.available, 'data-crm-offline-action': crmMarker.available } : this.props.attrs</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.FormView.DialogButtons" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_form_button_save')]" position="attributes">
+            <attribute name="t-att-data-crm-offline-refusal">this.env.crmOffline?.isDegradedCrmAction() and !this.env.crmFormController and this.model.root.resModel === 'crm.lead' ? 'change_not_saved' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.ActionMenus" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o_cp_action_menus')]" position="before">
+            <t t-set="crmLeadList" t-value="this.env.crmOffline and this.props.resModel === 'crm.lead' and this.env.config.viewType === 'list'"/>
+        </xpath>
+        <xpath expr="//button[@data-hotkey='u']" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">crmLeadList and this.env.crmOffline.isDegradedCrmAction() ? 'recovery' : undefined</attribute>
+        </xpath>
+        <xpath expr="//t[@t-foreach='this.actionItems']/DropdownItem" position="attributes">
+            <attribute name="attrs">crmLeadList ? { 'data-crm-offline-list-action': '' } : undefined</attribute>
+            <attribute name="onSelected">() => (!crmLeadList or !this.env.crmOffline.isDegradedCrmAction()) and this.onItemSelected(item)</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="crm.FormStatusBarButtons" t-inherit-mode="extension">
+        <xpath expr="//DropdownItem" position="before">
+            <t t-set="crmSlotAction" t-value="this.offlineSlotAction(slot)"/>
+        </xpath>
+        <xpath expr="//DropdownItem" position="attributes">
+            <attribute name="attrs">crmSlotAction ? { 'data-available-offline': crmSlotAction, 'data-crm-offline-action': crmSlotAction } : undefined</attribute>
+            <attribute name="onSelected">crmSlotAction ? this.selectOfflineSlot.bind(this) : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.StatusBarField" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
+        </xpath>
+        <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker and !item.isSelected ? crmStageMarker.refusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker and !item.isSelected ? crmStageMarker.refusedKind : undefined</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.afterRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.beforeRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.dropdownRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.RottingStatusBarDurationField" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef'][@role='radiogroup']" position="before">
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
+        </xpath>
+        <xpath expr="//button[@t-att-data-value='item.value'][@role='radio']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker and !item.isSelected ? crmStageMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker and !item.isSelected ? crmStageMarker.refusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker and !item.isSelected ? crmStageMarker.refusedKind : undefined</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.afterRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.beforeRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+        <xpath expr="//button[@t-ref='this.dropdownRef']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmStageMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmStageMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmStageMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.StatusBarField.Dropdown" t-inherit-mode="extension">
+        <xpath expr="//t[@t-foreach='items']" position="before">
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
+        </xpath>
+        <xpath expr="//DropdownItem[@onSelected='() => this.selectItem(item)']" position="attributes">
+            <attribute name="attrs">crmStageMarker and !item.isSelected ? { 'data-crm-offline-action': crmStageMarker.available, 'data-crm-offline-refusal': crmStageMarker.refusal, 'data-crm-offline-refused-kind': crmStageMarker.refusedKind } : {}</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.StatusBarDurationField.Dropdown" t-inherit-mode="extension">
+        <xpath expr="//t[@t-foreach='items']" position="before">
+            <t t-set="crmStageMarker" t-value="this.env.crmOffline?.isDegraded() and this.crmStageMarker"/>
+        </xpath>
+        <xpath expr="//DropdownItem[@onSelected='() => this.selectItem(item)']" position="attributes">
+            <attribute name="attrs">crmStageMarker and !item.isSelected ? { 'data-crm-offline-action': crmStageMarker.available, 'data-crm-offline-refusal': crmStageMarker.refusal, 'data-crm-offline-refused-kind': crmStageMarker.refusedKind } : {}</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.KanbanHeader" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="before">
+            <t t-set="crmQuickAddMarker" t-value="this.env.crmOffline?.isDegraded() and this.env.crmKanbanController?.crmQuickAddMarker(this.group)"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmQuickAddMarker ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmQuickAddMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.RottingKanbanHeader" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="before">
+            <t t-set="crmQuickAddMarker" t-value="this.env.crmOffline?.isDegraded() and this.env.crmKanbanController?.crmQuickAddMarker(this.group)"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o_kanban_quick_add')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmQuickAddMarker ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmQuickAddMarker</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Chatter" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o-mail-Chatter-logNote')]" position="before">
+            <t t-set="crmMarker" t-value="this.env.crmOffline?.isDegraded() and this.env.crmOffline.noteMarker(this.state.thread)"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o-mail-Chatter-logNote')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Composer" t-inherit-mode="extension">
+        <xpath expr="//div[@t-ref='this.rootRef']" position="before">
+            <t t-set="crmNoteMarker" t-value="this.env.crmOffline?.isDegraded() and isChatterComposer and this.props.type === 'note' and !this.props.disabled and !this.props.composer.restoredFromFullComposer and this.env.crmOffline.noteMarker(this.thread, this.props.composer.attachments.length)"/>
+        </xpath>
+        <xpath expr="//textarea[@t-ref='this.ref'][hasclass('o-mail-Composer-input')]" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">crmNoteMarker and this.state.active ? crmNoteMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmNoteMarker and this.state.active ? crmNoteMarker.refusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmNoteMarker and this.state.active ? crmNoteMarker.refusedKind : undefined</attribute>
+        </xpath>
+        <xpath expr="//div[@t-ref='this.inputContainerRef']" position="attributes">
+            <attribute name="t-att-data-crm-offline-editor">crmNoteMarker and this.state.active and this.composerService.htmlEnabled ? crmNoteMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmNoteMarker and this.state.active and this.composerService.htmlEnabled ? crmNoteMarker.refusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmNoteMarker and this.state.active and this.composerService.htmlEnabled ? crmNoteMarker.refusedKind : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Composer.sendButton" t-inherit-mode="extension">
+        <xpath expr="//button[@t-on-click='this.sendMessage'][hasclass('o-mail-Composer-send')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmNoteMarker and !this.isSendButtonDisabled ? crmNoteMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmNoteMarker and !this.isSendButtonDisabled ? crmNoteMarker.available : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmNoteMarker and !this.isSendButtonDisabled ? crmNoteMarker.refusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmNoteMarker and !this.isSendButtonDisabled ? crmNoteMarker.refusedKind : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Activity" t-inherit-mode="extension">
+        <xpath expr="//button[hasclass('o-mail-Activity-markDone')]" position="before">
+            <t t-set="crmMarker" t-value="this.env.crmOffline?.isDegraded() and this.env.crmOffline.activityDoneMarker(this.activity())"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o-mail-Activity-markDone')]" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.ActivityMarkAsDone" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-ActivityMarkAsDone')]" position="before">
+            <t t-set="crmMarker" t-value="this.env.crmOffline?.isDegraded() and this.hasHeader and !this.onClickDoneAndScheduleNextProp and !this.disableDoneButton() and this.env.crmOffline.activityDoneMarker(this.activity())"/>
+        </xpath>
+        <xpath expr="//textarea[@t-ref='this.textArea']" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmMarker?.refusedKind</attribute>
+        </xpath>
+        <xpath expr="//button[@t-on-click='this.onClickDone']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMarker?.available</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmMarker?.refusal</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmMarker?.refusedKind</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="crm.ColumnProgress" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o_column_progress')]" position="before">
+            <t t-set="crmProgressFilterBlocked" t-value="this.crmProgressFilterBlocked"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o_column_progress')]" position="attributes">
+            <attribute name="t-att-class">crmProgressFilterBlocked ? 'opacity-50' : (this.offlinePlugin.isOffline() ? 'opacity-50 pe-none' : '')</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('progress-bar')]" position="replace">
+            <t t-if="crmProgressFilterBlocked and bar.count > 0">$0</t>
+            <t t-else="">$0</t>
+        </xpath>
+        <xpath expr="//t[@t-if='crmProgressFilterBlocked and bar.count > 0']/div[hasclass('progress-bar')]" position="attributes">
+            <attribute name="role">button</attribute>
+            <attribute name="tabindex">0</attribute>
+            <attribute name="aria-valuemin"/>
+            <attribute name="t-att-aria-valuemax"/>
+            <attribute name="t-att-aria-valuenow"/>
+            <attribute name="aria-label"/>
+            <attribute name="t-att-aria-label">this.getOfflineProgressSegmentLabel(bar)</attribute>
+        </xpath>
+        <xpath expr="//div[@t-on-click='this.onRottingIconClick']" position="attributes">
+            <attribute name="t-att-role">crmProgressFilterBlocked ? 'button' : undefined</attribute>
+            <attribute name="t-att-tabindex">crmProgressFilterBlocked ? 0 : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmProgressFilterBlocked ? 'progress_filter' : undefined</attribute>
+        </xpath>
+        <xpath expr="//t[@t-if='this.props.progressBar.isReady']" position="before">
+            <t t-if="this.props.progressBar.isReady or crmProgressFilterBlocked"/>
+        </xpath>
+        <xpath expr="//t[@t-if='this.props.progressBar.isReady or crmProgressFilterBlocked']" position="inside">
+            <xpath expr="//t[@t-set='rottingAggregate']" position="move"/>
+            <xpath expr="//div[@t-on-click='this.onRottingIconClick']" position="move"/>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.NavBar.AppsMenu.Sidebar" t-inherit-mode="extension">
+        <xpath expr="//li[hasclass('o_app')]" position="attributes">
+            <attribute name="t-att-tabindex">this.env.crmOffline?.isDegradedCrmAction() ? 0 : undefined</attribute>
+            <attribute name="t-att-role">this.env.crmOffline?.isDegradedCrmAction() ? 'link' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.ActivityMenu" t-inherit-mode="extension">
+        <xpath expr="//span[contains(@t-custom-click, 'this.openMyActivities')]" position="attributes">
+            <attribute name="t-att-tabindex">this.env.crmOffline?.isDegradedCrmAction() ? 0 : undefined</attribute>
+            <attribute name="t-att-role">this.env.crmOffline?.isDegradedCrmAction() ? 'button' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.ShareTargetDialog" t-inherit-mode="extension">
+        <xpath expr="//button[@data-hotkey='S']" position="attributes">
+            <attribute name="t-att-data-crm-offline-action">this.env.crmOffline?.isDegradedCrmAction() ? 'unavailable_view' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="web.BurgerUserMenu" t-inherit-mode="extension">
+        <xpath expr="//t[@t-component='element.contentComponent']" position="attributes">
+            <attribute name="t-props">element.id === 'crm_install' ? { onMenuClicked: this.props.onMenuClicked } : {}</attribute>
+        </xpath>
+    </t>
+</templates>

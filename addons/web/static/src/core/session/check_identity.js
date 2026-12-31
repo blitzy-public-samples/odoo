@@ -1,6 +1,7 @@
 import { Component, onWillStart, proxy, t, useProps } from "@odoo/owl";
 import { Dialog } from "@web/core/dialog/dialog";
 import { rpc, RPCError } from "@web/core/network/rpc";
+import { logoutWithOfflineOwner } from "@web/core/offline/offline_scope";
 import { registry } from "@web/core/registry";
 import { useService } from "@web/core/utils/hooks";
 import { redirect } from "@web/core/utils/urls";
@@ -140,10 +141,12 @@ export class CheckIdentityDialog extends Component {
         this.formProps = {
             close: this.props.close,
         };
-        this.env.dialogData.dismiss = async () => {
+        this.env.dialogData.dismiss = () =>
+            logoutWithOfflineOwner("/web/session/logout", async (confirm) => {
             const url = await post("/web/session/logout", { csrf_token: odoo.csrf_token }, "url");
+                await confirm(url);
             redirect(url);
-        };
+            });
     }
 }
 

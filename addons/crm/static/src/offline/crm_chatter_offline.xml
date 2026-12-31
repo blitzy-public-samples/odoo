@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-inherit="mail.Chatter" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="before">
+            <t t-set="crmHistory" t-value="this.crmOfflineHistory?.()"/>
+            <t t-if="crmHistory?.withheld" t-call="crm.OfflineHistoryWithheld"/>
+            <div t-elif="crmHistory?.metadataUnavailable" class="px-3 py-2 small" role="status">
+                Activities and other history details are unavailable.
+            </div>
+            <div t-elif="crmHistory?.attachmentsUnavailable" class="px-3 py-2 small" role="status">
+                Some attachments are unavailable.
+            </div>
+            <div t-if="!crmHistory?.withheld and this.crmHistoryIncomplete" class="px-3 py-2 small" role="status" aria-live="polite">
+                Some messages didn't load. Select Load More to try again.
+            </div>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-top')]" position="attributes">
+            <attribute name="t-if">!crmHistory?.withheld and !crmHistory?.metadataUnavailable</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-content')]" position="attributes">
+            <attribute name="t-if">!crmHistory?.withheld</attribute>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Chatter-topbar')]" position="after">
+            <t t-if="crmHistory?.age or crmHistory?.activityAge" t-call="crm.OfflineHistoryAges"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-AttachmentBox')]" position="attributes">
+            <attribute name="t-if" add="!crmHistory?.metadataUnavailable and this.crmCanShowAttachmentBox" separator=" and "/>
+        </xpath>
+        <xpath expr="//button[@t-on-click='this.popoutAttachment']" position="attributes">
+            <attribute name="t-if" add="this.crmCanShowAttachmentBox" separator=" and "/>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-pinnedMessages')]" position="attributes">
+            <attribute name="t-if" add="!crmHistory?.metadataUnavailable" separator=" and "/>
+        </xpath>
+        <xpath expr="//t[@t-call='mail.ActivityList']/parent::t" position="attributes">
+            <attribute name="t-if" add="!crmHistory?.metadataUnavailable" separator=" and "/>
+        </xpath>
+        <xpath expr="//t[@t-call='mail.ScheduledMessagesList']/parent::t" position="attributes">
+            <attribute name="t-if" add="!crmHistory?.metadataUnavailable" separator=" and "/>
+        </xpath>
+        <xpath expr="//SearchMessageResult" position="attributes">
+            <attribute name="t-if">!crmHistory?.metadataUnavailable and (this.messageSearch.searching or this.messageSearch.searched)</attribute>
+        </xpath>
+        <xpath expr="//button[@t-on-click='this.onClickSearch']" position="before">
+            <t t-set="crmCloseSearch" t-value="this.state.activePanel === this.CHATTER_PANEL.SEARCH and crmHistory and !crmHistory.withheld and this.env.crmOffline?.isDegradedCrmAction()"/>
+        </xpath>
+        <xpath expr="//button[@t-on-click='this.onClickSearch']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmCloseSearch ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmCloseSearch ? 'recovery' : undefined</attribute>
+            <attribute name="t-on-click">() => crmCloseSearch ? this.closeSearch() : this.onClickSearch()</attribute>
+        </xpath>
+        <xpath expr="//SearchMessageResult" position="before">
+            <t t-if="crmHistory?.missing" t-call="crm.OfflineHistoryMissing"/>
+        </xpath>
+        <xpath expr="//Thread[@order]" position="attributes">
+            <attribute name="showEmptyMessage">!(crmHistory?.missing or crmHistory?.gaps?.length)</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.SearchMessageInput" t-inherit-mode="extension">
+        <xpath expr="//button[@t-on-click='() => this.props.closeSearch?.()']" position="before">
+            <t t-set="crmCloseSearch" t-value="this.env.inChatter and this.props.thread.model === 'crm.lead' and this.props.thread.id and this.env.crmOffline?.isDegradedCrmAction() and this.env.crmOffline.canMarkLead(this.props.thread.id)"/>
+        </xpath>
+        <xpath expr="//button[@t-on-click='() => this.props.closeSearch?.()']" position="attributes">
+            <attribute name="t-att-data-available-offline">crmCloseSearch ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmCloseSearch ? 'recovery' : undefined</attribute>
+        </xpath>
+        <xpath expr="//button[@t-on-click='() => this.props.closeSearch?.()']/i" position="attributes">
+            <attribute name="class" remove="cursor-pointer" separator=" "/>
+            <attribute name="t-att-class">{ 'cursor-pointer': !crmCloseSearch }</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.OfflineHistoryWithheld">
+        <div class="px-3 py-2 small" role="status">
+            <t t-if="crmHistory.withheld === 'unavailable'">This lead is no longer available to you.</t>
+            <t t-elif="crmHistory.withheld === 'failed'">History is unavailable right now.</t>
+            <t t-elif="crmHistory.withheld === 'restoring'">Loading saved history…</t>
+            <t t-else="">Checking access and refreshing history…</t>
+        </div>
+    </t>
+
+    <t t-name="crm.OfflineHistoryAges">
+        <div class="d-flex flex-wrap gap-2 px-2 py-1 small text-start" role="status" aria-live="polite">
+            <span t-if="crmHistory.age" class="o_crm_offline_history_age">
+                <span>History:</span> <bdi t-out="window.String(crmHistory.age)"/>
+            </span>
+            <span t-if="crmHistory.activityAge" class="o_crm_offline_activity_age">
+                <span>Activities:</span> <bdi t-out="window.String(crmHistory.activityAge)"/>
+            </span>
+        </div>
+    </t>
+
+    <t t-name="crm.OfflineHistoryMissing">
+        <div class="px-2 py-1">
+            <CrmOfflineHelper reason="'missing_history'" token="crmHistory.token"/>
+        </div>
+    </t>
+
+    <t t-inherit="mail.Thread" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-Thread')]" position="attributes">
+            <attribute name="t-att-aria-busy">this.crmMountingInitialMessages ? 'true' : undefined</attribute>
+        </xpath>
+        <xpath expr="//t[@t-set='messages']" position="after">
+            <t t-set="crmTimeline" t-value="this.crmOfflineTimeline(messages)"/>
+        </xpath>
+        <xpath expr="//t[@t-foreach='messages']/t[@t-set='prevMsg']" position="before">
+            <t t-if="crmTimeline">
+                <t t-set="gaps" t-value="crmTimeline.before.get(msg.id)"/>
+                <t t-if="gaps?.length" t-call="crm.OfflineHistoryGaps"/>
+            </t>
+        </xpath>
+        <xpath expr="//t[@t-foreach='messages']" position="after">
+            <t t-if="crmTimeline?.end.length" t-call="crm.OfflineHistoryGaps" gaps="crmTimeline.end"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o-mail-Thread-empty')]" position="inside">
+            <t t-set="gaps" t-value="this.crmOfflineTimeline([])?.end"/>
+            <t t-if="gaps?.length" t-call="crm.OfflineHistoryGaps"/>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Thread.loadOlder" t-inherit-mode="extension">
+        <xpath expr="//button" position="attributes">
+            <attribute name="t-att-data-available-offline">this.crmCanLoadOlderOffline ? '' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">this.crmCanLoadOlderOffline ? 'recovery' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.OfflineHistoryGaps">
+        <p t-foreach="gaps" t-as="gap" t-key="gap.lower"
+           class="o_crm_offline_helper o_crm_offline_history_gap card mt-2 ms-5 me-2 p-3 text-start" role="status">
+            Older messages aren't saved on this device.
+        </p>
+    </t>
+
+    <t t-inherit="mail.MessageCardList" t-inherit-mode="extension">
+        <xpath expr="//div[@t-foreach='this.props.messages']" position="attributes">
+            <attribute name="t-foreach">this.env.crmFilterHistoryMessages?.(this.props.messages) ?? this.props.messages</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Message" t-inherit-mode="extension">
+        <xpath expr="//div[hasclass('o-mail-Message-content')]" position="attributes">
+            <attribute name="t-att-class">{
+                'w-100': this.isEditing,
+                'opacity-50': this.message.isPending and !this.message.crmOfflineNoteState,
+                'o-mail-Message-pollContent flex-grow-1': this.message.poll,
+            }</attribute>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.Message.pendingStatus" t-inherit-mode="extension">
+        <xpath expr="//button[@t-if='this.message.postFailRedo']" position="before">
+            <span t-if="this.message.crmOfflineNoteState === 'pending' or this.message.crmOfflineNoteState === 'not_sent'"
+                  class="o_crm_offline_note_status text-break" role="status" aria-live="polite">
+                <t t-if="this.message.crmOfflineNoteState === 'pending'">Waiting to send</t>
+                <t t-else="">Not sent</t>
+            </span>
+        </xpath>
+        <xpath expr="//button[@t-if='this.message.postFailRedo']" position="attributes">
+            <attribute name="t-if"/>
+            <attribute name="t-elif">this.message.postFailRedo</attribute>
+        </xpath>
+    </t>
+</templates>

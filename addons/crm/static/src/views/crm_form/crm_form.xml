@@ -1,0 +1,120 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+
+    <t t-name="crm.FormLabel" t-inherit="web.FormLabel" t-inherit-mode="primary">
+        <xpath expr="//label" position="attributes">
+            <attribute name="t-att-tabindex">this.offlineReason ? '0' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">this.offlineReason ? 'form_field' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">this.offlineReason</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormSavedSalesperson" t-inherit="mail.Many2OneAvatarUserField" t-inherit-mode="primary">
+        <xpath expr="//t[Avatar[@resId='this.value.id']]" position="attributes">
+            <attribute name="t-if">this.value !== false and !this.env.model.crmOffline.isDegraded()</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormSavedChoiceAutocomplete" t-inherit="web.Many2XAutocomplete" t-inherit-mode="primary">
+        <xpath expr="//input[@t-on-click='this.onSearchMore']" position="attributes">
+            <attribute name="t-if">!this.savedOnly and this.uiService.isSmall and this.props.dropdown</attribute>
+        </xpath>
+        <xpath expr="//t[@t-call-slot='{{ optionScope.data.slotName }}']" position="replace">
+            <t t-if="this.savedOnly and this.props.resModel === 'res.users'" t-out="optionScope.label"/>
+            <t t-else="">$0</t>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormStatusIndicator" t-inherit="web.FormStatusIndicator" t-inherit-mode="primary">
+        <xpath expr="//button[hasclass('o_form_button_save')]" position="before">
+            <t t-set="crmSaveUnsafe" t-value="(this.props.isNew or this.indicatorMode !== 'invalid') and this.env.crmFormController?.crmSaveUnsafe"/>
+        </xpath>
+        <xpath expr="//button[hasclass('o_form_button_save')]" position="attributes">
+            <attribute name="t-att-disabled" add="crmSaveUnsafe" separator=" or "/>
+            <attribute name="data-available-offline"/>
+            <attribute name="t-att-data-available-offline">crmSaveUnsafe ? undefined : ''</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmSaveUnsafe ? 'unsafe' : undefined</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormSaveIndicator">
+        <CrmFormStatusIndicator t-props="this.props.getIndicatorProps()"/>
+    </t>
+
+    <t t-name="crm.PhoneFormOfflineStatus">
+        <CrmOfflineStatus t-if="this.shouldMount()" t-props="this.props"/>
+    </t>
+
+    <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
+        <xpath expr="//Layout" position="before">
+            <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-buttons']/t[@t-if]" position="attributes">
+            <attribute name="t-if">!offlineLeadHelper and this.env.inDialog</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-buttons']/t[@t-else]" position="attributes">
+            <attribute name="t-else"/>
+            <attribute name="t-elif">!offlineLeadHelper</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-actions']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-additional-actions']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-additional-actions']/CogMenu" position="attributes">
+            <attribute name="t-if">!offlineLeadHelper</attribute>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']/t[@t-if]" position="attributes">
+            <attribute name="t-if" add="!offlineLeadHelper" separator=" and "/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']//FormStatusIndicator" position="replace">
+            <CrmFormSaveIndicator getIndicatorProps="this.statusIndicator.props"/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
+            <CrmPhoneFormOfflineStatus t-if="this.model.crmOffline?.isPhoneOrApp()"
+                                       leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
+            <CrmOfflineStatus t-elif="this.shouldMountCrmOfflineStatus()"
+                              leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
+        </xpath>
+        <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">
+            <t t-if="offlineLeadHelper" t-call="crm.FormOfflineLeadHelper"/>
+            <t t-else="">$0</t>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormOfflineLeadHelper">
+        <div class="o_crm_form_helper">
+            <CrmOfflineHelper reason="offlineLeadHelper.reason"
+                              token="offlineLeadHelper.token"
+                              onBack.bind="this.onOfflineHelperBack"/>
+        </div>
+    </t>
+
+    <t t-inherit="web.Breadcrumb.Name" t-inherit-mode="extension">
+        <xpath expr="//em[@t-else]" position="before">
+            <span t-elif="this.props.breadcrumbs?.at(-1) === breadcrumb and ['held_read', 'lead_unavailable'].includes(this.env.crmFormController?.getOfflineLeadHelper()?.reason)">Lead</span>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormStatusBarButtons" t-inherit="web.StatusBarButtons" t-inherit-mode="primary">
+        <xpath expr="//Dropdown[@t-if='otherSlots.length']/button" position="before">
+            <t t-set="crmMoreAvailable" t-value="this.canOpenOffline"/>
+        </xpath>
+        <xpath expr="//Dropdown[@t-if='otherSlots.length']/button" position="attributes">
+            <attribute name="t-att-data-available-offline">crmMoreAvailable and 'recovery'</attribute>
+            <attribute name="t-att-data-crm-offline-action">crmMoreAvailable and 'recovery'</attribute>
+        </xpath>
+    </t>
+
+    <t t-name="crm.FormCogMenu" t-inherit="web.FormCogMenu" t-inherit-mode="primary">
+        <xpath expr="//t[@t-if='item.Component']" position="before">
+            <t t-set="crmController" t-value="this.env.crmFormController"/>
+            <t t-set="crmAction" t-value="crmController?.model.crmOffline.isDegraded() and crmController.crmMenuAction(item)"/>
+        </xpath>
+        <xpath expr="//DropdownItem[@t-else and @onSelected='() => this.onItemSelected(item)']" position="attributes">
+            <attribute name="class">{ [item.class]: !!item.class, 'o_menu_item': true, 'pe-none text-muted opacity-50': crmAction ? !crmController.crmActionAvailable(crmAction) : this.offlinePlugin.isOffline() and !(item.availableOffline and !this.env.model.root.isNew) }</attribute>
+            <attribute name="attrs">crmAction ? { 'data-crm-offline-action': crmAction } : {}</attribute>
+        </xpath>
+    </t>
+</templates>

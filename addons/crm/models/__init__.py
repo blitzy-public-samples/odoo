@@ -19,3 +19,5 @@ from . import mail_activity
 from . import res_users
 
 from . import res_groups
+from . import crm_offline_operation
+from . import crm_offline_journal

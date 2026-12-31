@@ -1,0 +1,150 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<templates xml:space="preserve">
+    <t t-name="crm.KanbanRecord" t-inherit="web.KanbanRecord" t-inherit-mode="primary">
+        <xpath expr="article" position="before">
+            <t t-set="isPendingCreate" t-value="this.isPendingCreate()"/>
+            <t t-set="pendingLead" t-value="isPendingCreate and this.pendingLead()"/>
+            <t t-set="showLead" t-value="isPendingCreate ? pendingLead : !this.isLeadWithheld()"/>
+            <t t-set="cardState" t-value="showLead and this.cardState()"/>
+            <t t-set="degraded" t-value="cardState?.degraded"/>
+            <t t-set="offlineStatus" t-value="(pendingLead or cardState?.showStatus) and this.offlineStatus()"/>
+        </xpath>
+        <xpath expr="article" position="attributes">
+            <attribute name="t-if">showLead</attribute>
+            <attribute name="role"/>
+            <attribute name="t-att-role">isPendingCreate ? undefined : 'link'</attribute>
+            <attribute name="t-att-class">this.getCardClasses(isPendingCreate, degraded, offlineStatus)</attribute>
+            <attribute name="t-att-tabindex">isPendingCreate or this.props.record.model.useSampleModel ? -1 : 0</attribute>
+            <attribute name="t-att-data-crm-pending-preview">pendingLead ? 'true' : undefined</attribute>
+            <attribute name="t-att-data-crm-stage-drag">cardState.stageDrag and this.usesStageDrag(degraded) ? 'true' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">degraded and !isPendingCreate ? this.getCardOfflineAction() : undefined</attribute>
+        </xpath>
+        <xpath expr="article/t[contains(@t-call, 'CARD_ATTRIBUTE')]" position="replace">
+            <t t-if="!isPendingCreate">$0</t>
+            <div t-else="" class="o_record_main px-2 mb-2">
+                <button type="button" class="btn btn-link w-100 px-0 py-3 py-md-2 text-start text-break fw-bold"
+                    aria-haspopup="dialog" t-att-aria-describedby="this.pendingPreviewStatusId"
+                    data-available-offline="" data-crm-offline-action="pending_lead"
+                    t-on-click.stop="this.openPendingLead">
+                    <bdi t-out="pendingLead.name"/>
+                </button>
+            </div>
+        </xpath>
+        <xpath expr="article/span[hasclass('o_record_selection_tooltip')]" position="attributes">
+            <attribute name="t-if">!isPendingCreate and this.props.selectionAvailable</attribute>
+        </xpath>
+        <xpath expr="article/t[contains(@t-call, 'menuTemplate')]" position="attributes">
+            <attribute name="t-if">!isPendingCreate</attribute>
+        </xpath>
+        <xpath expr="article" position="inside">
+            <span t-if="offlineStatus" class="o_crm_offline_card_status badge align-self-start ms-2 mb-2 text-wrap"
+                t-att-class="offlineStatus.refused ? 'text-bg-danger' : 'text-bg-secondary'"
+                t-att-id="pendingLead ? this.pendingPreviewStatusId : undefined"
+                t-out="offlineStatus.text"/>
+        </xpath>
+    </t>
+
+    <t t-inherit="mail.CardMany2OneAvatarUserField" t-inherit-mode="extension">
+        <xpath expr="//t[@t-set-slot='avatar']/Avatar" position="replace">
+            <bdi t-if="this.env.crmKanbanController?.crmDegraded and this.props.record.resModel === 'crm.lead'
+                       and this.props.name === 'user_id' and !this.props.record.context.forecast_field"
+                 class="d-block text-break" t-out="this.value.display_name"/>
+            <t t-else="">$0</t>
+        </xpath>
+    </t>
+
+    <t t-name="crm.PendingKanbanLeadDialog">
+        <Dialog size="'sm'" modalRef="this.modalRef">
+            <t t-set-slot="header" t-slot-scope="scope">
+                <h4 class="modal-title text-wrap text-break fs-3 flex-grow-1 me-2">New opportunity</h4>
+                <button type="button" class="btn-close flex-shrink-0 p-3 p-md-2 m-0"
+                    title="Close" aria-label="Close" tabindex="-1" data-available-offline=""
+                    t-on-click="scope.close"/>
+            </t>
+            <t t-set="pendingLead" t-value="this.pendingLead()"/>
+            <t t-if="pendingLead">
+                <p class="fw-bold text-break mb-2"><bdi t-out="pendingLead.name"/></p>
+                <p role="status" t-out="this.reasons.pending"/>
+                <dl t-if="pendingLead.fields.length" class="text-break">
+                    <t t-foreach="pendingLead.fields" t-as="field" t-key="field.key">
+                        <dt t-out="field.label"/>
+                        <dd><bdi t-out="field.value"/></dd>
+                    </t>
+                </dl>
+                <fieldset t-if="pendingLead.targets.length" class="mb-3">
+                    <legend class="float-none fs-6 mb-2">Move to stage</legend>
+                    <div class="d-flex flex-wrap gap-2">
+                        <button t-foreach="pendingLead.targets" t-as="target" t-key="target.id"
+                            type="button" class="btn btn-secondary py-3 py-md-2 text-break"
+                            data-available-offline="" data-crm-offline-action="recovery"
+                            t-att-aria-disabled="this.moving() ? 'true' : undefined"
+                            t-on-click="(ev) => this.moveToStage(target.id, ev.currentTarget)">
+                            <bdi t-out="target.displayName"/>
+                        </button>
+                    </div>
+                </fieldset>
+                <div role="status" t-out="this.refusal()"/>
+                <p class="mb-0"><bdi>Other actions are available after this opportunity is sent.</bdi></p>
+            </t>
+            <p t-elif="this.props.isPending()" role="status" class="mb-0"
+                t-out="this.props.isAwaitingMoveTarget() ? this.reasons.pending : this.reasons.lead_unavailable"/>
+            <t t-set-slot="footer">
+                <button type="button" class="btn btn-secondary py-3 py-md-2" data-available-offline=""
+                    data-crm-offline-action="recovery" t-ref="this.backRef"
+                    t-on-click="this.props.close" t-out="this.reasons.back"/>
+            </t>
+        </Dialog>
+    </t>
+    <t t-name="crm.PendingKanbanLane">
+        <section t-if="pendingCards?.length" class="o_crm_pending_lane flex-shrink-0 mw-100 overflow-auto px-2 pb-2"
+            style="width: var(--KanbanGroup-width, 100%); scroll-snap-align: center;">
+            <h2 class="h5 my-2 text-break">Pending opportunities</h2>
+            <KanbanRecord t-foreach="pendingCards" t-as="record" t-key="record.id"
+                archInfo="cardArchInfo" Compiler="Compiler" record="record" readonly="true"/>
+        </section>
+    </t>
+    <t t-name="crm.KanbanRenderer" t-inherit="web.KanbanRenderer" t-inherit-mode="primary">
+        <xpath expr="//div[hasclass('o_kanban_renderer')]" position="before">
+            <t t-set="crmDegraded" t-value="this.env.crmOffline?.isDegraded()"/>
+            <t t-set="emptyHelpAfterColumns" t-value="crmDegraded and this.showEmptyHelpAfterColumns"/>
+        </xpath>
+        <xpath expr="//div[hasclass('o_kanban_renderer')]" position="attributes">
+            <attribute name="t-att-class">{ 'o_crm_kanban_empty_columns': emptyHelpAfterColumns }</attribute>
+            <attribute name="t-att-data-crm-offline-refusal">crmDegraded ? this.stageDragRefusal : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-refused-kind">crmDegraded ? 'stage_drag' : undefined</attribute>
+        </xpath>
+        <xpath expr="//t[@t-foreach='this.getGroupsOrRecords()']" position="before">
+            <t t-set="savedColumnNotices" t-value="crmDegraded and this.savedCrmColumnNotices"/>
+            <t t-set="canResequenceCards" t-value="this.canResequenceRecords and (!crmDegraded or this.canMoveRecords)"/>
+            <t t-set="cardMountLimit" t-value="this.crmCardMountLimit()"/>
+            <t t-call="crm.PendingKanbanLane" pendingCards="this.pendingCrmCards"
+                cardArchInfo="this.props.archInfo.cardArchInfo" Compiler="this.props.Compiler"/>
+        </xpath>
+        <xpath expr="//t[@t-foreach='group.list.records']" position="attributes">
+            <attribute name="t-foreach">cardMountLimit ? group.list.records.slice(0, cardMountLimit) : group.list.records</attribute>
+        </xpath>
+        <xpath expr="//KanbanRecord[@record='record']" position="attributes">
+            <attribute name="canResequence">canResequenceCards and !isGroupProcessing and !this.isProcessing(record.id)</attribute>
+        </xpath>
+        <xpath expr="//KanbanRecord[@record='groupOrRecord.record']" position="attributes">
+            <attribute name="canResequence">canResequenceCards and !this.isProcessing(groupOrRecord.record.id)</attribute>
+        </xpath>
+        <xpath expr="(//div[hasclass('o_kanban_load_more')])[1]" position="attributes">
+            <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>
+        </xpath>
+        <xpath expr="(//div[hasclass('o_kanban_load_more')])[2]" position="attributes">
+            <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>
+        </xpath>
+        <xpath expr="//div[hasclass('o_kanban_group')]/t[@t-elif='this.uiService.isSmall']" position="after">
+            <t t-set="columnNotice" t-value="savedColumnNotices and this.crmColumnNotice(group, savedColumnNotices)"/>
+            <p t-if="columnNotice and (!group.isFolded or this.uiService.isSmall)"
+                class="o_crm_kanban_unsaved_count small text-body mt-3 mb-0 text-break" t-out="columnNotice"/>
+        </xpath>
+        <xpath expr="//t[@t-if='this.showNoContentHelper']" position="attributes">
+            <attribute name="t-if" add="!emptyHelpAfterColumns" separator=" and "/>
+        </xpath>
+        <xpath expr="//div[hasclass('o_kanban_renderer')]" position="after">
+            <ActionHelper t-if="emptyHelpAfterColumns" noContentHelp="this.props.noContentHelp"/>
+        </xpath>
+    </t>
+</templates>

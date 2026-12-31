@@ -1,0 +1,216 @@
+{
+    "title": "CRM Offline Sync",
+    "schemaVersion": 39,
+    "templating": {
+        "list": [
+            {
+                "name": "prometheus",
+                "label": "Prometheus",
+                "type": "datasource",
+                "query": "prometheus",
+                "refresh": 1
+            }
+        ]
+    },
+    "panels": [
+        {
+            "id": 1,
+            "type": "stat",
+            "title": "Guard readiness",
+            "description": "Ready (1) means both offline ledger tables exist. Not ready (0) means at least one is missing. No sample means readiness is unknown. This check does not measure Odoo liveness.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+            "fieldConfig": {
+                "defaults": {
+                    "unit": "none",
+                    "mappings": [
+                        {
+                            "type": "value",
+                            "options": {
+                                "0": { "text": "Not ready" },
+                                "1": { "text": "Ready" }
+                            }
+                        }
+                    ]
+                },
+                "overrides": []
+            },
+            "options": { "graphMode": "none" },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_guard_ready",
+                    "instant": true,
+                    "range": false,
+                    "legendFormat": "{{job}} / {{instance}}"
+                }
+            ]
+        },
+        {
+            "id": 2,
+            "type": "timeseries",
+            "title": "Unconfirmed operations",
+            "description": "Counts ledger rows the client has not yet reported as settled, including rows from abandoned journals. This is not the number of changes waiting on a device. A not-ready guard omits the sample.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+            "fieldConfig": {
+                "defaults": { "unit": "none", "decimals": 0 },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_unconfirmed_operations",
+                    "range": true,
+                    "legendFormat": "{{job}} / {{instance}}"
+                }
+            ]
+        },
+        {
+            "id": 3,
+            "type": "timeseries",
+            "title": "Age of the oldest unconfirmed operation",
+            "description": "Age of the oldest unconfirmed ledger row, including rows from abandoned journals. On a ready guard, the age is zero if there are no unconfirmed rows. A not-ready guard omits the sample. This does not measure send time.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+            "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_oldest_unconfirmed_seconds",
+                    "range": true,
+                    "legendFormat": "{{job}} / {{instance}}"
+                }
+            ]
+        },
+        {
+            "id": 4,
+            "type": "timeseries",
+            "title": "Applied operations by model and method",
+            "description": "Counts operations applied or recorded as no-ops in the past 24 hours, grouped by model and method. A ready guard reports one unlabeled zero when no rows match. A not-ready guard omits the sample.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+            "fieldConfig": {
+                "defaults": { "unit": "none", "decimals": 0 },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_applied_24h",
+                    "range": true,
+                    "legendFormat": "{{model}} / {{method}} ({{job}} / {{instance}})"
+                }
+            ]
+        },
+        {
+            "id": 5,
+            "type": "timeseries",
+            "title": "Operations first applied on resend",
+            "description": "Counts operations first applied or recorded as no-ops on a resend in the past 24 hours, not resend attempts. A not-ready guard omits the sample.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+            "fieldConfig": {
+                "defaults": { "unit": "none", "decimals": 0 },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_applied_on_resend_24h",
+                    "range": true,
+                    "legendFormat": "{{job}} / {{instance}}"
+                }
+            ]
+        },
+        {
+            "id": 6,
+            "type": "timeseries",
+            "title": "Recorded rejections by code",
+            "description": "Counts ledger rejections in the past 24 hours by code. Refusals that never reach the ledger do not count. A ready guard reports one unlabeled zero when no rows match. A not-ready guard omits the sample.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+            "fieldConfig": {
+                "defaults": { "unit": "none", "decimals": 0 },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_rejected_24h",
+                    "range": true,
+                    "legendFormat": "{{code}} ({{job}} / {{instance}})"
+                }
+            ]
+        },
+        {
+            "id": 7,
+            "type": "timeseries",
+            "title": "Operations with duplicate answers",
+            "description": "Counts retained ledger rows whose latest duplicate answer falls in the past 24 hours. This counts operations, not duplicate answers or client acknowledgements. A not-ready guard omits the sample.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+            "fieldConfig": {
+                "defaults": { "unit": "none", "decimals": 0 },
+                "overrides": []
+            },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_operations_with_duplicates_24h",
+                    "range": true,
+                    "legendFormat": "{{job}} / {{instance}}"
+                }
+            ]
+        },
+        {
+            "id": 8,
+            "type": "timeseries",
+            "title": "Client-reported delay on resend",
+            "description": "For operations first applied on resend in the past 24 hours, subtract the reported client time from the ledger creation time. Show the nearest-rank percentiles of those delays. A ready guard reports NaN for each percentile when no client times are available. A not-ready guard omits the samples. A negative delay can reflect client clock skew. Use server spans to measure server timing.",
+            "datasource": { "type": "prometheus", "uid": "${prometheus}" },
+            "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+            "fieldConfig": { "defaults": { "unit": "s" }, "overrides": [] },
+            "targets": [
+                {
+                    "refId": "A",
+                    "datasource": {
+                        "type": "prometheus",
+                        "uid": "${prometheus}"
+                    },
+                    "expr": "crm_offline_reported_delay_seconds",
+                    "range": true,
+                    "legendFormat": "q{{quantile}} ({{job}} / {{instance}})"
+                }
+            ]
+        }
+    ]
+}
