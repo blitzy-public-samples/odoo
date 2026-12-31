@@ -637,7 +637,7 @@ export class CrmSearchModel extends SearchModel {
                 this.restoredSwitcher.set(null);
                 if (searchChanged) {
                     void this._notify();
-            }
+                }
                 return !searchChanged;
             },
             (error) => {

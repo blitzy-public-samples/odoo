@@ -52,6 +52,7 @@ import {
     ConfirmationDialog,
     deleteConfirmationMessage,
 } from "@web/core/confirmation_dialog/confirmation_dialog";
+import { browser } from "@web/core/browser/browser";
 import { router } from "@web/core/browser/router";
 import { makeContext } from "@web/core/context";
 import { _t } from "@web/core/l10n/translation";
@@ -618,7 +619,12 @@ class CrmFormModel extends formView.Model {
                         }
                     });
                 } else if (usable) {
-                    queueMicrotask(() => this.refreshCrmFieldChoices(revision));
+                    const refresh = () => this.refreshCrmFieldChoices(revision);
+                    if (crmOffline.isPhoneOrApp() && browser.requestIdleCallback) {
+                        browser.requestIdleCallback(refresh);
+                    } else {
+                        queueMicrotask(refresh);
+                    }
                 }
             })
         );
@@ -775,7 +781,12 @@ class CrmFormModel extends formView.Model {
     async refreshCrmFieldChoices(revision) {
         const crm = this.crmOffline;
         const load = this.crmFormLoad;
-        if (!load?.authorized || !this.canPaintCrmLead(load) || !crm.canUseSavedData()) {
+        if (
+            revision !== crm.state.readRevision ||
+            !load?.authorized ||
+            !this.canPaintCrmLead(load) ||
+            !crm.canUseSavedData()
+        ) {
             return;
         }
         const [people, tags] = await Promise.all([
@@ -839,8 +850,6 @@ class CrmFormModel extends formView.Model {
             this.canRefreshCrmLead(load) &&
             (load.needsScopeRead ||
                 !load.coalesceSettlementRead ||
-                !load.authorized ||
-                load.withheld ||
                 !this.crmOffline.hasPendingLeadEdits(load.id))
         );
     }
@@ -882,7 +891,7 @@ class CrmFormModel extends formView.Model {
         const release = Promise.withResolvers();
         load.releaseRead = release.resolve;
         try {
-            const orm = needsScopeRead ? crm.revalidationOrm(this.orm) : this.orm;
+            const orm = needsScopeRead ? crm.revalidationOrm(this.orm, canApply) : this.orm;
             const request = orm.webRead(LEAD, [id], { context, specification });
             const records = await Promise.race([request, release.promise]);
             if (!records || !canApply()) {
@@ -1079,9 +1088,12 @@ class CrmFormModel extends formView.Model {
                 }
                 return;
             }
-            const recovering = Boolean(this.crmFormState.helper) || load.saved;
+            const restoring = Boolean(
+                this.crmFormState.helper || load.saved === "snapshot" || load.projected
+            );
+            const recovering = restoring || load.saved;
             if (cache) {
-                const update = Boolean(hasChanged || recovering);
+                const update = Boolean(hasChanged || restoring);
                 await cache.callback(update ? deepCopy(records) : records, update);
             } else if (recovering) {
                 root._setData(latest, { keepChanges: true });
@@ -1093,7 +1105,7 @@ class CrmFormModel extends formView.Model {
                 this.crmFormState.helper = null;
                 onSource({ source: "network" });
                 this.captureCrmPartnerSnapshot(load, load.id, root._values, config.context);
-                if (recovering) {
+                if (recovering && (!cache || restoring || crm.isDegraded() || crm.isPhoneOrApp())) {
                     this.hooks.onRootUpdated(root);
                     this.notify();
                 }
@@ -1190,8 +1202,8 @@ class CrmFormModel extends formView.Model {
         const request = read();
         if (
             !this.root &&
-            this.crmCanPrepareHistory &&
             crm.isPhoneOrApp() &&
+            this.crmCanPrepareHistory?.() &&
             crm.canCapture() &&
             this.canPaintCrmLead(load) &&
             shallowEqual(load.companies, user.context.allowed_company_ids ?? []) &&
@@ -1215,7 +1227,14 @@ class CrmFormModel extends formView.Model {
             const saved = Boolean(load.initialSource && load.initialSource !== "network");
             if (saved && crm.canUseSavedData() && this.canPaintCrmLead(load)) {
                 const current = () => this.canPaintCrmLead(load) && crm.canUseSavedData();
-                record = await this.projectCrmLead(load, record, load.specification, current);
+                const projected = await this.projectCrmLead(
+                    load,
+                    record,
+                    load.specification,
+                    current
+                );
+                load.projected = projected !== record;
+                record = projected;
             }
             if (crm.peerLeadSettlement) {
                 await crm.waitForPeerLeadSettlements();
@@ -1266,7 +1285,10 @@ class CrmFormModel extends formView.Model {
         this.showCrmLeadHelper(load, crm.isLeadRevoked(load.id) ? "lead_unavailable" : "held_read");
         const current = () =>
             this.canPaintCrmLead(load) && crm.canUseSavedData() && !load.needsSettlementRead;
-        const snapshot = await crm.readSaved("getLead", [load.id], load.token);
+        const details = crm.readSaved("getLead", [load.id], load.token);
+        const savedChatter =
+            current() && this.crmCanPrepareHistory?.() && prepareSavedChatter(crm, load.id);
+        const snapshot = await details;
         if (crm.peerLeadSettlement) {
             await crm.waitForPeerLeadSettlements();
         }
@@ -1276,7 +1298,6 @@ class CrmFormModel extends formView.Model {
         if (current() && load.readFailed !== "lead_unavailable") {
             const record = snapshot?.data.records.find(({ id }) => id === load.id);
             if (record) {
-                const savedChatter = prepareSavedChatter(crm, load.id);
                 const projected = await this.projectCrmLead(
                     load,
                     record,
@@ -1665,9 +1686,10 @@ class CrmFormField extends formView.Renderer.components.Field {
         ) {
             return props;
         }
-        const facts = record.model.crmFieldFacts(record, name, undefined, props.readonly);
-        const decision = crm.getFieldDecision(name, facts);
-        const readonly = props.readonly || decision.status !== S.PROTECTED_WRITE;
+        const readonly =
+            props.readonly ||
+            crm.getFieldDecision(name, record.model.crmFieldFacts(record, name)).status !==
+                S.PROTECTED_WRITE;
         return {
             ...props,
             readonly: this.isCrmStatusbar ? props.readonly || props.isDisabled : readonly,
@@ -1825,12 +1847,24 @@ class CrmFormSaveIndicator extends Component {
     props = useProps({ getIndicatorProps: t.function() });
 }
 
+class CrmPhoneFormOfflineStatus extends Component {
+    static template = "crm.PhoneFormOfflineStatus";
+    static components = { CrmOfflineStatus };
+    props = useProps({ leadId: t.number().optional(), fields: t.object().optional() });
+
+    shouldMount() {
+        const { crmOffline, model } = this.env;
+        return (this.mountedStatus ||= crmOffline.getStatus({ onCrmView: true, model }).visible);
+    }
+}
+
 class CrmFormController extends formView.Controller {
     static template = "crm.FormView";
     static components = {
         ...formView.Controller.components,
         CogMenu: CrmFormCogMenu,
         CrmFormSaveIndicator,
+        CrmPhoneFormOfflineStatus,
         CrmOfflineStatus,
         CrmOfflineHelper,
     };
@@ -1838,7 +1872,7 @@ class CrmFormController extends formView.Controller {
     get modelParams() {
         return {
             ...super.modelParams,
-            crmCanPrepareHistory:
+            crmCanPrepareHistory: () =>
                 !this.env.inDialog && Boolean(this.archInfo.xmlDoc.querySelector("chatter")),
         };
     }

@@ -208,9 +208,14 @@ async function openSavedCrmPipeline(crm, saved, canNavigate, { readState, savedP
             : JSON.stringify(searchState),
     };
     const fields = markRaw(descriptions.fields);
+    const groupedRead = saved.bootData?.find(({ table }) => table === "web_read_group");
+    const savedInitialLimit = saved.groupBy?.length
+        ? groupedRead && JSON.parse(groupedRead.key).params.kwargs.unfold_read_default_limit
+        : saved.extent.limit;
     const props = {
         viewId: view.id,
         crmPreloadedViewId: view.id,
+        crmSavedInitialLimit: savedInitialLimit,
         arch: view.arch,
         fields,
         relatedModels: markRaw(descriptions.relatedModels),

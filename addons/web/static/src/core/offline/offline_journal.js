@@ -289,23 +289,28 @@
         return record.registryHash === registryHash && navigationAt > (record.joinAfter ?? 0);
     }
 
+    function* deleteIfPresent(store, key) {
+        if ((yield store.getKey(key)) !== undefined) {
+            yield store.delete(key);
+        }
+    }
+
     function* endScope({ scope, keys, placeholders }, owner, handoff, resumeNotice = false) {
         yield scope.put(
             { ...owner, state: "ended", transitionAt: ownerClock(), handoff, resumeNotice },
             ACTIVE
         );
-        yield scope.delete(prefix("boot", owner.epoch));
+        yield* deleteIfPresent(scope, prefix("boot", owner.epoch));
         yield scope.delete(prefix("intake", owner.epoch));
-        yield scope.delete(["sender-hold", owner.epoch]);
+        yield* deleteIfPresent(scope, ["sender-hold", owner.epoch]);
         const keyStore = keys ?? scope;
         for (const slot of EPOCH_SLOTS) {
-            const key = keySlot(owner, slot, Boolean(keys));
-            if (slot !== "queueGeneration" || (!keys && (yield scope.getKey(key)))) {
-                yield keyStore.delete(key);
+            if (slot !== "queueGeneration" || !keys) {
+                yield* deleteIfPresent(keyStore, keySlot(owner, slot, Boolean(keys)));
             }
         }
         if (!keys) {
-            yield placeholders.delete(prefix(...ownerKey(owner)));
+            yield* deleteIfPresent(placeholders, prefix(...ownerKey(owner)));
         }
     }
 
@@ -690,28 +695,16 @@
         if (entry.state === "retired") {
             yield counters.delete(key);
             yield counters.delete(projectionKey(owner, "order", previous.name, previous.seq));
-        } else {
-            const { key: id, seq, time, state, reason, dependency, creates } = entry;
-            name ??= previous.name;
-            yield counters.put(
-                {
-                    key: id,
-                    seq,
-                    time,
-                    state,
-                    reason,
-                    dependency,
-                    creates,
-                    name,
-                    routing: routing ?? previous.routing,
-                },
-                key
-            );
-            if (!previous) {
-                yield counters.put(id, projectionKey(owner, "order", name, seq));
-            }
+            return true;
         }
-        return true;
+        const { key: id, seq, time, state, reason, dependency, creates } = entry;
+        name ??= previous.name;
+        const header = { key: id, seq, time, state, reason, dependency, creates, name };
+        yield counters.put({ ...header, routing: routing ?? previous.routing }, key);
+        if (!previous) {
+            yield counters.put(id, projectionKey(owner, "order", name, seq));
+        }
+        return header;
     }
 
     function* recordProjectionChange(counters, owner, keys) {
@@ -725,12 +718,15 @@
         if (revision > PROJECTION_WINDOW) {
             yield counters.delete(projectionKey(owner, "changes", revision - PROJECTION_WINDOW));
         }
+        return revision;
     }
 
     function* projectIntake(counters, owner, entry, value, codec, project) {
         if (project) {
-            const routing = yield codec.encrypt(project(value, entry.creates));
-            return yield* projectRow(counters, owner, entry, routing, value.name);
+            const route = project(value, entry.creates);
+            const routing = yield codec.encrypt(route);
+            const header = yield* projectRow(counters, owner, entry, routing, value.name);
+            return { ...header, route };
         }
         return false;
     }
@@ -971,10 +967,8 @@
                     }
                     onBusy?.();
                     yield queue.add(entry);
-                    const changed = [];
-                    if (yield* projectIntake(counters, owner, entry, value, codec, project)) {
-                        changed.push(entry.key);
-                    }
+                    const row = yield* projectIntake(counters, owner, entry, value, codec, project);
+                    const changed = row ? [entry.key] : [];
                     yield counters.put({ ...counter, seq: entry.seq }, namespace);
                     let settled = counter.settled;
                     if (original) {
@@ -996,8 +990,12 @@
                         );
                         settled = yield* updateWatermark({ queue, counters }, owner);
                     }
-                    yield* recordProjectionChange(counters, owner, changed);
-                    return { ...viewEntry(entry, value, settled), hadBacklog };
+                    const revision = yield* recordProjectionChange(counters, owner, changed);
+                    return {
+                        ...viewEntry(entry, value, settled),
+                        hadBacklog,
+                        ...(row && !original && { projection: { revision, row } }),
+                    };
                 }
             );
             void traceCount
@@ -1563,7 +1561,7 @@
                 }
                 const reuseEpoch = sameIdentity && !retirement;
                 if (reuseEpoch) {
-                    yield tables.scope.delete(prefix("boot", previous.epoch));
+                    yield* deleteIfPresent(tables.scope, prefix("boot", previous.epoch));
                 } else if (previous) {
                     yield* endScope(tables, previous);
                 }
@@ -2077,16 +2075,23 @@
             }
         }
         const key = ["boot", epoch, name];
+        let previous;
         if (expectedGeneration !== undefined) {
-            const current = yield scope.get(key);
-            if ((current?.generation ?? null) !== expectedGeneration) {
+            previous = yield scope.get(key);
+            if ((previous?.generation ?? null) !== expectedGeneration) {
                 return false;
             }
         }
         if (current && !current()) {
             return false;
         }
-        yield ready ? scope.put(ready, key) : scope.delete(key);
+        if (ready) {
+            yield scope.put(ready, key);
+        } else if (expectedGeneration === undefined) {
+            yield* deleteIfPresent(scope, key);
+        } else if (previous !== undefined) {
+            yield scope.delete(key);
+        }
         return true;
     }
 

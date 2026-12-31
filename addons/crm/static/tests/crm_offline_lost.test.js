@@ -1150,6 +1150,24 @@ async function expectUnreadyLostFallback(crm, submissions) {
     expect(await journal.hasBacklog(crm.owner)).toBe(false);
 }
 
+test.tags("desktop");
+test("The desktop Lost wizard hands off its online reasons after mount", async () => {
+    const { crm } = await openLead();
+    const reasons = LostReason._records.map(({ id, name }) => [id, name]);
+    onRpc("crm.lost.reason", "name_search", () => reasons);
+    let saved;
+    patchWithCleanup(crm, {
+        saveLostReasons(values, isCurrent) {
+            expect(WIZARD).toHaveCount(1);
+            expect(isCurrent()).toBe(true);
+            saved = values;
+        },
+    });
+    await contains(LOST_BUTTON).click();
+    await waitUntil(() => saved);
+    expect(saved).toEqual(reasons);
+});
+
 for (const [label, setup] of [
     ["desktop", {}],
     ["an unready phone", { phone: true, ready: false }],

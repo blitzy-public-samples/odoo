@@ -1413,7 +1413,14 @@ async function checkOfflineBootTraces({ plugin, submit, journal, owner, wire, re
 }
 
 async function checkStorageRecovery({ locks, plugin, submit, journal, owner, wire, respond }) {
-    await locks.request("offline-keyed-send", () => {});
+    const held = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(release.resolve);
+    const holdingSender = locks.request("offline-keyed-send", () => {
+        held.resolve();
+        return release.promise;
+    });
+    await held.promise;
     let fail = true;
     patchWithCleanup(journal, {
         next(...args) {
@@ -1428,10 +1435,13 @@ async function checkStorageRecovery({ locks, plugin, submit, journal, owner, wir
     const early = await wire.take(READ);
     const sent = wire.requests.length;
     expect(await submit({ target: 12, label: "Read the head again" })).toEqual({ queued: true });
-    expect(plugin.keyedStorageUnavailable()).toBe(true);
+    release.resolve();
+    await holdingSender;
+    expect(await waitUntil(() => plugin.keyedStorageUnavailable())).toBe(true);
     const [head] = await journal.list(owner);
     early.succeed(true);
     await earlier;
+    await Promise.race([locks.request("offline-keyed-send", () => {}), wire.at(sent)]);
     expect(wire.requests).toHaveLength(sent);
     await confirmRead(wire);
     const attempt = await wire.take(GUARD);
@@ -2430,6 +2440,50 @@ test("The keyed sender projects settlement without reopening unrelated payloads"
     expect(readKeys).toEqual([[second.key]]);
     await turn(plugin, () => next.succeed(true));
     await locks.request("offline-keyed-send", () => {});
+});
+
+test("First guarded dispatch reuses the committed head before reading the next entry", async () => {
+    const { busy, journal, locks, owner, submit, wire } = await makeNativeSender();
+    await locks.request("offline-keyed-send", () => {});
+    const prior = await journal.intake(owner, { value: {} }, { assured: true });
+    expect(await journal.settle(owner, prior.key, { state: "retired" })).toBe(true);
+
+    let headReads = 0;
+    patchWithCleanup(journal, {
+        next(...args) {
+            headReads++;
+            return super.next(...args);
+        },
+    });
+    const save = submit({ target: 12, label: "Fresh change" });
+    const request = await wire.take(GUARD);
+    const result = [{ id: 90 }];
+    try {
+        expect(headReads).toBe(0);
+        const envelope = inspect(request);
+        expect(envelope).toMatchObject({
+            journal: prior.journal,
+            seq: prior.seq + 1,
+            settled: prior.seq,
+            resend: false,
+        });
+        expect(request.body.params).toMatchObject({
+            args: [[12], { name: "Fresh change" }],
+            kwargs: { specification: { id: {} }, next_id: 90 },
+        });
+        expect(await journal.list(owner)).toMatchObject([
+            { key: envelope.op, state: "pending", attempted: true },
+        ]);
+        expect(await journal.listTraces(owner)).toMatchObject([
+            { key: envelope.op, ...envelope.trace },
+        ]);
+    } finally {
+        request.succeed(result);
+    }
+    expect(await save).toEqual({ applied: true, result });
+    expect(headReads).toBe(1);
+    expect(await journal.list(owner)).toEqual([]);
+    expect(browser.localStorage.getItem(busy)).toBe(null);
 });
 
 test("A shell retired during reservation prevents the keyed request from leaving", async () => {

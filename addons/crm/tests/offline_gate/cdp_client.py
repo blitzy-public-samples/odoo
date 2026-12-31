@@ -36,6 +36,7 @@ from importlib.metadata import version
 from pathlib import Path
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
+from uuid import uuid4
 
 if __name__ == '__main__':
     guidance = 'For gate options, run: python addons/crm/tests/offline_gate/run_gate.py --help\n'
@@ -166,8 +167,10 @@ _INPUT_GUARD = '''(() => {
 _RETIREMENT_EVENT = {'database': 'offline_queue', 'version': JOURNAL_VERSION, 'store': 'queue', 'request': 'delete',
                      'event': 'success', 'transaction': 'readwrite', 'durability': 'strict', 'mapping_written': True,
                      'stores': list(JOURNAL_WRITE_STORES)}
-_OFFLINE_SCRIPTS = ('/crm/static/src/offline/', '/web/static/src/core/offline/')
+_OFFLINE_SCRIPTS = {'/web/static/src/core/offline/offline_journal.js', '/web/static/src/core/offline/offline_scope.js'}
 _MIXED_OFFLINE_SOURCES = {
+    '/web/static/src/core/offline/offline_plugin.js',
+    '/web/static/src/core/offline/offline_error.js',
     '/web/static/src/start.js',
     '/web/static/src/core/crypto.js',
     '/web/static/src/core/network/rpc_cache.js',
@@ -177,6 +180,10 @@ _MIXED_OFFLINE_SOURCES = {
     '/web/static/src/webclient/user_menu/user_menu_items.js',
 }
 _STATIC_SCRIPT = re.compile(r'/\w+/static/(?:src|lib)/.+\.js\Z')
+_WORKLOAD_TRACE = ('devtools.timeline', 'disabled-by-default-devtools.timeline', 'blink.user_timing',
+                   'disabled-by-default-v8.cpu_profiler')
+_RUN_TASK = 'disabled-by-default-devtools.timeline'
+_LONG_TASK_US = 50_000
 _ASSET_BOUNDARY = re.compile(
     r'\n(?:/\* (?P<min>/[^ \n]+|<inline asset>) \*/\n|'
     r'/\*+\n\*  Filepath: (?P<debug>/[^ \n]+|<inline asset>) +\*\n\*  Lines: \d+ +\*\n\*+/\n|'
@@ -597,6 +604,8 @@ with socket.socket(fileno=int(channel)) as control:
     if os.getpid() != 1 or os.readlink('/proc/self') != '1':
         sys.exit(1)
     subprocess.run([ip, 'link', 'set', 'lo', 'up'], check=True)
+    subprocess.run([ip, 'link', 'add', 'crm-gate0', 'type', 'dummy'], check=True)
+    subprocess.run([ip, 'link', 'set', 'crm-gate0', 'up'], check=True)
     family = socket.AF_INET6 if host == '::1' else socket.AF_INET
     with socket.socket(socket.AF_INET) as debugger, socket.socket(family) as fixture:
         fixture.bind((host, int(port)))
@@ -829,7 +838,7 @@ class ChromeSession:
         self._pending, self._targets, self._sessions, self._requests = {}, {}, {}, {}
         self._migration_boundaries = {}
         self._loaders, self._loading = {}, {}
-        self._workload_targets, self._script_ids = set(), {}
+        self._script_ids = {}
         self._page_frames, self._page_contexts = {}, defaultdict(dict)
         self._font_keys, self._font_bodies = {}, defaultdict(set)
         self._capture_failures = defaultdict(set)
@@ -967,10 +976,11 @@ class ChromeSession:
                 del self._loading[session]
             if session in self._page_frames:
                 self._set_page_frame(session, params['frame'])
-        elif method in ('Debugger.scriptParsed', 'Debugger.scriptFailedToParse') and session in self._script_ids:
-            ids = self._script_ids[session]
-            if params['url'] in ids:
-                ids[params['url']].append((params['scriptId'], params.get('length'), method == 'Debugger.scriptParsed'))
+        elif method == 'Debugger.scriptParsed' and session in self._script_ids:
+            frame, ids = self._script_ids[session]
+            context = params.get('executionContextAuxData', {})
+            if context.get('isDefault') and context.get('frameId') == frame and params['scriptId'] in ids:
+                ids[params['scriptId']] = (params['url'], params.get('length'))
         elif method == 'Tracing.tracingComplete':
             self._trace_result = params
             self._trace_complete = not params.get('dataLossOccurred', False)
@@ -1728,139 +1738,133 @@ class ChromeSession:
                 file.write(png)
         return png
 
+    def _start_script_trace(self, categories):
+        self._trace_result = None
+        self._call('Tracing.start', {'traceConfig': {'includedCategories': list(categories)},
+                                     'transferMode': 'ReturnAsStream'})
+
+    def _end_script_trace(self, *, discard=False):
+        method = 'Tracing.end'
+        self._call(method)
+        self._until(lambda: self._trace_result is not None, 'reading the Chrome script trace')
+        handle = self._trace_result.get('stream')
+        if not handle:
+            raise DevToolsError(method, 'No trace stream')
+        chunks = bytearray()
+        try:
+            if discard:
+                return None
+            if self._trace_result.get('dataLossOccurred'):
+                raise DevToolsError(method, 'Incomplete script trace')
+            while True:
+                part = self._call('IO.read', {'handle': handle})
+                data = part['data']
+                chunks.extend(base64.b64decode(data) if part.get('base64Encoded') else data.encode())
+                if part.get('eof'):
+                    break
+        finally:
+            self._call('IO.close', {'handle': handle})
+        return json.loads(chunks)['traceEvents']
+
     @contextmanager
     def script_trace(self):
-        self._trace_result = None
-        self._call('Tracing.start', {
-            'traceConfig': {'includedCategories': ['v8', 'disabled-by-default-v8.compile']},
-            'transferMode': 'ReturnAsStream',
-        })
+        self._start_script_trace(('v8', 'disabled-by-default-v8.compile'))
         events = []
         try:
             yield events
         finally:
-            method = 'Tracing.end'
-            self._call(method)
-            self._until(lambda: self._trace_result is not None, 'reading the Chrome script trace')
-            handle = self._trace_result.get('stream')
-            if not handle:
-                raise DevToolsError(method, 'No trace stream')
-            chunks = bytearray()
-            try:
-                if self._trace_result.get('dataLossOccurred'):
-                    raise DevToolsError(method, 'Incomplete script trace')
-                while True:
-                    part = self._call('IO.read', {'handle': handle})
-                    data = part['data']
-                    chunks.extend(base64.b64decode(data) if part.get('base64Encoded') else data.encode())
-                    if part.get('eof'):
-                        break
-            finally:
-                self._call('IO.close', {'handle': handle})
-            events.extend(json.loads(chunks)['traceEvents'])
+            events.extend(self._end_script_trace())
+
+    def _mark_workload(self, mark, target, *, allow_blank=False):
+        blank = " || location.href === 'about:blank'" if allow_blank else ''
+        result = self._page_call('Runtime.evaluate', {'expression': f'''(() => {{
+            if (window !== window.top || !(location.origin === {json.dumps(self.origin)}{blank})) return false;
+            performance.mark({json.dumps(mark)});
+            performance.clearMarks({json.dumps(mark)});
+            return true;
+        }})()''', 'returnByValue': True}, target)
+        if result.get('result', {}).get('value') is not True:
+            method, code = 'Runtime.evaluate', 'Could not mark the top fixture document'
+            raise DevToolsError(method, code)
 
     def start_workload(self, name, *, target=None, navigation=False):
-        """Mark a workload in the current document or an expected fresh navigation."""
+        """Trace a top-document workload, optionally beginning with a fresh navigation."""
         target = target or self.page
-        session = self._session(target)
-        if session not in self._workload_targets:
-            self._page_call('Page.addScriptToEvaluateOnNewDocument', {
-                'source': _WORKLOAD_SCRIPT, 'runImmediately': True,
-            }, target)
-            self._workload_targets.add(session)
-        marker = {'origin': time.time_ns() / 1_000_000, 'start': 0, 'observed': True} if navigation else self.evaluate(
-            '''({origin: performance.timeOrigin, start: performance.now(),
-                 observed: Boolean(window.__crmGateLongTasks && window.__crmGateWorkloadScripts)})''', target=target,
-        )
-        return marker | {'name': name, 'generation': self._generation, 'target': target, 'navigation': navigation}
+        frame = self._page_call('Page.getFrameTree', target=target)['frameTree']['frame']
+        token = uuid4().hex
+        workload = {'name': name, 'generation': self._generation, 'target': target,
+                    'frame': frame['id'], 'loader': frame['loaderId'], 'navigation': navigation,
+                    'start_mark': f'crm-gate-start-{token}', 'end_mark': f'crm-gate-end-{token}'}
+        self._start_script_trace(_WORKLOAD_TRACE)
+        try:
+            self._mark_workload(workload['start_mark'], target, allow_blank=navigation)
+        except BaseException:
+            with suppress(DevToolsError, OSError, TimeoutError):
+                self._end_script_trace(discard=True)
+            raise
+        return workload
 
-    def _bundle_modules(self, urls, target):
-        if not urls:
+    def _workload_scripts(self, script_ids, frame, target):
+        if not script_ids:
             return {}
         session = self._session(target)
-        ids = self._script_ids[session] = {url: [] for url in urls}
-        enabled, complete = False, False
+        ids = dict.fromkeys(script_ids)
+        self._script_ids[session] = (frame, ids)
+        enabled = False
         try:
             self._call('Debugger.enable', session=session)
             enabled = True
             self._call('Runtime.getIsolateId', session=session)
-            modules = {}
-            for url, scripts in ids.items():
-                if len(scripts) != 1 or not scripts[0][2]:
+            scripts = {}
+            for script_id, metadata in ids.items():
+                if metadata is None:
                     continue
-                script_id, length, _parsed = scripts[0]
-                try:
+                url, length = metadata
+                path = _fixture_script_path(url, self.origin)
+                if not path.startswith('/web/assets/'):
+                    scripts[script_id] = _workload_source(path)
+                    continue
+                with suppress(DevToolsError, OSError, TimeoutError):
                     reply = self._call('Debugger.getScriptSource', {'scriptId': script_id}, session)
-                except (DevToolsError, OSError, TimeoutError):
-                    continue
-                source = reply.get('scriptSource')
-                if source and length is not None and _utf16_length(source) == length:
-                    if offsets := _asset_offsets(source):
-                        modules[url] = offsets
-            complete = True
-            return modules
+                    source = reply.get('scriptSource')
+                    if source and _utf16_length(source) == length and (offsets := _asset_offsets(source)):
+                        scripts[script_id] = (offsets, _script_line_starts(source))
+            return scripts
         finally:
             del self._script_ids[session]
             if enabled and session not in self._migration_boundaries:
-                try:
-                    self._call('Debugger.disable', session=session)
-                except (DevToolsError, OSError):
-                    if complete:
-                        raise
+                self._call('Debugger.disable', session=session)
 
-    def _workload_tasks(self, workload, page, task_capture, script_capture, target):
-        sample = {'name': workload['name'], 'observed': False, 'long_tasks': None}
-        if workload['generation'] != self._generation or workload['target'] != target:
-            return sample | {'reason': 'The workload ended in a different Chrome target or generation.'}
-        origin = page['time_origin']
-        if workload['navigation']:
-            if origin < workload['origin']:
-                return sample | {'reason': 'The expected fresh document was not observed.'}
-            cutoff = 0
-        else:
-            if origin != workload['origin']:
-                return sample | {'reason': 'Navigation removed the document that started the workload.'}
-            cutoff = workload['start']
-
-        window = {'startTime': cutoff, 'duration': page['now'] - cutoff}
-        tasks = [task for task in (task_capture or {}).get('tasks', ()) if _overlaps(window, task)]
-        scripts = [script for script in (script_capture or {}).get('scripts', ())
-                   if _overlaps(window, script) and any(_overlaps(task, script) for task in tasks)]
-        paths = {row['url']: _fixture_script_path(row['url'], self.origin) for row in scripts}
-        bundles = {url for url, path in paths.items() if path.startswith('/web/assets/')}
-        reasons = []
-        if not workload['observed'] or task_capture is None or script_capture is None:
-            reasons.append('A timing observer was not active for the whole workload.')
-        if any(capture is not None and not capture['complete'] for capture in (task_capture, script_capture)):
-            reasons.append('A timing observer reported dropped entries.')
+    def finish_workload(self, workload):
+        """Return task timings and source classes without retaining the raw Chrome trace."""
+        target = workload['target']
+        if workload['generation'] != self._generation:
+            method, code = 'Tracing.end', 'Chrome restarted during the workload'
+            raise DevToolsError(method, code)
+        marked = False
         try:
-            modules = self._bundle_modules(bundles, target)
+            self._mark_workload(workload['end_mark'], target)
+            frame = self._page_call('Page.getFrameTree', target=target)['frameTree']['frame']
+            marked = True
+        finally:
+            events = self._end_script_trace(discard=not marked)
+        bounds = _workload_trace_bounds(events, workload, frame)
+        sample = {'name': workload['name'], 'method': 'renderer_task_trace', 'observed': False, 'long_tasks': None}
+        if bounds is None:
+            return sample | {'reason': 'The trace did not identify the expected top-document workload.'}
+        start, end, renderer = bounds
+        main = [event for event in events if (event['pid'], event['tid']) == renderer]
+        tasks = _workload_task_ranges(main, start, end, navigation=workload['navigation'])
+        if tasks is None:
+            return sample | {'reason': 'Renderer task intervals did not cover both workload boundaries.'}
+        locations = _workload_locations(events, main, renderer, tasks, start, end, frame['id'])
+        script_ids = {script_id for sources in locations for script_id, *_ in sources}
+        try:
+            scripts = self._workload_scripts(script_ids, frame['id'], target)
         except (DevToolsError, OSError, TimeoutError):
-            modules = {}
-        if bundles - modules.keys():
-            reasons.append('CDP could not map every observed Odoo bundle.')
-        classified = []
-        for script in scripts:
-            url = script['url']
-            if url in bundles:
-                position = script['offset']
-                source = _asset_at(modules.get(url, ()), position) if type(position) is int else None
-            else:
-                source = _workload_source(paths[url])
-            classified.append((script, source or 'unresolved'))
-        attributed = []
-        for task in tasks:
-            sources = {source: 0 for source in ('crm_offline', 'non_crm', 'unresolved')}
-            for script, source in classified:
-                if _overlaps(task, script):
-                    sources[source] += 1
-            attribution = 'crm_offline_script_observed' if sources['crm_offline'] else 'unattributed'
-            attributed.append({'startTime': task['startTime'], 'duration': task['duration'],
-                               'attribution': attribution, 'script_sources': sources})
-        if any(task['attribution'] == 'unattributed' for task in attributed):
-            reasons.append('Script entry points did not resolve every long task.')
-        return sample | {'observed': not reasons, 'long_tasks': attributed if task_capture is not None else None,
-                         **({'reason': ' '.join(reasons)} if reasons else {})}
+            scripts = {}
+        classified = [_workload_task(task, start, sources, scripts) for task, sources in zip(tasks, locations)]
+        return sample | {'observed': True, 'long_tasks': classified}
 
     @contextmanager
     def measure_memory(self):
@@ -1896,30 +1900,20 @@ class ChromeSession:
             sampler.join()
             report['observed'] = report['samples_with_children'] > 0 and not report['errors']
 
-    def performance(self, *, target=None, workload=None):
+    def performance(self, *, target=None):
         target = target or self.page
-        page = self.evaluate('''(async observeWorkload => {
-            const now = performance.now();
-            if (observeWorkload) await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-            return {
-                now, time_origin: performance.timeOrigin,
-                navigation: performance.getEntriesByType('navigation').map(entry => ({
-                    duration: entry.duration, domComplete: entry.domComplete, loadEventEnd: entry.loadEventEnd,
-                    domContentLoaded: entry.domContentLoadedEventEnd,
-                })),
-                resources: performance.getEntriesByType('resource').map(entry => ({
-                    url: entry.name, start: entry.startTime, duration: entry.duration, bytes: entry.transferSize,
-                    type: entry.initiatorType,
-                })),
-                long_tasks: window.__crmGateLongTasks?.(observeWorkload) ?? null,
-                script_timings: observeWorkload ? window.__crmGateWorkloadScripts?.() ?? null : null,
-            };
-        })(''' + json.dumps(workload is not None) + ')', target=target)
-        script_timings = page.pop('script_timings')
-        if workload is not None:
-            task_capture = page['long_tasks']
-            page['workload'] = self._workload_tasks(workload, page, task_capture, script_timings, target)
-            page['long_tasks'] = task_capture['tasks'] if task_capture is not None else None
+        page = self.evaluate('''({
+            now: performance.now(), time_origin: performance.timeOrigin,
+            navigation: performance.getEntriesByType('navigation').map(entry => ({
+                duration: entry.duration, domComplete: entry.domComplete, loadEventEnd: entry.loadEventEnd,
+                domContentLoaded: entry.domContentLoadedEventEnd,
+            })),
+            resources: performance.getEntriesByType('resource').map(entry => ({
+                url: entry.name, start: entry.startTime, duration: entry.duration, bytes: entry.transferSize,
+                type: entry.initiatorType,
+            })),
+            long_tasks: window.__crmGateLongTasks?.() ?? null,
+        })''', target=target)
         for resource in page['resources']:
             resource['url'] = _safe_url(resource['url'], self.origin)
         metrics = self._page_call('Performance.getMetrics', target=target)['metrics']
@@ -2247,10 +2241,10 @@ def _fixture_script_path(url, origin):
 
 
 def _workload_source(path):
-    if path.startswith(_OFFLINE_SCRIPTS):
+    if path in _OFFLINE_SCRIPTS or (path.startswith('/crm/static/src/offline/') and _STATIC_SCRIPT.fullmatch(path)):
         return 'crm_offline'
     if _STATIC_SCRIPT.fullmatch(path) and not path.startswith('/crm/') and path not in _MIXED_OFFLINE_SOURCES:
-        return 'non_crm'
+        return 'other_script'
     return 'unresolved'
 
 
@@ -2280,38 +2274,165 @@ def _asset_at(offsets, position):
     return None
 
 
-def _overlaps(task, script):
-    return (script['startTime'] < task['startTime'] + task['duration']
-            and task['startTime'] < script['startTime'] + script['duration'])
+def _script_line_starts(source):
+    starts = [0]
+    cursor = 0
+    for newline in re.finditer(r'\r\n|[\n\r\u2028\u2029]', source):
+        starts.append(starts[-1] + _utf16_length(source[cursor:newline.end()]))
+        cursor = newline.end()
+    return starts
+
+
+def _workload_trace_bounds(events, workload, frame):
+    if (frame['id'] != workload['frame']
+            or (frame['loaderId'] != workload['loader']) != workload['navigation']):
+        return None
+    timing = [event for event in events if event['cat'] == 'blink.user_timing']
+    first = [event for event in timing if event['name'] == workload['start_mark'] and event['ph'] == 'I']
+    last = [event for event in timing if event['name'] == workload['end_mark'] and event['ph'] == 'I']
+    if len(first) != 1 or len(last) != 1:
+        return None
+    before, after = first[0], last[0]
+    renderer = (after['pid'], after['tid'])
+    if not any(event['name'] == 'thread_name' and (event['pid'], event['tid']) == renderer
+               and event['args'].get('name') == 'CrRendererMain' for event in events):
+        return None
+    initial_document = before.get('args', {}).get('data', {}).get('navigationId')
+    final_document = after.get('args', {}).get('data', {}).get('navigationId')
+    if not initial_document or not final_document:
+        return None
+    if not workload['navigation']:
+        if initial_document == final_document and (before['pid'], before['tid']) == renderer and before['ts'] < after['ts']:
+            return before['ts'], after['ts'], renderer
+        return None
+    navigation = [event['ts'] for event in timing
+                  if event['name'] == 'navigationStart' and (event['pid'], event['tid']) == renderer
+                  and event['args'].get('frame') == frame['id']
+                  and event['args'].get('data', {}).get('navigationId') == final_document
+                  and before['ts'] < event['ts'] < after['ts']]
+    if initial_document != final_document and len(navigation) == 1:
+        return navigation[0], after['ts'], renderer
+    return None
+
+
+def _workload_task_ranges(events, start, end, *, navigation=False):
+    ranges = []
+    traced_before_start, incomplete = False, -math.inf
+    for event in events:
+        if event['name'] != 'RunTask' or event['cat'] != _RUN_TASK or event['ts'] > end:
+            continue
+        begin, duration = event['ts'], event.get('dur')
+        if event['ph'] == 'X' and duration is not None:
+            if duration > 0:
+                stop = begin + duration
+                if stop > start:
+                    ranges.append((begin, stop))
+                else:
+                    traced_before_start = True
+        elif begin < end:
+            incomplete = max(incomplete, begin)
+    if incomplete >= start:
+        return None
+    outer = []
+    for begin, stop in sorted(ranges, key=lambda span: (span[0], -span[1])):
+        if outer and begin < outer[-1][1]:
+            if stop > outer[-1][1]:
+                return None
+            continue
+        outer.append((begin, stop))
+    # Browser navigation timestamps can land between two renderer tasks.
+    idle_start = navigation and traced_before_start and incomplete == -math.inf
+    if not outer or (outer[0][0] > start and not idle_start) or outer[-1][1] <= end:
+        return None
+    return [(begin, stop) for begin, stop in outer if stop - begin >= _LONG_TASK_US and begin < end]
+
+
+def _profile_locations(events, renderer, task_at):
+    profiles = [event for event in events if event['name'] == 'Profile' and event['ph'] == 'P'
+                and (event['pid'], event['tid']) == renderer and 'id' in event]
+    if len(profiles) != 1:
+        return
+    profile = profiles[0]
+    stamp = profile['args']['data'].get('startTime')
+    if stamp is None:
+        return
+    # Chrome emits sample chunks off-thread, with a profile ID local to the renderer process.
+    chunks = sorted((event for event in events if event['name'] == 'ProfileChunk' and event['ph'] == 'P'
+                     and event['pid'] == renderer[0] and event.get('id') == profile['id']), key=lambda event: event['ts'])
+    nodes = {}
+    for chunk in chunks:
+        data = chunk['args'].get('data', {})
+        cpu = data.get('cpuProfile', {})
+        nodes.update((node['id'], node) for node in cpu.get('nodes', ()))
+        samples, deltas = cpu.get('samples', ()), data.get('timeDeltas', ())
+        if len(samples) != len(deltas):
+            return
+        for node_id, delta in zip(samples, deltas):
+            stamp += delta
+            index = task_at(stamp)
+            if index is None:
+                continue
+            while node := nodes.get(node_id):
+                frame = node['callFrame']
+                if frame.get('scriptId'):
+                    yield index, (str(frame['scriptId']), frame.get('lineNumber', -1), frame.get('columnNumber', -1))
+                node_id = node.get('parent')
+
+
+def _workload_locations(events, main, renderer, tasks, start, end, frame):
+    locations = [defaultdict(set) for _ in tasks]
+    if not tasks:
+        return locations
+    starts = [begin for begin, _ in tasks]
+
+    def task_at(stamp):
+        index = bisect_right(starts, stamp) - 1
+        if start <= stamp < end and index >= 0 and stamp < tasks[index][1]:
+            return index
+        return None
+
+    for event in main:
+        if event['name'] != 'FunctionCall' or event['cat'] != 'devtools.timeline' or event['ph'] != 'X':
+            continue
+        data = event.get('args', {}).get('data', {})
+        stamp = max(start, event['ts'])
+        if data.get('frame') != frame or 'scriptId' not in data or stamp >= event['ts'] + event['dur']:
+            continue
+        if (index := task_at(stamp)) is not None and event['ts'] >= tasks[index][0] and event['ts'] + event['dur'] <= tasks[index][1]:
+            position = (str(data['scriptId']), data.get('lineNumber', 0) - 1, data.get('columnNumber', 0) - 1)
+            locations[index][position].add('call')
+    for index, position in _profile_locations(events, renderer, task_at):
+        locations[index][position].add('stack')
+    return locations
+
+
+def _workload_task(task, start, locations, scripts):
+    sources = defaultdict(set)
+    for (script_id, line, column), signals in locations.items():
+        source = scripts.get(script_id, 'unresolved')
+        if isinstance(source, tuple):
+            offsets, starts = source
+            position = starts[line] + column if 0 <= line < len(starts) and column >= 0 else None
+            if position is not None and (line + 1 == len(starts) or position < starts[line + 1]):
+                source = _asset_at(offsets, position)
+            else:
+                source = None
+            source = source or 'unresolved'
+        sources[source].update(signals)
+    if 'crm_offline' in sources:
+        attribution = 'crm_offline_script_observed'
+    elif 'other_script' in sources:
+        attribution = 'other_script_observed'
+    else:
+        attribution = 'unattributed'
+    begin, end = task
+    return {'startTime': (begin - start) / 1000, 'duration': (end - begin) / 1000, 'attribution': attribution,
+            'source_signals': {source: sorted(signals) for source, signals in sources.items()}}
 
 
 def _private_file(path, flags):
     return os.open(path, flags | os.O_NOFOLLOW, 0o600)
 
-
-_WORKLOAD_SCRIPT = '''(() => {
-    if (window !== window.top || !PerformanceObserver.supportedEntryTypes.includes('long-animation-frame')) return;
-    if (window.__crmGateWorkloadScripts) return;
-    const scripts = [];
-    const collect = entries => {
-        for (const entry of entries) {
-            for (const script of entry.scripts) {
-                scripts.push({url: script.sourceURL, offset: script.sourceCharPosition,
-                              startTime: script.startTime, duration: script.duration});
-            }
-        }
-    };
-    let complete = true;
-    const observer = new PerformanceObserver((list, _observer, options) => {
-        complete &&= !options?.droppedEntriesCount;
-        collect(list.getEntries());
-    });
-    observer.observe({type: 'long-animation-frame', buffered: true});
-    window.__crmGateWorkloadScripts = () => {
-        collect(observer.takeRecords());
-        return {complete, scripts};
-    };
-})()'''
 
 _MIGRATION_SCRIPT = '''(origin, boundary, journalVersion) => {
     if (location.origin !== origin || window !== window.top) return;

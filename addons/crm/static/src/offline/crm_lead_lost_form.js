@@ -1,4 +1,4 @@
-import { providePlugins, usePlugin } from "@odoo/owl";
+import { onMounted, onWillDestroy, providePlugins, usePlugin } from "@odoo/owl";
 import { rpc } from "@web/core/network/rpc";
 import { ORM } from "@web/core/orm_plugin";
 import { registry } from "@web/core/registry";
@@ -74,11 +74,18 @@ class CrmLeadLostFormController extends formView.Controller {
         }
         const { crmOffline } = this.env;
         if (crmOffline && !crmOffline.isPhoneOrApp()) {
+            const rendered = Promise.withResolvers();
+            onMounted(() => rendered.resolve(true));
+            onWillDestroy(() => rendered.resolve(false));
             useCrmChoiceResponses(
                 crmOffline,
                 "crm.lost.reason",
                 "name_search",
-                (reasons, isCurrent) => crmOffline.saveLostReasons(reasons, isCurrent)
+                async (reasons, isCurrent) => {
+                    if ((await rendered.promise) && isCurrent()) {
+                        await crmOffline.saveLostReasons(reasons, isCurrent);
+                    }
+                }
             );
         }
     }

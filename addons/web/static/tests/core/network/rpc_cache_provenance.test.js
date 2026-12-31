@@ -211,7 +211,9 @@ test("A write that adds a cache table retains native quota error handling", asyn
 });
 
 for (const locks of [undefined, "inactive"]) {
-    test(`Cache reads and writes settle with ${locks ? "an inactive document" : "no Web Locks"}`, async () => {
+    test(`Cache reads and writes settle with ${
+        locks ? "an inactive document" : "no Web Locks"
+    }`, async () => {
         patchWithCleanup(browser.navigator, {
             locks: locks && {
                 request: () => Promise.reject(new DOMException("Inactive", "InvalidStateError")),

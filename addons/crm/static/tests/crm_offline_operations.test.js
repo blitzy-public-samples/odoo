@@ -22,6 +22,7 @@ import { CrmOfflineReview } from "@crm/offline/crm_offline_review";
 import "@crm/offline/crm_offline_service";
 import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 import "@crm/views/crm_form/crm_form";
+import { crmKanbanView } from "@crm/views/crm_kanban/crm_kanban_view";
 import {
     after,
     animationFrame,
@@ -51,10 +52,12 @@ import {
     destroyApp,
     fields,
     findComponent,
+    getKanbanRecordTexts,
     getService,
     makeMockServer,
     makeServerError,
     makeTestApp,
+    MockServer,
     mockOffline,
     mockService,
     models,
@@ -77,7 +80,11 @@ import { Registry, registry } from "@web/core/registry";
 import { services } from "@web/core/services";
 import { user, userBus } from "@web/core/user";
 import { Mutex } from "@web/core/utils/concurrency";
-import { _OriginalIndexedDB as IndexedDB } from "@web/core/utils/indexed_db";
+import {
+    _OriginalIndexedDB as IndexedDB,
+    VERSION_KEY,
+    VERSION_TABLE,
+} from "@web/core/utils/indexed_db";
 import { FetchRecordError } from "@web/model/relational_model/errors";
 import { session } from "@web/session";
 
@@ -248,6 +255,16 @@ async function startReadyCrm({
             });
             return request;
         },
+        ...(factory.databases && {
+            async databases() {
+                const databases = await super.databases();
+                return stores.flatMap((name) =>
+                    databases
+                        .filter((database) => database.name === pageStorage.prefix + name)
+                        .map((database) => ({ ...database, name }))
+                );
+            },
+        }),
         ...(nativeRpcCache && {
             deleteDatabase: (name) =>
                 deleteDatabase(name === "rpc" ? pageStorage.prefix + name : name),
@@ -645,13 +662,31 @@ test("CRM readiness prepares and recovers the queue key without enqueuing work",
 });
 
 async function saveBootMenus(owner, menus) {
+    const { loader } = odoo;
+    const dependencies = {
+        "@web/core/registry": { registry: new Registry() },
+        "@web/core/utils/indexed_db": { IndexedDB, VERSION_KEY, VERSION_TABLE },
+    };
+    const load = (name) =>
+        loader.factories
+            .get(name)
+            .fn((dependency) => dependencies[dependency] ?? loader.require(dependency));
+    const { OfflineMenuDB, readOfflineMenuCache } = load("@web/core/offline/offline_scope");
+    dependencies["@web/core/offline/offline_scope"] = {
+        ...offlineScope,
+        OfflineMenuDB,
+        readOfflineMenuCache,
+    };
+    const { menuService } = load("@web/webclient/menus/menu_service");
+    patchWithCleanup(registry.category("services").get("menu"), { start: menuService.start });
+
     const debug = Boolean(odoo.debug);
     const version = offlineScope.getOfflineMenuVersion();
     const key = offlineScope.serializeOfflineMenuKey(debug, owner);
-    await new IndexedDB("webclient_menu", version).write("menu", []);
-    const db = new offlineScope.OfflineMenuDB(version, { epoch: owner.epoch });
+    const previousVersion = await offlineScope.readOfflineMenuVersion();
+    const db = new OfflineMenuDB(version, { epoch: owner.epoch, previousVersion });
     await db.write("menu", key, menus);
-    expect((await offlineScope.readOfflineMenuCache(debug, owner)).payload).toBe(menus);
+    expect((await readOfflineMenuCache(debug, owner)).payload).toBe(menus);
 }
 
 for (const [scope, noteDenial] of [
@@ -852,54 +887,59 @@ for (const purge of ["clearReadData", "purgeRevokedCompanies"]) {
     });
 }
 
-test("CRM reconnect checks pipeline-only IDs in bounded pages across ordered company sets", async () => {
-    const { crm, report } = await startReadyCrm();
-    const store = await crm.getStore();
-    const companyIds = crm.companySelection;
-    const other = [...companyIds, Math.max(...companyIds) + 1];
-    const otherStore = await store.forCompanyScope(other);
-    const ids = Array.from({ length: 105 }, (_, i) => i + 1);
-    expect(await store.savePipeline(savedExtent(1, ids))).toBe(true);
-    expect(await otherStore.savePipeline(savedExtent(2, [1001]))).toBe(true);
-    const requests = [];
-    patchWithCleanup(crm.orm, {
-        async search(_model, [[, , ids]], { context }) {
-            expect(context.active_test).toBe(false);
-            requests.push({ companies: context.allowed_company_ids, ids });
-            return ids.filter((id) => id !== 1001);
-        },
+for (const [device, phone, batchSizes] of [
+    ["Phone", true, [300, 5]],
+    ["Desktop", false, [100, 100, 100, 5]],
+]) {
+    test(`${device} reconnect checks pipeline-only IDs in bounded pages across ordered company sets`, async () => {
+        const { crm, report } = await startReadyCrm();
+        const store = await crm.getStore();
+        const companyIds = crm.companySelection;
+        const other = [...companyIds, Math.max(...companyIds) + 1];
+        const otherStore = await store.forCompanyScope(other);
+        const ids = Array.from({ length: 305 }, (_, i) => i + 1);
+        expect(await store.savePipeline(savedExtent(1, ids))).toBe(true);
+        expect(await otherStore.savePipeline(savedExtent(2, [1001]))).toBe(true);
+        const requests = [];
+        patchWithCleanup(crm, { isPhoneOrApp: () => phone });
+        patchWithCleanup(crm.orm, {
+            async search(_model, [[, , ids]], { context }) {
+                expect(context.active_test).toBe(false);
+                requests.push({ companies: context.allowed_company_ids, ids });
+                return ids.filter((id) => id !== 1001);
+            },
+        });
+        const finish = crm.beginRevalidation();
+        crm.state.crmLost = true;
+        expect(crm.canUseSavedData()).toBe(false);
+        const checked = await crm.revalidateData(
+            store,
+            {
+                companyIds,
+                allowedCompanyIds: other,
+                revokedCompanyIds: [],
+                registryHash: report.registry_hash,
+            },
+            report,
+            () => true
+        );
+        expect(checked.scopes).toHaveLength(2);
+        expect(requests.map(({ companies, ids }) => [companies, ids.length])).toEqual([
+            ...batchSizes.map((size) => [companyIds, size]),
+            [other, 1],
+        ]);
+        expect(
+            requests
+                .slice(0, -1)
+                .flatMap(({ ids }) => ids)
+                .sort((a, b) => a - b)
+        ).toEqual(ids);
+        expect(await otherStore.getPipeline(null)).toBe(undefined);
+        expect(await store.getPipeline(null)).toMatchObject({ leadIds: ids });
+        finish();
+        expect(crm.canUseSavedData()).toBe(false);
     });
-    const finish = crm.beginRevalidation();
-    crm.state.crmLost = true;
-    expect(crm.canUseSavedData()).toBe(false);
-    const checked = await crm.revalidateData(
-        store,
-        {
-            companyIds,
-            allowedCompanyIds: other,
-            revokedCompanyIds: [],
-            registryHash: report.registry_hash,
-        },
-        report,
-        () => true
-    );
-    expect(checked.scopes).toHaveLength(2);
-    expect(requests.map(({ companies, ids }) => [companies, ids.length])).toEqual([
-        [companyIds, 100],
-        [companyIds, 5],
-        [other, 1],
-    ]);
-    expect(
-        requests
-            .slice(0, 2)
-            .flatMap(({ ids }) => ids)
-            .sort((a, b) => a - b)
-    ).toEqual(ids);
-    expect(await otherStore.getPipeline(null)).toBe(undefined);
-    expect(await store.getPipeline(null)).toMatchObject({ leadIds: ids });
-    finish();
-    expect(crm.canUseSavedData()).toBe(false);
-});
+}
 
 for (const [device, phone, batchSizes] of [
     ["Phone", true, [300, 5]],
@@ -5078,12 +5118,32 @@ test("Committed form feedback replaces a refusal before queue reconciliation fin
     });
     crm.announce("not_available");
     await record.update({ name: "Renewal" });
+    expect(crm.getEntries(RECORD_ID)).toEqual([]);
     const saving = record.save();
     const request = await wire.at(0);
-    expect(crm.getEntries(RECORD_ID)).toEqual([]);
+    expect(request.url).toBe(SAVE);
+    const { op: key, seq, time } = request.params.offline;
+    const expected = [
+        {
+            key,
+            seq,
+            time,
+            state: "pending",
+            reason: undefined,
+            action: "edit",
+            leadId: RECORD_ID,
+            fields: [["name"]],
+            dependencyAction: undefined,
+        },
+    ];
+    expect(crm.getEntries(RECORD_ID)).toEqual(expected);
+    expect(crm.getStatus({ onCrmView: true })).toMatchObject({
+        firstSubmission: true,
+        visible: false,
+        waiting: false,
+    });
     request.respond(new Response("Bad gateway", { status: 502 }));
     expect(await saving).toBe(true);
-    const expected = [{ key: request.params.offline.op, state: "pending", fields: [["name"]] }];
     expect(crm.getEntries(RECORD_ID)).toMatchObject(expected);
     expect(crm.getStatus().reason).not.toBe(crmOfflineReasons.not_available);
     reconcile.resolve();
@@ -5149,6 +5209,7 @@ test("Form save projects pending state once and reuses the serialized title edit
     request.respond(new Response("Bad gateway", { status: 502 }));
     expect(await saving).toBe(true);
     expect(record.dirty).toBe(false);
+    expect(record.evalContextWithVirtualIds.name).toBe("Renewal");
 });
 
 test("Form save keeps its draft when acceptance describes a different edit", async () => {
@@ -5638,6 +5699,7 @@ test("Reopening a saved lead shows its pending edits in intake order without dir
     );
     await model.load({ resId: RECORD_ID });
     expect(model.root.data.name).toBe("Harbor West");
+    expect(model.root.evalContextWithVirtualIds.name).toBe("Harbor West");
     expect(model.root.data.expected_revenue).toBe(undefined);
     expect(await model.root.isDirty()).toBe(false);
     expect((await store.getLead(RECORD_ID)).data.records[0].name).toBe(contact.name);
@@ -6746,6 +6808,7 @@ describe("Readiness and replay preflight", () => {
                 },
             },
             "@web/core/registry": { registry: new Registry() },
+            "@web/core/services": { services: new Resource() },
             "@web/core/user": {
                 user: { userId: owner.uid, context: { allowed_company_ids: scope.companyIds } },
                 userBus,
@@ -7054,6 +7117,206 @@ describe("Readiness and replay preflight", () => {
             }
             expect(crm.ownerActive).toBe(false);
             expect.verifySteps([]);
+        });
+    }
+});
+
+describe("Pipeline board", () => {
+    class PipelineStage extends Stage {
+        _records = [
+            { id: 1, name: "New" },
+            { id: 2, name: "Qualified" },
+        ];
+    }
+
+    class PipelineLead extends models.Model {
+        _name = LEAD;
+        name = fields.Char();
+        stage_id = fields.Many2one({ relation: "crm.stage" });
+        priority = fields.Selection({
+            selection: [
+                ["0", "Normal"],
+                ["1", "High"],
+            ],
+        });
+        is_rotting = fields.Boolean();
+        _records = [
+            { id: 1, name: "Still assigned to me", stage_id: 1, priority: "1", is_rotting: true },
+            { id: 2, name: "Transferred opportunity", stage_id: 2, priority: "0" },
+        ];
+    }
+
+    defineModels([PipelineStage, PipelineLead]);
+    beforeEach(() => {
+        const crypto = Reflect.get(globals, "crypto", window);
+        patchWithCleanup(browser, {
+            get crypto() {
+                return crypto;
+            },
+        });
+    });
+
+    async function mountPipeline({ rotting = false } = {}) {
+        const rottingFields = rotting
+            ? `<field name="is_rotting"/>
+               <progressbar field="priority" colors="{&quot;1&quot;:&quot;success&quot;,&quot;0&quot;:&quot;warning&quot;}"/>`
+            : "";
+        const view = await mountView({
+            type: "kanban",
+            resModel: LEAD,
+            groupBy: ["stage_id"],
+            config: { actionId: 1, actionXmlId: "crm.crm_lead_action_pipeline" },
+            arch: `<kanban js_class="crm_kanban" default_order="id">
+                ${rottingFields}
+                <templates><t t-name="card"><field name="name"/></t></templates>
+            </kanban>`,
+        });
+        return findComponent(view, (component) => component instanceof crmKanbanView.Controller);
+    }
+
+    test.tags("desktop");
+    test("A healthy multi-card move checks the first moved card for rainbowman", async () => {
+        onRpc(LEAD, "web_save", ({ args }) => expect.step(["save", args]));
+        onRpc(LEAD, "get_rainbowman_message", ({ args }) => {
+            expect.step(["rainbowman", args]);
+            return false;
+        });
+        await makeTestApp();
+        MockServer.env[LEAD].create([{ name: "Another opportunity", stage_id: 1, priority: "0" }]);
+        const { model } = await mountPipeline();
+        await waitFor(".o_kanban_record:contains(Another opportunity)");
+        const { root } = model;
+        const [source, target] = root.groups;
+        const records = [...source.records];
+        const ids = records.map(({ resId }) => resId);
+        await root.moveRecords(records.map(({ id }) => id).reverse(), null, target.id);
+        expect(source.records).toHaveLength(0);
+        expect(target.records.map(({ resId }) => resId)).toEqual([...ids, 2]);
+        expect.verifySteps([
+            ["save", [ids, { stage_id: 2 }]],
+            ["rainbowman", [[ids[0]]]],
+        ]);
+    });
+
+    test.tags("desktop");
+    test("A healthy rotting filter applies and clears with native column reads", async () => {
+        const domains = [];
+        onRpc(LEAD, "web_search_read", ({ kwargs }) => {
+            domains.push(kwargs.domain);
+        });
+        await makeTestApp();
+        MockServer.env[LEAD].create([{ name: "Another opportunity", stage_id: 1, priority: "0" }]);
+        await mountPipeline({ rotting: true });
+        const badge = ".o_kanban_header .badge.text-bg-danger";
+        await waitFor(badge);
+        expect(getKanbanRecordTexts(0)).toEqual(["Still assigned to me", "Another opportunity"]);
+        await contains(badge).click();
+        expect(getKanbanRecordTexts(0)).toEqual(["Still assigned to me"]);
+        await contains(badge).click();
+        expect(getKanbanRecordTexts(0)).toEqual(["Still assigned to me", "Another opportunity"]);
+        expect(domains).toEqual([
+            ["&", ["stage_id", "=", 1], ["is_rotting", "=", true]],
+            [["stage_id", "=", 1]],
+        ]);
+    });
+
+    test.tags("desktop");
+    test("A healthy board withholds a revoked card without replacing the other cards", async () => {
+        await mountPipeline();
+        const first = await waitFor("article.o_kanban_record:text('Still assigned to me')");
+        const secondSelector = "article.o_kanban_record:text('Transferred opportunity')";
+        const second = await waitFor(secondSelector);
+        const crm = getService("crm_offline");
+        expect(crm.isDegraded()).toBe(false);
+
+        crm.state.revokedLeadIds = new Set([1]);
+        await waitUntil(() => !first.isConnected);
+        expect(queryOne(secondSelector)).toBe(second);
+        expect(crm.isDegraded()).toBe(false);
+    });
+
+    for (const supersedeRead of [false, true]) {
+        test.tags("desktop");
+        test(`Mounted Pipeline recovers after ${
+            supersedeRead
+                ? "a newer replay invalidation supersedes a pending read"
+                : "a late replay invalidation"
+        }`, async () => {
+            mockService("crm_offline", {
+                bindOwner: async () => null,
+                get ownerActive() {
+                    return this.state.ownerActive;
+                },
+                getStore: () => null,
+            });
+            const reads = [];
+            let replaying = false;
+            onRpc(LEAD, "web_read_group", async ({ parent, request }) => {
+                if (replaying) {
+                    const data = parent();
+                    const { id } = await request.json();
+                    const reply = Promise.withResolvers();
+                    reads.push({ id, ...reply });
+                    await reply.promise;
+                    return data;
+                }
+            });
+            after(() => reads.forEach(({ resolve }) => resolve()));
+            await makeTestApp();
+            const crm = getService("crm_offline");
+            crm.owner = { epoch: "kanban-replay" };
+            crm.state.ownerActive = true;
+            const { model } = await mountPipeline();
+            await waitFor(".o_kanban_record:contains(Transferred opportunity)");
+            expect(getKanbanRecordTexts()).toEqual([
+                "Still assigned to me",
+                "Transferred opportunity",
+            ]);
+
+            const removeAccess = () => MockServer.env[LEAD].unlink([2]);
+            replaying = true;
+            crm.finishRevalidation();
+            await animationFrame();
+            expect(reads).toHaveLength(0);
+            if (!supersedeRead) {
+                removeAccess();
+            }
+            crm.invalidateReads(supersedeRead ? [] : [2], { forward: false });
+            await waitUntil(() => reads.length > 0);
+            const loading = '[role="status"]:contains(Loading pipeline results...)';
+            await waitFor(loading);
+            expect(".o_kanban_record").toHaveCount(0);
+
+            if (supersedeRead) {
+                removeAccess();
+                crm.invalidateReads([2], { forward: false });
+                await waitUntil(() => reads.length > 1);
+            }
+            const expectedReads = supersedeRead ? 2 : 1;
+            crm.finishRevalidation();
+            await animationFrame();
+            expect(reads).toHaveLength(expectedReads);
+            reads.at(-1).resolve();
+            await waitFor(".o_kanban_record:contains(Still assigned to me)");
+            expect(model.crmLoad.readRevision).toBe(crm.state.readRevision);
+            expect(loading).toHaveCount(0);
+            expect(getKanbanRecordTexts()).toEqual(["Still assigned to me"]);
+
+            if (supersedeRead) {
+                const received = Promise.withResolvers();
+                const onResponse = ({ detail }) => {
+                    if (detail.data.id === reads[0].id) {
+                        received.resolve();
+                    }
+                };
+                rpcBus.addEventListener("RPC:RESPONSE", onResponse);
+                after(() => rpcBus.removeEventListener("RPC:RESPONSE", onResponse));
+                reads[0].resolve();
+                await received.promise;
+                await animationFrame();
+                expect(getKanbanRecordTexts()).toEqual(["Still assigned to me"]);
+            }
+            expect(reads).toHaveLength(expectedReads);
         });
     }
 });

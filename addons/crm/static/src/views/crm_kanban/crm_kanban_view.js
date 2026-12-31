@@ -5,6 +5,7 @@ import {
     onMounted,
     onPatched,
     onWillPatch,
+    onWillDestroy,
     onWillUnmount,
     signal,
     untrack,
@@ -293,9 +294,28 @@ export const crmKanbanView = {
             }
             this.model.crmCanEdit = this.props.archInfo.activeActions.edit && !this.props.readonly;
             this.guardQuickCreate();
+            const firstRender =
+                this.env.config.actionXmlId === PIPELINE &&
+                crmOffline.canStageNetworkCapture() &&
+                Promise.withResolvers();
+            if (firstRender) {
+                const finish = (this.finishFirstRender = () => {
+                    this.finishFirstRender = null;
+                    firstRender.resolve();
+                });
+                const settleUnavailable = () => {
+                    if (this.crmReadPresentation()) {
+                        finish();
+                    }
+                };
+                onMounted(settleUnavailable);
+                onPatched(settleUnavailable);
+                onWillDestroy(finish);
+            }
             let clearViewContext;
             onMounted(() => {
                 clearViewContext = crmOffline.setViewContext({
+                    firstRender: firstRender?.promise,
                     controlFacts: (action, { target }) => this.crmControlFacts(action, target),
                     operationFacts: (op) => this.crmOperationFacts(op),
                     quickCreateFacts: (stageId) => this.crmQuickCreateFacts(stageId),
@@ -532,9 +552,9 @@ export const crmKanbanView = {
         get crmPendingReplacement() {
             const { crmOffline } = this.env;
             const token = this.model.crmLoad;
-            return this.model.crmRootWithheld &&
-                token?.pending &&
-                token.replacingWithheldRoot &&
+            return token?.pending &&
+                (token.revalidating ||
+                    (this.model.crmRootWithheld && token.replacingWithheldRoot)) &&
                 token.networkOnly &&
                 !this.crmDegraded &&
                 !crmOffline.checkingPipelineScope &&
@@ -942,11 +962,38 @@ export const crmKanbanView = {
             return undefined;
         }
 
+        crmLeadActivation = signal(null);
+
         async openRecord(record, options) {
-            const activation = (this.crmLeadActivation = Symbol());
-            if (!this.crmDegraded) {
+            const { crmOffline } = this.env;
+            const pauseCards =
+                crmOffline &&
+                (this.uiService.isSmall || crmOffline.isPhoneOrApp()) &&
+                !options?.newWindow;
+            if (!this.crmDegraded && !pauseCards) {
+                this.crmLeadActivation.set(null);
                 return super.openRecord(record, options);
             }
+            const activation = { pauseCards };
+            this.crmLeadActivation.set(activation);
+            try {
+                if (!this.crmDegraded) {
+                    return await this.selectCrmLead(record, options);
+                }
+                return await this.openSavedCrmLead(record, options, activation);
+            } finally {
+                if (this.crmLeadActivation() === activation) {
+                    this.crmLeadActivation.set(null);
+                }
+            }
+        }
+
+        selectCrmLead(record, { newWindow } = {}) {
+            const activeIds = this.model.root.records.map(({ resId }) => resId);
+            return this.props.selectRecord(record.resId, { activeIds, newWindow });
+        }
+
+        async openSavedCrmLead(record, options, activation) {
             const { crmOffline } = this.env;
             if (!this.crmCardOpensLead()) {
                 crmOffline.announce("needs_connection", { navigation: true });
@@ -964,7 +1011,7 @@ export const crmKanbanView = {
             const controller = crmOffline.action.currentController;
             const action = controller?.action;
             const isSelectionCurrent = () =>
-                activation === this.crmLeadActivation &&
+                activation === this.crmLeadActivation() &&
                 crmOffline.action.currentController === controller &&
                 controller?.action === action &&
                 token === this.model.crmLoad &&
@@ -995,7 +1042,9 @@ export const crmKanbanView = {
                 isSelectionCurrent,
             });
             if (!opening || ((await opening) === false && isSelectionCurrent())) {
-                return super.openRecord(record, options);
+                return activation.pauseCards
+                    ? this.selectCrmLead(record, options)
+                    : super.openRecord(record, options);
             }
         }
     },
@@ -1008,8 +1057,13 @@ export const crmKanbanView = {
             if (kanban && this.env.config.actionXmlId === PIPELINE) {
                 const confirmRender = () => {
                     const loaded = kanban.crmLoaded();
-                    if (loaded?.token && loaded.root.id === this.props.list.id) {
+                    if (
+                        loaded?.token &&
+                        loaded.token.kanbanRenderedRoot !== loaded.root &&
+                        loaded.root.id === this.props.list.id
+                    ) {
                         kanban.model.confirmCrmPipelineRender(loaded.token, loaded.root);
+                        kanban.finishFirstRender?.();
                     }
                 };
                 onMounted(confirmRender);

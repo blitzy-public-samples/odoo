@@ -8,7 +8,7 @@ import {
     PIPELINE_ACTION_URL,
     PIPELINE_VIEWS_URL,
 } from "@crm/offline/crm_offline_boot_check";
-import { CrmOfflineHelper } from "@crm/offline/crm_offline_helper";
+import { CrmOfflineHelper, recoverCrmPipeline } from "@crm/offline/crm_offline_helper";
 import { CRM_OFFLINE_HANDLER, crmOfflineOperations } from "@crm/offline/crm_offline_operations";
 import { getCrmOfflineReason } from "@crm/offline/crm_offline_reasons";
 import { getCrmBootResources } from "@crm/offline/crm_offline_service";
@@ -17,6 +17,7 @@ import { openCrmOfflineStore } from "@crm/offline/crm_offline_store";
 import { CrmControlPanel } from "@crm/views/crm_control_panel";
 import { CrmColumnProgress } from "@crm/views/crm_kanban/crm_column_progress";
 import { CrmKanbanDynamicGroupList, CrmKanbanModel } from "@crm/views/crm_kanban/crm_kanban_model";
+import { CrmKanbanRenderer } from "@crm/views/crm_kanban/crm_kanban_renderer";
 import { crmListView } from "@crm/views/crm_list/crm_list_view";
 import { clearCrmTeamSelection, CrmSearchModel } from "@crm/views/crm_search_model";
 import { defineMailModels } from "@mail/../tests/mail_test_helpers";
@@ -50,6 +51,7 @@ import {
     Component,
     effect,
     EventBus,
+    onMounted,
     onWillRender,
     onWillStart,
     proxy,
@@ -117,7 +119,7 @@ import {
 import { x2ManyCommands } from "@web/core/orm_plugin";
 import { Registry, registry } from "@web/core/registry";
 import { services } from "@web/core/services";
-import { user } from "@web/core/user";
+import { user, userBus } from "@web/core/user";
 import { _OriginalIndexedDB as IndexedDB, VERSION_TABLE } from "@web/core/utils/indexed_db";
 import { deepCopy } from "@web/core/utils/objects";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
@@ -1640,17 +1642,13 @@ for (const result of ["authorized", "missing on read", "missing on replay"]) {
                     },
                 },
             };
-            const error = {
-                code: 0,
-                exceptionName: "odoo.exceptions.MissingError",
-                data: {
-                    arguments: [],
-                    context: {
-                        crm_offline_rejection: "target",
-                        offline_refusal: { key: entry.key, code: "MissingError", replay: true },
-                    },
+            const error = makeServerError({
+                type: "MissingError",
+                context: {
+                    crm_offline_rejection: "target",
+                    offline_refusal: { key: entry.key, code: "MissingError", replay: true },
                 },
-            };
+            });
             h.crm.onWriteSettlement(
                 entry,
                 crmOfflineOperations.classify({ entry, error, resend: true })
@@ -2116,6 +2114,54 @@ test("Refresh the kanban once when replay settles after the reconnect load", asy
     await model.mutex.getUnlockedDef();
     await animationFrame();
     expect(groupedReads()).toBe(beforeSettlement + 1);
+});
+
+test("Pending Kanban text and field expressions return to the saved value together", async () => {
+    patchWithCleanup(Lead._views, {
+        kanban: Lead._views.kanban.replace(
+            '<field name="name"/>',
+            '<field name="name"/><span class="name-present" invisible="not name">Named</span>'
+        ),
+    });
+    const h = await setupPipeline();
+    await h.capture(() => h.open("kanban"));
+    const model = h.kanban();
+    const record = model.root.records.find(({ resId }) => resId === 5);
+    const card = `.o_kanban_record[data-id="${record.id}"]`;
+    const marker = `${card} .name-present`;
+    let entries = [];
+    patchWithCleanup(h.crm, { getOverlays: () => entries });
+    h.goOffline();
+
+    for (const name of ["Quote E revised", false, null, ""]) {
+        entries = [
+            {
+                key: "rename",
+                state: "pending",
+                value: {
+                    request: {
+                        params: { model: "crm.lead", method: "web_save", args: [[5], { name }] },
+                    },
+                },
+            },
+        ];
+        await model.refreshCrmOverlays();
+        await animationFrame();
+        expect(record.data.name).toBe(name || "");
+        expect(record.evalContext.name).toBe(name);
+        expect(record.evalContextWithVirtualIds.name).toBe(name);
+        expect(marker).toHaveCount(name ? 1 : 0);
+        expect(`${card} .o_crm_offline_card_status`).toHaveText("Waiting to send");
+
+        entries = [];
+        await model.refreshCrmOverlays();
+        await animationFrame();
+        expect(record.data.name).toBe("Quote E");
+        expect(record.evalContext.name).toBe("Quote E");
+        expect(record.evalContextWithVirtualIds.name).toBe("Quote E");
+        expect(marker).toHaveCount(1);
+        expect(`${card} .o_crm_offline_card_status`).toHaveCount(0);
+    }
 });
 
 describe("Pending Kanban tags", () => {
@@ -3036,6 +3082,93 @@ for (const recovery of ["Back", "saved link after resizing", "browser Back"]) {
 }
 
 test.tags("desktop");
+test("CRM helper recovery: a List limit override does not change the saved Kanban card limit", async () => {
+    browser.localStorage.setItem(LEGACY_TEAM, "1");
+    onRpc("crm.lead", "get_views", async ({ parent }) => {
+        const result = await parent();
+        const kanban = result.views.kanban;
+        if (kanban) {
+            kanban.arch = kanban.arch.replace(' limit="2"', "");
+        }
+        return result;
+    });
+    const h = await setupPipeline({ withDisk: true });
+    const { action } = h.crm;
+    const board = await h.capture(() => h.open("kanban"));
+    await h.waitForSavedGroupRead(1);
+    expect(board.extent.columns[0].limit).toBe(80);
+    const cards = getKanbanRecordTexts();
+    expect(cards).toHaveLength(6);
+    const originalAction = await action.currentAction;
+
+    h.goOffline();
+    await h.useDiskOnlyCache();
+    await h.open("list", {}, { ...originalAction, limit: 2 });
+    expect(action.currentController.props).toMatchObject({ type: "list", limit: 2 });
+    const helper = ".o_crm_offline_helper:not(:has([data-crm-offline-action='search']))";
+    await contains(`${helper} nav a:text('Pipeline: North')`).click();
+
+    await waitUntil(() => getKanbanRecordTexts().length === cards.length, {
+        message: `Saved Kanban did not render exactly ${cards.length} cards`,
+    });
+    expect(action.currentController.props).toMatchObject({ type: "kanban", limit: 2 });
+    expect(h.kanban().initialLimit).toBe(80);
+    expect(getKanbanRecordTexts()).toEqual(cards);
+    expect(h.search().getSavedPipeline()).toEqual(board);
+    expect(`${helper}, .o_error_dialog`).toHaveCount(0);
+});
+
+test.tags("desktop");
+test("CRM helper recovery: reopening a saved List keeps the normal Kanban limit after reconnect", async () => {
+    browser.localStorage.setItem(LEGACY_TEAM, "1");
+    onRpc("crm.lead", "get_views", async ({ parent }) => {
+        const result = await parent();
+        for (const type of ["kanban", "list"]) {
+            const view = result.views[type];
+            if (view) {
+                view.arch = view.arch.replace(' limit="2"', "");
+            }
+        }
+        return result;
+    });
+    const h = await setupPipeline({ withDisk: true });
+    const { action } = h.crm;
+    await h.capture(() => h.open("kanban"));
+    const originalAction = await action.currentAction;
+    const cards = getKanbanRecordTexts();
+    expect(h.kanban().initialLimit).toBe(80);
+    expect(cards).toHaveLength(6);
+
+    const saved = await h.capture(() => h.open("list", {}, { ...originalAction, limit: 2 }));
+    await h.waitForSavedDiskData(saved.bootData);
+    const rows = queryAllTexts(".o_data_row td[name='name']");
+    expect(saved.extent).toMatchObject({ offset: 0, limit: 2 });
+    expect(rows).toHaveLength(2);
+    await h.capture(() => h.open("kanban"));
+
+    h.goOffline();
+    await h.useDiskOnlyCache();
+    const controller = action.currentController;
+    expect(
+        await recoverCrmPipeline(h.crm, () => action.currentController === controller, {
+            choices: [saved],
+        })
+    ).toBe(true);
+    await waitFor(".o_data_row td[name='name']");
+    expect(queryAllTexts(".o_data_row td[name='name']")).toEqual(rows);
+    expect(h.search().getSavedPipeline()).toEqual(saved);
+    const recoveredAction = await action.currentAction;
+
+    h.resetRpcCache();
+    h.goOnline();
+    await h.capture(() => action.switchView("kanban"));
+    expect(h.kanban().initialLimit).toBe(80);
+    expect(getKanbanRecordTexts()).toEqual(cards);
+    expect(recoveredAction.limit).toBe(originalAction.limit);
+    expect(".o_error_dialog").toHaveCount(0);
+});
+
+test.tags("desktop");
 test("CRM helper recovery: Back opens another saved team when the previous board was evicted", async () => {
     browser.localStorage.setItem(LEGACY_TEAM, "2");
     const h = await setupPipeline({ withDisk: true });
@@ -3723,6 +3856,372 @@ test("A held List page shows recovery until its authorized reply arrives", async
     expect(offsets).toEqual([2]);
 });
 
+describe("CRM List settlement", () => {
+    describe.current.tags("desktop");
+
+    async function openList(options) {
+        let model;
+        patchWithCleanup(crmListView.Model.prototype, {
+            setup() {
+                super.setup(...arguments);
+                model = this;
+            },
+        });
+        browser.localStorage.setItem(LEGACY_TEAM, "1");
+        const h = await setupPipeline({ withDisk: true });
+        const saved = await h.capture(() => h.open("list", options));
+        await waitFor(".o_data_row td[name='name']:text('Quote E')");
+        return { h, model, saved, currentModel: () => model };
+    }
+
+    async function settle(crm, id, source = "local", appliedOnFirstAttempt = false) {
+        const entry = {
+            epoch: crm.owner.epoch,
+            value: {
+                kind: "call_kw",
+                request: {
+                    params: {
+                        model: "crm.lead",
+                        method: "web_save",
+                        args: [[id], { name: "Quote C replayed" }],
+                        kwargs: { context: user.context },
+                    },
+                },
+            },
+        };
+        const outcome = { state: "retired" };
+        if (source === "peer") {
+            const notice = await crm.makeLeadSettlementNotice(
+                crm.owner,
+                entry,
+                outcome,
+                appliedOnFirstAttempt
+            );
+            await crm.onPeerLeadSettlement(crm.owner, notice.payload);
+        } else {
+            crm.onWriteSettlement(entry, outcome, { queued: true });
+        }
+    }
+
+    for (const source of ["local", "peer"]) {
+        for (const grouped of [false, true]) {
+            test(`${source} replay refreshes the visible ${
+                grouped ? "grouped" : "ungrouped"
+            } page`, async () => {
+                const { h, model } = await openList({
+                    additionalContext: { search_default_quotes: 1 },
+                });
+                const search = h.search();
+                let groupHeader;
+                if (grouped) {
+                    search.createNewGroupBy("team_id");
+                    const header = await waitFor(".o_group_header");
+                    if (!header.classList.contains("o_group_open")) {
+                        await contains(header).click();
+                    }
+                    groupHeader = await waitFor(".o_group_header.o_group_open");
+                }
+                await pagerNext(groupHeader);
+                const rows = ".o_data_row td[name='name']";
+                await waitFor(`${rows}:text('Quote C')`);
+                expect(queryAllTexts(rows)).toEqual(["Quote C", "Quote B"]);
+                expect(getPagerValue(groupHeader)).toEqual([3, 4]);
+                expect(getPagerLimit(groupHeader)).toBe(5);
+
+                const { root } = model;
+                const { domain } = search;
+                expect(domain).toInclude(FILTER_DOMAIN[0]);
+                const action = getService("action");
+                const controller = action.currentController;
+                const reads = [];
+                onRpc("crm.lead", grouped ? GROUPED_READ : PAGE_READ, ({ kwargs }) => {
+                    reads.push(kwargs);
+                });
+                MockServer.env["crm.lead"].write([3], { name: "Quote C replayed" });
+                await settle(h.crm, 3, source);
+                await waitFor(`${rows}:text('Quote C replayed')`);
+                expect(queryAllTexts(rows)).toEqual(["Quote C replayed", "Quote B"]);
+                expect(action.currentController).toBe(controller);
+                expect(model.root).toBe(root);
+                expect(root.config).toMatchObject({
+                    domain,
+                    groupBy: grouped ? ["team_id"] : [],
+                    orderBy: [{ name: "name", asc: false }],
+                });
+                expect(reads).toHaveLength(1);
+                if (grouped) {
+                    expect(reads[0].opening_info).toMatchObject([
+                        { folded: false, offset: 2, limit: 2 },
+                    ]);
+                    expect(root.groups[0].list.offset).toBe(2);
+                } else {
+                    expect(reads[0]).toMatchObject({ offset: 2, limit: 2 });
+                    expect(root.offset).toBe(2);
+                }
+            });
+        }
+    }
+
+    for (const grouped of [false, true]) {
+        test(`Settlement retains visible checkbox selections in the ${
+            grouped ? "grouped" : "ungrouped"
+        } List`, async () => {
+            const { h, model } = await openList();
+            if (grouped) {
+                h.search().createNewGroupBy("team_id");
+                const header = await waitFor(".o_group_header");
+                if (!header.classList.contains("o_group_open")) {
+                    await contains(header).click();
+                }
+            }
+            const rows = ".o_data_row";
+            const checkbox = (name) => `${rows}:contains(${name}) .o_list_record_selector input`;
+            await contains(checkbox("Quote E")).click();
+            await contains(checkbox("Quote D")).click();
+            const { root } = model;
+            expect(root.selection.map(({ resId }) => resId)).toEqual([5, 4]);
+
+            const leads = MockServer.env["crm.lead"];
+            leads.write([5], { name: "Quote E replayed" });
+            leads.unlink([4]);
+            await settle(h.crm, 5);
+            await waitFor(`${rows}:contains(Quote E replayed)`);
+            expect(model.root).toBe(root);
+            expect(checkbox("Quote E replayed")).toBeChecked();
+            expect(checkbox("Quote C")).not.toBeChecked();
+            expect(`${rows}:contains(Quote D)`).toHaveCount(0);
+            expect(root.selection.map(({ resId }) => resId)).toEqual([5]);
+        });
+    }
+
+    test("A pending rename leaves the List saved and restores the card after refusal and discard", async () => {
+        const { h, saved, currentModel } = await openList();
+        await h.waitForSavedDiskData(saved.bootData);
+        await h.capture(() => h.open("kanban"));
+
+        const { crm } = h;
+        const { offline } = crm;
+        h.goOffline();
+        const value = crmOfflineOperations.prepare({
+            kind: "call_kw",
+            params: {
+                model: "crm.lead",
+                method: "web_save",
+                args: [[5], { name: "Pending rename" }],
+                kwargs: { context: user.context, specification: {} },
+            },
+        });
+        const key = "pending-rename";
+        const route = crmOfflineOperations.project(value);
+        let state = "pending";
+        patchWithCleanup(offline, {
+            keyedProjection: () => ({
+                revision: offline.keyedRevision(),
+                reset: true,
+                entries: state ? [{ name: CRM_OFFLINE_HANDLER, key, seq: 1, state, route }] : [],
+            }),
+            keyedEntries: (name, { keys } = {}) =>
+                name === CRM_OFFLINE_HANDLER && state && (!keys || keys.includes(key))
+                    ? [{ key, seq: 1, state, value }]
+                    : [],
+            async discardKeyed(name, discardedKey) {
+                expect([name, discardedKey]).toEqual([CRM_OFFLINE_HANDLER, key]);
+                state = null;
+                this._notifyKeyed();
+                return true;
+            },
+        });
+        offline._notifyKeyed();
+        await h.kanban().refreshCrmOverlays();
+        await waitFor(".o_kanban_record:contains(Pending rename)");
+
+        await h.useDiskOnlyCache();
+        await crm.action.switchView("list");
+        await waitFor(".o_data_row td[name='name']:text('Quote E')");
+        const row = currentModel().root.records.find(({ resId }) => resId === 5);
+        expect(row.evalContextWithVirtualIds.name).toBe(row.data.name);
+        expect(crm.getEntries(5)).toMatchObject([{ key, state: "pending" }]);
+
+        await crm.action.switchView("kanban");
+        await waitFor(".o_kanban_record:contains(Pending rename)");
+        const card = h.kanban().root.records.find(({ resId }) => resId === 5);
+        const badge = `.o_kanban_record[data-id="${card.id}"] .o_crm_offline_card_status`;
+        state = "rejected";
+        offline._notifyKeyed();
+        await waitFor(`${badge}:text('Not sent')`);
+        expect(card.data.name).toBe("Quote E");
+        expect(card.evalContextWithVirtualIds.name).toBe("Quote E");
+
+        expect(await crm.discard(key)).toBe(true);
+        await waitForNone(badge);
+        expect(card.data.name).toBe("Quote E");
+        expect(card.evalContextWithVirtualIds.name).toBe("Quote E");
+    });
+
+    test("Settlement preserves an unrelated dirty draft and repaints after discard", async () => {
+        const { h, model } = await openList();
+        const { root } = model;
+        const [, draft] = root.records;
+        await root.enterEditMode(draft);
+        await draft.update({ name: "Unsaved inline change" });
+        onRpc("crm.lead", PAGE_READ, () => expect.step("List read"));
+        MockServer.env["crm.lead"].write([5], { name: "Quote E replayed" });
+        await settle(h.crm, 5);
+        await model.mutex.getUnlockedDef();
+        await animationFrame();
+        expect.verifySteps([]);
+        expect(root.editedRecord).toBe(draft);
+        expect(draft.dirty).toBe(true);
+        expect(draft.data.name).toBe("Unsaved inline change");
+        expect(root.records[0].data.name).toBe("Quote E");
+
+        await contains(".o_list_button_discard").click();
+        await waitFor(".o_data_row td[name='name']:text('Quote E replayed')");
+        expect(root.editedRecord).toBe(undefined);
+        expect(queryAllTexts(".o_data_row td[name='name']")).toEqual([
+            "Quote E replayed",
+            "Quote D",
+        ]);
+        expect.verifySteps(["List read"]);
+    });
+
+    test("A deferred settlement does not follow an edited List into a new query", async () => {
+        const { h, model } = await openList();
+        const { root } = model;
+        const [, draft] = root.records;
+        await root.enterEditMode(draft);
+        await draft.update({ name: "Unsaved inline change" });
+        const domains = [];
+        onRpc("crm.lead", PAGE_READ, ({ kwargs }) => {
+            domains.push(kwargs.domain);
+        });
+        await settle(h.crm, 5);
+        const domain = [["id", "in", [4, 5]]];
+        h.search().createNewFilters([{ description: "Selected leads", domain }]);
+        await waitUntil(() => model.root !== root);
+        await root.leaveEditMode({ discard: true });
+        await animationFrame();
+        await model.mutex.getUnlockedDef();
+        expect(model.root.records.map(({ resId }) => resId)).toEqual([5, 4]);
+        expect(domains).toEqual([["&", domain[0], ["team_id", "=", 1]]]);
+    });
+
+    for (const state of [
+        "first peer attempt",
+        "unrelated lead",
+        "retired load",
+        "destroyed List",
+    ]) {
+        test(`Settlement sends no List read for a ${state}`, async () => {
+            const { h, model } = await openList();
+            if (state === "retired load") {
+                h.crm.retireLoad(model.crmLoad);
+            } else if (state === "destroyed List") {
+                await h.open("kanban");
+                await waitFor(".o_kanban_record");
+                expect(model.crmIsAlive()).toBe(false);
+            }
+            onRpc("crm.lead", PAGE_READ, () => expect.step("List read"));
+            if (state === "first peer attempt") {
+                await settle(h.crm, 5, "peer", true);
+            } else {
+                await settle(h.crm, state === "unrelated lead" ? 1 : 5);
+            }
+            await model.mutex.getUnlockedDef();
+            await animationFrame();
+            expect.verifySteps([]);
+        });
+    }
+
+    for (const successor of ["new search", "inline edit", "retired load"]) {
+        test(`A late List settlement read does not replace a ${successor}`, async () => {
+            const { h, model } = await openList();
+            const started = Promise.withResolvers();
+            const reply = Promise.withResolvers();
+            const stale = { records: [{ id: 5, name: "Late settlement value" }], length: 1 };
+            after(() => reply.resolve(stale));
+            let reads = 0;
+            onRpc("crm.lead", PAGE_READ, () => {
+                if (++reads === 1) {
+                    started.resolve();
+                    return reply.promise;
+                }
+            });
+            const { root } = model;
+            const [record, draft] = root.records;
+            await settle(h.crm, record.resId);
+            await started.promise;
+            const search = h.search();
+            const searchDomain = [["id", "=", 8]];
+            if (successor === "new search") {
+                search.createNewFilters([{ description: "North lead", domain: searchDomain }]);
+                await waitFor(".o_data_row td[name='name']:text('North lead')");
+            } else if (successor === "inline edit") {
+                await root.enterEditMode(draft);
+                expect(draft.isInEdition).toBe(true);
+                MockServer.env["crm.lead"].write([record.resId], { name: "Quote E replayed" });
+            } else {
+                h.crm.retireLoad(model.crmLoad);
+            }
+            reply.resolve(stale);
+            await model.mutex.getUnlockedDef();
+            await animationFrame();
+            expect(".o_data_row td[name='name']:text('Late settlement value')").toHaveCount(0);
+            if (successor === "new search") {
+                expect(search.domain).toInclude(searchDomain[0]);
+                expect(model.root.config.domain).toEqual(search.domain);
+                expect(".o_data_row td[name='name']").toHaveText("North lead");
+            } else {
+                expect(root.records[0]).toBe(record);
+                expect(record.data.name).toBe("Quote E");
+            }
+            if (successor === "inline edit") {
+                await draft.update({ name: "Unsaved inline change" });
+                expect(root.editedRecord).toBe(draft);
+                expect(draft.data.name).toBe("Unsaved inline change");
+                expect(reads).toBe(1);
+                await contains(".o_list_button_discard").click();
+                await waitFor(".o_data_row td[name='name']:text('Quote E replayed')");
+                expect(queryAllTexts(".o_data_row td[name='name']")).toEqual([
+                    "Quote E replayed",
+                    "Quote D",
+                ]);
+                expect(reads).toBe(2);
+            }
+        });
+    }
+
+    test("Replay refreshes a visible row after a paging read that started before settlement", async () => {
+        const { h, model } = await openList();
+        const started = Promise.withResolvers();
+        const reply = Promise.withResolvers();
+        const stale = {
+            records: [
+                { id: 5, name: "Quote E" },
+                { id: 4, name: "Quote D" },
+            ],
+            length: 6,
+        };
+        after(() => reply.resolve(stale));
+        let reads = 0;
+        onRpc("crm.lead", PAGE_READ, () => {
+            if (++reads === 1) {
+                started.resolve();
+                return reply.promise;
+            }
+        });
+        const paging = model.root.load();
+        await started.promise;
+        MockServer.env["crm.lead"].write([5], { name: "Quote E replayed" });
+        await settle(h.crm, 5);
+        expect(reads).toBe(1);
+        reply.resolve(stale);
+        await paging;
+        await waitFor(".o_data_row td[name='name']:text('Quote E replayed')");
+        expect(reads).toBe(2);
+    });
+});
+
 for (const route of ["explicit List", "implicit pipeline", "List with a newer Kanban save"]) {
     test(`Cold ${route} opens the exact favorite and List page`, async () => {
         browser.localStorage.setItem(LEGACY_TEAM, "1");
@@ -3977,6 +4476,7 @@ for (const viewType of ["kanban", "list"]) {
     for (const outcome of [
         "opens",
         "stays on the pipeline without view metadata",
+        "reports a missing snapshot while views are loading",
         "is withheld when ownership cannot be confirmed",
     ]) {
         if (outcome === "opens") {
@@ -4129,8 +4629,53 @@ for (const viewType of ["kanban", "list"]) {
                 } else if (outcome !== "opens") {
                     await h.disk.delete(table, savedKey);
                 }
+                const snapshotMissing =
+                    outcome === "reports a missing snapshot while views are loading";
+                const releaseMembership = Promise.withResolvers();
+                const releaseViews = Promise.withResolvers();
+                let viewsStarted = false;
+                if (snapshotMissing) {
+                    const { snapshot } = await h.store.getLeadRefresh(leadId);
+                    expect((await h.store.discardLeadDetails(leadId, snapshot, {})).changed).toBe(
+                        true
+                    );
+                    expect(await h.store.getSnapshotMembership([leadId])).toEqual([]);
+                    expect((await h.store.getHistory(leadId)).messages[0].id).toBe(100);
+                    after(releaseMembership.resolve);
+                    after(releaseViews.resolve);
+                    patchWithCleanup(h.crm, {
+                        async hasSavedLeadSnapshot(id, token) {
+                            if (id === leadId) {
+                                await releaseMembership.promise;
+                            }
+                            return super.hasSavedLeadSnapshot(id, token);
+                        },
+                        loadPipelineViews() {
+                            viewsStarted = true;
+                            return super
+                                .loadPipelineViews(...arguments)
+                                .finally(() => releaseViews.promise);
+                        },
+                    });
+                }
+                const readsBeforeOpening = h.reads.length;
+                const leadReads = () =>
+                    h.reads
+                        .slice(readsBeforeOpening)
+                        .filter(([method, args]) => method === "getLead" && args[0] === leadId);
                 await contains(lead).click();
-                if (ownerUnavailable) {
+                if (snapshotMissing) {
+                    await waitUntil(() => viewsStarted);
+                    expect(action.currentController).toBe(controller);
+                    releaseMembership.resolve();
+                    await waitFor(
+                        '.o_crm_offline_status_text span:text("This lead isn\'t saved on this device.")'
+                    );
+                    releaseViews.resolve();
+                    expect(action.currentController).toBe(controller);
+                    expect(".o_form_view, .o_error_dialog").toHaveCount(0);
+                    expect(leadReads()).toEqual([]);
+                } else if (ownerUnavailable) {
                     await waitUntil(() => ownerCheckFailed, { timeout: 3000 });
                     expect(action.currentController).toBe(controller);
                     expect(".o_form_view, .o_error_dialog").toHaveCount(0);
@@ -4141,6 +4686,7 @@ for (const viewType of ["kanban", "list"]) {
                     await waitFor(savedNote, { timeout: 3000 });
                     await waitFor(".o_crm_offline_history_age:contains(Saved)", { timeout: 3000 });
                     expect(".o_crm_offline_status_text").toHaveText(/Saved/);
+                    expect(leadReads()).toEqual([["getLead", [leadId]]]);
                     const boardURL = new URL(router.stateToUrl(controller.state), location.origin)
                         .href;
                     expect(
@@ -4478,6 +5024,162 @@ test("Cold boot restores a committed column expansion before shell proof republi
         history.replaceState(original.state, "", original.url);
     }
 });
+
+for (const outcome of ["finish", "pending edit", "cancel opening", "end owner", "switch company"]) {
+    test(`Cold Kanban mounts the saved cards in stages: ${outcome}`, async () => {
+        browser.localStorage.setItem(LEGACY_TEAM, "1");
+        patchWithCleanup(Lead._views, {
+            kanban: Lead._views.kanban
+                .replace('limit="2"', 'limit="40"')
+                .replace('<field name="name"/>', '<field name="name" invisible="not name"/>'),
+        });
+        await resize({ width: 375, height: 667 });
+        const h = await setupPipeline({ withDisk: true });
+        MockServer.env["crm.lead"].create(
+            Array.from({ length: 20 }, (_, index) => ({
+                name: `Saved opportunity ${index}`,
+                stage_id: 1,
+                team_id: 1,
+            }))
+        );
+        const { crm } = h;
+        const action = getService("action");
+        const saved = await h.capture(() => h.open("kanban", {}, "crm"));
+        const { context } = await h.saveBootReadiness();
+        const expected = getKanbanRecordTexts();
+        expect(expected).toHaveLength(26);
+        const first = Promise.withResolvers();
+        patchWithCleanup(CrmKanbanRenderer.prototype, {
+            setup() {
+                super.setup(...arguments);
+                onMounted(() => {
+                    if (crm.state.bootOffline) {
+                        const { records } = this.props.list;
+                        first.resolve({
+                            cards: getKanbanRecordTexts(),
+                            busy: this.rootRef().getAttribute("aria-busy"),
+                            loaded: records.length,
+                            last: records.at(-1),
+                            lastReady: records.at(-1)._isEvalContextReady,
+                            controller: this.env.crmKanbanController,
+                        });
+                    }
+                });
+            },
+        });
+        await action.doAction(useTestClientAction());
+        setRPCCache(await h.useDiskOnlyCache(), { diskOnly: true });
+        const history = Reflect.get(globals, "history", window);
+        const original = {
+            state: history.state,
+            url: Reflect.get(globals, "location", window).href,
+        };
+        const { allowed_company_ids: companies } = user.context;
+        markOfflineBoot(context);
+        history.replaceState(original.state, "", PATH);
+        browser.history.replaceState(null, "", PATH);
+        crm.state.bootOffline = true;
+        h.goOffline();
+        crm.offline.setOffline(true);
+        onRpc("crm.lead", GROUPED_READ, () => expect.step("network grouped read"));
+        try {
+            expect(await registry.category("offline_boot_checks").get("crm")(context)).toBe(true);
+            bindCrmOfflineBootRoute(action, crm.offline);
+            expect(await action.loadState()).toBe(true);
+            const { controller, last, ...initial } = await first.promise;
+            expect(initial).toEqual({
+                cards: expected.slice(0, 1),
+                busy: "true",
+                loaded: expected.length,
+                lastReady: false,
+            });
+            if (outcome === "cancel opening") {
+                const started = Promise.withResolvers();
+                const check = Promise.withResolvers();
+                after(check.resolve);
+                const record = controller.crmCurrentRoot.records[0];
+                patchWithCleanup(crm, {
+                    isLeadMembershipUnresolved: (id) => id === record.resId,
+                    hasSavedLeadSnapshot(id) {
+                        expect(id).toBe(record.resId);
+                        started.resolve();
+                        return check.promise;
+                    },
+                });
+                crm.state.leadIds.clear();
+                const opening = controller.openRecord(record);
+                await started.promise;
+                const visible = getKanbanRecordTexts();
+                expect(visible.length).toBeLessThan(expected.length);
+                await animationFrame();
+                await animationFrame();
+                expect(getKanbanRecordTexts()).toEqual(visible);
+                check.resolve();
+                await opening;
+                await waitUntil(() => getKanbanRecordTexts().length === expected.length);
+                expect(getKanbanRecordTexts()).toEqual(expected);
+                expect(".o_form_view").toHaveCount(0);
+            } else if (outcome === "finish" || outcome === "pending edit") {
+                const card = `.o_kanban_record[data-id="${last.id}"]`;
+                if (outcome === "pending edit") {
+                    expect(card).toHaveCount(0);
+                    const value = crmOfflineOperations.prepare({
+                        kind: "call_kw",
+                        params: {
+                            model: "crm.lead",
+                            method: "web_save",
+                            args: [[last.resId], { name: "Unsent late card" }],
+                            kwargs: { context: user.context },
+                        },
+                    });
+                    const entry = {
+                        key: browser.crypto.randomUUID(),
+                        epoch: crm.owner.epoch,
+                        seq: 1,
+                        state: "pending",
+                        value,
+                    };
+                    let pending = true;
+                    patchWithCleanup(crm, {
+                        getOverlays: async (_token, { ids }) =>
+                            pending && ids.includes(last.resId) ? [entry] : [],
+                    });
+                    await h.kanban().refreshCrmOverlays();
+                    expect(last.data.name).toBe("Unsent late card");
+                    expect(last._isEvalContextReady).toBe(true);
+                    expect(last.evalContextWithVirtualIds.name).toBe("Unsent late card");
+                    await waitFor(`${card} .o_crm_offline_card_status:text('Waiting to send')`);
+                    expect(card).toHaveText(/Unsent late card/);
+                    pending = false;
+                    await h.kanban().refreshCrmOverlays();
+                    await waitForNone(`${card} .o_crm_offline_card_status`);
+                    expect(last.evalContextWithVirtualIds.name).toBe(last.data.name);
+                }
+                await waitUntil(() => getKanbanRecordTexts().length === expected.length);
+                expect(getKanbanRecordTexts()).toEqual(expected);
+                expect(last._isEvalContextReady).toBe(true);
+                expect(".o_kanban_renderer").not.toHaveAttribute("aria-busy");
+                expect(h.search().getSavedPipeline()).toEqual(saved);
+                expect(".o_crm_offline_status_text").toHaveText(/Saved/);
+            } else {
+                expect(getKanbanRecordTexts().length).toBeLessThan(expected.length);
+                if (outcome === "end owner") {
+                    crm.onOwnerEnded(crm.owner, "signed_out");
+                } else {
+                    user.updateContext({ allowed_company_ids: [999, ...companies] });
+                    userBus.trigger("ACTIVE_COMPANIES_CHANGED");
+                }
+                await waitForNone(".o_kanban_record");
+                await animationFrame();
+                expect(".o_kanban_record").toHaveCount(0);
+            }
+            expect.verifySteps([]);
+        } finally {
+            user.updateContext({ allowed_company_ids: companies });
+            history.replaceState(original.state, "", original.url);
+        }
+    });
+}
 
 for (const change of ["model fields", "search filters", "company selection"]) {
     test.tags("desktop");
@@ -4937,6 +5639,38 @@ test("Cold bootstrap rejects missing, expired, mismatched and foreign RPC keys",
     } finally {
         history.replaceState(original.state, "", original.url);
     }
+});
+
+test("An offline desktop reconnect keeps boot request keys when a saved lead loses access", async () => {
+    const h = await setupPipeline({ withDisk: true });
+    const pipeline = await h.capture(() => h.open("kanban"));
+    const { context, inputs } = await h.saveBootReadiness();
+    const { owner, generation, registryHash, scope } = context;
+    const [hiddenLead] = pipeline.leadIds;
+    const history = Reflect.get(globals, "history", window);
+    const original = { state: history.state, url: browser.location.href };
+    after(() => history.replaceState(original.state, "", original.url));
+    history.replaceState(original.state, "", PATH);
+    browser.history.replaceState(null, "", PATH);
+    markOfflineBoot({ owner, generation });
+    h.crm.bootActionRead = null;
+    h.crm.bootViewRead = null;
+    h.crm.pipelineActionRequest = null;
+    h.crm.pipelineViewRequest = null;
+    const signature = "d4".repeat(32);
+    await h.store.saveAccessSignature(signature);
+    mockGuardReadiness({ owner, registryHash }, signature);
+    onRpc("crm.lead", "search", ({ args }) => args[0][0][2].filter((id) => id !== hiddenLead));
+
+    h.crm.beginRevalidation();
+    expect((await h.crm.revalidate(pipelineRevalidationScope(h.crm)))?.registryHash).toBe(
+        registryHash
+    );
+    expect(await h.store.getReadiness(context)).toBe(undefined);
+    const journal = await getOfflineJournal();
+    expect(await journal.getBootReadiness(scope, owner.epoch)).toBe(undefined);
+    expect(await h.disk.read(inputs.view.table, inputs.view.key)).toBe(undefined);
+    expect(h.crm.pipelineBootAction?.views).toInclude(inputs.view);
 });
 
 for (const mismatch of [
@@ -8130,6 +8864,46 @@ describeViewFixture("Pipeline paging and lead presentation", () => {
 
     defineCrmModels();
 
+    for (const source of ["network", "disk"]) {
+        test.tags("desktop");
+        test(`Related lists update the reactive parent of a ${source} card`, async () => {
+            const model = Object.assign(Object.create(CrmKanbanModel.prototype), {
+                env: {},
+                orm: { isSample: false },
+                crmOffline: {
+                    state: { bootOffline: source === "disk" },
+                    isPhoneOrApp: () => false,
+                    isDegraded: () => source === "disk",
+                },
+                crmRootLoad: signal({ loadedSource: { source } }),
+            });
+            const record = new CrmKanbanModel.Record(
+                model,
+                {
+                    resModel: LEAD,
+                    resId: 1,
+                    resIds: [1],
+                    mode: "readonly",
+                    context: {},
+                    activeFields: { tag_ids: {} },
+                    fields: { tag_ids: { type: "many2many", relation: "crm.tag" } },
+                },
+                { tag_ids: [] },
+                { group: { id: "first-column" } }
+            );
+            patchWithCleanup(record, {
+                _update(changes) {
+                    expect(this).toBe(record);
+                    expect(changes).toEqual({ tag_ids: [] });
+                    this.dirty = true;
+                },
+            });
+            after(effect(() => expect.step(record.dirty)));
+            await record.data.tag_ids._onUpdate();
+            expect.verifySteps([false, true]);
+        });
+    }
+
     function column(value, records, extra = {}) {
         return proxy({
             groupByField: { type: "many2one" },
@@ -8360,20 +9134,30 @@ describeViewFixture("In-page render parity", () => {
         });
     }
 
-    test("Healthy card and column renders read their offline state once", async () => {
-        let cardRenders = 0;
-        let cardStatuses = 0;
+    test("Healthy cards share board state and skip offline work they do not display", async () => {
+        const cardStates = new Map();
+        let statusChecks = 0;
+        let statusLookups = 0;
+        let stageChecks = 0;
+        let stageLookups = 0;
         let cardMarkers = 0;
         let progressRenders = 0;
         let progressChecks = 0;
         patchWithCleanup(CrmKanbanRecord.prototype, {
-            setup() {
-                super.setup(...arguments);
-                onWillRender(() => cardRenders++);
+            cardState() {
+                const state = super.cardState();
+                cardStates.set(this.props.record.resId, state);
+                statusChecks += Number(state.showStatus);
+                stageChecks += Number(state.stageDrag);
+                return state;
             },
             offlineStatus() {
-                cardStatuses++;
+                statusLookups++;
                 return super.offlineStatus(...arguments);
+            },
+            usesStageDrag() {
+                stageLookups++;
+                return super.usesStageDrag(...arguments);
             },
             getCardOfflineAction() {
                 cardMarkers++;
@@ -8392,10 +9176,17 @@ describeViewFixture("In-page render parity", () => {
         });
         await mountBoard();
         await waitFor(".o_column_progress .progress-bar[aria-valuenow='1']");
-        expect(getService("crm_offline").isDegraded()).toBe(false);
+        const crm = getService("crm_offline");
+        expect(crm.isDegraded()).toBe(false);
         expect(".o_kanban_record").toHaveCount(2);
-        expect(cardRenders).toBeGreaterThan(0);
-        expect(cardStatuses).toBe(cardRenders);
+        expect(cardStates.size).toBe(2);
+        expect(cardStates.get(1)).toBe(cardStates.get(2));
+        expect(statusLookups).toBe(statusChecks);
+        expect(stageLookups).toBe(stageChecks);
+        if (!crm.isPhoneOrApp()) {
+            expect(statusLookups).toBe(0);
+            expect(stageLookups).toBe(0);
+        }
         expect(cardMarkers).toBe(0);
         expect(progressRenders).toBeGreaterThan(0);
         expect(progressChecks).toBe(progressRenders);
@@ -8438,7 +9229,7 @@ describeViewFixture("In-page render parity", () => {
 
         probeReply.resolve({});
         await reconnect;
-        await waitUntil(() => !crm.isDegraded());
+        await waitUntil(() => !crm.isDegraded() && !card.hasAttribute("data-crm-offline-action"));
         expect(card.isConnected).toBe(true);
         expect(card).not.toHaveAttribute("data-crm-offline-action");
     });

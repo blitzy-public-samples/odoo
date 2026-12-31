@@ -5,8 +5,9 @@
             <t t-set="isPendingCreate" t-value="this.isPendingCreate()"/>
             <t t-set="pendingLead" t-value="isPendingCreate and this.pendingLead()"/>
             <t t-set="showLead" t-value="isPendingCreate ? pendingLead : !this.isLeadWithheld()"/>
-            <t t-set="degraded" t-value="showLead and this.env.crmOffline?.isDegraded()"/>
-            <t t-set="offlineStatus" t-value="showLead and this.offlineStatus(isPendingCreate, degraded, pendingLead)"/>
+            <t t-set="cardState" t-value="showLead and this.cardState()"/>
+            <t t-set="degraded" t-value="cardState?.degraded"/>
+            <t t-set="offlineStatus" t-value="(pendingLead or cardState?.showStatus) and this.offlineStatus()"/>
         </xpath>
         <xpath expr="article" position="attributes">
             <attribute name="t-if">showLead</attribute>
@@ -15,7 +16,8 @@
             <attribute name="t-att-class">this.getCardClasses(isPendingCreate, degraded, offlineStatus)</attribute>
             <attribute name="t-att-tabindex">isPendingCreate or this.props.record.model.useSampleModel ? -1 : 0</attribute>
             <attribute name="t-att-data-crm-pending-preview">pendingLead ? 'true' : undefined</attribute>
-            <attribute name="t-att-data-crm-stage-drag">this.usesStageDrag(degraded) ? 'true' : undefined</attribute>
+            <attribute name="t-att-data-crm-stage-drag">cardState.stageDrag and this.usesStageDrag(degraded) ? 'true' : undefined</attribute>
+            <attribute name="t-att-data-crm-offline-action">degraded and !isPendingCreate ? this.getCardOfflineAction() : undefined</attribute>
         </xpath>
         <xpath expr="article/t[contains(@t-call, 'CARD_ATTRIBUTE')]" position="replace">
             <t t-if="!isPendingCreate">$0</t>
@@ -113,7 +115,7 @@
         </xpath>
         <xpath expr="//t[@t-foreach='this.getGroupsOrRecords()']" position="before">
             <t t-set="savedColumnNotices" t-value="crmDegraded and this.savedCrmColumnNotices"/>
-            <t t-set="canDragCards" t-value="!crmDegraded or this.canMoveRecords"/>
+            <t t-set="canResequenceCards" t-value="this.canResequenceRecords and (!crmDegraded or this.canMoveRecords)"/>
             <t t-set="cardMountLimit" t-value="this.crmCardMountLimit()"/>
             <t t-call="crm.PendingKanbanLane" pendingCards="this.pendingCrmCards"
                 cardArchInfo="this.props.archInfo.cardArchInfo" Compiler="this.props.Compiler"/>
@@ -122,10 +124,10 @@
             <attribute name="t-foreach">cardMountLimit ? group.list.records.slice(0, cardMountLimit) : group.list.records</attribute>
         </xpath>
         <xpath expr="//KanbanRecord[@record='record']" position="attributes">
-            <attribute name="canResequence" add="canDragCards" separator=" and "/>
+            <attribute name="canResequence">canResequenceCards and !isGroupProcessing and !this.isProcessing(record.id)</attribute>
         </xpath>
         <xpath expr="//KanbanRecord[@record='groupOrRecord.record']" position="attributes">
-            <attribute name="canResequence" add="canDragCards" separator=" and "/>
+            <attribute name="canResequence">canResequenceCards and !this.isProcessing(groupOrRecord.record.id)</attribute>
         </xpath>
         <xpath expr="(//div[hasclass('o_kanban_load_more')])[1]" position="attributes">
             <attribute name="t-if" add="!savedColumnNotices" separator=" and "/>

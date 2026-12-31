@@ -670,11 +670,16 @@ def _expected_metrics(rows, at):
 
 
 def _compare_metrics(actual, expected, *, age_tolerance=0):
-    _require(actual.keys() == expected.keys(), 'Metric families or label groups differ from the committed ledger.')
+    if actual.keys() != expected.keys():
+        missing = sorted(expected.keys() - actual.keys())
+        unexpected = sorted(actual.keys() - expected.keys())
+        raise _CheckFailed(f'Metric families or label groups differ from the committed ledger: '
+                           f'missing {missing}; unexpected {unexpected}.')
     for key, value in expected.items():
         tolerance = age_tolerance if key == _sample('oldest_unconfirmed_seconds') else 0
         matches = math.isnan(actual[key]) if math.isnan(value) else abs(actual[key] - value) <= tolerance
-        _require(matches, f'{key[0]} differs from the committed ledger.')
+        if not matches:
+            raise _CheckFailed(f'{key} differs from the committed ledger: got {actual[key]}, expected {value}.')
 
 
 def _ledger_evidence(rows):
@@ -806,8 +811,10 @@ def _dashboard_samples(origin, headers, dashboard, *, through, since, ready, can
         if not ready and not instant:
             continue
         datasource = panel['datasource'] | {'uid': _DS['uid']}
+        # Grafana rounds range bounds down to the one-second step.
+        end_ms = round(through * 1000) if instant else math.ceil(through) * 1000
         reply = _json(origin, '/api/ds/query', headers=headers, canaries=canaries, payload={
-            'from': str(int(since * 1000)), 'to': str(int(through * 1000)),
+            'from': str(int(since * 1000)), 'to': str(end_ms),
             'queries': [dict(target, datasource=datasource, intervalMs=1000, maxDataPoints=100)],
         })
         _require(isinstance(reply, dict) and isinstance(results := reply.get('results'), dict), 'Invalid Grafana results.')
@@ -1561,7 +1568,7 @@ def _sample_live(directory, origin, fixtures, database, observer, keys, prom, gr
         raise _CheckFailed(invalid_timestamp) from None
     expected = _expected_metrics(rows, sample_time) if ready else expected
     _compare_metrics(samples, expected, age_tolerance=2)
-    grafana_samples, frame_counts = _dashboard_samples(grafana, headers, dashboard, through=at + 0.02, since=at - 4,
+    grafana_samples, frame_counts = _dashboard_samples(grafana, headers, dashboard, through=at, since=at - 4,
                                                       ready=ready, canaries=canaries)
     _compare_metrics(grafana_samples, expected, age_tolerance=3)
     if not ready:

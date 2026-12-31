@@ -274,15 +274,19 @@ export function prepareSavedChatter(crm, id) {
     }
     const token = crm.beginHistoryLoad(id);
     const limit = crm.mail.FETCH_LIMIT;
-    const read = (method, args) =>
-        crm.readSaved(method, args, token).then(
+    let publishControls;
+    const read = (method, args, options) =>
+        crm.readSaved(method, args, token, options).then(
             (value) => ({ value }),
             (error) => ({ error })
         );
     return {
         token,
         page: read("getHistoryPage", [id, { limit }]),
-        metadata: read("getHistoryMetadata", [id]),
+        metadata: read("getHistoryMetadata", [id], {
+            deferHistoryControls: (publish) => (publishControls = publish),
+        }),
+        publishControls: () => publishControls?.(),
     };
 }
 
@@ -327,37 +331,40 @@ async function restoreThread(store, crm, id, requestList = [], prepared) {
         (prepared
             ? await readPreparedChatterPart(prepared.metadata)
             : await crm.readSaved("getHistoryMetadata", [id], token));
-    if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
+    if (prepared ? !prepared.isCurrent() : !crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return;
     }
-    const data = { model: LEAD, id };
-    for (const name of [...THREAD_ACCESS, ...requestList]) {
-        const snapshot = history?.fields[name]?.value;
-        if (snapshot) {
-            store.insert(snapshot.related, { broadcast: false });
-            Object.assign(data, snapshot.values);
+    prepared?.publishControls();
+    return store.MAKE_UPDATE(() => {
+        const data = { model: LEAD, id };
+        for (const name of [...THREAD_ACCESS, ...requestList]) {
+            const snapshot = history?.fields[name]?.value;
+            if (snapshot) {
+                store.insert(snapshot.related, { broadcast: false });
+                Object.assign(data, snapshot.values);
+            }
         }
-    }
-    const existing = store[THREAD].get(data);
-    if (requestList.includes("activities")) {
-        data.activities = restoreActivities(store, existing, history?.activities?.value ?? []);
-        if (existing) {
-            existing.crmOfflineActivities = undefined;
+        const existing = store[THREAD].get(data);
+        if (requestList.includes("activities")) {
+            data.activities = restoreActivities(store, existing, history?.activities?.value ?? []);
+            if (existing) {
+                existing.crmOfflineActivities = undefined;
+            }
         }
-    }
-    if (!history) {
-        return;
-    }
-    const thread = store[THREAD].insert(data);
-    if (requestList.includes("attachments")) {
-        thread.crmSavedHistoryAttachments = Array.isArray(data.attachments)
-            ? markRaw({ token, ids: new Set(relationIds(data.attachments)) })
-            : undefined;
-    }
-    if (requestList.includes("activities")) {
-        thread.crmOfflineActivities = { token, savedAt: history.activities?.savedAt };
-    }
-    return thread;
+        if (!history) {
+            return;
+        }
+        const thread = store[THREAD].insert(data);
+        if (requestList.includes("attachments")) {
+            thread.crmSavedHistoryAttachments = Array.isArray(data.attachments)
+                ? markRaw({ token, ids: new Set(relationIds(data.attachments)) })
+                : undefined;
+        }
+        if (requestList.includes("activities")) {
+            thread.crmOfflineActivities = { token, savedAt: history.activities?.savedAt };
+        }
+        return thread;
+    });
 }
 
 const preparedHistoryPages = new WeakMap();
@@ -372,13 +379,13 @@ async function restoreMessages(thread, crm, { fetchParams = {}, routeParams = {}
     const page = { ...fetchParams, limit: unfiltered ? limit : 0 };
     const history =
         isSavedThread(crm, id) &&
-        (prepared
+        (prepared?.page
             ? await readPreparedChatterPart(prepared.page)
             : await crm.readSaved("getHistoryPage", [id, page], token));
     if (!thread.exists()) {
         throw new RetiredCrmThreadError();
     }
-    if (!crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
+    if (prepared ? !prepared.isCurrent() : !crm.isLoadCurrent(token) || !isSavedThread(crm, id)) {
         return { messages: [] };
     }
     const { messages = [], savedAt, missing = true, gaps = [] } = history || {};
@@ -2372,13 +2379,22 @@ patch(Chatter.prototype, {
         if (prewarm) {
             formLoad.savedChatter = undefined;
         }
-        const prepared = prewarm && crm.isLoadCurrent(prewarm.token) ? prewarm : undefined;
-        const token = prepared?.token ?? crm.beginHistoryLoad(thread.id);
+        const token =
+            prewarm && crm.isLoadCurrent(prewarm.token)
+                ? prewarm.token
+                : crm.beginHistoryLoad(thread.id);
         const isCurrent = () =>
-            isMounted() && crm.isLoadCurrent(token) && isSavedThread(crm, thread.id);
+            isMounted() &&
+            crm.isLoadCurrent(token) &&
+            isSavedThread(crm, thread.id) &&
+            (!prewarm ||
+                (status(this) === "mounted" &&
+                    formLoad.authorized &&
+                    formModel.canPaintCrmLead(formLoad)));
         if (!isCurrent()) {
             return;
         }
+        const prepared = prewarm?.token === token ? { ...prewarm, isCurrent } : undefined;
         const messages =
             loadsMessages && this.restoreCrmMessages(thread, token, isCurrent, prepared);
         await Promise.all([
@@ -2409,7 +2425,8 @@ patch(Chatter.prototype, {
         const before = thread.oldestPersistentMessage?.id;
         const limit = thread.initialFetchLimit - opening.limit;
         if (ids.length === opening.limit && before && limit > 0) {
-            browser.requestAnimationFrame(() =>
+            const schedule = browser.requestIdleCallback ?? browser.requestAnimationFrame;
+            schedule.call(browser, () =>
                 this.finishCrmOpeningPage(
                     thread,
                     { before, limit, token: opening.token },
@@ -2458,11 +2475,13 @@ patch(Chatter.prototype, {
         this.crmHistoryRestoring.set(token);
         try {
             const routeParams = this.messageFetchRouteParams;
-            if (prepared && isUnfiltered(routeParams)) {
-                prepared.stage =
-                    this.env.crmOffline.isPhoneOrApp() &&
-                    !thread.highlightMessage &&
-                    typeof thread.scrollTop !== "number";
+            const stage =
+                this.env.crmOffline.isPhoneOrApp() &&
+                !thread.highlightMessage &&
+                typeof thread.scrollTop !== "number";
+            if ((prepared || stage) && isUnfiltered(routeParams)) {
+                prepared ??= { token, isCurrent };
+                prepared.stage = stage;
                 preparedHistoryPages.set(thread, prepared);
             }
             const messages = await thread.fetchMessages({ routeParams });
@@ -2485,7 +2504,8 @@ patch(Chatter.prototype, {
 
     publishCrmSavedTail(thread, remaining, isCurrent) {
         const before = thread.oldestPersistentMessage?.id;
-        browser.requestAnimationFrame(() => {
+        const schedule = browser.requestIdleCallback ?? browser.requestAnimationFrame;
+        schedule.call(browser, () => {
             if (
                 !isCurrent() ||
                 this.crmHistoryRestoring() ||

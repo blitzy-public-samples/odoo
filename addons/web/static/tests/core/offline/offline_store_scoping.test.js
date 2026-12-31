@@ -1,7 +1,9 @@
-import { after, animationFrame, expect, globals, mockLocation, test } from "@odoo/hoot";
+import { after, animationFrame, expect, globals, mockLocation, resize, test } from "@odoo/hoot";
+import { mockMatchMedia } from "@odoo/hoot-mock";
 import { EventBus } from "@odoo/owl";
 import {
     contains,
+    destroyApp,
     getService,
     makeMockServer,
     makeTestApp,
@@ -13,9 +15,10 @@ import {
 } from "@web/../tests/web_test_helpers";
 import { AutoComplete } from "@web/core/autocomplete/autocomplete";
 import { browser } from "@web/core/browser/browser";
-import { CRYPTO_ALGO, Crypto } from "@web/core/crypto";
+import { CRYPTO_ALGO, Crypto, importReadKey } from "@web/core/crypto";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import { ConnectionLostError, rpc, rpcBus } from "@web/core/network/rpc";
+import { lockCacheIndexedDB } from "@web/core/network/rpc_cache";
 import { OfflinePlugin } from "@web/core/offline/offline_plugin";
 import * as offlineScope from "@web/core/offline/offline_scope";
 import { ORM } from "@web/core/orm_plugin";
@@ -43,20 +46,28 @@ const OWNERS = [
     { db: "scope_other", uid: 7, label: "West" },
 ];
 
-function ownerScope({ db, uid, epoch }) {
-    return JSON.stringify([db, uid, epoch]);
+function ownerScope({ db, uid }) {
+    return JSON.stringify([db, uid]);
 }
 
 function visitedTable(owner, debug = false) {
     return `visited-ui-items${debug ? "-debug" : ""}:${ownerScope(owner)}:`;
 }
 
-function visitKey({ db, uid }, viewType, resId) {
-    return JSON.stringify({ db, uid, action: ACTION, viewType, resId });
+function visitKey({ db, uid, epoch }, viewType, resId) {
+    return [epoch, JSON.stringify({ db, uid, action: ACTION, viewType, resId })];
 }
 
 function many2xTable(owner, companies, model = MODEL) {
     return `many2x_:${ownerScope(owner)}:${JSON.stringify([model, companies])}`;
+}
+
+async function readScopedRow(storage, table, key) {
+    return (await storage.read(table, [key]))[0].value;
+}
+
+function writeScopedRow(storage, table, key, value) {
+    return storage.write(table, [{ key, value }]);
 }
 
 function menus(name) {
@@ -111,6 +122,14 @@ function setupStores({ db, uid }) {
         },
         deleteDatabase(name) {
             return super.deleteDatabase(names.get(name) || name);
+        },
+        async databases() {
+            const databases = await super.databases();
+            return [...names].flatMap(([name, physicalName]) =>
+                databases.flatMap((database) =>
+                    database.name === physicalName ? [{ ...database, name }] : []
+                )
+            );
         },
     });
     after(async () => {
@@ -171,15 +190,17 @@ test("Mounted many2x choices retire on company switch and search anew on reconne
     await makeTestApp();
     getService(UIPlugin).isSmall.set(false);
     const offline = getService(OfflinePlugin);
+    offline._idb = new NativeIndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
     const codec = new Crypto(session.browser_cache_secret);
     const saved = ["First company saved choice", "Second company saved choice"];
     for (const [index, companies] of [
         [1, 2],
         [2, 1],
     ].entries()) {
-        await offline._idb.write(
+        await writeScopedRow(
+            offline._idb,
             many2xTable(owner, companies),
-            RECORD,
+            [owner.epoch, RECORD],
             await codec.encrypt(saved[index])
         );
     }
@@ -398,15 +419,22 @@ test("Saved CRM data stays within the active owner and company scope", async () 
     await storage.write("visited-ui-items", legacySearchKey, searchValue("Legacy search"));
     await storage.write("visited-ui-items", legacyFormKey, true);
     for (const foreign of foreignOwners) {
-        await storage.write(
+        await writeScopedRow(
+            storage,
             visitedTable(foreign),
             visitKey(foreign, "list"),
             searchValue(foreign.label)
         );
-        await storage.write(visitedTable(foreign), visitKey(foreign, "form", OTHER_RECORD), true);
-        await storage.write(
+        await writeScopedRow(
+            storage,
+            visitedTable(foreign),
+            visitKey(foreign, "form", OTHER_RECORD),
+            true
+        );
+        await writeScopedRow(
+            storage,
             many2xTable(foreign, [1, 2]),
-            RECORD,
+            [foreign.epoch, RECORD],
             await codec.encrypt(foreign.label)
         );
     }
@@ -431,15 +459,19 @@ test("Saved CRM data stays within the active owner and company scope", async () 
     await offline.setAvailableOffline(ACTION, "form", { resId: RECORD });
     await saveAutocompleteChoices(offline, MODEL, [{ id: RECORD, display_name: identity.label }]);
     const table = many2xTable(owner, [1, 2]);
-    const encrypted = await storage.read(table, RECORD);
+    const encrypted = await readScopedRow(storage, table, [owner.epoch, RECORD]);
     expect(encrypted.ciphertext).toBeInstanceOf(ArrayBuffer);
     expect(encrypted.iv).toHaveLength(12);
     expect(await codec.decrypt(encrypted)).toBe(identity.label);
-    expect(await storage.read(visitedTable(owner), visitKey(owner, "list"))).toEqual(saved);
-    expect(await storage.read(visitedTable(owner), visitKey(owner, "form", RECORD))).toBe(true);
-    expect(await storage.read(visitedTable(owner), visitKey(owner, "form", OTHER_RECORD))).toBe(
-        undefined
+    expect(await readScopedRow(storage, visitedTable(owner), visitKey(owner, "list"))).toEqual(
+        saved
     );
+    expect(await readScopedRow(storage, visitedTable(owner), visitKey(owner, "form", RECORD))).toBe(
+        true
+    );
+    expect(
+        await readScopedRow(storage, visitedTable(owner), visitKey(owner, "form", OTHER_RECORD))
+    ).toBe(undefined);
 
     await readVisited(offline);
     expect(offline.isAvailableOffline(ACTION, "form", RECORD)).toBe(true);
@@ -457,9 +489,11 @@ test("Saved CRM data stays within the active owner and company scope", async () 
     const alternate = [{ id: RECORD, display_name: `${identity.label} Annex` }];
     await saveAutocompleteChoices(offline, MODEL, alternate);
     expect(await offline.readMany2XRecords(MODEL, [RECORD])).toEqual(alternate);
-    expect(await codec.decrypt(await storage.read(many2xTable(owner, [2, 1]), RECORD))).toBe(
-        alternate[0].display_name
-    );
+    expect(
+        await codec.decrypt(
+            await readScopedRow(storage, many2xTable(owner, [2, 1]), [owner.epoch, RECORD])
+        )
+    ).toBe(alternate[0].display_name);
     await user.activateCompanies([1, 2], {
         reload: false,
         includeChildCompanies: false,
@@ -479,18 +513,26 @@ test("Saved CRM data stays within the active owner and company scope", async () 
     });
     await readVisited(offline);
     expect(await offline.getAvailableSearches(ACTION, "list")).toEqual([debug.saved.search]);
-    expect(await storage.read(visitedTable(owner, true), visitKey(owner, "list"))).toEqual(debug);
+    expect(
+        await readScopedRow(storage, visitedTable(owner, true), visitKey(owner, "list"))
+    ).toEqual(debug);
     serverState.debug = "";
     await readVisited(offline);
     expect(await offline.getAvailableSearches(ACTION, "list")).toEqual([saved.saved.search]);
 
     for (const foreign of foreignOwners) {
         expect(
-            await storage.read(visitedTable(foreign), visitKey(foreign, "form", OTHER_RECORD))
+            await readScopedRow(
+                storage,
+                visitedTable(foreign),
+                visitKey(foreign, "form", OTHER_RECORD)
+            )
         ).toBe(true);
-        expect(await codec.decrypt(await storage.read(many2xTable(foreign, [1, 2]), RECORD))).toBe(
-            foreign.label
-        );
+        expect(
+            await codec.decrypt(
+                await readScopedRow(storage, many2xTable(foreign, [1, 2]), [foreign.epoch, RECORD])
+            )
+        ).toBe(foreign.label);
     }
     expect(await storage.read("visited-ui-items", legacyFormKey)).toBe(true);
     expect(await storage.read("visited-ui-items", legacySearchKey)).toEqual(
@@ -524,7 +566,7 @@ async function checkPendingChoiceWrite({ journal, owner, offline, storage, table
             id: OTHER_RECORD + (reset ? 1 : 0),
             display_name: reset ? "Retired scope" : "Choice saved during boot readiness",
         };
-        expect(await storage.read(table, record.id)).toBe(undefined);
+        expect(await readScopedRow(storage, table, [owner.epoch, record.id])).toBe(undefined);
         patchWithCleanup(Crypto.prototype, {
             async encrypt(value) {
                 if (value === record.display_name) {
@@ -565,7 +607,7 @@ async function checkPendingChoiceWrite({ journal, owner, offline, storage, table
             expect(await reading).toEqual([record]);
         }
         await saving;
-        const encrypted = await storage.read(table, record.id);
+        const encrypted = await readScopedRow(storage, table, [owner.epoch, record.id]);
         if (reset) {
             expect(encrypted).toBe(undefined);
         } else {
@@ -598,11 +640,14 @@ test("Action cache invalidation clears live and legacy choices without re-cleari
     });
     const owner = await scope.registerOnlineOwner();
     const storage = new NativeIndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
-    const liveTables = [many2xTable(owner, [1, 2]), many2xTable(owner, [2, 1]), `many2x_${MODEL}`];
+    const liveTables = [many2xTable(owner, [1, 2]), many2xTable(owner, [2, 1])];
     const retiredTable = many2xTable(previous, [1, 2]);
-    for (const table of [...liveTables, retiredTable]) {
-        await storage.write(table, RECORD, "Saved choice");
+    const retiredKey = [previous.epoch, RECORD];
+    for (const table of liveTables) {
+        await writeScopedRow(storage, table, [owner.epoch, RECORD], "Live choice");
     }
+    await writeScopedRow(storage, retiredTable, retiredKey, "Retired choice");
+    await storage.write(`many2x_${MODEL}`, RECORD, "Legacy choice");
 
     const { OfflinePlugin: ScopedOfflinePlugin } = pageModule("@web/core/offline/offline_plugin", {
         "@web/core/offline/offline_scope": scope,
@@ -621,12 +666,190 @@ test("Action cache invalidation clears live and legacy choices without re-cleari
     getService(OfflinePlugin)._idb = storage;
     rpcBus.trigger("CLEAR-CACHES", "/web/action/load");
     for (const table of liveTables) {
-        expect(await storage.read(table, RECORD)).toBe(undefined);
+        expect(await readScopedRow(storage, table, [owner.epoch, RECORD])).toBe(undefined);
     }
-    expect(await storage.read(retiredTable, RECORD)).toBe("Saved choice");
+    expect(await storage.read(`many2x_${MODEL}`, RECORD)).toBe(undefined);
+    expect(await readScopedRow(storage, retiredTable, retiredKey)).toBe("Retired choice");
 
     rpcBus.trigger("CLEAR-CACHES");
-    expect(await storage.read(retiredTable, RECORD)).toBe(undefined);
+    expect(await readScopedRow(storage, retiredTable, retiredKey)).toBe(undefined);
+});
+
+test("Owner end with a held IndexedDB connection does not block the legacy queue", async () => {
+    setupStores(OWNERS[0]);
+    const pageRegistry = new Registry();
+    const scope = pageModule("@web/core/offline/offline_scope", {
+        "@web/core/network/rpc": { rpc, rpcBus: new EventBus() },
+        "@web/core/registry": { registry: pageRegistry },
+    });
+    const journal = await openJournal(scope);
+    const owner = await scope.registerOnlineOwner();
+    const { OfflinePlugin: ScopedOfflinePlugin } = pageModule("@web/core/offline/offline_plugin", {
+        "@web/core/offline/offline_scope": scope,
+        "@web/core/registry": { registry: pageRegistry },
+        "@web/core/services": { services: { add() {} } },
+    });
+    patchWithCleanup(services, {
+        items() {
+            return super
+                .items()
+                .map((plugin) => (plugin === OfflinePlugin ? ScopedOfflinePlugin : plugin));
+        },
+    });
+    await makeTestApp();
+    const offline = getService(OfflinePlugin);
+    const Storage = lockCacheIndexedDB(NativeIndexedDB);
+    offline._idb = new Storage("offline", session.registry_hash + CRYPTO_ALGO);
+    const companies = user.context.allowed_company_ids || [];
+    const choice = { id: RECORD, display_name: "Saved choice" };
+    await saveAutocompleteChoices(offline, MODEL, [choice]);
+    await offline.setAvailableOffline(ACTION, "form", { resId: RECORD });
+    const seed = new Storage("offline", session.registry_hash + CRYPTO_ALGO);
+    const retired = [
+        many2xTable(owner, companies),
+        many2xTable(owner, [99]),
+        visitedTable(owner),
+        visitedTable(owner, true),
+    ];
+    const other = { ...owner, epoch: browser.crypto.randomUUID() };
+    const foreign = { ...OWNERS[1], epoch: browser.crypto.randomUUID() };
+    const foreignTable = many2xTable(foreign, companies);
+    const previousTable = `visited-ui-items:${JSON.stringify([owner.db, owner.uid, owner.epoch])}:`;
+    const legacyTable = `many2x_${MODEL}`;
+    const queue = "orm-to-sync";
+    const legacyWork = { model: MODEL, method: "write", args: [[RECORD], { name: "Queued" }] };
+    await seed.write(queue, "unclaimed", JSON.stringify(legacyWork));
+    await seed.write(legacyTable, RECORD, "Unscoped choice");
+    await seed.write(previousTable, RECORD, true);
+    await writeScopedRow(seed, foreignTable, [foreign.epoch, RECORD], "Other owner");
+    await writeScopedRow(seed, retired[1], [owner.epoch, RECORD], "Other companies");
+    await writeScopedRow(seed, retired[3], visitKey(owner, "form", RECORD), true);
+    for (const table of retired) {
+        await writeScopedRow(seed, table, [other.epoch, RECORD], "Other epoch");
+    }
+    const connection = await requestDone(browser.indexedDB.open("offline"));
+    const expectedTables = [
+        VERSION_TABLE,
+        ...retired,
+        foreignTable,
+        previousTable,
+        legacyTable,
+        queue,
+    ].sort();
+    const version = connection.version;
+    expect([...connection.objectStoreNames]).toEqual(expectedTables);
+    after(() => connection.close());
+    const changing = Promise.withResolvers();
+    connection.onversionchange = () => changing.resolve("versionchange");
+    const reading = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    after(() => release.resolve());
+    patchWithCleanup(offline, {
+        async _searchChoiceRows(...args) {
+            const values = await super._searchChoiceRows(...args);
+            expect(values.map(({ key }) => key)).toEqual([[owner.epoch, RECORD]]);
+            reading.resolve();
+            await release.promise;
+            return values;
+        },
+    });
+    const searching = offline.searchMany2XRecords(MODEL, "");
+    await reading.promise;
+    const ending = scope.endOfflineOwner("logout_pending");
+    release.resolve();
+    expect(await searching).toEqual([]);
+    expect(await ending).toBe(owner.epoch);
+    expect(await journal.getOwnerEnd(owner.epoch)).toBe("logout_pending");
+    expect(
+        await Promise.race([
+            offline._updateScheduledORMList().then(() => "unclaimed read"),
+            changing.promise,
+        ])
+    ).toBe("unclaimed read");
+    expect(offline._ormToSync().unclaimed.value).toEqual(legacyWork);
+    expect(await seed.read(legacyTable, RECORD)).toBe("Unscoped choice");
+    expect(await seed.getAllKeys(previousTable)).toEqual([]);
+    expect(await readScopedRow(seed, foreignTable, [foreign.epoch, RECORD])).toBe("Other owner");
+    for (const table of retired) {
+        expect(await seed.getAllKeys(table)).toEqual([[other.epoch, RECORD]]);
+    }
+    const reopened = await requestDone(browser.indexedDB.open("offline"));
+    try {
+        expect(reopened.version).toBe(version);
+        expect([...reopened.objectStoreNames]).toEqual(expectedTables);
+    } finally {
+        reopened.close();
+        connection.close();
+    }
+});
+
+test("Repeated sign-ins reuse visited and Many2X stores without reading previous epochs", async () => {
+    setupStores(OWNERS[0]);
+    let responseStart;
+    patchWithCleanup(browser.performance, {
+        getEntriesByType(type) {
+            return type === "navigation" ? [{ responseStart }] : super.getEntriesByType(type);
+        },
+    });
+    const Storage = lockCacheIndexedDB(NativeIndexedDB);
+    const storage = new Storage("offline", session.registry_hash + CRYPTO_ALGO);
+    await storage.getAllKeys("orm-to-sync");
+    let PluginClass;
+    patchWithCleanup(services, {
+        items() {
+            return super.items().map((plugin) => (plugin === OfflinePlugin ? PluginClass : plugin));
+        },
+    });
+    const epochs = new Set();
+    let connection;
+    after(() => connection?.close());
+    for (let i = 0; i < 3; i++) {
+        responseStart = browser.performance.now();
+        const pageRegistry = new Registry();
+        const scope = pageModule("@web/core/offline/offline_scope", {
+            "@web/core/network/rpc": { rpc, rpcBus: new EventBus() },
+            "@web/core/registry": { registry: pageRegistry },
+        });
+        await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        epochs.add(owner.epoch);
+        ({ OfflinePlugin: PluginClass } = pageModule("@web/core/offline/offline_plugin", {
+            "@web/core/offline/offline_scope": scope,
+            "@web/core/registry": { registry: pageRegistry },
+            "@web/core/services": { services: { add() {} } },
+        }));
+        await makeTestApp();
+        const offline = getService(OfflinePlugin);
+        offline._idb = storage;
+        expect(await offline.searchMany2XRecords(MODEL, "")).toEqual([]);
+        const choice = { id: RECORD, display_name: `Choice ${i}` };
+        await saveAutocompleteChoices(offline, MODEL, [choice]);
+        await offline.setAvailableOffline(ACTION, "form", { resId: RECORD });
+        offline.setOffline(true);
+        await offline.getVisitedStatus();
+        expect(offline.isAvailableOffline(ACTION, "form", RECORD)).toBe(true);
+        expect(await offline.readMany2XRecords(MODEL, [RECORD])).toEqual([choice]);
+        const caches = [
+            visitedTable(owner),
+            many2xTable(owner, user.context.allowed_company_ids || []),
+        ];
+        const tables = [VERSION_TABLE, "orm-to-sync", ...caches].sort();
+        connection ??= await requestDone(browser.indexedDB.open("offline"));
+        const current = await requestDone(browser.indexedDB.open("offline"));
+        try {
+            expect(current.version).toBe(connection.version);
+            expect([...current.objectStoreNames]).toEqual(tables);
+        } finally {
+            current.close();
+        }
+        expect(await scope.endOfflineOwner("session_expired")).toBe(owner.epoch);
+        for (const table of caches) {
+            expect(await storage.getAllKeys(table)).toEqual([]);
+        }
+        destroyApp();
+    }
+    expect(epochs.size).toBe(3);
+    connection.close();
 });
 
 async function checkConcurrentVisits({ owner, offline, storage }) {
@@ -636,17 +859,17 @@ async function checkConcurrentVisits({ owner, offline, storage }) {
     const lock = `offline-visit:${JSON.stringify([table, key])}`;
     const peer = new NativeIndexedDB("offline", session.registry_hash + CRYPTO_ALGO);
     const initial = searchValue("Shared search");
-    await storage.write(table, key, initial);
+    await writeScopedRow(storage, table, key, initial);
     await readVisited(offline);
     offline.setOffline(false);
     const reading = Promise.withResolvers();
     const release = Promise.withResolvers();
     after(() => release.resolve());
     const otherTab = browser.navigator.locks.request(lock, async () => {
-        const visits = await peer.read(table, key);
+        const visits = await readScopedRow(peer, table, key);
         reading.resolve();
         await release.promise;
-        await peer.write(table, key, {
+        await writeScopedRow(peer, table, key, {
             saved: { ...visits.saved, count: visits.saved.count + 1 },
             peer: { count: 1, search: { key: "peer", label: "Other tab search" } },
         });
@@ -661,7 +884,7 @@ async function checkConcurrentVisits({ owner, offline, storage }) {
         release.resolve();
     }
     await Promise.all([otherTab, saving]);
-    expect(await storage.read(table, key)).toEqual({
+    expect(await readScopedRow(storage, table, key)).toEqual({
         peer: { count: 1, search: { key: "peer", label: "Other tab search" } },
         saved: { ...initial.saved, count: 3 },
     });
@@ -698,7 +921,7 @@ async function checkMalformedVisits({ journal, owner, offline, storage, saved })
     ];
     await storage.write(
         table,
-        malformed.map((key) => ({ key, value: true }))
+        malformed.map((key) => ({ key: [owner.epoch, key], value: true }))
     );
     offline._resetVisited();
     await readVisited(offline);
@@ -715,7 +938,7 @@ async function checkRotatedChoices({ owner, offline, storage }) {
     const previous = new Crypto("ab".repeat(16));
     const stale = await Promise.all(
         Array.from({ length: 8 }, async (_, i) => ({
-            key: i + 1,
+            key: [owner.epoch, i + 1],
             value: await previous.encrypt("Old choice"),
         }))
     );
@@ -853,15 +1076,21 @@ async function checkChoiceRequestScope({ owner, offline, storage }) {
             const rows = await searching;
             expect(rows).toEqual(response);
             await offline.cacheMany2XSearch(MODEL, webSearch ? rows : formatNameSearch(rows));
-            expect(await storage.read(many2xTable(owner, [1, 2]), id)).toBe(undefined);
-            expect(Boolean(await storage.read(many2xTable(owner, [2, 1]), id))).toBe(saved);
+            expect(
+                await readScopedRow(storage, many2xTable(owner, [1, 2]), [owner.epoch, id])
+            ).toBe(undefined);
+            expect(
+                Boolean(await readScopedRow(storage, many2xTable(owner, [2, 1]), [owner.epoch, id]))
+            ).toBe(saved);
         }
     }
     const otherChoice = { id: OTHER_RECORD + 2, display_name: "Unrelated result" };
     onRpc(MODEL, "web_name_search", () => [otherChoice]);
     const reply = await orm.call(MODEL, "web_name_search", [], { name: "Unrelated" });
     await offline.cacheMany2XSearch(MODEL, [otherChoice]);
-    expect(await storage.read(many2xTable(owner, [2, 1]), otherChoice.id)).toBe(undefined);
+    expect(
+        await readScopedRow(storage, many2xTable(owner, [2, 1]), [owner.epoch, otherChoice.id])
+    ).toBe(undefined);
 
     const storageKey = `${MODEL}.choices`;
     await offline.cacheMany2XSearch("res.users", reply, { storageKey });
@@ -870,7 +1099,9 @@ async function checkChoiceRequestScope({ owner, offline, storage }) {
     expect(await offline.searchMany2XRecords(storageKey, "")).toEqual([]);
     await offline.cacheMany2XSearch(MODEL, reply, { storageKey });
     expect(await offline.searchMany2XRecords(storageKey, "")).toEqual([otherChoice]);
-    expect(await storage.read(many2xTable(owner, [2, 1]), otherChoice.id)).toBe(undefined);
+    expect(
+        await readScopedRow(storage, many2xTable(owner, [2, 1]), [owner.epoch, otherChoice.id])
+    ).toBe(undefined);
     await activate([1, 2]);
     expect(await offline.searchMany2XRecords(storageKey, "")).toEqual([]);
     await offline.cacheMany2XSearch(MODEL, reply, { storageKey });
@@ -925,7 +1156,9 @@ async function checkConcurrentSearchMore({ owner, offline, storage }) {
     expect(previousRows).toEqual(first.rows);
     await offline.cacheMany2XSearch(MODEL, formatNameSearch(previousRows));
     expect(await offline.readMany2XRecords(MODEL, [id])).toEqual([current]);
-    expect(await storage.read(many2xTable(owner, first.companies), id)).toBe(undefined);
+    expect(
+        await readScopedRow(storage, many2xTable(owner, first.companies), [owner.epoch, id])
+    ).toBe(undefined);
 
     const table = many2xTable(owner, second.companies);
     const unscoped = searches.get("No company context");
@@ -939,20 +1172,23 @@ async function checkConcurrentSearchMore({ owner, offline, storage }) {
     unscoped.reply.resolve(unscoped.rows);
     expect(await unscopedRequest).toEqual(unscoped.rows);
     await offline.cacheMany2XSearch(MODEL, [extra]);
-    expect(await storage.read(table, extra.id)).toBe(undefined);
+    expect(await readScopedRow(storage, table, [owner.epoch, extra.id])).toBe(undefined);
 
     const unrelated = searches.get("Unrelated");
     const request = orm.call(MODEL, "name_search", [], { name: "Unrelated" });
     expect(await unrelated.request.promise).toEqual(second.companies);
     unrelated.reply.resolve(unrelated.rows);
     const rows = await request;
-    expect(await storage.read(table, extra.id)).toBe(undefined);
+    expect(await readScopedRow(storage, table, [owner.epoch, extra.id])).toBe(undefined);
     const exact = formatNameSearch(rows);
     const otherModel = "res.users";
     await offline.cacheMany2XSearch(otherModel, exact);
-    expect(await storage.read(many2xTable(owner, second.companies, otherModel), extra.id)).toBe(
-        undefined
-    );
+    expect(
+        await readScopedRow(storage, many2xTable(owner, second.companies, otherModel), [
+            owner.epoch,
+            extra.id,
+        ])
+    ).toBe(undefined);
     for (const choices of [
         [{ ...extra, display_name: previous.display_name }, third],
         [{ ...extra, extra: true }, third],
@@ -960,14 +1196,14 @@ async function checkConcurrentSearchMore({ owner, offline, storage }) {
         [extra],
     ]) {
         await offline.cacheMany2XSearch(MODEL, choices);
-        expect(await storage.read(table, extra.id)).toBe(undefined);
-        expect(await storage.read(table, third.id)).toBe(undefined);
+        expect(await readScopedRow(storage, table, [owner.epoch, extra.id])).toBe(undefined);
+        expect(await readScopedRow(storage, table, [owner.epoch, third.id])).toBe(undefined);
     }
     await offline.cacheMany2XSearch(MODEL, exact);
     expect(await offline.readMany2XRecords(MODEL, [extra.id, third.id])).toEqual(exact);
-    await storage.delete(table, extra.id);
+    await storage.delete(table, [owner.epoch, extra.id]);
     await offline.cacheMany2XSearch(MODEL, exact);
-    expect(await storage.read(table, extra.id)).toBe(undefined);
+    expect(await readScopedRow(storage, table, [owner.epoch, extra.id])).toBe(undefined);
     await activate(first.companies);
 }
 
@@ -1004,7 +1240,7 @@ async function checkRootChoices({ owner, offline, storage }) {
     await completed.promise;
     expect(await offline.readMany2XRecords(MODEL, [matched.id])).toEqual([matched]);
     for (const choice of [crossCompany, unrelated]) {
-        expect(await storage.read(table, choice.id)).toBe(undefined);
+        expect(await readScopedRow(storage, table, [owner.epoch, choice.id])).toBe(undefined);
     }
 }
 
@@ -1368,6 +1604,21 @@ for (const [label, otherKey] of [
     });
 }
 
+test("Menu version reads and logout do not create an absent menu database", async () => {
+    setupStores(OWNERS[0]);
+    const scope = menuPage();
+    await openJournal(scope);
+    await scope.registerOnlineOwner();
+    const hasMenuDatabase = async () =>
+        (await browser.indexedDB.databases()).some(({ name }) => name === "webclient_menu");
+
+    expect(await scope.readOfflineMenuVersion()).toBe(undefined);
+    expect(await hasMenuDatabase()).toBe(false);
+    await scope.endOfflineOwner("logout_pending");
+    expect(await hasMenuDatabase()).toBe(false);
+    expect(await scope.getBoundOfflineOwner()).toBe(null);
+});
+
 test("Menu purge uses the ended owner's keys and leaves other epochs alone", async () => {
     const [identity, otherIdentity] = OWNERS;
     await setupMenuStores(identity);
@@ -1392,6 +1643,87 @@ test("Menu purge uses the ended owner's keys and leaves other epochs alone", asy
     await expectStoredMenus(store, newer, anotherEpoch, payload);
     await expectStoredMenus(store, foreign, owner, payload);
 });
+
+for (const existing of [false, true]) {
+    test(`Menu version initialization clears only populated stores (old rows: ${existing})`, async () => {
+        const name = setupStores(OWNERS[0])("webclient_menu");
+        const scope = menuPage();
+        const owner = await scope.registerOnlineOwner();
+        const previousVersion = existing ? "previous" : undefined;
+        const key = menuKey(owner);
+        const oldKey = menuKey(owner, true);
+        if (existing) {
+            await storeMenus(menuStore(previousVersion), oldKey, owner, menus("Old"));
+        }
+        const clears = [];
+        patchWithCleanup(IDBObjectStore.prototype, {
+            clear() {
+                if (this.transaction.db.name === name) {
+                    clears.push(this.name);
+                }
+                return super.clear();
+            },
+        });
+        const store = new scope.OfflineMenuDB(session.registry_hash, {
+            epoch: owner.epoch,
+            previousVersion,
+        });
+        const fresh = menus("Current");
+        await store.write(TABLE, key, JSON.stringify(fresh));
+        expect(clears).toEqual(existing ? [TABLE, VERSION_TABLE] : []);
+        const versions = menuStore();
+        await expectStoredMenus(versions, key, owner, fresh);
+        expect(await versions.read(TABLE, oldKey)).toBe(undefined);
+        expect(await versions.read(VERSION_TABLE, oldKey)).toBe(undefined);
+    });
+}
+
+for (const hasPayload of [false, true]) {
+    test(`Logout only deletes saved menu and optional journal rows that exist (payload: ${hasPayload})`, async () => {
+        const databaseName = setupStores(OWNERS[0]);
+        const scope = menuPage();
+        const journal = await openJournal(scope);
+        const owner = await scope.registerOnlineOwner();
+        await journal.setReadKey(
+            owner,
+            await importReadKey(session.browser_cache_secret),
+            "fixture",
+            browser.performance.timeOrigin + browser.performance.now()
+        );
+        const key = menuKey(owner);
+        const store = menuStore();
+        if (hasPayload) {
+            await storeMenus(store, key, owner, menus("Saved menu"));
+        } else {
+            await store.write(TABLE, []);
+            await store.write(VERSION_TABLE, key, menuStamp(owner));
+        }
+        const remove = [];
+        patchWithCleanup(IDBObjectStore.prototype, {
+            delete(key) {
+                const db = this.transaction.db.name;
+                if (db === databaseName("offline_queue")) {
+                    remove.push(key instanceof IDBKeyRange ? key.lower[0] : key[3] || key[0]);
+                } else if (db === databaseName("webclient_menu")) {
+                    remove.push(this.name);
+                }
+                return super.delete(key);
+            },
+        });
+        await scope.invalidateBootReadiness("/odoo");
+        expect(remove).toEqual([]);
+        if (hasPayload) {
+            await journal.setBootReady(owner, "/odoo", true);
+        }
+        await scope.endOfflineOwner("logout_pending");
+        expect(remove.sort()).toEqual(
+            [VERSION_TABLE, "intake", "readKey", ...(hasPayload ? ["boot", TABLE] : [])].sort()
+        );
+        expect(await journal.getOwnerEnd(owner.epoch)).toBe("logout_pending");
+        expect(await store.read(TABLE, key)).toBe(undefined);
+        expect(await store.read(VERSION_TABLE, key)).toBe(undefined);
+    });
+}
 
 const [menuOwner] = OWNERS;
 
@@ -1577,6 +1909,117 @@ for (const reason of [
         expect.verifySteps(
             reason === "changed cache version" ? ["store menus", "store menus"] : ["store menus"]
         );
+    });
+}
+
+for (const readSetup of ["desktop idle", "desktop key demand", "phone", "scoped app"]) {
+    test(`A first eager menu miss publishes while the read key is unavailable: ${readSetup}`, async () => {
+        await resize({ width: readSetup === "phone" ? 390 : 1440 });
+        if (readSetup === "scoped app") {
+            mockMatchMedia({ "display-mode": "standalone" });
+        }
+        mockLocation.assign(readSetup === "scoped app" ? "/scoped_app/crm" : "/odoo");
+        await setupMenuStores(menuOwner);
+        patchWithCleanup(odoo, { isReady: false });
+        const scope = menuPage();
+        const messages = [];
+        const workers = Object.assign(new EventTarget(), {
+            controller: { postMessage: (message) => messages.push(message) },
+        });
+        patchWithCleanup(browser.navigator, {
+            get serviceWorker() {
+                return workers;
+            },
+        });
+        const digestStarted = Promise.withResolvers();
+        const releaseDigest = Promise.withResolvers();
+        after(releaseDigest.resolve);
+        let digests = 0;
+        const readSecret = new TextEncoder().encode(session.browser_cache_secret);
+        patchWithCleanup(browser.crypto.subtle, {
+            async digest(algorithm, data) {
+                if (
+                    algorithm === "SHA-256" &&
+                    data instanceof Uint8Array &&
+                    data.length === readSecret.length &&
+                    data.every((byte, index) => byte === readSecret[index])
+                ) {
+                    digests++;
+                    digestStarted.resolve();
+                    await releaseDigest.promise;
+                }
+                return super.digest(...arguments);
+            },
+        });
+        const network = holdMenuFetch();
+        await startNativeMenuFetch();
+        await network.requested;
+        const written = watchMenuWrites(scope.OfflineMenuDB);
+        const waitingForOwner = scope.getActiveOwner();
+        const mounting = makeTestApp();
+        const eagerSetup = readSetup === "phone" || readSetup === "scoped app";
+        if (eagerSetup) {
+            await digestStarted.promise;
+        }
+        const fresh = menus("Native eager menus");
+        network.reply(fresh);
+        const app = await mounting;
+        expect(getService("menu").getApps()).toEqual([fresh[RECORD]]);
+        const owner = eagerSetup ? scope.getBoundOfflineOwner() : await waitingForOwner;
+        expect(owner).toMatchObject({ db: menuOwner.db, uid: menuOwner.uid });
+        const journal = await scope.getOfflineJournal();
+        expect((await journal.getKeys(owner)).readKey).toBe(undefined);
+        expect(digests).toBe(eagerSetup ? 1 : 0);
+        expect(messages).toEqual([]);
+
+        const firstView = Promise.withResolvers();
+        after(firstView.resolve);
+        let atIdle;
+        if (!eagerSetup) {
+            patchWithCleanup(window, {
+                requestIdleCallback(callback) {
+                    atIdle = callback;
+                    return 1;
+                },
+                cancelIdleCallback() {
+                    atIdle = undefined;
+                },
+            });
+            app.env.bus.addEventListener(
+                "OFFLINE:GET_FIRST_VIEW",
+                ({ detail }) => detail.push(firstView.promise),
+                { once: true }
+            );
+            app.env.bus.trigger("WEB_CLIENT_READY");
+            await animationFrame();
+            expect(atIdle).toBe(undefined);
+            expect(digests).toBe(0);
+            if (readSetup === "desktop idle") {
+                firstView.resolve();
+                await firstView.promise;
+                expect(typeof atIdle).toBe("function");
+                atIdle();
+                await digestStarted.promise;
+            }
+        }
+        const key = scope.getReadKey();
+        await digestStarted.promise;
+        releaseDigest.resolve();
+        expect(await key).toBeInstanceOf(CryptoKey);
+        if (readSetup === "desktop key demand") {
+            expect(atIdle).toBe(undefined);
+            firstView.resolve();
+            await firstView.promise;
+            expect(typeof atIdle).toBe("function");
+            atIdle();
+        }
+        expect(await waitingForOwner).toBe(owner);
+        expect(await scope.getActiveOwner()).toBe(owner);
+        expect(digests).toBe(1);
+        expect(messages).toEqual([{ type: "offline_owner", epoch: owner.epoch, state: "active" }]);
+        await written;
+        await expectStoredMenus(menuStore(), menuKey(owner), owner, fresh);
+        expect.verifySteps(["fetch menus", "store menus"]);
     });
 }
 
@@ -1986,6 +2429,7 @@ for (const [label, cached, eager] of [
     ["cache-hit", true, false],
     ["cache-miss", false, false],
     ["native eager cache-hit", true, true],
+    ["native eager cache-miss", false, true],
 ]) {
     test(`A stale ${label} menu response cannot publish or write`, async () => {
         const [identity, otherIdentity] = OWNERS;

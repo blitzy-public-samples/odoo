@@ -22,6 +22,22 @@ export function opensCrmKanbanLead({ forceGlobalClick, openAction, canOpenRecord
     return canOpenRecords && !openAction && !forceGlobalClick;
 }
 
+function hasCardJournalScope(crm) {
+    return crm?.ownerActive && !crm.state.checking && !crm.state.awaitingScope;
+}
+
+export function getCrmKanbanCardState({ crmOffline, crmKanbanController }) {
+    const degraded = Boolean(crmOffline?.isDegraded());
+    return {
+        degraded,
+        stageDrag: degraded || Boolean(crmKanbanController?.uiService.isSmall),
+        showStatus: Boolean(
+            hasCardJournalScope(crmOffline) &&
+                (degraded || crmOffline.isPhoneOrApp() || crmOffline.getStatus().visible)
+        ),
+    };
+}
+
 class PendingKanbanLeadDialog extends Component {
     static template = "crm.PendingKanbanLeadDialog";
     static components = { Dialog };
@@ -92,24 +108,8 @@ class PendingKanbanLeadDialog extends Component {
 export class CrmKanbanRecord extends KanbanRecord {
     static template = "crm.KanbanRecord";
 
-    setup() {
-        super.setup();
-        const { crmOffline, crmKanbanController } = this.env;
-        if (!crmKanbanController) {
-            return;
-        }
-        let markedCard;
-        useEffect(() => {
-            const card = crmOffline.isDegraded() && this.rootRef();
-            const action = card && !this.isPendingCreate() && this.getCardOfflineAction();
-            if (markedCard && (markedCard !== card || !action)) {
-                delete markedCard.dataset.crmOfflineAction;
-            }
-            if (action && action !== card.dataset.crmOfflineAction) {
-                card.dataset.crmOfflineAction = action;
-            }
-            markedCard = action ? card : undefined;
-        });
+    cardState() {
+        return this.env.crmKanbanCardState?.() ?? getCrmKanbanCardState(this.env);
     }
 
     getCardOfflineAction() {
@@ -135,9 +135,7 @@ export class CrmKanbanRecord extends KanbanRecord {
     }
 
     usesStageDrag(degraded) {
-        const { crmKanbanController } = this.env;
         return (
-            (degraded || crmKanbanController?.uiService.isSmall) &&
             this.props.canResequence &&
             this.props.groupByField?.name === "stage_id" &&
             (degraded || !this.props.record.context.forecast_field)
@@ -152,13 +150,7 @@ export class CrmKanbanRecord extends KanbanRecord {
     }
 
     canShowJournalState() {
-        const crm = this.env.crmOffline;
-        return (
-            crm?.ownerActive &&
-            !crm.state.checking &&
-            !crm.state.awaitingScope &&
-            !this.isLeadWithheld()
-        );
+        return hasCardJournalScope(this.env.crmOffline) && !this.isLeadWithheld();
     }
 
     pendingEntry(record = this.props.record, moveKey = record.crmPendingMove?.key) {
@@ -205,16 +197,9 @@ export class CrmKanbanRecord extends KanbanRecord {
         };
     }
 
-    offlineStatus(isPendingCreate, degraded, pendingLead) {
+    offlineStatus() {
         const { crmOfflineState: state } = this.props.record;
-        const crm = this.env.crmOffline;
-        if (!state || !this.canShowJournalState()) {
-            return;
-        }
-        const visible = isPendingCreate
-            ? pendingLead
-            : degraded || crm.isPhoneOrApp() || crm.getStatus().visible;
-        if (visible) {
+        if (state) {
             const refused = state === "rejected";
             return {
                 text: refused ? crmOfflineReasons.not_sent : crmOfflineReasons.pending,

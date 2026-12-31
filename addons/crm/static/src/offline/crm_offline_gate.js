@@ -341,6 +341,7 @@ export function installCrmOfflineGate({
     announceReason,
     onAllowedActivation,
     markNativeControls = false,
+    scheduleIdle,
 }) {
     const shareDialog =
         '.o_dialog:has(.modal-body .o_image[data-mimetype]):has(.modal-footer button[data-hotkey="s" i])';
@@ -836,21 +837,40 @@ export function installCrmOfflineGate({
     }
 
     const pendingInspections = new Set();
+    let initialScan;
+    let idleDeadline;
     const scheduleInspection = batched(
-        inspectBatch,
-        () => new Promise((resolve) => requestAnimationFrame(resolve))
+        () => {
+            const deadline = idleDeadline;
+            idleDeadline = undefined;
+            inspectBatch(deadline);
+        },
+        () =>
+            new Promise((resolve) => {
+                if (scheduleIdle) {
+                    scheduleIdle((deadline) => {
+                        idleDeadline = deadline;
+                        resolve();
+                    });
+                } else {
+                    requestAnimationFrame(resolve);
+                }
+            })
     );
 
-    function inspectBatch() {
-        if (!pendingInspections.size || !isActive()) {
+    function inspectBatch(deadline) {
+        if (!isActive()) {
             pendingInspections.clear();
+            initialScan = undefined;
             return;
         }
+        initialScan?.();
+        initialScan = undefined;
         let remaining = ANNOTATION_BATCH_SIZE;
         for (const target of pendingInspections) {
             pendingInspections.delete(target);
             inspect(target);
-            if (--remaining === 0) {
+            if (--remaining === 0 || deadline?.timeRemaining() < 1) {
                 break;
             }
         }
@@ -908,8 +928,19 @@ export function installCrmOfflineGate({
         syncRecoveryMarkers();
         if (targets.size <= ANNOTATION_BATCH_SIZE) {
             for (const target of targets) {
-                pendingInspections.delete(target);
-                inspect(target);
+                if (
+                    scheduleIdle &&
+                    target !== document.activeElement &&
+                    target.closest(".o_form_renderer")
+                ) {
+                    pendingInspections.add(target);
+                } else {
+                    pendingInspections.delete(target);
+                    inspect(target);
+                }
+            }
+            if (pendingInspections.size) {
+                scheduleInspection();
             }
         } else {
             queueInspections(targets);
@@ -950,9 +981,7 @@ export function installCrmOfflineGate({
         }
         restoreShareFocus();
     });
-    if (isActive()) {
-        syncRecoveryMarkers();
-        document.querySelectorAll(overlayStatusAnchors).forEach(getOverlayStatus);
+    function collectInitialControls() {
         for (const target of document.querySelectorAll(CONTROL)) {
             if (target.matches(STOCK_LIST_ITEM)) {
                 inspect(target);
@@ -960,11 +989,25 @@ export function installCrmOfflineGate({
                 pendingInspections.add(target);
             }
         }
+    }
+
+    if (isActive()) {
+        syncRecoveryMarkers();
+        document.querySelectorAll(overlayStatusAnchors).forEach(getOverlayStatus);
         const focused = document.activeElement;
-        if (pendingInspections.delete(focused)) {
-            inspect(focused);
+        if (scheduleIdle) {
+            if (focused?.matches(CONTROL)) {
+                inspect(focused);
+            }
+            initialScan = collectInitialControls;
+            scheduleInspection();
+        } else {
+            collectInitialControls();
+            if (pendingInspections.delete(focused)) {
+                inspect(focused);
+            }
+            inspectBatch();
         }
-        inspectBatch();
         restoreShareFocus();
     }
     observer.observe(document.body, {
@@ -1005,6 +1048,7 @@ export function installCrmOfflineGate({
     window.addEventListener("keydown", onKeydown, true);
     function dispose() {
         observer.disconnect();
+        initialScan = undefined;
         pendingInspections.clear();
         unpatchPopover();
         for (const type of activationEvents) {

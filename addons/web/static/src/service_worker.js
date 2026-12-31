@@ -468,11 +468,12 @@ async function offlineDocument(event, url) {
     if (!isInsideScope(url) || url.pathname === offLineURL) {
         return getCached(offLineURL);
     }
-    const owner = await journal.getActiveOwner();
-    const previous = await navigationPredecessor(event, owner?.epoch).catch(() => deniedBinding);
-    const cache = await caches.open(cacheName);
+    const [owner, cache] = await Promise.all([journal.getActiveOwner(), caches.open(cacheName)]);
+    const [previous] = await Promise.all([
+        navigationPredecessor(event, owner?.epoch).catch(() => deniedBinding),
+        loadClientInventory(),
+    ]);
     const clientId = replacementId(event);
-    await loadClientInventory();
     await reapClients(cache, clientId).catch(() => null);
     const shell = await withGenerationState(() =>
         offlineNavigation(event, url, cache, owner, previous)
@@ -1732,33 +1733,49 @@ async function verifyPrecache(source, url, { epoch, generation, assets }) {
         return null;
     }
     const ready = await journal.getBootReadiness(homepageURL, epoch);
-    if (ready?.generation !== generation) {
+    if (ready && ready.generation !== generation) {
         return null;
     }
     const [binding, manifest] = await Promise.all([
         Promise.resolve(candidates.get(source.id)).then(() =>
             priorBinding({ clientId: source.id }, epoch)
         ),
-        readReadyManifest(epoch, ready, owner),
+        ready ? readReadyManifest(epoch, ready, owner) : readManifest(epoch, generation),
     ]);
-    if (
-        !manifest ||
-        binding?.epoch !== epoch ||
-        binding.scope !== homepageURL ||
-        hasOfflineBinding(binding) ||
-        binding.registryHash !== manifest.registryHash ||
-        !isResourceList(binding.declarations)
-    ) {
+    if (!manifest || binding?.epoch !== epoch || binding.denied) {
         return null;
     }
-    const current = bootAssets(source.url, assets, binding.declarations);
+    let current;
+    if (binding.generation === generation) {
+        if (
+            assets.length ||
+            manifest.db !== owner.db ||
+            manifest.uid !== owner.uid ||
+            !sameResources(binding.resources, manifest.resources) ||
+            (await readClientBinding(source.id, homepageURL))?.generation !== generation
+        ) {
+            return null;
+        }
+        current = manifest.assets;
+    } else {
+        if (
+            !ready ||
+            binding.scope !== homepageURL ||
+            hasOfflineBinding(binding) ||
+            binding.registryHash !== manifest.registryHash ||
+            !isResourceList(binding.declarations)
+        ) {
+            return null;
+        }
+        current = bootAssets(source.url, assets, binding.declarations);
+    }
     if (
         !sameResources(
             current?.map(({ url }) => url),
             manifest.resources
         ) ||
         !(await allResourcesPresent(epoch, generation, manifest.assets, current)) ||
-        (await journal.getBootReadiness(homepageURL, epoch))?.generation !== generation ||
+        (await journal.getBootReadiness(homepageURL, epoch))?.generation !== ready?.generation ||
         !(await isCurrentEpoch(epoch)) ||
         (await redirectFenceAt(epoch, manifest.registryHash))
     ) {
@@ -1768,7 +1785,7 @@ async function verifyPrecache(source, url, { epoch, generation, assets }) {
         generation,
         registryHash: manifest.registryHash,
         resources: manifest.resources,
-        previousGeneration: generation,
+        previousGeneration: ready?.generation ?? null,
     };
 }
 

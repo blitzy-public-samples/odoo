@@ -509,6 +509,25 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         );
     }
 
+    async function readPipeline(records, codec, { keyFor, pipelineKey }, state) {
+        const target = state
+            ? await pipelineKey(state)
+            : (await resultOf(records.get(keyFor("latestPipeline"))))?.target;
+        if (target) {
+            return decode(codec, await resultOf(records.get(keyFor("pipeline", target))));
+        }
+    }
+
+    function matchesReadiness(ready, { generation, registryHash, scope, resources }) {
+        return (
+            ready?.epoch === owner.epoch &&
+            ready.generation === generation &&
+            ready.registryHash === registryHash &&
+            ready.scope === scope &&
+            shallowEqual(resources, ready.resources)
+        );
+    }
+
     function retireReadiness(scope) {
         if (getBoundOfflineOwner()?.epoch === owner.epoch) {
             return invalidateBootReadiness(scope);
@@ -977,14 +996,9 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
             });
         },
         getPipeline(state, options) {
-            return read(options, async (records, codec, { keyFor, pipelineKey }) => {
-                const target = state
-                    ? await pipelineKey(state)
-                    : (await resultOf(records.get(keyFor("latestPipeline"))))?.target;
-                if (target) {
-                    return decode(codec, await resultOf(records.get(keyFor("pipeline", target))));
-                }
-            });
+            return read(options, (records, codec, scope) =>
+                readPipeline(records, codec, scope, state)
+            );
         },
         listPipelines(options) {
             return read(options, async (records, codec, { prefix }) => {
@@ -1355,9 +1369,12 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
         deleteChatterDraft(id, options) {
             return allowUnavailable(
                 () =>
-                    run("readwrite", options, async (records, _codec, { keyFor, leadKey }) =>
-                        resultOf(records.delete(keyFor("chatterDraft", await leadKey(id))))
-                    ),
+                    run("readwrite", options, async (records, _codec, { keyFor, leadKey }) => {
+                        const key = keyFor("chatterDraft", await leadKey(id));
+                        if ((await resultOf(records.getKey(key))) !== undefined) {
+                            await resultOf(records.delete(key));
+                        }
+                    }),
                 false
             );
         },
@@ -1402,20 +1419,32 @@ export async function openCrmOfflineStore({ owner, getCompanyIds, onLeadEviction
                 options
             );
         },
-        async getReadiness({ generation, registryHash, scope, resources }, options) {
+        async getReadiness(criteria, options) {
+            const { generation, scope, resources } = criteria;
             if (!generation || !resources) {
                 return;
             }
             const ready = await readValue(["readiness", scope, generation], options);
-            if (
-                ready?.epoch === owner.epoch &&
-                ready.generation === generation &&
-                ready.registryHash === registryHash &&
-                ready.scope === scope &&
-                shallowEqual(resources, ready.resources)
-            ) {
+            if (matchesReadiness(ready, criteria)) {
                 return ready;
             }
+        },
+        getBootState(criteria, options) {
+            const { generation, scope, resources } = criteria;
+            if (!generation || !resources) {
+                return;
+            }
+            return read(options, async (records, codec, company) => {
+                const [readiness, pipeline] = await Promise.all([
+                    resultOf(records.get(company.keyFor("readiness", scope, generation))).then(
+                        (row) => decode(codec, row)
+                    ),
+                    readPipeline(records, codec, company),
+                ]);
+                if (pipeline && matchesReadiness(readiness, criteria)) {
+                    return { readiness, pipeline };
+                }
+            });
         },
         discardReadiness(scope, generation, options) {
             return allowUnavailable(() =>

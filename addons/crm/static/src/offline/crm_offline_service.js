@@ -36,6 +36,7 @@ import {
     getBoundOfflineOwner,
     getOfflineBootAssetURL,
     getOfflineBootEpoch,
+    getOfflineFirstView,
     getOfflineJournal,
     getOfflineWorkerScope,
     getQueueKey,
@@ -702,10 +703,11 @@ class CrmOfflineCoordinator {
                     }
                 }
             },
+            onIntakeCommitted: (change) => this.onIntakeCommitted(change),
             onSettlement: (entry, outcome, answer) =>
                 this.onWriteSettlement(entry, outcome, answer),
-            settlementNotice: (owner, entry, outcome) =>
-                this.makeLeadSettlementNotice(owner, entry, outcome),
+            settlementNotice: (owner, entry, outcome, appliedOnFirstAttempt) =>
+                this.makeLeadSettlementNotice(owner, entry, outcome, appliedOnFirstAttempt),
             onRetired: (retirement) => this.onKeyedRetired(retirement),
             getOfflineIntake: () => this.getOfflineIntake(),
             invalidateIntake: (assurance) => {
@@ -923,9 +925,23 @@ class CrmOfflineCoordinator {
             this.startInitialization();
         } else {
             this.desktopInitializing = true;
-            useListener(this.env.bus, "WEB_CLIENT_READY", () =>
-                this.scheduleDesktopInitialization()
+            useListener(
+                this.env.bus,
+                "OFFLINE:FIRST_VIEW",
+                ({ detail }) => {
+                    if (this.view?.firstRender) {
+                        detail.push(this.view.firstRender);
+                    }
+                },
+                { once: true }
             );
+            useListener(this.env.bus, "WEB_CLIENT_READY", async () => {
+                const firstView = getOfflineFirstView(this.env.bus);
+                if (firstView) {
+                    await firstView;
+                }
+                this.scheduleDesktopInitialization();
+            });
             if (odoo.isReady !== false) {
                 this.scheduleDesktopInitialization();
             }
@@ -1150,7 +1166,7 @@ class CrmOfflineCoordinator {
     }
 
     canUseSavedData() {
-        return this.ownerActive && !this.requiresNetworkRead() && this.isDegraded();
+        return this.isDegraded() && this.ownerActive && !this.requiresNetworkRead();
     }
 
     canStageNetworkCapture() {
@@ -1383,7 +1399,7 @@ class CrmOfflineCoordinator {
         return "";
     }
 
-    async readSaved(method, args = [], token) {
+    async readSaved(method, args = [], token, { deferHistoryControls } = {}) {
         if (!SAVED_READ_METHODS.has(method)) {
             return;
         }
@@ -1444,9 +1460,18 @@ class CrmOfflineCoordinator {
             this.state.pipelines = result;
         }
         if (method === "getHistory" || method === "getHistoryMetadata") {
-            this.state.historyControls = result
-                ? this.historyControlFacts(args[0], result.activities?.value)
-                : null;
+            const publish = () => {
+                if (isCurrent()) {
+                    this.state.historyControls = result
+                        ? this.historyControlFacts(args[0], result.activities?.value)
+                        : null;
+                }
+            };
+            if (deferHistoryControls) {
+                deferHistoryControls(publish);
+            } else {
+                publish();
+            }
         } else if (tracksLead && result !== undefined) {
             this.updateLeadMembership(args[0], Boolean(result));
         }
@@ -1502,11 +1527,16 @@ class CrmOfflineCoordinator {
     }
 
     updateLeadMembership(id, saved) {
-        this.state.visibleLeadRead?.pending?.delete(id);
-        if (saved) {
-            this.state.leadIds.add(id);
-        } else {
-            this.state.leadIds.delete(id);
+        const { leadIds, visibleLeadRead } = this.state;
+        const wasPending = visibleLeadRead?.pending?.delete(id);
+        if (saved !== leadIds.has(id)) {
+            if (saved) {
+                leadIds.add(id);
+            } else {
+                leadIds.delete(id);
+            }
+        } else if (!wasPending) {
+            return;
         }
         this.removeGate?.refreshLeadMembership();
     }
@@ -1932,6 +1962,9 @@ class CrmOfflineCoordinator {
         this.scopePaint = null;
         this.state.checkingOnlineBoot = false;
         this.retireLoads();
+        if (this.isDegraded()) {
+            this.state.readRevision++;
+        }
         this.dropMail();
         this.env.bus.trigger("CRM_OFFLINE:HISTORY_INVALIDATED");
         const generation = this.generation;
@@ -1959,6 +1992,8 @@ class CrmOfflineCoordinator {
         this.state.peerReplayOutcome = null;
         this.queueProjection = null;
         this.queueRefresh = null;
+        this.queueApplied = null;
+        this.state.queueRevision = undefined;
         this.pendingSettledLeadDetails = undefined;
         this.threadNotes = null;
         this.state.entries = [];
@@ -2652,7 +2687,8 @@ class CrmOfflineCoordinator {
         }
         this.allowedCompanies = allowed;
         this.revokedSelection = !sameCompanies(this.companySelection, scope.companyIds);
-        if (changed && !scope.registryChanged && !this.revokedSelection) {
+        const needsBootReferences = getOfflineBootEpoch() !== null && !this.bootViewRead;
+        if ((changed || needsBootReferences) && !scope.registryChanged && !this.revokedSelection) {
             await this.preservePipelineActionParams(store, scope.registryHash, options);
         }
         if (!isCurrent()) {
@@ -2795,7 +2831,7 @@ class CrmOfflineCoordinator {
         }
     }
 
-    async makeLeadSettlementNotice(owner, { value, creates }, outcome) {
+    async makeLeadSettlementNotice(owner, { value, creates }, outcome, appliedOnFirstAttempt) {
         const denied = outcome.state === "rejected" && outcome.reason === "lead_unavailable";
         const {
             request: { params },
@@ -2825,6 +2861,7 @@ class CrmOfflineCoordinator {
                 denied,
                 formSave,
                 withheld: outcome.withheld,
+                appliedOnFirstAttempt,
             });
             return { name: HANDLER, payload };
         } catch (error) {
@@ -2873,8 +2910,13 @@ class CrmOfflineCoordinator {
         if (settlement.denied && ids.length === 1) {
             this.invalidateLead(ids[0]);
         } else if (ids.length) {
-            const { formSave, withheld } = settlement;
-            this.env.bus.trigger("CRM_OFFLINE:LEADS_SETTLED", { ids, formSave, withheld });
+            const { formSave, withheld, appliedOnFirstAttempt } = settlement;
+            this.env.bus.trigger("CRM_OFFLINE:LEADS_SETTLED", {
+                ids,
+                formSave,
+                withheld,
+                appliedOnFirstAttempt,
+            });
             void this.recheckScope({ background: true });
         }
     }
@@ -3083,7 +3125,7 @@ class CrmOfflineCoordinator {
             }
             const context = { ...user.context, allowed_company_ids: companies, active_test: false };
             const scope = { store: scopedStore, context, selected: selected(companies) };
-            const pagesPerRequest = this.state.checkingOnlineBoot && this.isPhoneOrApp() ? 3 : 1;
+            const pagesPerRequest = this.isPhoneOrApp() ? 3 : 1;
             let after;
             do {
                 const options = { isCurrent, accessVersion: checked.accessVersion };
@@ -4074,8 +4116,9 @@ class CrmOfflineCoordinator {
             if (!inputs || !(await matchesBookmark()) || !(await generationIsCurrent())) {
                 return;
             }
-            const assets = (this.bootAssets ??= bootResources());
-            if (!assets.length) {
+            const offlineBoot = getOfflineBootEpoch() !== null;
+            const assets = offlineBoot ? undefined : (this.bootAssets ??= bootResources());
+            if (assets?.length === 0) {
                 return;
             }
             const exactInputs = JSON.stringify(proof);
@@ -4112,7 +4155,7 @@ class CrmOfflineCoordinator {
                     }
                     return;
                 }
-                if (!(await generationIsCurrent())) {
+                if (offlineBoot || !(await generationIsCurrent())) {
                     return;
                 }
             }
@@ -4141,7 +4184,7 @@ class CrmOfflineCoordinator {
                 if (ack.previousGeneration && ack.previousGeneration !== ack.generation) {
                     await store.discardReadiness(scope, ack.previousGeneration, options);
                 }
-            } else if (ack.generation) {
+            } else if (!offlineBoot && ack.generation) {
                 await store.discardReadiness(scope, ack.generation, options);
             }
         } catch (error) {
@@ -4181,13 +4224,11 @@ class CrmOfflineCoordinator {
         if (!current()) {
             return;
         }
-        if (
-            this.queueRefresh?.revision === revision &&
-            this.queueRefresh.generation === generation
-        ) {
+        if (this.queueRefresh?.signal === revision && this.queueRefresh.generation === generation) {
             return this.queueRefresh.task;
         }
-        const task = (async () => {
+        const refresh = { signal: revision, generation };
+        refresh.task = (async () => {
             const previous = this.queueProjection;
             const result = await this.offline.keyedProjection(previous?.revision);
             if (!current()) {
@@ -4202,21 +4243,66 @@ class CrmOfflineCoordinator {
                 projection.apply(entry);
             }
             projection.revision = result?.revision;
-            const pausedKey = projection.states.get("paused")?.values().next().value;
-            this.state.pauseReason =
-                this.offline.getKeyedPauseReason(HANDLER) ||
-                (pausedKey ? projection.get(pausedKey).reason || "session_expired" : null);
+            this.updateQueuePause(projection);
+            this.queueApplied = result ? refresh : null;
             this.state.queueRevision = revision;
-            if (this.queueRefresh?.task === task && !result && this.owner?.epoch === owner.epoch) {
+            if (this.queueRefresh === refresh && !result && this.owner?.epoch === owner.epoch) {
                 this.queueRefresh = null;
             }
             return Boolean(result);
         })();
-        this.queueRefresh = { revision, generation, task };
-        return task;
+        this.queueRefresh = refresh;
+        return refresh.task;
     }
 
-    onQueuedEntry({ epoch, value, key, seq, time, state, reason, dependency, creates }) {
+    updateQueuePause(projection) {
+        const pausedKey = projection.states.get("paused")?.values().next().value;
+        this.state.pauseReason =
+            this.offline.getKeyedPauseReason(HANDLER) ||
+            (pausedKey ? projection.get(pausedKey).reason || "session_expired" : null);
+    }
+
+    onIntakeCommitted({ owner, row, revision, emptyBefore, revisionSignal }) {
+        const { generation } = this;
+        if (
+            !this.isCurrent(generation) ||
+            this.owner.epoch !== owner.epoch ||
+            this.state.pauseReason ||
+            this.offline.getKeyedPauseReason(HANDLER)
+        ) {
+            return;
+        }
+        let projection = this.queueProjection;
+        if (projection?.revision >= revision) {
+            return;
+        }
+        const applied = this.queueApplied;
+        const previousSignal = revisionSignal - 1;
+        const acknowledged = applied
+            ? applied.generation === generation && applied.signal === previousSignal
+            : previousSignal === 0;
+        const complete =
+            acknowledged &&
+            (!this.queueRefresh || this.queueRefresh === applied) &&
+            (emptyBefore || projection?.revision === revision - 1);
+        if (!projection || (complete && emptyBefore && projection.entries.length)) {
+            this.state.entries = [];
+            projection = this.queueProjection = new CrmQueueProjection(this.state.entries);
+        }
+        projection.apply(row);
+        this.updateQueuePause(projection);
+        if (complete) {
+            projection.revision = revision;
+            this.queueApplied = this.queueRefresh = {
+                signal: revisionSignal,
+                generation,
+                task: Promise.resolve(true),
+            };
+            this.state.queueRevision = revisionSignal;
+        }
+    }
+
+    onQueuedEntry({ epoch, value }) {
         if (
             !this.isCurrent(this.generation) ||
             epoch !== this.owner.epoch ||
@@ -4234,25 +4320,6 @@ class CrmOfflineCoordinator {
             return;
         }
         this.clearTransientRefusal();
-        const projection = this.queueProjection;
-        if (
-            projection &&
-            this.state.queueRevision !== this.offline.keyedRevision() &&
-            !projection.get(key)
-        ) {
-            const route = crmOfflineOperations.project(value, creates);
-            projection.apply({
-                key,
-                seq,
-                time,
-                state,
-                reason,
-                dependency,
-                creates,
-                name: HANDLER,
-                route,
-            });
-        }
     }
 
     _queueEntry(key) {
@@ -4433,19 +4500,12 @@ class CrmOfflineCoordinator {
                     : []
             );
         }
-        if (
-            this.state.queueRevision === undefined ||
-            !this.state.entries.length ||
-            !this.reviewLeadScope() ||
-            this.isLeadRevoked(leadId)
-        ) {
+        if (!this.state.entries.length || !this.reviewLeadScope() || this.isLeadRevoked(leadId)) {
             return [];
         }
-        // Queue revisions and row counts cover changes without tracking every route field.
-        const entries = toRaw(projection.entries);
         const order = new Map();
         for (const key of projection.targets.get(queueBucket(companyIds(), leadId)) ?? []) {
-            const { state, reason, route, seq } = entries[projection.slots.get(key)];
+            const { state, reason, route, seq } = projection.get(key);
             if (
                 state !== "pending" ||
                 key === sendingKey ||
@@ -4625,8 +4685,8 @@ class CrmOfflineCoordinator {
         }
         this.replayTransportLoss = transportLoss;
         const flight = this.activeReplayFlight();
-        const projection = this.state.queueRevision !== undefined && this.queueProjection;
-        const pendingKeys = projection?.states?.get("pending");
+        const projection = this.queueProjection;
+        const pendingKeys = projection?.states.get("pending");
         const pending =
             entries.length &&
             (projection
@@ -4659,7 +4719,7 @@ class CrmOfflineCoordinator {
             (context?.crmOffline === this && context.config?.resModel === LEAD);
         const paused = this.ownerActive && this.state.pauseReason;
         const readable = this.ownerActive && !paused;
-        const projection = this.state.queueRevision !== undefined && this.queueProjection;
+        const projection = this.queueProjection;
         const states = projection?.states;
         const count = (state) =>
             readable && this.state.entries.length
@@ -4725,7 +4785,7 @@ class CrmOfflineCoordinator {
             pending,
             rejected,
             sending,
-            firstSubmission: !degraded && Boolean(firstSubmission),
+            firstSubmission: Boolean(firstSubmission),
             waiting,
             paused,
             reason,
@@ -5358,6 +5418,10 @@ class CrmOfflineCoordinator {
             this.removeGate = installCrmOfflineGate({
                 isActive,
                 markNativeControls: configuration,
+                scheduleIdle:
+                    !configuration && this.isPhoneOrApp()
+                        ? browser.requestIdleCallback?.bind(browser)
+                        : undefined,
                 decide: (action, { target, event }) => this.gateDecision(action, target, event),
                 announceReason: (text, navigation, reason, action) => {
                     if (reason === "change_not_saved") {

@@ -1,6 +1,6 @@
 # CRM offline release report
 
-**Release blocked.** [Desktop parity (P1) failed again on December 29](#december-29-p1). [P3 stopped at ancestry](#december-29-p3). The [primary matrix](#december-29-primary-matrix) failed on V7 and I9. [S4](#december-29-secondary-checks) missed responsiveness targets, F9 failed its native no-read check, and F10 failed dark desktop parity at Discuss. Physical installation (F6) and native dark contrast remain unverified. [P2 passed](#december-29-p2).
+**Release blocked.** The [December 31 live gate](#december-31-2026-final-run) failed. [P1](#december-31-p1) failed in both configurations, and [P3](#december-31-p3) stopped at ancestry. [P2](#december-31-p2) passed. The [reconnection matrix](#december-31-primary-matrix), S4, F9 and F10 also failed. F11 failed in the gate; the corrected check passed four standalone runs. Physical installation and the native dark palette remain unverified.
 
 The release pin `a240a91eb01223f59190f4853f748d675f68eaf2` is not an ancestor of the assigned branch. P3 and the [staged audit](offline_pull_request.md#current-feature-scope-and-index-history) stop there by design. Leave the assigned branch and its history unchanged. The release owner must prepare a separate linear `20.0-crm-offline` delivery from the pin, verify ancestry, the first commit's parent and the exact file set, and rerun the affected acceptance checks.
 
@@ -26,7 +26,7 @@ For protected intake, the browser needs a secure context, working IndexedDB with
 | Reapply a saved view state or switch teams | Saved read | Choose a saved state or team from the recovery controls. An unseen team or extent is not substituted for the one requested. |
 | Open a lead's details | Saved read | Requires a saved form snapshot. Shows its own saved time; an unsaved lead gives a reason and Back. |
 | Read history, notes and activities | Saved read | Requires the saved lead thread and captured parts. History and activities have separate ages. Only captured message windows appear; a gap or missing history is labelled. The latest captured activity list replaces the old list. Reading it does not mark messages read. |
-| Edit a saved lead | Protected write | Requires permission, an eligible widget, no related record creation and no live onchange method for that field. Allowed fields: `stage_id`, `user_id`, `tag_ids`, `email_from`, `phone`, `priority`, `name`, `expected_revenue`. Dependent display values can stay at their saved values until settlement. |
+| Edit a saved lead | Protected write | Requires permission, an eligible widget, no related record creation and no live onchange method for that field. Allowed fields: `stage_id`, `user_id`, `tag_ids`, `email_from`, `phone`, `priority`, `name`, `expected_revenue`. Pending text edits update both the card and the conditions that use its text. Dependent fields can keep their saved values until settlement. |
 | Change the stage in the statusbar | Protected write | Needs a saved stage list and an editable record; queues the selected stage. |
 | Change kanban priority | Protected write | Needs an editable saved card; shows the pending value. |
 | Change kanban salesperson | Protected write | Needs saved choices for the owner and companies; does not create a salesperson. |
@@ -58,11 +58,13 @@ On an eligible connected phone or scoped app, a new lead saved from the normal f
 
 ### What the screen tells the rep
 
-Saved details, history and activities show “Saved at” with the time or day of their own copy. A failed refresh leaves that time in place. “Waiting to send,” “Sending” and “could not be sent” distinguish a backlog from a refusal. Review offers Open when the target is still accessible. Only rejected or blocked work can be discarded; Try again submits a new change after later accepted work. Review does not reveal inaccessible names or another owner's work or counts. A paused owner sees sign-in guidance.
+Saved details, history and activities show “Saved at” with the time or day of their own copy. A failed refresh leaves that time in place. A live first send does not show “Waiting to send.” Once the sender detects that the first attempt lost its connection, the committed change can show the label without waiting for the trace write. “Sending” shows replay in progress; “could not be sent” indicates a refusal. Review offers Open when the target is still accessible. Only rejected or blocked work can be discarded; Try again submits a new change after later accepted work. Review does not reveal inaccessible names or another owner's work or counts. A paused owner sees sign-in guidance.
 
 The focusable “Why are some actions unavailable?” control explains disabled buttons. Blocked links and menu items have an announced reason. Recovery controls, including Back and Review, remain usable by keyboard and touch. The UI uses translatable terms, logical spacing and Odoo theme tokens. Device, full theme and translation acceptance are separate checks below.
 
 The worker serves the neutral offline page when it cannot prove the current owner and complete saved shell. Marked startup checks the menus, translations, read key, encrypted readiness and the selected route's action and view data before mounting. A missing input shows the CRM fallback with Try again. An unsaved CRM route can return to the saved pipeline with a notice. Inside a running view, a missing or held read can show a reason, Back and saved alternatives while the request remains open.
+
+A page that started offline can publish readiness again after reconnect. The worker rechecks the active owner, the generation it served and its required assets. The page checks fresh Pipeline inputs before publishing. In a focused run, readiness returned within 0.7 s of replay on phone and 0.3 s on desktop. The saved board opened on the second cut on both devices, after an applied or a refused edit. Before the repair, the phone still lacked readiness 16 s after replay and showed the generic Offline page.
 
 ## What changed outside CRM
 
@@ -109,9 +111,9 @@ The stock bootstrap starts the GET to `/web/webclient/load_menus` and gives the 
 
 The GET does not name the session that produced it. Another person's online boot ends the old epoch and purges its menu row. If journal storage is unavailable and the page never established an owner fence, it can use ordinary live menus without saving them.
 
-A fresh healthy desktop can save menus without a readiness request. On a phone or in the CRM app, the authenticated [readiness snapshot](../controllers/offline.py#L1824-L1838) supplies the final row when menus are first saved. The service checks the owner, epoch, debug mode and registry. A late native reply in the same tab cannot replace that row. Readiness can refresh it on reconnect.
+A fresh healthy desktop can save menus without a readiness request. The first native save on an uninitialized cache commits the version, menu JSON and owner stamp together. It does not clear empty stores. On a phone or in the CRM app, the authenticated [readiness snapshot](../controllers/offline.py#L1824-L1838) supplies the final row when menus are first saved. The service checks the owner, epoch, debug mode and registry. A late native reply in the same tab cannot replace that row. Readiness can refresh it on reconnect.
 
-An earlier Chrome review found zero verified menu rows on a fresh healthy desktop, even though Contacts still opened online. That observation predates native boot saves. The [December 29 F1 run](#december-29-further-checks) tested cold launch after online use, not from an empty profile. Before the cut, the run waited for the [saved pipeline and lead inputs to commit](../tests/offline_gate/scenarios.py#L3235-L3257).
+An earlier Chrome review found zero verified menu rows on a fresh healthy desktop, even though Contacts still opened online. That observation predates native boot saves. The [December 31 F1 run](#december-31-further-checks) tested cold launch after online use, not from an empty profile. Before the cut, the run waited for the [saved pipeline and lead inputs to commit](../tests/offline_gate/scenarios.py#L3235-L3257).
 
 #### December 28 native menu probe
 
@@ -127,7 +129,7 @@ The probe saw one stale cache version read. The browser saved the new menu only 
 
 A separate Chrome replay of the CRM adapter in `f3eea580f3a` covered other start paths. With journal access denied, the Pipeline rendered from one proved GET without creating a menu cache. Sales navigation added no menu requests. A warm start with a language override got the inherited `&lang` HTTP 404. It kept the verified menu without saving it again or sending another GET.
 
-The observations below come from the December 27, 2026 menu record, before the shell began using the first reply as proof. See [release preconditions](#release-preconditions) for the current Web suite.
+The observations below come from the December 27, 2026 menu record, before the shell began using the first reply as proof. See the [December 31 suite results](#december-31-suite-results) for the current Web suite.
 
 | Earlier check | Observed result |
 | --- | --- |
@@ -135,8 +137,8 @@ The observations below come from the December 27, 2026 menu record, before the s
 | Opted-in HTTP | The shared route returned HTTP 200 and the same JSON and cache policy as the ordinary GET. `X-Odoo-Menu-Owner` matched the authenticated database and user. See `scoped-menu.headers` and `scoped-menu.body`. |
 | Focused Web offline Hoot | Desktop and mobile each passed 286 Web offline cases, including 44 store-scoping cases (`w1_focused.log`). The menu cases cover eager comparison, proof failures, ordinary startup and owner end, and explicit reload without a cache write. |
 | Chrome with journal storage denied | A fresh authenticated tab denied the `offline_queue` open. CRM and Contacts still rendered. Startup and public menu reload each sent one ordinary GET and received HTTP 200, without requesting proof. |
-| **MENU-01 · Earlier first-start desktop regression** | On the large CRM fixture, the pin and branch each sent one menu GET on each warm Pipeline start. On the first start, the pin sent one and the branch sent two. All replies returned HTTP 200. The harness matched the branch cache write and version reset to the proved reply (`smoke_p1.log`). |
-| **MENU-03 · Frozen file map, now closed** | The opt-in response header in `home.py` was outside the file map. `home.py` matches the pin again. |
+| **Earlier first-start desktop regression** | On the large CRM fixture, the pin and branch each sent one menu GET on each warm Pipeline start. On the first start, the pin sent one and the branch sent two. All replies returned HTTP 200. The harness matched the branch cache write and version reset to the proved reply (`smoke_p1.log`). |
+| **Frozen file map, now closed** | The opt-in response header in `home.py` was outside the file map. `home.py` matches the pin again. |
 
 See the [first-start trace](offline_pull_request.md#earlier-first-start-menu-fetch-trace) and the [menu hook trace](offline_pull_request.md#earlier-menu-proof-hook-trace) for these earlier changes. The [stock menu cases](offline_pull_request.md#pinned-menu-cases) still block P3 alongside the ancestry failure.
 
@@ -174,50 +176,64 @@ The fence marks rows confirmed only after the client reports a contiguous settle
 
 The [access CSV](../security/ir.access.csv) adds exactly two unified `ir.access` rows: `crm.access_crm_offline_operation_system` and `crm.access_crm_offline_journal_system`. Both grant read only (`r`, no domain) to `base.group_system`. They do not grant create, write or delete, or change business permissions. In the scoped upgrade check, a non-superuser system administrator could inspect the models and read ORM metrics; internal, salesperson, sales manager, portal and public users were denied. The guard writes its own ledger infrastructure but invokes business operations under the authenticated user's ordinary rights.
 
-The [stable-branch guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally excludes features and new stored columns; REQ-6 expressly allows these two tables in 20.0. No existing business column, constraint, grant, public model signature, XML ID or translatable source term changes for this feature. The Lost wizard's existing view gains the client `js_class`; the server does not depend on that attribute before update. The normal loader creates model, field, selection and index metadata. The [final P2 comparison](#december-29-p2) checks those additions separately from existing data and metadata.
+The [stable-branch guideline](../../../skills/odoo-guidelines/guidelines/stable.md) normally excludes features and new stored columns; REQ-6 expressly allows these two tables in 20.0. No existing business column, constraint, grant, public model signature, XML ID or translatable source term changes for this feature. The Lost wizard's existing view gains the client `js_class`; the server does not depend on that attribute before update. The normal loader creates model, field, selection and index metadata. The [final P2 comparison](#december-31-p2) checks those additions separately from existing data and metadata.
 
 ## Verification evidence
 
 A check has one verdict: **passed** (meets the condition), **failed** (does not meet it), **skipped** (selected but did not execute), **not run** (no qualifying run started), or **unverified** (observations lack the proof the check needs). Only **passed** counts as a pass, and only for the run and revision cited.
 
-### December 29, 2026 final run
+### December 31, 2026 final run
 
-This run covers the code recorded in `a8e642f2d93`. It ran the live gate's operations in order, not as a single command-line invocation. Each part used its own network namespace. The run used seed 148, committed PostgreSQL 16.16 fixtures, real TCP cuts, Chrome for Testing 152.0.7977.82 and installed-app Chrome 159.0.8154.58. Comparisons used the exact release pin named above.
+**Failed.** The complete gate ran once on the delivered product code, from 05:27:49 to 20:38:50 UTC (54,681 s). The host had 112 cores and a load of 1 to 4. Only the observability check and these documents changed afterward. The comparison used the exact release pin named above.
 
-The `crm-offline-f7gnzf41` record contains `checkpoints.json`, `primary.json`, `secondary.json`, `further.json`, `P2.json` and `P3.json`. Checkpoints A–D, the primary matrix, S1–S4 and F1–F11 took 14,996 s in total. P2 took 570 s. P3 stopped at its first check.
+Run `crm-offline-_2ahc2iq` keeps `plan.json` (tool versions, seed, ports, viewports and targets) and `result.json` (final verdicts). `checkpoints.json`, `primary.json`, `secondary.json`, `further.json` and `P1.json`–`P3.json` hold the detailed observations. Each fixture's `target.json` gives its database and full installed module list; `commands.json` gives its actual invocation and `browser.json` records browser activity when a browser is used. Paths in the commands below are expressed as variables.
 
-The December 29 run outputs were not kept, and the fixture databases were dropped. The exact driver, commands, database names, installed module lists and effective server options cannot be recovered. A rerun is needed to record those details.
+The launcher used base port 20640. This command started the run from a clean checkout of the delivered code. `$scratch` is an existing private directory and `$live_gate` is the supplied Odoo live-gate launcher:
 
-The settings below come from the gate code at `a8e642f2d93`, not from the run. See [Run setup](#run-setup) for other defaults and the dependent add-on lists.
+```sh
+CLONE_INDEX=64 ODOO_CLONE_ROOT="$scratch" "$live_gate"
+```
 
-- **Database names:** `crm_gate_<12 random hex digits>_<label>`.
-- **Server:** `-c` selects the Odoo config. The gate passes `--no-database-list` and an exact `--db-filter` for the named fixtures. It sets a private `--data-dir`, binds to `127.0.0.1` on the reserved base HTTP port and sets the gevent port to base + 1. It passes `--workers 0 --max-cron-threads 0`.
-- **Install:** `-i` names the selected modules, with `--stop-after-init --no-http`. The gate adds `--with-demo` for `crm_only`, `enrichment` and `dependents`. It passes `--skip-auto-install` for `crm_only`, `enrichment` and `gate`, and for `s3` only at initial install.
-- **Module selection:** `crm`, `crm_only` and `s3` select `crm`. `enrichment` adds `crm_iap_enrich` and `crm_livechat`. `gate` uses the reconnect selection in Run setup. `dependents` adds direct and indirect CRM dependents that can be installed.
+The launcher sets the toolchain environment and then runs:
 
-A focused fixture seeds 48 leads; a large fixture seeds 10,000.
+```sh
+"$odoo_python" addons/crm/tests/offline_gate/run_gate.py --scratch "$scratch/gate" --port-base 20640
+```
 
-| Check | Fixture preset and size in the code |
-| --- | --- |
-| A | Focused `gate` and `enrichment` for native tests; focused `crm_only` for guard controls. |
-| B, F5 | Focused `crm_only` for phone and desktop checks, including B's native touch tours reused by F5. B's SMS checks start from focused `gate`. |
-| C, F1–F4, F7–F9 | Focused `gate`, including F2's before-update arm. |
-| D, F11 | Focused `crm_only` for the main and readiness control databases. |
-| Primary matrix | Focused `gate` for matrix cells and positional diagnostics; focused `crm_only` for the shared-stage drag control. |
-| Primary probes | G5 uses focused `gate`, `crm_only` and `enrichment`. G6 uses focused `enrichment`; G7 uses focused `gate`. |
-| S1–S4 | S1 uses focused `crm_only`. S2 uses focused `s3` for send restart and focused `gate` for client migration and server update. S3 uses focused `s3` for both owner sets. S4 uses large `gate`. |
-| F6 | Physical devices; no automated fixture. |
-| F10 | Focused `crm_only` for the term and theme checks; large `crm` and `dependents` for desktop rendering parity. |
-| P1, P2 | Large `crm` and `dependents`. |
+The run used seed 148, Python 3.14.4, PostgreSQL and `pg_dump` 16.16, Chrome for Testing 152.0.7977.82 for ordinary browser checks and tours, and Chrome 159.0.8154.58 for installed-app checks. The plan records websocket-client 1.9.2, Prometheus 3.5.5, Grafana 12.4.17, Pylint 4.0.5 and ESLint 8.57.1. P3 stopped before running lint or the compared suites.
 
-#### December 29 checkpoints
+Desktop used 1920×1080. The touch viewports were 375×667 and 412×915. The gate used 10 s cuts, a 36 s flap schedule and five durability cycles, with the precise case windows in `plan.json`. S4 uses 4× CPU slowdown; its targets and results are below.
+
+| Fixture | Database | Installed modules | Evidence |
+| --- | --- | ---: | --- |
+| Checkpoint A, upgraded | `crm_gate_d94c90fb252f_target_3` | 21 | `reconnection/0003-upgraded/target.json` |
+| P1 CRM seed, branch and pin | `crm_gate_95d8402bcc00_target_408`, `crm_gate_95d8402bcc00_target_409` | 50 per arm | `parity/0408-crm-parity-seed/target.json`, `parity/0409-crm-parity-pin-seed/target.json` |
+| P1 dependents seed, branch and pin | `crm_gate_95d8402bcc00_target_687`, `crm_gate_95d8402bcc00_target_688` | 226 per arm | `parity/0687-dependents-parity-seed/target.json`, `parity/0688-dependents-parity-pin-seed/target.json` |
+| P2 branch arms, CRM and dependents | `crm_gate_8740dc15971e_p2_crm_br`, `crm_gate_8740dc15971e_p2_dependents_br` | 50 and 226 | `upgrade/0965-upgrade-smoke/target.json`, `upgrade/0966-upgrade-smoke/target.json` |
+
+The `crm` seed selects CRM and its normal installs. The `dependents` seed adds the compatible CRM dependents listed under [Run setup](#run-setup). The reconnect preset adds `base_automation`, `crm_iap_enrich` and `crm_livechat`; the named fixture's `target.json` is the module record for each case. The complete parity and upgrade arm names are in `P1.json`–`P2.json` and the linked fixture records.
+
+For example, `reconnection/0003-upgraded/commands.json` records this server with `PGOPTIONS='-c client_connection_check_interval=100ms'`:
+
+```sh
+"$odoo_python" -B "$gate_tree/odoo-bin" server -c "$odoo_config" \
+    --no-database-list --gevent-port=20641 --skip-auto-install \
+    --log-config "$run/reconnection/0003-upgraded/logging.json" \
+    -d crm_gate_d94c90fb252f_target_3 --db-filter '^(crm_gate_d94c90fb252f_target_3)$' \
+    --data-dir "$run/reconnection/data" --http-interface 127.0.0.1 --http-port 20640 \
+    --workers 0 --max-cron-threads 0
+```
+
+`$run` is the evidence directory and `$gate_tree` is the checkout. The fixture manifests list modules and options for each arm. P1 enables SQL logging for the fixtures it measures, not for the whole host.
+
+#### December 31 checkpoints
 
 - **A passed.** The pin, before-update, after-update and server-only checks all passed.
 - **B passed.** Phone and desktop keyed writes, native mobile and desktop tests, the SMS browser test and SMS refusals all passed.
 - **C passed.** Installed Chrome verified scoped service-worker control and a cold launch during a real cut. It also checked the wrong-database and missing-menu fallbacks and the root registration.
 - **D passed.** Browser, activity refusal, before-update, after-update and ready-control checks passed.
 
-#### December 29 primary matrix
+#### December 31 primary matrix
 
 **Failed.** The 204 cells break down as 193 passed, 9 failed, 0 not run and 2 inapplicable. The failures were the eight V7 cells (I0–I4, I5 before forwarding, I5 after commit, and I6) and the mixed I9 batch, which needs V7. A Kanban drop sends the whole selection to one stage. No supported gesture assigns different stages in one save.
 
@@ -239,22 +255,22 @@ I5 killed the Chrome process with SIGKILL and relaunched the same profile. It pa
 
 G1–G3 lack observations from the eight V7 cells and I9. G4 lacks the eight V7 observations. G8 lacks V7's I3, I4, both I5 cases and I6. No observed assertion failed in these invariants. G6 checked blocking, discard, independent replay in order, retention of the rejected change and a new retry key at the tail. G7 checked edited fields, untouched fields, stale augmented values and the absence of a prompt.
 
-#### December 29 secondary checks
+#### December 31 secondary checks
 
 - **S1 passed.** A second salesperson edited the lead before and during replay. Each write committed once, tracking kept both authors, and the rep's changes won field by field without a prompt.
-- **S2 passed.** Send restart, client migration and the interrupted server update all passed in this run. After the link returned, the first 25 keys settled in 4.53 s and all 50 in 5.63 s (limit 51.78 s). After the interrupted server update, all 20 changes settled in 3.51 s. See `s2-mid-send.json`, `s2-client-migration.json` and `upgrade-settlement.json` under `reconnection/`.
+- **S2 passed.** Send restart, client migration and the interrupted server update all passed in this run. After the link returned, the first 25 keys settled in 4.29 s and all 50 in 5.21 s (limit 51.78 s). After the interrupted server update, all 20 changes settled in 6.01 s. See `s2-mid-send.json`, `s2-client-migration.json` and `upgrade-settlement.json` under `reconnection/`.
 - **S3 passed.** All seven shared-device and revocation cases passed.
 - **S4 failed.** Each profile used 10,000 leads, a 375×667 viewport, 4× CPU slowdown and 200 edits. Each cold launch began with the link cut. The profiles used a 10 s cut, 36 s of flapping, or a weak link with a 400 ms round trip, 1% loss and 256 kbit/s. See the per-profile `performance.json` files. Peak resident memory (RSS) has no target.
 
 | Profile | First card (<2 s) | Lead (<1 s) | Waiting label (<200 ms) | Longest confirmed CRM task (≤200 ms) | Drain / window | Applied by deadline | Peak RSS |
 | --- | ---: | ---: | ---: | --- | --- | ---: | ---: |
-| Cut | 5.27 s, failed | 3.10 s, failed | 1,573 ms, failed | At least 327 ms, failed | 26.76 s / 38 s, passed | 200/200 | 1.698 GiB (1,822,916,608 bytes) |
-| Flapping | 5.25 s, failed | 1.54 s, failed | 431 ms, failed | At least 203 ms, failed | 45.06 s / 51.78 s, passed | 200/200 | 1.796 GiB (1,928,257,536 bytes) |
-| Weak | 5.16 s, failed | 1.84 s, failed | 1,049 ms, failed | At least 188 ms, unverified | 111.17 s / 32 s, failed | 57/200 | 1.748 GiB (1,876,516,864 bytes) |
+| Cut | 2.27 s, failed | 1.14 s, failed | 107.7 ms, passed | 657.87 ms, failed | 20.03 s / 38 s, passed | 200/200 | 1,932,935,168 bytes |
+| Flapping | 2.27 s, failed | 1.18 s, failed | 364.5 ms, failed | At least 643.69 ms, failed | 43.76 s / 51.78 s, passed | 200/200 | 1,972,871,168 bytes |
+| Weak | 2.20 s, failed | 1.32 s, failed | 623.0 ms, failed | At least 351.73 ms, failed | 116.74 s / 32 s, failed | 43/200 | 1,816,469,504 bytes |
 
-All three profiles eventually drained all edits. Chrome could not attribute every long task. The cut and flapping profiles already exceed the ceiling on confirmed tasks. The weak result cannot prove a pass. See [Agreement 9](#limits-that-need-agreement) for the missed drain target.
+All three profiles eventually drained all 200 edits. On flapping and weak links, the longest confirmed task exceeds the ceiling even without an upper bound. See [Agreement 9](#limits-that-need-agreement) for the missed drain target.
 
-#### December 29 further checks
+#### December 31 further checks
 
 | Check | Verdict | Observation |
 | --- | --- | --- |
@@ -268,127 +284,128 @@ All three profiles eventually drained all edits. Chrome could not attribute ever
 | F8 · Guard compatibility | **passed** | Pending work stayed on the guarded path. |
 | F9 · Legacy queue exclusion | **failed** | Five of six assertions passed. Only `claimed_not_read` failed: IndexedDB returned the old client's queued CRM row. The queue did not list or send it, and the partner row synced. |
 | F10 · Arabic and dark UI | **failed** | See the light, dark and exact-pin results below. |
-| F11 · Observability | **passed** | All five local checks passed. No signal was undelivered. |
+| F11 · Observability | **failed** | The dashboard query ended before the first post-upgrade scrape. The ready control and pre-upgrade check passed. The browser and activity-rejection checks did not run in F11. |
 
 F10 light modes and all four mirror checks passed on phone and desktop in Arabic and English. The Arabic desktop note, form edit and card all entered the journal in both modes. The `desktop-dark`, `desktop-dark-ltr`, `phone-dark`, `phone-dark-ltr` and two dark palette checks are **unverified**: the native dark bundle painted the pipeline bright.
 
 Of the 20 F10 checks, 10 passed, 4 failed and 6 were unverified. Arabic light desktop matched the pin in both CRM and the dependents. All four dark desktop comparisons **failed**, differing only at Discuss: 54,986 pixels in Arabic and 54,963 in English in each configuration. Upstream commit `7a9448a472f` changed Discuss's dark chat bubble colors. The detailed checks are in `f10/results.json`.
 
-#### December 29 P1
+The same observability routine passed as Checkpoint D. After the gate check failed, the query end was rounded up to its one-second step. All five checks passed in each of four standalone runs (`after-first` and `after`, each run's `observability/result.json`). The corrected local proof does not change the gate verdict.
 
-**Failed in both configurations.** `crm-offline-knepu16z` (`P1.json`) took 41,968 s. For each configuration, the branch and two pinned controls used databases restored from the same fixture dump. Chrome captured 42 steps at 1920×1080 in English, light mode and on a healthy link.
+#### December 31 P1
 
-| Configuration | Steps passed / failed / unverified | Unmasked pixels | Page requests missing / extra | SQL statements missing / extra | Unexpected storage events | Bundle bytes, branch / pin |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| CRM | 20 / 21 / 1 | 0 | 89 / 88 | 27 / 23 | 47 | 8,674,933 / 7,787,154 |
-| Dependents | 20 / 21 / 1 | 0 | 92 / 92 | 41 / 40 | 50 | 11,535,921 / 10,648,496 |
+**Failed in both configurations.** We compared the branch with two pinned controls restored from the same fixture dump. Chrome captured 42 steps at 1920×1080 in English, light mode and on a healthy link. See `P1.json` in the December 31 run.
 
-Rendering matched in all 42 steps of both configurations. Not one unmasked pixel differed. The December 27–28 comparison on the earlier final tree found 133 unmasked pixels in CRM and 84 in dependents. Page requests, storage, SQL and speed still fail. No healthy desktop page sent a guard, readiness or priming request.
+| Configuration | Steps passed / failed / unverified | Unmasked pixels | Page requests missing / extra | SQL statements missing / extra | Unexpected storage events |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CRM | 20 / 22 / 0 | 0 | 84 / 84 | 29 / 29 | 34 |
+| Dependents | 21 / 21 / 0 | 0 | 94 / 94 | 40 / 40 | 37 |
 
-The 21 failed steps load a page. Both the page and its Web bundles differ from the pin, including the frontend bundles on sign-in pages. Some differences come from upstream changes missing from the assigned base. Quick create is unverified: only some arms requested an avatar. SQL differences include generated asset rows and view metadata reads. `ir_attachment` was the only table whose stored rows differed.
+- **Rendering passed.** All 42 screenshots in each configuration matched the pin outside the masks from the two pinned controls (A/A).
+- **Page requests and responses failed.** HTML and its asset URLs and bodies differ from the pin, including frontend bundles on the login screens. No healthy desktop step sent a guard, readiness or priming request. Quick create passed in both configurations in this capture.
+- **SQL failed.** The differences include asset rows and view metadata reads. CRM's **Edit several leads in List** failed this comparison for the first time. All three arms made the same four page requests. The branch executed 26 statements; each pinned arm executed 33. The seven statements present only on the pin were two `BEGIN`s, two registry signalling checks, one `ROLLBACK`, one `COMMIT` and one `DISCARD ALL`. No business statement or pixel differed in that step.
+- **Storage failed.** Two early owner-record puts (boot and Settings) fell outside the allowed idle window in each configuration. When pages closed, the worker deleted cached bindings (16 events in each configuration). Sign-out removed menu and version rows in both logout paths, plus the visited row and many-to-one choice tables in user-menu logout (16 events in CRM, 19 in dependents). Those are the 34 and 37 unexpected events. The comparator separately counted 1,368 exact lead-reference deletes per configuration as allowed cleanup tied to pipeline saves. It matched native menu saves to their replies and commits. It also paired unsaved-view markers with matching pinned writes, and credited saved Lost reasons only after the wizard rendered and the write committed.
+- **End state failed.** Only `ir_attachment` differed after masking; the recorded differences concern generated assets, not lead or related business records.
 
-In three CRM lead openings where the pinned controls agreed, the branch sent `/mail/store` and `get_views` in a different order. The JSON-RPC IDs differed, but the request payloads otherwise matched. `/mail/store` came first on the branch in one opening and on the pin in the other two. In 720 separate openings per arm, `/mail/store` came first in 6.9% on the pin and 24.6% on the branch. One lead-scoring icon request was missing once in CRM.
-
-Each arm in each configuration returned 18 `get_views` responses. They matched the pin, including the order of `utm_reference` choices, except for the planned `js_class` in the Lost wizard view. The earlier selection-order difference came from databases with different collations. No product change was needed.
-
-Each configuration recorded one worker install, one activation, no unexpected worker requests and seven precache requests. Each also recorded 1,368 exact lead-reference deletes as allowed background writes. The capture counted 4,964 offline marker reads in CRM and 4,948 in dependents.
-
-| Desktop cost | CRM | Dependents |
+| Desktop cost | CRM, branch / pin unless noted | Dependents, branch / pin unless noted |
 | --- | ---: | ---: |
-| Cold-boot bundle parse, branch / pin | 112 / 100 ms | 148 / 141 ms |
-| First menu fetch and decode after upgrade, branch | 39.7 ms | 73.5 ms |
-| Time to paint changed menus, branch / pin | 17.5 / 9.1 ms | 18.7 / 9.8 ms |
+| Bundle bytes | 8,696,277 / 7,787,154 | 11,557,265 / 10,648,496 |
+| Cold-boot bundle parse | 118.8 / 102.1 ms | 147.9 / 121.1 ms |
+| First post-upgrade menu fetch and decode, branch | 46.3 ms | 90.7 ms |
+| Time to paint changed menus | 15.9 / 10.0 ms | 14.8 / 9.2 ms |
+| Offline marker reads, branch | 1,265 | 1,319 |
 
-| Phone cost (no speed verdict) | CRM | Dependents |
+Each configuration recorded one worker installation and activation, seven precache requests (one shell fetch and six HTTP-cache hits), and no unexpected worker requests. Bundle growth was 909,123 bytes in CRM and 908,769 bytes in dependents.
+
+| Phone cost (outside desktop parity) | CRM | Dependents |
 | --- | ---: | ---: |
-| Guard SQL statements | 14 | Unmeasured |
+| Guard SQL statements | 14 | Not measured |
 | Priming reads | 3 | 3 |
-| Readiness requests | 1 | 2 |
-| Strict journal intake | 4.55 ms | 6.90 ms |
+| Readiness requests | 1 | 1 |
+| Strict journal intake | 10.85 ms | Not measured |
+| Committed menu writes (native / readiness) | 1 / 1 | 1 / 1 |
 
-In dependents, readiness ruled out 17 routes for protected writes, including Won, Lost, Restore, archive, unarchive, delete, notes and multi-record saves. The phone check stopped after the contact save because it could not protect Won.
+The dependent phone probe could not send Won through the keyed transport. It did not return a guard SQL count or an intake time. Neither missing value is a zero.
 
-**Desktop timing failed.** Each step had two measures: elapsed time through render and network idle, and total main-thread long-task time. The comparison used 30 interleaved rounds. Inconclusive measures used the result of one 60-round repeat. One pinned CRM control timed out while opening a lead to log a note in repeat round 24, so the full round ran again. No branch arm stalled.
+**Desktop timing failed.** The gate measured elapsed time through render and network idle, and total main-thread long-task time. It used 30 interleaved rounds and one 60-round follow-up for inconclusive measures. No round had to be repeated.
 
 | Configuration | Passed | Failed | Unverified |
 | --- | ---: | ---: | ---: |
-| CRM (84 measures) | 44 | 32 | 8 |
-| Dependents (84 measures) | 35 | 34 | 15 |
+| CRM (84 measures) | 49 | 29 | 6 |
+| Dependents (84 measures) | 53 | 22 | 9 |
 
-The table lists every failed measure. It gives the median branch-minus-pin difference and its 95% interval, rounded to whole milliseconds. A/A compares the two pinned controls. An interval wholly above zero fails, even if its lower bound rounds to zero. A pass needs an upper bound within the A/A resolution.
+The table lists every measure that did not pass. Values are median differences and bootstrap 95% intervals in milliseconds. The difference is branch minus pin; A/A compares two pinned controls. An interval wholly above zero fails, even when its lower bound rounds to zero. Otherwise the upper bound must be within A/A resolution to pass. If the follow-up is still inconclusive, the result is unverified.
 
-| Configuration | Step | Measure | Difference | A/A | Rounds |
-| --- | --- | --- | ---: | ---: | ---: |
-| CRM | First Pipeline boot | Elapsed | +234 [192, 367] | +26 [-108, 100] | 30 |
-| CRM | First Pipeline boot | Long tasks | +20 [8, 33] | -12 [-16, 8] | 60 |
-| CRM | Open Contacts | Elapsed | +28 [5, 34] | +2 [-6, 31] | 30 |
-| CRM | Open Contacts | Long tasks | +6 [2, 6] | +1 [-0, 3] | 30 |
-| CRM | Open Forecast | Long tasks | +16 [7, 24] | +5 [-1, 9] | 60 |
-| CRM | Load more cards | Elapsed | +18 [3, 32] | -1 [-16, 2] | 60 |
-| CRM | Load more cards | Long tasks | +16 [8, 30] | -2 [-18, 12] | 30 |
-| CRM | Login | Elapsed | +74 [18, 95] | -4 [-27, 28] | 30 |
-| CRM | Log out from the menu | Elapsed | +17 [3, 30] | +1 [-12, 20] | 60 |
-| CRM | Move several cards | Elapsed | +49 [27, 55] | +9 [-10, 18] | 30 |
-| CRM | Move several cards | Long tasks | +48 [22, 75] | -16 [-48, 15] | 30 |
-| CRM | Open a lead to mark an activity done | Long tasks | +6 [4, 9] | +2 [-3, 4] | 30 |
-| CRM | Open a lead to archive it | Elapsed | +55 [15, 102] | +26 [16, 49] | 30 |
-| CRM | Open a lead to archive it | Long tasks | +12 [9, 16] | +2 [-2, 4] | 30 |
-| CRM | Open a lead to delete it | Elapsed | +9 [2, 33] | +14 [-6, 26] | 30 |
-| CRM | Open a lead to delete it | Long tasks | +4 [4, 10] | -2 [-4, 1] | 30 |
-| CRM | Open a lead | Elapsed | +34 [19, 50] | +9 [-32, 20] | 30 |
-| CRM | Open a lead | Long tasks | +13 [10, 18] | -2 [-7, 5] | 30 |
-| CRM | Open a lead to mark it lost | Long tasks | +6 [2, 8] | +0 [-2, 2] | 60 |
-| CRM | Open a lead to log a note | Long tasks | +6 [4, 8] | +1 [-2, 4] | 30 |
-| CRM | Open a lead to restore it | Elapsed | +48 [16, 60] | +15 [-14, 32] | 30 |
-| CRM | Open a lead to restore it | Long tasks | +8 [5, 10] | +0 [-1, 3] | 30 |
-| CRM | Open a lead to change its stage | Elapsed | +52 [18, 66] | +32 [1, 65] | 30 |
-| CRM | Open a lead to change its stage | Long tasks | +6 [5, 10] | +0 [-2, 3] | 30 |
-| CRM | Open a lead to mark it won | Long tasks | +6 [4, 7] | +1 [-6, 4] | 30 |
-| CRM | Clear the progress filter | Elapsed | +34 [6, 49] | +1 [-6, 33] | 30 |
-| CRM | Clear the progress filter | Long tasks | +26 [8, 38] | +2 [-16, 24] | 30 |
-| CRM | Clear the rotting filter | Elapsed | +32 [11, 40] | +16 [-16, 18] | 30 |
-| CRM | Clear the rotting filter | Long tasks | +27 [5, 42] | -10 [-24, 32] | 30 |
-| CRM | Open Settings | Elapsed | +51 [33, 54] | -7 [-14, 15] | 30 |
-| CRM | Move one card | Elapsed | +35 [9, 51] | +7 [-46, 31] | 30 |
-| CRM | Move one card | Long tasks | +49 [16, 88] | -2 [-36, 38] | 30 |
-| Dependents | First Pipeline boot | Elapsed | +141 [33, 217] | -26 [-117, 66] | 60 |
-| Dependents | First Pipeline boot | Long tasks | +22 [10, 48] | -9 [-21, 4] | 30 |
-| Dependents | Open Contacts | Long tasks | +7 [3, 12] | -1 [-8, 7] | 30 |
-| Dependents | Open Discuss | Elapsed | +63 [15, 104] | +12 [-9, 66] | 30 |
-| Dependents | Open Forecast | Elapsed | +27 [15, 32] | +5 [-5, 18] | 60 |
-| Dependents | Log out from the identity dialog | Elapsed | +32 [0, 92] | +10 [-20, 31] | 30 |
-| Dependents | Load more cards | Elapsed | +20 [15, 35] | +7 [-2, 31] | 60 |
-| Dependents | Load more cards | Long tasks | +24 [14, 49] | -3 [-15, 11] | 30 |
-| Dependents | Login | Elapsed | +92 [4, 272] | +80 [-89, 138] | 30 |
-| Dependents | Move several cards | Elapsed | +52 [32, 102] | -8 [-31, 14] | 30 |
-| Dependents | Move several cards | Long tasks | +34 [20, 44] | +4 [-28, 20] | 30 |
-| Dependents | Log a note | Elapsed | +22 [0, 49] | +16 [-13, 40] | 30 |
-| Dependents | Open a lead to mark an activity done | Elapsed | +25 [15, 42] | +5 [-0, 18] | 30 |
-| Dependents | Open a lead to mark an activity done | Long tasks | +10 [6, 12] | +1 [-2, 3] | 30 |
-| Dependents | Open a lead to archive it | Long tasks | +15 [7, 22] | +0 [-3, 1] | 30 |
-| Dependents | Open a lead to delete it | Elapsed | +34 [18, 49] | +3 [-2, 15] | 30 |
-| Dependents | Open a lead to delete it | Long tasks | +6 [4, 11] | +0 [-4, 3] | 30 |
-| Dependents | Open a lead | Elapsed | +43 [16, 65] | -4 [-34, -0] | 30 |
-| Dependents | Open a lead | Long tasks | +14 [10, 20] | +2 [-4, 6] | 30 |
-| Dependents | Open a lead to mark it lost | Elapsed | +49 [4, 69] | -0 [-17, 17] | 30 |
-| Dependents | Open a lead to mark it lost | Long tasks | +6 [2, 8] | -1 [-2, 1] | 30 |
-| Dependents | Open a lead to log a note | Elapsed | +18 [8, 33] | +2 [-3, 16] | 60 |
-| Dependents | Open a lead to log a note | Long tasks | +9 [6, 14] | -2 [-4, 0] | 30 |
-| Dependents | Open a lead to restore it | Elapsed | +16 [4, 19] | +5 [-1, 17] | 60 |
-| Dependents | Open a lead to restore it | Long tasks | +12 [8, 17] | +1 [-2, 3] | 30 |
-| Dependents | Open a lead to change its stage | Elapsed | +15 [2, 32] | -0 [-16, 17] | 60 |
-| Dependents | Open a lead to change its stage | Long tasks | +4 [1, 8] | +2 [-2, 8] | 30 |
-| Dependents | Clear the rotting filter | Elapsed | +48 [25, 84] | -17 [-33, -1] | 30 |
-| Dependents | Clear the rotting filter | Long tasks | +48 [30, 72] | -16 [-26, 1] | 30 |
-| Dependents | Apply the rotting filter | Elapsed | +17 [13, 18] | -1 [-8, 2] | 30 |
-| Dependents | Apply the rotting filter | Long tasks | +11 [8, 20] | -1 [-6, 2] | 30 |
-| Dependents | Open Settings | Long tasks | +12 [4, 17] | -3 [-7, 1] | 30 |
-| Dependents | Move one card | Elapsed | +45 [23, 65] | +2 [-3, 31] | 60 |
-| Dependents | Move one card | Long tasks | +51 [32, 68] | -3 [-42, 18] | 30 |
+| Configuration | Step | Measure | Difference [95% interval] | A/A [95% interval] | Rounds | Verdict |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| CRM | Archive | Elapsed | 17.3 [-2.9, 48.9] | -2.4 [-31.6, 15.6] | 60 | unverified |
+| CRM | First Pipeline boot | Elapsed | 233.8 [141.7, 316.5] | 32.4 [-25.6, 117.5] | 30 | failed |
+| CRM | First Pipeline boot | Long tasks | 40.0 [6.5, 60.5] | 23.5 [-2.0, 40.5] | 30 | failed |
+| CRM | Open Contacts | Elapsed | 17.2 [1.0, 45.9] | 9.1 [-6.9, 31.9] | 60 | failed |
+| CRM | Open Contacts | Long tasks | 4.0 [2.0, 5.0] | 0.5 [-2.0, 2.0] | 30 | failed |
+| CRM | Open Discuss | Elapsed | 30.7 [6.8, 43.1] | -1.4 [-27.3, 13.2] | 60 | failed |
+| CRM | Sign out through the identity dialog | Elapsed | 7.1 [-2.7, 15.3] | -0.8 [-12.0, 8.7] | 60 | unverified |
+| CRM | Archive from List | Long tasks | 8.5 [2.0, 17.5] | -2.5 [-8.0, 6.5] | 30 | failed |
+| CRM | Edit several leads in List | Elapsed | 25.1 [0.1, 40.3] | -10.9 [-32.5, 9.2] | 30 | failed |
+| CRM | Sign in | Elapsed | 47.8 [14.6, 77.8] | -13.9 [-51.6, 13.4] | 30 | failed |
+| CRM | Sign out through the user menu | Elapsed | 18.4 [-2.5, 33.7] | 3.6 [-7.1, 33.0] | 60 | unverified |
+| CRM | Log a note | Elapsed | 15.8 [5.6, 45.7] | 4.9 [-17.5, 23.5] | 30 | failed |
+| CRM | Open a lead to mark an activity done | Elapsed | 17.4 [0.7, 32.6] | 0.8 [-13.8, 25.9] | 60 | failed |
+| CRM | Open a lead to mark an activity done | Long tasks | 6.0 [3.5, 9.5] | 0.0 [-2.0, 3.5] | 30 | failed |
+| CRM | Open a lead to archive it | Elapsed | 32.3 [16.0, 68.8] | 2.0 [-12.2, 19.3] | 30 | failed |
+| CRM | Open a lead to archive it | Long tasks | 9.0 [5.5, 12.0] | -0.5 [-2.0, 1.0] | 30 | failed |
+| CRM | Open a lead to delete it | Elapsed | 35.4 [1.5, 51.4] | -2.3 [-17.7, 11.5] | 30 | failed |
+| CRM | Open a lead to delete it | Long tasks | 9.5 [3.5, 13.0] | 2.0 [-0.5, 4.0] | 30 | failed |
+| CRM | Open a lead | Elapsed | 49.7 [37.2, 60.7] | 13.5 [-16.7, 25.6] | 30 | failed |
+| CRM | Open a lead | Long tasks | 17.0 [15.5, 20.0] | -0.5 [-4.0, 2.5] | 30 | failed |
+| CRM | Open a lead to mark it lost | Elapsed | 49.4 [18.2, 65.2] | -1.7 [-16.4, 17.3] | 30 | failed |
+| CRM | Open a lead to mark it lost | Long tasks | 6.5 [2.0, 8.0] | 0.5 [-2.0, 2.0] | 30 | failed |
+| CRM | Open a lead to log a note | Elapsed | 20.6 [2.1, 34.3] | 2.9 [-18.9, 17.1] | 60 | failed |
+| CRM | Open a lead to log a note | Long tasks | 3.5 [1.0, 7.0] | -1.5 [-6.5, 1.5] | 30 | failed |
+| CRM | Open a lead to restore it | Elapsed | 34.3 [9.1, 66.6] | -2.4 [-32.1, 14.9] | 30 | failed |
+| CRM | Open a lead to restore it | Long tasks | 6.0 [5.0, 8.0] | 0.0 [-4.0, 1.0] | 30 | failed |
+| CRM | Open a lead to change its stage | Long tasks | 4.0 [0.5, 8.5] | -1.5 [-4.0, 2.0] | 30 | failed |
+| CRM | Open a lead to mark it won | Elapsed | 34.1 [14.9, 41.3] | 0.6 [-16.1, 15.4] | 60 | failed |
+| CRM | Open a lead to mark it won | Long tasks | 6.0 [4.0, 8.5] | 0.0 [-4.0, 2.0] | 30 | failed |
+| CRM | Clear the progress filter | Elapsed | 18.5 [2.0, 33.8] | 0.6 [-10.7, 18.2] | 60 | failed |
+| CRM | Quick create | Elapsed | 13.2 [-0.8, 17.7] | 2.5 [-0.9, 14.4] | 60 | unverified |
+| CRM | Apply the rotting filter | Long tasks | 6.0 [-1.0, 12.0] | 1.5 [-5.0, 7.0] | 60 | unverified |
+| CRM | Save a contact | Elapsed | 2.2 [-2.1, 15.2] | -1.9 [-14.0, 1.2] | 60 | unverified |
+| CRM | Open Settings | Elapsed | 51.0 [20.2, 62.5] | -22.1 [-37.9, -6.3] | 30 | failed |
+| CRM | Move one card | Long tasks | 39.0 [2.0, 56.0] | -5.0 [-39.0, 14.0] | 30 | failed |
+| Dependents | Mark an activity done | Elapsed | 0.7 [-1.2, 3.1] | 0.1 [-1.8, 1.2] | 60 | unverified |
+| Dependents | First Pipeline boot | Elapsed | 134.8 [83.0, 199.3] | -18.2 [-125.2, 42.0] | 30 | failed |
+| Dependents | First Pipeline boot | Long tasks | 27.5 [4.5, 43.5] | -4.5 [-21.0, 14.0] | 30 | failed |
+| Dependents | Sign out through the identity dialog | Elapsed | 17.5 [6.9, 35.9] | 1.7 [-18.8, 33.3] | 60 | failed |
+| Dependents | Edit several leads in List | Elapsed | 3.7 [-14.9, 19.0] | -2.4 [-17.2, 4.8] | 60 | unverified |
+| Dependents | Move several cards | Elapsed | 46.2 [14.1, 101.7] | 7.8 [-16.8, 45.2] | 30 | failed |
+| Dependents | Move several cards | Long tasks | 28.0 [12.5, 61.5] | -4.5 [-45.5, 14.0] | 30 | failed |
+| Dependents | Open a lead to mark an activity done | Long tasks | 5.5 [2.5, 8.0] | -1.5 [-2.5, 0.5] | 30 | failed |
+| Dependents | Open a lead to archive it | Long tasks | 6.0 [2.0, 10.0] | -1.0 [-3.0, 1.0] | 30 | failed |
+| Dependents | Open a lead to delete it | Elapsed | 18.0 [14.1, 33.3] | -0.8 [-22.9, 2.5] | 30 | failed |
+| Dependents | Open a lead to delete it | Long tasks | 8.0 [4.5, 35.0] | -1.0 [-2.5, 1.5] | 30 | failed |
+| Dependents | Open a lead | Elapsed | 34.0 [17.4, 59.6] | 3.2 [-15.4, 20.4] | 30 | failed |
+| Dependents | Open a lead | Long tasks | 9.0 [6.0, 14.5] | -3.5 [-8.0, 4.5] | 30 | failed |
+| Dependents | Open a lead to mark it lost | Long tasks | 3.0 [0.5, 5.0] | -1.0 [-5.0, 1.5] | 30 | failed |
+| Dependents | Open a lead to log a note | Long tasks | 8.0 [6.0, 9.0] | 0.0 [-1.0, 2.0] | 60 | failed |
+| Dependents | Open a lead to restore it | Elapsed | 16.3 [4.4, 29.2] | -0.5 [-17.5, 15.6] | 60 | failed |
+| Dependents | Open a lead to restore it | Long tasks | 7.0 [5.5, 9.5] | -0.5 [-2.5, 2.0] | 30 | failed |
+| Dependents | Open a lead to change its stage | Elapsed | 15.8 [-1.1, 18.5] | -14.5 [-24.7, 0.7] | 60 | unverified |
+| Dependents | Open a lead to change its stage | Long tasks | 4.0 [2.5, 8.0] | 2.5 [-2.0, 7.5] | 30 | failed |
+| Dependents | Quick create | Elapsed | 14.8 [0.0, 57.7] | 1.9 [-3.2, 14.8] | 60 | failed |
+| Dependents | Restore | Elapsed | 2.5 [0.2, 14.1] | -0.1 [-14.2, 11.3] | 60 | failed |
+| Dependents | Clear the rotting filter | Elapsed | 17.5 [-0.3, 42.6] | -0.5 [-16.8, 15.0] | 60 | unverified |
+| Dependents | Clear the rotting filter | Long tasks | 20.5 [-6.5, 43.0] | -4.0 [-10.0, 8.5] | 60 | unverified |
+| Dependents | Apply the rotting filter | Elapsed | 16.9 [1.1, 27.4] | 0.4 [-9.1, 9.3] | 30 | failed |
+| Dependents | Apply the rotting filter | Long tasks | 10.0 [5.0, 16.0] | 2.5 [-0.5, 7.0] | 30 | failed |
+| Dependents | Open Settings | Long tasks | 3.5 [-3.0, 7.0] | -1.5 [-6.5, 5.0] | 60 | unverified |
+| Dependents | Move one card | Elapsed | 33.3 [-2.6, 48.6] | -15.9 [-30.8, 13.1] | 60 | unverified |
+| Dependents | Move one card | Long tasks | 58.5 [25.5, 73.0] | 4.5 [-22.0, 21.0] | 30 | failed |
+| Dependents | Change stage from the statusbar | Elapsed | 8.2 [2.0, 33.9] | 1.2 [-0.7, 2.1] | 60 | failed |
+| Dependents | Switch to List | Elapsed | -1.4 [-31.5, 53.3] | -9.1 [-21.7, 8.3] | 60 | unverified |
+| Dependents | Switch to List | Long tasks | 26.0 [-30.0, 53.0] | -3.0 [-18.0, 7.0] | 60 | unverified |
 
-Timing stayed unverified for CRM elapsed time (Open Forecast, Edit several leads in List, Mark lost, Open a lead to mark an activity done, Open a lead to mark it lost, Quick create, Mark won) and long tasks (Open Settings); for dependents elapsed time (Mark an activity done, Archive, Open Contacts, Delete, Edit several leads in List, Mark lost, Open a lead to mark it won, Restore, Save a contact, Open Settings, Change stage from the statusbar, Switch to List) and long tasks (Open Forecast, Archive from List, Switch to List).
-
-#### December 29 P2
+#### December 31 P2
 
 **Passed** in both configurations. Upgrade, data, relationships, filestore, schema, metadata and browser smoke all passed. Each configuration used two pinned controls and one candidate restored from the same dump.
 
@@ -399,32 +416,30 @@ Timing stayed unverified for CRM elapsed time (Open Forecast, Edit several leads
 
 No file or reference changed. Earlier runs failed only on metadata: the order of `res.partner.tz` selection values. The upgrade comparison uses one recorded Python hash seed for fixture creation and all upgrades so it can compare that order without masking it.
 
-#### December 29 P3
+#### December 31 P3
 
 **Failed.** `pinned_ancestry` was the only check: “The branch does not descend from the pinned commit.” There were 4,633 changed paths from the pin to the merge base and 88 from the merge base to the branch. Neither suite arm ran. There are no per-suite counts, skips or expectation deltas for P3.
 
-#### December 29 suite results
+#### December 31 suite results
 
-These separate runs used fresh demo databases, `--workers=0 --max-cron-threads=0`, and Chrome for Testing 152.0.7977.82. Odoo counts test methods; Hoot counts browser cases. A dash means no Hoot count. These runs do not replace P3.
+These native suites used the same product code as the live gate, on fresh demo databases with `--workers=0 --max-cron-threads=0` and Chrome for Testing 152.0.7977.82. Odoo counts test methods; Hoot counts browser cases. A dash means Hoot was not selected. These suites do not replace P3.
 
-| Selection | Odoo failed / errors / tests | Desktop Hoot | Mobile Hoot passed | Run log |
+| Selection | Odoo failed / errors / tests | Desktop Hoot | Mobile Hoot | Run log |
 | --- | ---: | ---: | ---: | --- |
-| `/crm` with auto-installs | 0 / 0 / 265 | 1,038 (11,394 assertions; 02:07) | 967 (10,706 assertions; 02:00) | `crm.log` |
-| All `TestCrmOffline` classes with `base_automation` | 0 / 0 / 126 | — | — | `auto.log` |
+| `/crm` with auto-installs | 0 / 0 / 265 | 1,097 (11,925 assertions; 02:13) | 997 (11,052 assertions; 02:06) | `crm.log` |
+| All `TestCrmOffline` classes with `base_automation` | 0 / 0 / 126 | — | — | `autom.log` |
 | `/web:HootSuite.test_check_suite` | 0 / 0 / 1 | — | — | `hootcheck.log` |
 | `/test_lint` | 1 / 0 / 42 | — | — | `lint.log` |
-| `/web` | 2 / 0 / 122 | 6,889 passed, 2 failed | 4,279 (21,262 assertions) | `web.log` |
+| `/web` | 2 / 0 / 122 | 6,905 passed, 2 failed | 4,295 (21,463 assertions) | `web.log` |
 | 29 dependent add-ons with `base_automation` | 3 / 0 / 598 | 1,573 (11,542 assertions) | 78 (308 assertions) | `reg.log` |
 
-Eight CRM route tests skipped without `base_automation`. None skipped in the automation selection. In an earlier attempt on the same code, two mobile tours errored when heavy disk use kept Chrome from answering `Network.setCookie` on a blank page within 10 s. Both errored again under that load, then passed alone and in the full repeat above.
-
-Web desktop Hoot failed only the [two unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases). `TestCloc.test_cloc_user_space` again hit the intermittent TypeError: “Cannot read properties of undefined (reading 'info')”. Lint failed `TestIndex.test_index_on_dependency`. The inherited dependent failures recurred: `TestWebsiteAllPerformance.test_perf_sql_queries_shop`, `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` and the mobile main-flow tour at step 221 of 315.
+Eight CRM route tests skipped in `crm_c64_gate` because `base_automation` was not installed. All 126 `TestCrmOffline` tests ran without skips in `crm_c64_autom`. The other database names are in the suite logs. Web failed `TestCloc.test_cloc_user_space` and the desktop Hoot method, where only the [two unchanged stored-menu cases](offline_pull_request.md#pinned-menu-cases) failed. Lint failed `TestIndex.test_index_on_dependency`. The dependents run failed `TestWebsiteAllPerformance.test_perf_sql_queries_shop`, `TestWebsiteAllPerformanceShop.test_perf_sql_queries_shop` and the mobile main-flow tour at step 221 of 315.
 
 ### Run setup
 
 The setup notes and examples below describe how to run the checks. The older results that follow are historical. Artifact names label private run outputs, not repository files.
 
-Unlisted run details are unavailable: exact command, database name, installed modules, tool versions, server options, seed or counts. The general environment note names Linux and PostgreSQL 16.16 but does not identify which runs used them. Examples and fixture defaults do not fill gaps in a run record.
+For older runs only, unlisted details are unavailable: exact command, database name, installed modules, tool versions, server options, seed or counts. The general environment note names Linux and PostgreSQL 16.16 but does not identify which runs used them. Examples and fixture defaults do not fill gaps in a run record.
 
 | Record | Observed setup and scope |
 | --- | --- |
@@ -436,7 +451,7 @@ Direct dependent selection: `crm_livechat`, `crm_mail_plugin`, `crm_sale_project
 
 Indirect dependent selection: `crm_iap_enrich`, `crm_iap_mine`, `event_crm_sale`, `gamification_sale_crm`, `mass_mailing_crm_sms`, `test_event_full`, `test_website_modules`, `website_crm_iap_reveal`, `website_crm_livechat`, `website_customer`, `website_event_crm`, `website_partnership`.
 
-These commands are examples, not run results. Set `$odoo_python` to the Python executable in your Odoo environment, for example `/opt/odoo-venv/bin/python`. Install Odoo's Python requirements there, including `psycopg2`.
+These commands are examples, not run results. Set `$odoo_python` to the project’s Python executable. Install Odoo's Python requirements there, including `psycopg2`.
 
 Work from each arm's source root and run only the commands for the check you want to repeat. Set `$odoo_config` to the Odoo config file for the fixture server. Set `$db`, `$data_dir`, `$http_port` and `$gevent_port` to the arm's database, private data directory and reserved loopback ports. Export `ODOO_BROWSER_BIN` with the path to the controlled Chrome build.
 
@@ -508,23 +523,36 @@ Native Odoo tests and the suite observer run in their own private network namesp
 
 The real link cuts used a loopback TCP proxy and a persistent Chrome profile. Browser Offline emulation, Hoot's controlled RPC and `HttpCase` cursors are not substitutes for normal-process commits during a cut.
 
+### Requirements and release evidence
+
+| Requirement | Evidence and remaining limit |
+| --- | --- |
+| REQ-1 · Reach and read | F1 and F3 passed. The large-pipeline check S4 missed first-card and lead targets on all links. |
+| REQ-2 · Day-to-day work | F2 and F4 passed. See the [capability inventory](#saved-reads-and-supported-changes) for online-only actions. The positional multi-stage gesture remains unavailable. |
+| REQ-3 · Reconnection | S1 and S2 passed. The [primary matrix](#december-31-primary-matrix) still failed; F9 did not prove that legacy CRM rows stay unread. |
+| REQ-4 · Shared devices | S3 and F7 passed. [Agreement 6](#limits-that-need-agreement) records what reconnect can and cannot revoke. |
+| REQ-5 · Mobile and parity | Installed Chrome and both touch tours passed. F6 and the native dark palette remain unverified. P1 and F10 failed. |
+| REQ-6 · Change scope and upgrade | P2 passed. The [release file-set check](offline_pull_request.md#current-feature-scope-and-index-history) remains open on the assigned branch. |
+| REQ-7 · Acceptance | P1, P3, the primary matrix and S4 did not pass. The [PR evidence table](offline_pull_request.md#release-evidence) keeps the complete set of verdicts. |
+| REQ-8 · Delivery | This report records capabilities, changes, results and the agreements below. The release owner still needs a verified delivery branch from the pin. |
+
 ### Release preconditions
 
 | Check | Verdict | Evidence and limit |
 | --- | --- | --- |
-| P1 · Desktop online parity | **failed** | [December 29 P1](#december-29-p1) matched every screenshot. Page requests, storage and SQL differed in both configurations. Timing failed 32 of 84 CRM measures and 34 of 84 dependent measures. |
-| P2 · Clean upgrade | **passed** | [December 29 upgrade comparison](#december-29-p2). |
-| P3 · Existing suite | **failed** | [December 29 ancestry stop](#december-29-p3). |
+| P1 · Desktop online parity | **failed** | [December 31 P1](#december-31-p1) matched every screenshot. Page traffic, SQL, storage and generated asset rows differed in both configurations. Timing failed 29 of 84 CRM measures and 22 of 84 dependent measures. |
+| P2 · Clean upgrade | **passed** | [December 31 upgrade comparison](#december-31-p2). |
+| P3 · Existing suite | **failed** | [December 31 ancestry stop](#december-31-p3). |
 
 #### P1 traffic and rendering
 
-**History · December 27 record.** This capture predates the [December 29 result](#december-29-p1). It does not identify the candidate revision. Each configuration ran one English, light-mode capture with the branch and two with the pin. CRM matched the pin on 18 of 42 steps; 24 differed. Dependents matched on 19 of 42; 23 differed. Neither configuration sent a forbidden page request or an unexpected worker request. The capture counted 1,368 exact lead-reference deletes per configuration as idle storage work, leaving 54 unexpected storage events in CRM and 57 in dependents.
+**History · December 27 record.** This capture predates the [December 31 result](#december-31-p1). It does not identify the candidate revision. Each configuration ran one English, light-mode capture with the branch and two with the pin. CRM matched the pin on 18 of 42 steps; 24 differed. Dependents matched on 19 of 42; 23 differed. Neither configuration sent a forbidden page request or an unexpected worker request. The capture counted 1,368 exact lead-reference deletes per configuration as idle storage work, leaving 54 unexpected storage events in CRM and 57 in dependents.
 
 An earlier merge-base comparison also found SQL differences for the two required administrator grants and generated asset rows, JSON-RPC IDs, and isolated pixels one color-channel level apart. Some observations remained unverified where the controls disagreed. Six upstream commits missing from the branch changed bundles or response bodies against the pin: `87a1773bda6`, `c7f7429776e`, `fa509aa8d90`, `7a9448a472f`, `9b1a92e38db` and `ee5e95bff65`.
 
 #### P1 desktop timing
 
-**History · December 27 record.** Speed failed before and after the desktop repairs. Both configurations completed 30 interleaved rounds and a 60-round repeat. CRM ran on `faec2fb05bd`. Dependents ran on `ab7cbed19e9`, with the same product code and two harness fixes. See [December 29 P1](#december-29-p1) for the final timing results.
+**History · December 27 record.** Speed failed before and after the desktop repairs. Both configurations completed 30 interleaved rounds and a 60-round repeat. CRM ran on `faec2fb05bd`. Dependents ran on `ab7cbed19e9`, with the same product code and two harness fixes. See [December 31 P1](#december-31-p1) for the final timing results.
 
 | Configuration | Before repairs (`6adf3afb457`) | After repairs |
 | --- | --- | --- |
@@ -551,7 +579,7 @@ A dash means the table does not list that measurement. The timing logs are `p1cr
 
 **What the repairs changed.** Kanban and List stopped drawing the same load twice. Pipeline cards could appear before the search panel mounted. The client deferred related-choice writes, updated only changed lead references, and skipped unused RPC result copies and offline-only form and chatter work. Before the repairs, CRM search, returning to the Pipeline and opening List took 624, 607 and 141 ms longer at the median. After the repairs, search and opening List passed on elapsed time in that run. Returning to the Pipeline was unverified: +23 ms [−18, 69].
 
-Earlier CPU profiles showed a major garbage collection while clearing the progress filter on the branch. On the pin it came later. Those profiles describe that run, not the cause of every slowdown. The [December 29 comparison](#december-29-p1) measured larger bundles and longer parsing at first boot in both configurations.
+Earlier CPU profiles showed a major garbage collection while clearing the progress filter on the branch. On the pin it came later. Those profiles describe that run, not the cause of every slowdown. The [December 31 comparison](#december-31-p1) measured larger bundles and longer parsing at first boot in both configurations.
 
 In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, writer and message count matched. The lead screen differed by 112 unmasked pixels. That run did not compare full traffic or timing.
 
@@ -561,11 +589,11 @@ In an earlier 1920×1080 smoke, the pipeline pixels and a lead's saved revenue, 
 
 In the earlier run, the `upgrade_check.py` comparison used two configurations, CRM-only and the compatible demo dependents. Each ran `-u crm --stop-after-init` in three copies of its pinned dump: two controls at the exact pin and one candidate. The record does not identify the candidate revision.
 
-In both configurations, the browser smoke opened the pipeline and a lead with history and confirmed guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. CRM loading suppresses only creation notices for the two new grants. Metadata failed in that earlier run: `res.partner.tz` selection order differed in both configurations and between the pinned controls. See the [December 29 P2 verdict](#december-29-p2).
+In both configurations, the browser smoke opened the pipeline and a lead with history and confirmed guard readiness. No CRM XML IDs for `ir.http` or `utm.mixin` and no extra Mail messages remained. CRM loading suppresses only creation notices for the two new grants. Metadata failed in that earlier run: `res.partner.tz` selection order differed in both configurations and between the pinned controls. See the [December 31 P2 verdict](#december-31-p2).
 
 #### P3 suite records
 
-The [December 29 suite results](#december-29-suite-results) are separate from the [P3 ancestry stop](#december-29-p3). The tables below record the earlier selections.
+The [December 31 suite results](#december-31-suite-results) are separate from the [P3 ancestry stop](#december-31-p3). The tables below record the earlier selections.
 
 A separate direct file comparison using the gate's test path rules found inherited changes to paths protected by the exact-pin test freeze. Twenty-six existing test paths differ from the pin, and `addons/l10n_hu_edi/tests/invoice_xmls/invoice_simple_full_discount.xml` is missing. All 27 match the assigned base: the 26 files have the same bytes, and the same fixture is absent.
 
@@ -612,7 +640,7 @@ The inherited lint failure is `TestIndex.test_index_on_dependency` on `resource.
 
 #### Full CRM Hoot after consolidation
 
-Both native CRM Hoot presets **passed** in the [December 29 `/crm` run](#december-29-suite-results). The earlier December 28 counts are in the [historical table](#p3-suite-records). Hoot proves browser logic, not committed replay.
+Both native CRM Hoot presets **passed** in the [December 31 `/crm` run](#december-31-suite-results). The December 28 counts are in the [historical table](#p3-suite-records). Hoot proves browser logic, not committed replay.
 
 The earlier full run passed 1,003 desktop cases (11,049 assertions; 02:03) and 937 mobile cases (10,427 assertions; 02:02).
 
@@ -629,17 +657,17 @@ These checks used the gate's fixtures, live Odoo and PostgreSQL, Chrome for Test
 | `crm-offline-2y2qhrnq`: `smoke.json` | First F1–F4 selection: two cold launches, two control checks, saved history and two queue-state checks. | **failed**. The fixture stopped all seven cases with `TypeError`. |
 | `crm-offline-o48izfy9`: `smoke.json` | F1 desktop and installed Chrome, with five fallbacks each; F2 phone and desktop controls; F3 saved history; F4 healthy desktop and pending-and-sending. | **passed**, 7 of 7. |
 
-These checks do not replace the [December 29 record](#december-29-2026-final-run).
+These checks do not replace the [December 31 record](#december-31-2026-final-run).
 
 ### Checkpoints and primary gate
 
 | Check | Verdict | Evidence |
 | --- | --- | --- |
-| A · Guard and schema contract | **passed** | [December 29 checkpoints](#december-29-checkpoints). |
-| B · Keyed write end to end | **passed** | [December 29 checkpoints](#december-29-checkpoints). |
-| C · Install, service worker and cold bootstrap | **passed** | [December 29 checkpoints](#december-29-checkpoints). |
-| D · Dashboard and signals | **passed** | [December 29 checkpoints](#december-29-checkpoints). |
-| Primary reconnection matrix | **failed** | [December 29 matrix and invariant counts](#december-29-primary-matrix). |
+| A · Guard and schema contract | **passed** | [December 31 checkpoints](#december-31-checkpoints). |
+| B · Keyed write end to end | **passed** | [December 31 checkpoints](#december-31-checkpoints). |
+| C · Install, service worker and cold bootstrap | **passed** | [December 31 checkpoints](#december-31-checkpoints). |
+| D · Dashboard and signals | **passed** | [December 31 checkpoints](#december-31-checkpoints). |
+| Primary reconnection matrix | **failed** | [December 31 matrix and invariant counts](#december-31-primary-matrix). |
 
 #### Selected replay executions
 
@@ -702,7 +730,7 @@ The eight V7 trials and the mixed I9 batch did not exercise the required gesture
 
 The [earlier I9 diagnostic](offline_pull_request.md#earlier-browser-follow-up), marked `P` above, retired 20 entries from 19 variants in order. It took 2.73 s after the last restore (51.78 s limit). The dependent move used the new lead ID. The run recorded one priority webhook and three enrichment triggers.
 
-The earlier matrix does not give separate invariant counts. Use the [December 29 table](#december-29-primary-matrix) for current verdicts.
+The earlier matrix does not give separate invariant counts. Use the [December 31 table](#december-31-primary-matrix) for current verdicts.
 
 #### Focused native results: pending preview and P3 exclusions
 
@@ -718,21 +746,21 @@ These earlier reruns cover pending-preview eligibility and the P3 exclusions. Th
 
 | Check | Verdict | Evidence |
 | --- | --- | --- |
-| S1 · Concurrent edit from a second session | **passed** | [December 29 secondary checks](#december-29-secondary-checks). |
-| S2 · Interrupt send and upgrade | **passed** | [December 29 secondary checks](#december-29-secondary-checks). |
-| S3 · Shared-device isolation and attribution | **passed** | [December 29 secondary checks](#december-29-secondary-checks). |
-| S4 · Large-pipeline responsiveness | **failed** | [December 29 secondary checks](#december-29-secondary-checks). |
-| F1 · Cold launch and saved pipeline | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F2 · Missing data and pre-effect refusals | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F3 · Full saved lead context | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F4 · Freshness and queue state | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F5 · Touch layout | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F6 · Install and relaunch on physical devices | **unverified** | [December 29 further checks](#december-29-further-checks). |
-| F7 · Logout and session end | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F8 · Guard compatibility and fail-closed dispatch | **passed** | [December 29 further checks](#december-29-further-checks). |
-| F9 · Legacy queue exclusion | **failed** | [December 29 further checks](#december-29-further-checks). |
-| F10 · Dark mode, right-to-left and translations | **failed** | [December 29 further checks](#december-29-further-checks). |
-| F11 · Observability | **passed** | [December 29 further checks](#december-29-further-checks). |
+| S1 · Concurrent edit from a second session | **passed** | [December 31 secondary checks](#december-31-secondary-checks). |
+| S2 · Interrupt send and upgrade | **passed** | [December 31 secondary checks](#december-31-secondary-checks). |
+| S3 · Shared-device isolation and attribution | **passed** | [December 31 secondary checks](#december-31-secondary-checks). |
+| S4 · Large-pipeline responsiveness | **failed** | [December 31 secondary checks](#december-31-secondary-checks). |
+| F1 · Cold launch and saved pipeline | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F2 · Missing data and pre-effect refusals | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F3 · Full saved lead context | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F4 · Freshness and queue state | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F5 · Touch layout | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F6 · Install and relaunch on physical devices | **unverified** | [December 31 further checks](#december-31-further-checks). |
+| F7 · Logout and session end | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F8 · Guard compatibility and fail-closed dispatch | **passed** | [December 31 further checks](#december-31-further-checks). |
+| F9 · Legacy queue exclusion | **failed** | [December 31 further checks](#december-31-further-checks). |
+| F10 · Dark mode, right-to-left and translations | **failed** | [December 31 further checks](#december-31-further-checks). |
+| F11 · Observability | **failed** | [December 31 further checks](#december-31-further-checks). |
 
 #### Closing QA run of F1–F11
 
@@ -865,7 +893,7 @@ An earlier run took 12.23 s. The report at `23308584f89` records it but does not
 
 **December 27 QA: S2 passed.** On `0e764d051dc`, send restart, client migration and the interrupted server update passed in one run. After the link returned, the first 25 keys retired in 4.60 s and all 50 in 5.85 s. In the update case, all 20 changes settled 4.37 s after reconnection.
 
-QA stopped the gate after the secondary checks. The [December 29 result](#december-29-secondary-checks) supplies the current verdict.
+QA stopped the gate after the secondary checks. The [December 31 result](#december-31-secondary-checks) supplies the current verdict.
 
 S4 used 10,000 leads, a 375×667 touch viewport, 4× CPU slowdown and 200 queued edits per profile. Each cold launch started under a real cut. The profiles were a 10 s cut, 36 s of flapping at 2–10 s intervals, and a weak link with a 400 ms round trip, 1% loss and 256 kbit/s. Only the weak-only run identifies its tested revision; its artifacts are listed below. Peak resident memory had no pass target.
 
@@ -906,7 +934,7 @@ In the weak-link run, three of the four unattributed tasks over the ceiling had 
 
 The runs used the S4 provider on `0e764d051dc` with local harness changes. They used Chrome 152.0.7977.82, a 375×667 touch viewport at 4× CPU slowdown and fresh copies of the 10,000-lead fixture (seed 148, 29 modules). The profile settings and 200-edit target were unchanged. Alongside `performance.json`, each case directory lists the database and modules in `target.json`, the server command in `commands.json` and Chrome options in `browser.json`.
 
-Earlier incomplete weak-link samples had confirmed lower bounds of 192, 194, 195 and 196 ms. Neither those samples nor the focused 193 ms result establishes a pass. See the [December 29 benchmark](#december-29-secondary-checks) for the final result.
+Earlier incomplete weak-link samples had confirmed lower bounds of 192, 194, 195 and 196 ms. Neither those samples nor the focused 193 ms result establishes a pass. See the [December 31 benchmark](#december-31-secondary-checks) for the final result.
 
 ### F10: Arabic and theme evidence
 
@@ -938,7 +966,7 @@ Discuss was the only step with differences. Upstream commit `7a9448a472f` change
 
 ### F11 · Observability: local proof
 
-The [December 29 F11 check](#december-29-further-checks) passed. The [pull request's F11 local proof](offline_pull_request.md#f11-local-proof) also keeps the earlier detailed witness and artifacts.
+The [December 31 gate F11 check](#december-31-further-checks) failed at the Grafana query. Four local runs passed after the query fix. The [pull request's F11 local proof](offline_pull_request.md#f11-local-proof) also keeps the earlier detailed witness and artifacts.
 
 The feature reuses Odoo's JSON logger and `/web/health?db_server_status=1`. It adds correlated browser/guard attempt spans, internal `/crm/offline/ready` and a system-admin bearer route at `/crm/offline/metrics`. Logs carry validated correlation fields, timings and outcomes, not CRM field values. Browser journal traces track acknowledgements and interrupted attempts independently of PostgreSQL effects. No global format change, hosted collector or production dashboard was deployed.
 
@@ -1023,6 +1051,23 @@ The progress filter applied and cleared. A write made a card eligible for the Ro
 
 After Load more, the DOM went from 80 to 160 cards in 457.7 ms. The one ordinary request took 33.9 ms. The healthy desktop run sent no guarded, readiness or priming requests.
 
+**Interleaved desktop diagnostics.** The CRM configuration ran 12 interleaved rounds. The table gives median differences and 95% intervals in milliseconds. The assigned base against the exact pin shows inherited differences. The branch against the assigned base shows differences since that base. Neither comparison replaces P1.
+
+| Comparison | Measure | Difference (ms) |
+| --- | --- | ---: |
+| Assigned base minus pin | First Pipeline card | −74 [−85, 33] |
+| Assigned base minus pin | Sign-in | +44 [17, 161] |
+| Assigned base minus pin | Lead opening | −34 [−118, 32] |
+| Branch minus assigned base | First Pipeline card | +99 [8, 225] |
+| Branch minus assigned base | Lead opening | +41 [17, 74] |
+| Branch minus assigned base | Load more: elapsed / long tasks | +12 [−24, 50] / +24 [4, 38] |
+| Branch minus assigned base | Clear progress filter: elapsed / long tasks | +36 [17, 67] / +37 [24, 54] |
+| Branch minus assigned base | Navigation bar | +104 [36, 208] |
+| Identical code in both arms | First Pipeline card | +92 [33, 174] |
+| Identical code in both arms | Clear progress filter | +25 [8, 49] |
+
+First Pipeline startup loaded 906,083 more JavaScript bytes than the assigned base. In a separate probe, switching off 643 KB of CRM code made the first start 117 ms faster (95% interval: 33 to 251 ms). The identical-code runs show how much a small diagnostic can vary. P1 decides whether desktop parity holds.
+
 **Selected native Hoot results.** On a private database, the desktop selection `/crm:WebSuite.test_unit_desktop[@crm/crm_offline_search]` passed 170 tests and 2,087 assertions after the saved-view freshness fix. The table gives the other selected counts, not P3 totals.
 
 | Hoot filter | Tests passed |
@@ -1034,6 +1079,36 @@ After Load more, the DOM went from 80 to 160 cards in 457.7 ms. The one ordinary
 | `@web/core/offline/offline_scope` | 127 |
 | `@web/core/network/rpc_cache_provenance` | 67 |
 
+#### Closing S3 and S4 checkpoint reruns
+
+S3 passed; S4 failed on all three links. These focused reruns do not replace the [December 31 checks](#december-31-secondary-checks) or count as release acceptance. They used `a8e642f2d93daed640c9156aa3df84e5b9957fc9` plus the pending checkpoint diff. The comparison pin remains `a240a91eb01223f59190f4853f748d675f68eaf2`; these reruns had no reference arm. The pin is not an ancestor, and the required V7 and mixed I9 cases remain blocked by the missing gesture.
+
+Chrome for Testing 152.0.7977.82 used a 375×667 touch viewport through a real TCP proxy. Odoo ran as a normal server with `--workers 0 --max-cron-threads 0`. An independent PostgreSQL connection read committed state.
+
+**S3: 7/7 passed.** The warm-up waited for worker control and read capture for the expected database, user and boot epoch before opening a lead. A and B used one profile and database; C reused that profile on a second database at the same origin. User-menu logout, identity-dialog logout, session expiry, revocation by rule, group and partner access, and a late reply all passed. The focused fixture had 21 installed modules (seed 148).
+
+**S4: all profiles missed the first-card, saved-lead, waiting-label and long-task targets.** Each run used a fresh 10,000-lead fixture (29 modules, seed 148), 4× CPU slowdown and 200 edits. Cold launch always began with a real cut. The profiles used a 10 s cut, flapping at 2–10 s intervals for the 36 s drain schedule, or a weak link with a 400 ms round trip, 1% loss and 256 kbit/s per direction. The flap schedule and weak-link loss used seed 148. The proxy logged no forwarded requests during cold launch, four restores during flapping drain and ten lost virtual segments during weak drain.
+
+| Profile | First card (<2 s) | Saved lead (<1 s) | Waiting label (<200 ms) | Task with CRM offline code (≤200 ms) | Drain / window | Applied by deadline | Peak RSS |
+| --- | ---: | ---: | ---: | ---: | --- | ---: | ---: |
+| Weak | 5.245 s | 1.580 s | 1,069.0 ms | ≥1,079.065 ms | 111.713 s / 32 s, failed | 57/200 | 2.410 GiB |
+| Cut | 5.535 s | 1.969 s | 408.5 ms | ≥1,202.197 ms | 36.821 s / 38 s, passed | 200/200 | 2.202 GiB |
+| Flapping | 5.416 s | 1.922 s | 542.1 ms | ≥1,098.293 ms | 50.355 s / 51.78125 s, passed | 200/200 | 2.443 GiB |
+
+Each profile eventually applied all 200 edits and emptied the journal. Only weak missed its drain window. Peak resident memory (RSS) includes Chrome and its subprocesses and has no target.
+
+First-card time adds Chrome launch and navigation to the first card. It excludes trace setup and cleanup (`verified-stopwatch.log`: six checks passed). Weak and flapping recorded complete renderer task durations in all measured phases. Only cut lacked a complete renderer trace for opening the lead; its lead timing still failed. Script attribution remained incomplete in all three profiles, but each trace confirmed a task over 200 ms in which CRM offline code ran. The table gives lower bounds on the longest task with CRM offline code, not time spent in CRM code.
+
+To repeat, set `$odoo_python` to the Odoo Python executable, `$driver` to the private `focused.py` runner and `$evidence_dir` to a private output directory. From the checkout with the tested diff:
+
+```sh
+export PYTHONPATH="$PWD/addons/crm/tests/offline_gate"
+"$odoo_python" "$driver" S3 "$evidence_dir/closing-S3"
+"$odoo_python" "$driver" weak,cut,flapping "$evidence_dir/final-s4"
+```
+
+The private output holds `closing-S3/S3.json`, `final-s4/S4-{weak,cut,flapping}.json` and a `run.json` for each invocation. S3 target records are under `closing-S3/s3/`. S4 case records are in `s4/0001-S4-weak/`, `s4/0002-S4-cut/` and `s4/0003-S4-flapping/` under `final-s4/`. Each S4 case has `performance.json` for measured phases and traffic, `target.json` for database and modules, `commands.json` for the Odoo invocation and `browser.json` for Chrome options.
+
 ## Limits that need agreement
 
 - **Agreement 1 · Desktop write in flight.** A healthy desktop write that loses its reply is not queued. The result is uncertain; the rep should check the lead online.
@@ -1043,9 +1118,11 @@ After Load more, the DOM went from 80 to 160 cards in 457.7 ms. The one ordinary
 - **Agreement 5 · No desktop priming.** If a rep has never loaded a prerequisite list on desktop, that action may be unavailable at the first cut. A never-verified guard can also block intake on that outage.
 - **Agreement 6 · Revocation is not immediate offline.** A disconnected tab cannot learn about a server revocation. Revalidation withholds data on reconnect. If a lead stays visible and a related partner's access changes without a new signature, that saved detail needs its own refresh.
 - **Agreement 7 · Unwrapped desktop key window.** The plan allowed an extractable key until wrapping became possible. Current intake instead refuses new work until it can wrap the key. Any previous extractable recovery copy remains protected only by the profile, owner fence and server identity check until rewrapped.
-- **Agreement 8 · Healthy desktop costs.** The plan lists bundle bytes and marker reads, a one-time menu wait, idle writes, the worker update and background precache. The [connected menu path](#scoped-menu-reply-evidence) keeps the stock eager GET and saves a changed reply after showing it. A fresh healthy desktop can save the menus it needs for offline cold launch. Ordinary `offline` and `rpc` opens also make one Web Lock request when the browser supports it. In [December 29 P1](#december-29-p1), the first menu fetch and decode after upgrade took 39.7 ms in CRM and 73.5 ms in dependents. Desktop speed still failed in both configurations. Tabs with older assets do not take the cache lock.
+- **Agreement 8 · Healthy desktop costs.** The plan lists bundle bytes and marker reads, a one-time menu wait, idle writes, the worker update and background precache. The [connected menu path](#scoped-menu-reply-evidence) keeps the stock eager GET and saves a changed reply after showing it. A fresh healthy desktop binds its owner before publishing menus. The read key and CRM initialization normally wait until after the first view. The [P1 comparison](#december-31-p1) counted 34 unexpected storage events in CRM and 37 in dependents. The first menu fetch and decode after upgrade took 46.3 ms in CRM and 90.7 ms in dependents. Ordinary `offline` and `rpc` opens also make one Web Lock request when the browser supports it; tabs with older assets do not take it.
 
-- **Agreement 9 · Weak-link drain.** The [benchmark](#december-29-secondary-checks) took 111.17 s; 57 of 200 edits applied by the unchanged 32 s deadline. At a 400 ms round trip, 200 ordered serial sends need at least 80 s before browser or server work. Accept the limit or change the target or the ordering rule.
+- **Agreement 9 · Weak-link drain.** The [benchmark](#december-31-secondary-checks) took 116.74 s; 43 of 200 edits applied by the unchanged 32 s deadline. At a 400 ms round trip, 200 ordered serial sends need at least 80 s before browser or server work. Accept the limit or change the target or the ordering rule.
+
+- **Agreement 10 · Desktop speed.** The [interleaved diagnostics](#boot-and-board-speed-closing-diagnostics) separate inherited timing, branch timing and measurement noise. No slowdown is allowed: [P1 failed](#december-31-p1). The delivered code keeps the owner and menu checks on address-based lead openings.
 
 ### Device and remaining release limits
 
@@ -1053,5 +1130,40 @@ After Load more, the DOM went from 80 to 160 cards in 457.7 ms. The one ordinary
 - Insecure contexts and browsers without strict IndexedDB durability cannot accept protected work. Chrome 83, iOS/Safari 15 and Firefox 126 are durability baselines, not guarantees of the whole feature. Both worker scopes need one completed online warm. The scoped install warms `/scoped_app/crm` without storing unbound HTML. When the browser omits a distinct resulting client ID, the worker can bind the offline document using a grant. No physical iPhone was available for the check.
 - Anyone with access to the active browser profile can reach that owner's saved copy. On iPhone the Home Screen app uses different storage from Safari. A browser-reported strict commit and process-kill tests do not prove survival of hardware failure or arbitrary power loss.
 - A tag picked offline uses the default color on the open form until the rep reopens it. The color does not affect the saved change.
-- [Physical installation](#f6--install-and-launch-on-devices-protocol) still needs Android Chrome and iPhone Safari over HTTPS. [F10 contrast](#december-29-further-checks) still needs a native dark build. [F11](#f11--observability-local-proof) proves local signals, not production deployment.
+- [Physical installation](#f6--install-and-launch-on-devices-protocol) still needs Android Chrome and iPhone Safari over HTTPS. [F10 contrast](#december-31-further-checks) still needs a native dark build. [F11](#f11--observability-local-proof) proves local signals, not production deployment.
 - The [assigned-base file comparison](offline_pull_request.md#current-feature-scope-and-index-history) still exceeds the plan. It is not the staged audit, which needs the exact delivery index and its matching reviewer record. Rerun any acceptance check affected by later code changes. Keep raw evidence outside the checkout.
+
+## Cold-stage benchmark follow-up
+
+The first-card, lead and long-task targets remain unmet. The [December 31 run](#december-31-secondary-checks) met the waiting-label target on cut only. Most of the extra time in the earlier cold-start diagnostic came from DevTools, not Odoo startup. Copying DevTools response bodies added about 1.9 s. Stack capture added about 0.35 s by making V8 parse the bundle again. In a later comparison, the renderer trace added a median 583 ms to the first card. The gate now uses an untraced pass for timing and a separate traced pass for long tasks. It does not subtract estimated overhead or change the targets.
+
+On the same 375×667 touch profile with 4× CPU slowdown and 10,000 leads, the exact pin ran online on a healthy link. These figures give context only; they waive none of the S4 targets.
+
+| Exact pin measure | Median (ms) | Range across five runs (ms) |
+| --- | ---: | ---: |
+| First Pipeline card with a warm HTTP cache | 5,096 | 5,008–5,238 |
+| Tap a lead to its first message | 1,359 | 1,267–1,583 |
+| Save to the painted saved state | 217 | 216–248 |
+
+A connected branch sample reached the first card in 2,624 ms. Saving online is not the same as showing a waiting label offline.
+
+**Earlier cold-only check: failed.** The saved Pipeline opened, but all three samples missed the first-card target of under 2,000 ms. The run tested parent `a8e642f2d93` plus the four working-tree source blobs in the [PR hunk trace](offline_pull_request.md#cold-stage-benchmark-follow-up).
+
+| S4 preset | First saved card (ms) | `DOMContentLoaded` from navigation (ms) | Private result |
+| --- | ---: | ---: | --- |
+| Cut | 5,281 | 2,886 | `s4-consolidation/cut.json` |
+| Flapping | 5,295 | 2,859 | `s4-consolidation/flapping.json` |
+| Weak | 5,103 | 2,752 | `s4-consolidation/weak.json` |
+
+Each sample used a fresh restore of the large `gate` fixture: seed 148, 10,000 leads and 29 installed modules. Headless Chrome for Testing 152.0.7977.82 used a 375×667 touch viewport at 4× CPU slowdown. The driver saved lead history and the Kanban online before closing Chrome.
+
+`check_s4_cold.py` called the original [`_s4_cold_pipeline`](../tests/offline_gate/scenarios.py). The helper cut the real TCP proxy and started the first-card timer before relaunching Chrome. It then navigated to `/odoo/crm` in the same profile and waited for a saved card. `DOMContentLoaded` is a separate timing from navigation. The proxy stayed cut for the cold stage in all three presets; the run did not exercise weak or flapping traffic, the other S4 stages, or the release gate.
+
+Equivalent driver invocation from the source root, with local paths replaced by variables:
+
+```sh
+PYTHONPATH="$PWD/addons/crm/tests/offline_gate:$PWD" \
+    "$odoo_python" "$scratch/check_s4_cold.py" "$scratch/s4-consolidation" weak flapping cut
+```
+
+The raw evidence stays outside the checkout. `s4-consolidation.log` records the three cold timings. Under `s4-consolidation/fixture/`, see `0003-S4-cold-cut`, `0002-S4-cold-flapping` and `0001-S4-cold-weak`. Each case has `browser.json` for both launches, `target.json` for the restored database and module list, and `commands.json` for the server invocation. Odoo ran with `--skip-auto-install --workers 0 --max-cron-threads 0 --db_maxconn=16`.

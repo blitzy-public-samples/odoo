@@ -41,6 +41,10 @@
         <CrmFormStatusIndicator t-props="this.props.getIndicatorProps()"/>
     </t>
 
+    <t t-name="crm.PhoneFormOfflineStatus">
+        <CrmOfflineStatus t-if="this.shouldMount()" t-props="this.props"/>
+    </t>
+
     <t t-name="crm.FormView" t-inherit="web.FormView" t-inherit-mode="primary">
         <xpath expr="//Layout" position="before">
             <t t-set="offlineLeadHelper" t-value="this.getOfflineLeadHelper()"/>
@@ -68,7 +72,9 @@
             <CrmFormSaveIndicator getIndicatorProps="this.statusIndicator.props"/>
         </xpath>
         <xpath expr="//Layout/t[@t-set-slot='control-panel-status-indicator']" position="inside">
-            <CrmOfflineStatus t-if="this.shouldMountCrmOfflineStatus()"
+            <CrmPhoneFormOfflineStatus t-if="this.model.crmOffline?.isPhoneOrApp()"
+                                       leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
+            <CrmOfflineStatus t-elif="this.shouldMountCrmOfflineStatus()"
                               leadId="!offlineLeadHelper and this.model.root.resId || undefined" fields="this.model.root.fields"/>
         </xpath>
         <xpath expr="//Layout/t[@t-component='this.props.Renderer'][@archInfo='this.archInfo']" position="replace">

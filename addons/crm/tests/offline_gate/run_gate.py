@@ -111,6 +111,7 @@ from scenarios import (
     _require_no_primary_write,
     _s2_effect_counts,
     _S2Action,
+    _s4_long_tasks,
     _show_all_pipeline,
     _Ui,
     _verify_batch_effects,
@@ -1112,7 +1113,20 @@ def _p1_collect(fixtures, preset, kind, collect):
 def _p1_install_menu_probe(chrome):
     chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': '''(() => {
         const record = window.__crmGateMenu = { reads: [], versionReads: [], writes: [], fetches: [],
-            timeOrigin: performance.timeOrigin };
+            writeTransactions: 0, readinessRequests: 0, timeOrigin: performance.timeOrigin };
+        const readyRequests = new WeakSet();
+        const open = XMLHttpRequest.prototype.open;
+        XMLHttpRequest.prototype.open = function (method, input, ...args) {
+            const url = new URL(input, location.href);
+            readyRequests.delete(this);
+            if (url.origin === location.origin && url.pathname === "/crm/offline/ready") readyRequests.add(this);
+            return open.call(this, method, input, ...args);
+        };
+        const send = XMLHttpRequest.prototype.send;
+        XMLHttpRequest.prototype.send = function (...args) {
+            if (readyRequests.has(this)) record.readinessRequests++;
+            return send.apply(this, args);
+        };
         const get = IDBObjectStore.prototype.get;
         IDBObjectStore.prototype.get = function (...args) {
             const start = performance.now();
@@ -1135,24 +1149,66 @@ def _p1_install_menu_probe(chrome):
             }
             return request;
         };
+        let decodedPayload;
+        const transactions = new WeakMap();
+        const committedStamps = [];
+        const transaction = IDBDatabase.prototype.transaction;
+        IDBDatabase.prototype.transaction = function (...args) {
+            const tx = transaction.apply(this, args);
+            if (this.name === "webclient_menu" && tx.mode === "readwrite" && tx.objectStoreNames.contains("menu")) {
+                record.writeTransactions++;
+                const payloads = new Map();
+                const stamps = new Map();
+                transactions.set(tx, { payloads, stamps });
+                tx.addEventListener("complete", event => {
+                    if (!event.isTrusted) return;
+                    const [key, matches] = payloads.size === 1 ? payloads.entries().next().value : [null, false];
+                    const value = stamps.get(key);
+                    const scoped = tx.objectStoreNames.length === 2 && value?.ownerVerified === true;
+                    committedStamps.push(scoped ? { key, value } : null);
+                    record.writes.push({ end: performance.now(), matches, scoped });
+                });
+            }
+            return tx;
+        };
         const put = IDBObjectStore.prototype.put;
-        IDBObjectStore.prototype.put = function (...args) {
-            const request = put.apply(this, args);
-            if (this.name === "menu" && this.transaction.db.name === "webclient_menu") {
-                this.transaction.addEventListener("complete", () => record.writes.push(performance.now()),
-                    { once: true });
+        IDBObjectStore.prototype.put = function (value, key) {
+            const request = put.apply(this, arguments);
+            const observed = transactions.get(this.transaction);
+            if (observed && this.name === "__DBVersion__" && key !== "__version__") {
+                observed.stamps.set(key, value);
+            } else if (observed && this.name === "menu") {
+                observed.payloads.set(key, typeof value === "string" && value === decodedPayload);
             }
             return request;
         };
-        const nativeMenus = new WeakSet();
+        window.__crmGateMenuRow = async () => {
+            const modules = odoo.loader.modules;
+            const session = modules.get("@web/session").session;
+            const scope = modules.get("@web/core/offline/offline_scope");
+            const owner = await scope.getActiveOwner();
+            if (owner?.state !== "active" || owner.db !== session.db ||
+                owner.uid !== modules.get("@web/core/user").user.userId) return false;
+            const debug = Boolean(odoo.debug);
+            const key = scope.serializeOfflineMenuKey(debug, owner);
+            if (committedStamps.some(stamp => stamp?.key !== key || stamp.value.epoch !== owner.epoch ||
+                stamp.value.registryHash !== session.registry_hash)) return false;
+            const { payload } = await scope.readOfflineMenuCache(debug, owner);
+            return typeof payload === "string" && payload === decodedPayload;
+        };
+        const nativeMenus = new WeakMap();
         const fetch = window.fetch;
         window.fetch = function (input, options) {
             const request = fetch.apply(this, arguments);
             if (typeof input === "string" && (options?.method ?? "GET") === "GET") {
                 const url = new URL(input, location.href);
                 if (url.origin === location.origin && url.pathname === "/web/webclient/load_menus") {
+                    const noStore = options?.cache === "no-store";
+                    const ownerHeader = new Headers(options?.headers).has("X-Odoo-Menu-Owner");
                     request.then(response => {
-                        if (!response.redirected && response.url === url.href) nativeMenus.add(response);
+                        if (!response.redirected && response.url === url.href) {
+                            nativeMenus.set(response, { noStore, ownerHeader });
+                        }
                     }, () => {});
                 }
             }
@@ -1161,11 +1217,16 @@ def _p1_install_menu_probe(chrome):
         const json = Response.prototype.json;
         Response.prototype.json = function (...args) {
             const result = json.apply(this, args);
-            if (nativeMenus.has(this)) {
-                result.then(() => record.fetches.push({
-                    end: performance.now(), status: this.status,
-                    ownerHeader: this.headers.has("X-Odoo-Menu-Owner"),
-                }), () => {});
+            const nativeMenu = nativeMenus.get(this);
+            if (nativeMenu) {
+                result.then(menus => {
+                    if (Array.isArray(menus?.root?.children)) decodedPayload = JSON.stringify(menus);
+                    record.fetches.push({
+                        end: performance.now(), status: this.status, noStore: nativeMenu.noStore &&
+                            (this.headers.get("Cache-Control") ?? "").split(",").some(value => value.trim() === "no-store"),
+                        ownerHeader: nativeMenu.ownerHeader || this.headers.has("X-Odoo-Menu-Owner"),
+                    });
+                }, () => {});
             }
             return result;
         };
@@ -1228,15 +1289,71 @@ def _p1_menu_timing(ui):
     })()''')
 
 
+@contextmanager
+def _p1_watch_warm_menu(ui):
+    script = ui.chrome._page_call('Page.addScriptToEvaluateOnNewDocument', {'source': r'''(() => {
+        const record = window.__crmGateMenu;
+        window.__crmGateObserveWarmMenu = (refresh, pendingSave) => {
+            refresh.then(async () => {
+                await pendingSave();
+                record.warmRefresh = { end: performance.now() };
+            }).catch(() => { record.warmRefresh = { error: "The warm refresh rejected." }; });
+            return refresh;
+        };
+        function onAssignment(target, name, wrap) {
+            Object.defineProperty(target, name, {
+                configurable: true,
+                set(value) {
+                    Object.defineProperty(target, name, {
+                        value: wrap(value), configurable: true, enumerable: true, writable: true,
+                    });
+                },
+            });
+        }
+        onAssignment(window, "odoo", odoo => {
+            onAssignment(odoo, "define", define => function (name, deps, factory, ...args) {
+                if (name === "@web/webclient/menus/menu_service") {
+                    odoo.define = define;
+                    const source = factory.toString();
+                    const call = /\bvoid\s+(updateMenus\(\{\s*cache\s*\}\))(?=\.catch\()/;
+                    if (call.test(source)) {
+                        const observed = source.replace(call,
+                            "void window.__crmGateObserveWarmMenu($1, () => menuSave?.done)");
+                        factory = new Function(`return (${observed});`)();
+                    } else {
+                        record.warmRefresh = { error: "The warm refresh call was not found." };
+                    }
+                }
+                return define.call(this, name, deps, factory, ...args);
+            });
+            return odoo;
+        });
+    })()'''}, target=ui.tab)
+    try:
+        yield
+    finally:
+        ui.chrome._page_call('Page.removeScriptToEvaluateOnNewDocument', script, target=ui.tab)
+
+
+def _p1_native_menu(ui, boot):
+    timing = _p1_menu_timing(ui)
+    row_matches = ui.evaluate('window.__crmGateMenuRow()')
+    record = ui.evaluate('window.__crmGateMenu')
+    _write(ui.target.directory / f'{boot}-menu-events.json', record | {'network': timing, 'rowMatches': row_matches})
+    _require(len(timing) == len(record['fetches']) == 1 and timing[0]['status'] == 200
+             and record['fetches'][0]['status'] == 200 and record['fetches'][0]['noStore']
+             and not record['fetches'][0]['ownerHeader'],
+             'Desktop did not decode exactly one native menu GET (HTTP 200, no-store, no owner header).')
+    _require(not record['readinessRequests'], 'Healthy desktop requested CRM readiness.')
+    _require(row_matches, 'The stored desktop menu row did not match the decoded native reply and active owner.')
+    return record, timing
+
+
 def _p1_menu_costs(ui):
     render = ui.wait('window.__crmGateMenu?.pipelineRendered')
-    saved = ui.wait('window.__crmGateMenu?.writes[0]')
-    timing = _p1_menu_timing(ui)
-    record = ui.evaluate('window.__crmGateMenu')
-    _write(ui.target.directory / 'upgrade-menu-events.json', record | {'network': timing})
-    _require(len(timing) == len(record['fetches']) == 1 and timing[0]['status'] == 200
-             and record['fetches'][0]['status'] == 200 and not record['fetches'][0]['ownerHeader'],
-             'The upgraded boot did not decode exactly one native menu GET (HTTP 200, no owner header).')
+    write = ui.wait('window.__crmGateMenu?.writes[0]')
+    saved = write['end']
+    record, timing = _p1_native_menu(ui, 'upgrade')
     decoded = record['fetches'][0]['end']
     _require(timing[0]['end'] <= decoded <= render,
              'The native menu reply did not decode before the pipeline rendered.')
@@ -1246,17 +1363,21 @@ def _p1_menu_costs(ui):
     version = version_reads[0]
     _require(not any(row['start'] <= saved for row in record['reads']),
              'The upgraded boot read a stale menu row before saving.')
-    _require(len(record['writes']) == 1 and decoded <= saved,
-             'The upgraded boot did not commit one menu write after decoding the native reply.')
-    ui.pipeline()
+    _require(record['writeTransactions'] == len(record['writes']) == 1
+             and write['matches'] and write['scoped'] and decoded <= saved,
+             'The upgraded boot did not commit one scoped menu write after decoding the native reply.')
+    with _p1_watch_warm_menu(ui):
+        ui.pipeline()
     hit = ui.wait(f"window.__crmGateMenu?.timeOrigin !== {record['timeOrigin']} && "
                   'window.__crmGateMenu?.pipelineRendered && window.__crmGateMenu.reads.find(read => read.hit)')
-    warm_timing = _p1_menu_timing(ui)
-    warm = ui.evaluate('window.__crmGateMenu')
-    _write(ui.target.directory / 'warm-menu-events.json', warm | {'network': warm_timing})
-    _require(len(warm_timing) == len(warm['fetches']) == 1 and warm_timing[0]['status'] == 200
-             and warm['fetches'][0]['status'] == 200 and not warm['fetches'][0]['ownerHeader'],
-             'The warm boot did not decode exactly one native menu GET (HTTP 200, no owner header).')
+    try:
+        refresh = ui.wait('window.__crmGateMenu?.warmRefresh')
+    except TimeoutError as error:
+        message = 'The warm native menu refresh did not settle.'
+        raise TimeoutError(message) from error
+    _require('end' in refresh, refresh.get('error'))
+    warm, _ = _p1_native_menu(ui, 'warm')
+    _require(not warm['writeTransactions'] and not warm['writes'], 'The warm boot rewrote an unchanged scoped menu row.')
     return {'changed_menu_fence_ms': saved - version['start'],
             'first_upgrade_menu_ms': decoded - timing[0]['start'], 'warm_menu': hit,
             'upgrade_menu': record | {'network': timing, 'write_committed_ms': saved,
@@ -1674,6 +1795,89 @@ def _test_sms_refusals(target):
     }}
 
 
+def _test_isolated_chatter(target):
+    observer = target.observer
+    modules = observer.installed_modules()
+    _require('crm_sms' not in modules, 'Chatter commits need the isolated fixture without the CRM SMS add-on.')
+    opener, uid = _authenticated(target)
+    owner = f'{target.database.name}:{uid}'
+    status, report = _json_rpc(opener, target.origin, '/crm/offline/ready', {'owner': owner})
+    ready = report.get('result', {})
+    _require(status == 200 and ready.get('ready') is True and observer.readiness()['ready'],
+             'The isolated fixture did not report a ready guard with both committed tables.')
+    records = target.database.records
+    leads = records['leads']
+    activity_id = records['activities']['activity']
+    author = observer.user_partner(uid)
+    context = {'allowed_company_ids': records['companies'][:2]}
+    note, feedback = 'Offline Gate text note', 'Offline Gate activity feedback'
+    actions = (
+        ('text_note', leads['note'], note, '/crm/offline/message_post', {
+            'thread_model': 'crm.lead', 'thread_id': leads['note'], 'context': context,
+            'post_data': {'subtype_xmlid': 'mail.mt_note', 'body': note},
+        }),
+        ('activity_feedback', leads['activity'], feedback, '/crm/offline/call_kw/mail.activity/action_feedback', {
+            'model': 'mail.activity', 'method': 'action_feedback', 'args': [[activity_id]],
+            'kwargs': {'context': context, 'feedback': feedback},
+        }),
+    )
+    cases = {}
+    for name, lead_id, text, route, params in actions:
+        marks_done = name == 'activity_feedback'
+        sample = partial(observer.business_snapshot, [lead_id])
+        before = sample()
+        if marks_done:
+            initial = next((row for row in before['rows']['mail_activity'] if row['id'] == activity_id), None)
+            _require(initial and initial['active'] is True and not initial['date_done']
+                     and initial['res_id'] == lead_id and initial['user_id'] == uid,
+                     'The fixture activity is not open and assigned to the signed-in user.')
+        envelope = _guard_envelope(target, uid, ready['registry_hash']) | {'intake': 'offline'}
+        key = envelope['op']
+        status, reply = _json_rpc(opener, target.origin, route, params | {'offline': envelope})
+        result = reply.get('result')
+        message_id = result.get('message_id') if isinstance(result, dict) and not marks_done else result
+        _require(status == 200 and 'error' not in reply and type(message_id) is int and message_id > 0,
+                 f'{name} did not return a new message ID.')
+        committed = sample()
+        old_ids = {row['id'] for row in before['rows']['mail_message']}
+        messages = [row for row in committed['rows']['mail_message'] if row['id'] not in old_ids]
+        _require(len(messages) == 1 and len(committed['rows']['mail_message']) == len(old_ids) + 1,
+                 f'{name} did not add exactly one committed message.')
+        message = messages[0]
+        _require(message['id'] == message_id and message['author_id'] == author and message['res_id'] == lead_id
+                 and text in (message['body'] or ''), f'{name} committed the wrong message, author, or text.')
+        if marks_done:
+            terminal = next((row for row in committed['rows']['mail_activity'] if row['id'] == activity_id), None)
+            _require(terminal and terminal['active'] is False and terminal['date_done']
+                     and terminal['feedback'] == feedback and message['mail_activity_type_id'] == initial['activity_type_id'],
+                     'The activity did not commit as done with its feedback.')
+        ids = {'mail.message': [message_id]}
+        rows = observer.ledger(keys=[key])
+        _require(len(rows) == 1 and rows[0]['user_id'] == uid and rows[0]['journal'] == envelope['journal']
+                 and rows[0]['sequence'] == envelope['seq'] and rows[0]['outcome'] == 'applied'
+                 and rows[0]['res_ids'] == ids and rows[0]['duplicate_count'] == 0,
+                 f'{name} did not commit one applied ledger row for its message.')
+        deliveries = target.fixtures.webhook.count
+        trace = envelope['trace'] | {'span_id': uuid4().hex[:16]}
+        status, reply = _json_rpc(opener, target.origin, route, params | {'offline': envelope | {'resend': True, 'trace': trace}})
+        _require(status == 200 and 'error' not in reply
+                 and reply.get('result') == {'offline_applied': {'key': key, 'res_ids': ids, 'withheld': False}},
+                 f'{name} did not return the same-key receipt for its committed message.')
+        replayed = observer.ledger(keys=[key])
+        _require(len(replayed) == 1 and replayed[0]['duplicate_count'] == 1 and replayed[0]['last_duplicate_date']
+                 and all(replayed[0][field] == rows[0][field]
+                         for field in ('id', 'user_id', 'journal', 'sequence', 'outcome', 'res_ids')),
+                 f'{name} did not record one duplicate on the original ledger row.')
+        _require(sample() == committed and target.fixtures.webhook.count == deliveries,
+                 f'{name} replay changed committed business state or triggered a webhook.')
+        cases[name] = {'committed_operations': len(rows), 'committed_messages': len(messages), 'author_verified': True,
+                       'same_key_receipts': 1, 'committed_duplicates': replayed[0]['duplicate_count'],
+                       'business_unchanged_on_replay': True}
+        if marks_done:
+            cases[name]['activity_done_with_feedback'] = True
+    return {'verdict': 'passed', 'stock_sms_installed': 'sms' in modules, 'crm_sms_installed': False, 'cases': cases}
+
+
 def _checkpoint_guard(runtime, fixtures, dump, label, check, *, branch=True, upgrade=False):
     database = runtime.restore(fixtures, dump)
     try:
@@ -1831,7 +2035,7 @@ async def _checkpoint_b(runtime, fixtures, isolated_dump, mixed_dump, report):
         'mobile_and_desktop_tests': (isolated_dump, 'b', _B),
         'sms_browser_test': (mixed_dump, 'b-sms', (_B_SMS,)),
     }
-    results = dict.fromkeys((*native, 'phone', 'desktop', 'sms_refusals'),
+    results = dict.fromkeys((*native, 'phone', 'desktop', 'sms_refusals', 'isolated_chatter'),
                             _blocked('This checkpoint check has not started.'))
     for name, (dump, label, selectors) in native.items():
         if runtime.native_browser is None:
@@ -1841,6 +2045,8 @@ async def _checkpoint_b(runtime, fixtures, isolated_dump, mixed_dump, report):
             report(results)
     await _record_check(results, 'sms_refusals', lambda: _owned_thread(
         _checkpoint_guard, runtime, fixtures, mixed_dump, 'checkpoint-b-sms', _test_sms_refusals, upgrade=True), report)
+    await _record_check(results, 'isolated_chatter', lambda: _owned_thread(
+        _checkpoint_guard, runtime, fixtures, isolated_dump, 'checkpoint-b-chatter', _test_isolated_chatter, upgrade=True), report)
     if runtime.browser is not None:
         results.update(phone=runtime.browser, desktop=runtime.browser)
         return _group(results)
@@ -2160,17 +2366,25 @@ def _s4_provider(runtime, fixtures):
         if scale is None:
             scale = asyncio.create_task(seed())
         dump = await scale
-        database = await _restore_fixture(runtime.restore, fixtures, dump)
-        try:
-            target = runtime.target(fixtures, database, f'S4-{profile}')
-            async with runtime.linked_browser(target, viewport):
-                evidence = await measure_s4_profile(target, profile=profile, options=options, viewport=viewport,
-                                                    leads=leads, entries=entries, window=window)
-                path = target.directory / 'performance.json'
-                _write(path, evidence)
-                return evidence | {'artifact': str(path)}
-        finally:
-            await _owned_thread(runtime.release, fixtures, database)
+
+        async def measure(label, workloads=None):
+            database = await _restore_fixture(runtime.restore, fixtures, dump)
+            try:
+                target = runtime.target(fixtures, database, label)
+                async with runtime.linked_browser(target, viewport):
+                    evidence = await measure_s4_profile(target, profile=profile, options=options, viewport=viewport,
+                                                        leads=leads, entries=entries, window=window, workloads=workloads)
+                    path = target.directory / 'performance.json'
+                    _write(path, evidence)
+                    return evidence, path
+            finally:
+                await _owned_thread(runtime.release, fixtures, database)
+
+        evidence, path = await measure(f'S4-{profile}')
+        traced, trace_path = await measure(f'S4-{profile}-trace', workloads={})
+        evidence.update(_s4_long_tasks(traced['workloads']), trace_replay=str(trace_path))
+        _write(path, evidence)
+        return evidence | {'artifact': str(path)}
 
     return probe
 

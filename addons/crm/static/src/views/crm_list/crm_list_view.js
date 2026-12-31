@@ -253,6 +253,24 @@ class CrmListModel extends BaseModel {
                 void this.reloadCurrentList(token, { revalidated: true });
             }
         });
+        this.listSettlement = signal(null);
+        useListener(this.env.bus, "CRM_OFFLINE:LEADS_SETTLED", ({ detail }) => {
+            if (!detail.appliedOnFirstAttempt) {
+                this.queueListSettlement(detail.ids);
+            }
+        });
+        onWillDestroy(
+            effect(() => {
+                const settlement = this.listSettlement();
+                if (
+                    settlement &&
+                    (!this.isListSettlementCurrent(settlement) ||
+                        !this.hasListDraft(settlement.root))
+                ) {
+                    untrack(() => void this.flushListSettlement(settlement));
+                }
+            })
+        );
         let { readRevision } = crmOffline.state;
         let degraded = crmOffline.isDegraded();
         onWillDestroy(
@@ -311,7 +329,12 @@ class CrmListModel extends BaseModel {
             }
             const update = token.rootUpdate;
             if (update) {
-                if (!revalidated || !this.canResumeUpdate(update) || !this.isUpdateTarget(update)) {
+                if (
+                    update.options?.settlement ||
+                    !revalidated ||
+                    !this.canResumeUpdate(update) ||
+                    !this.isUpdateTarget(update)
+                ) {
                     return;
                 }
                 await this.updateListRoot(this.root.config, update.patch, update.options, token);
@@ -323,6 +346,103 @@ class CrmListModel extends BaseModel {
                 this.notify();
             }
         });
+    }
+
+    hasListDraft(root) {
+        return root.records.some((record) => record.isInEdition || record.dirty);
+    }
+
+    isListSettlementCurrent({ root, token, generation, scope }) {
+        const crm = this.crmOffline;
+        return (
+            root === this.root &&
+            generation === crm.generation &&
+            scope === crm.savedPipelineScope() &&
+            this.mayPublish(token) &&
+            !this.listReadonly() &&
+            !this.useSampleModel
+        );
+    }
+
+    queueListSettlement(ids) {
+        const { root, crmLoad: token, crmOffline } = this;
+        const scope = crmOffline.savedPipelineScope();
+        const { generation } = crmOffline;
+        if (!this.isReady() || !this.isListSettlementCurrent({ root, token, generation, scope })) {
+            return;
+        }
+        const visibleIds = root.records.map(({ resId }) => resId).filter((id) => ids.includes(id));
+        if (!visibleIds.length) {
+            return;
+        }
+        let settlement = this.listSettlement();
+        if (!settlement || !this.isListSettlementCurrent(settlement)) {
+            settlement = { root, token, generation, scope, ids: new Set(), running: false };
+            this.listSettlement.set(settlement);
+        }
+        visibleIds.forEach((id) => settlement.ids.add(id));
+        void this.flushListSettlement(settlement);
+    }
+
+    async flushListSettlement(settlement) {
+        if (settlement !== this.listSettlement()) {
+            return;
+        }
+        if (!this.isListSettlementCurrent(settlement)) {
+            this.listSettlement.set(null);
+            return;
+        }
+        const { root, token, ids } = settlement;
+        if (settlement.running || this.hasListDraft(root)) {
+            return;
+        }
+        settlement.running = true;
+        try {
+            if (token.pending) {
+                await token.completion;
+            }
+            await this.mutex.exec(async () => {
+                if (!this.isListSettlementCurrent(settlement) || this.hasListDraft(root)) {
+                    return;
+                }
+                const targets = new Set(ids);
+                ids.clear();
+                if (!root.records.some(({ resId }) => targets.has(resId))) {
+                    return;
+                }
+                await this.updateListRoot(
+                    root.config,
+                    {},
+                    {
+                        settlement,
+                        deferSettlement: () => targets.forEach((id) => ids.add(id)),
+                        commit: (data) => {
+                            const selected = new Set(
+                                root.isDomainSelected
+                                    ? []
+                                    : root.selection.map(({ resId }) => resId)
+                            );
+                            root._setData(data);
+                            for (const record of root.records) {
+                                if (selected.has(record.resId)) {
+                                    record._toggleSelection(true);
+                                }
+                            }
+                            this.notify();
+                        },
+                    }
+                );
+            });
+        } finally {
+            settlement.running = false;
+            if (settlement === this.listSettlement()) {
+                if (!ids.size || !this.isListSettlementCurrent(settlement)) {
+                    this.listSettlement.set(null);
+                } else if (!this.hasListDraft(root)) {
+                    void this.flushListSettlement(settlement);
+                }
+            }
+        }
     }
 
     isUpdateTarget({ rootId, loadId }) {
@@ -457,9 +577,16 @@ class CrmListModel extends BaseModel {
         token.diskData = new Map();
         this.crmReloadingList = null;
         token.firstLoad = !this.isReady();
-        token.checkedScope = crm.checkingPipelineScope || Boolean(reloading && !crm.isDegraded());
+        token.checkedScope =
+            crm.checkingPipelineScope ||
+            Boolean(reloading && !crm.isDegraded()) ||
+            Boolean(update?.request.options?.settlement);
         token.onlinePreview = canPreviewCrmPipeline(crm, token);
         this.rootLoads.set(config, token);
+        const settlement = update?.request.options?.settlement;
+        if (settlement) {
+            settlement.token = token;
+        }
         this.readState.load = token;
         if (update) {
             const { context, countLimit, domain, groupBy, limit, offset, orderBy } = config;
@@ -651,8 +778,13 @@ class CrmListModel extends BaseModel {
                 if (
                     token?.rootUpdate !== request ||
                     !this.mayPublishListPage(staged, token) ||
-                    !this.isUpdateTarget(request)
+                    !this.isUpdateTarget(request) ||
+                    (options?.settlement && !this.isListSettlementCurrent(options.settlement))
                 ) {
+                    throw retiredLoad;
+                }
+                if (options?.settlement && this.hasListDraft(this.root)) {
+                    options.deferSettlement();
                     throw retiredLoad;
                 }
                 Object.assign(config, staged);

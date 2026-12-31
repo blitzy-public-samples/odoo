@@ -338,15 +338,24 @@ async function openSavedPipelineLead(
     if (!isCurrent()) {
         return;
     }
-    const snapshot = await crm.readSaved("getLead", [leadId]);
-    if (!isCurrent()) {
-        return;
-    }
-    if (!snapshot?.data?.records.some(({ id }) => id === leadId)) {
+    const membership = crm.hasSavedLeadSnapshot(leadId, crm.loads.get("view")).then((saved) => {
+        if (!isCurrent()) {
+            return false;
+        }
+        if (saved) {
+            return true;
+        }
         crm.announce("missing_lead");
-        return;
-    }
-    const props = await readSavedPipelineProps(crm, description, route, "form", isCurrent);
+        return false;
+    });
+    const props = await readSavedPipelineProps(
+        crm,
+        description,
+        route,
+        "form",
+        isCurrent,
+        membership
+    );
     if (!isCurrent()) {
         return;
     }
@@ -408,29 +417,36 @@ async function openSavedPipelineLead(
     }
 }
 
-async function readSavedPipelineProps(crm, description, route, type, isCurrent) {
+async function readSavedPipelineProps(crm, description, route, type, isCurrent, snapshotReady) {
     if (!isCurrent()) {
+        await snapshotReady;
         return;
     }
     const { owner, viewSelection } = route;
     const readView = savedCrmPipelineViewReader({ ...route, isCurrent });
+    const stop = viewSelection && setRPCDiskViewRead(readView);
     let loading;
-    let result;
+    let failure;
     try {
-        const stop = viewSelection && setRPCDiskViewRead(readView);
-        try {
-            loading = crm.loadPipelineViews(description, viewSelection ? undefined : readView);
-        } finally {
-            stop?.();
-        }
-        result = await loading;
+        loading = crm
+            .loadPipelineViews(description, viewSelection ? undefined : readView)
+            .catch((error) => {
+                failure = error;
+            });
     } catch (error) {
-        if (!(error instanceof ConnectionLostError)) {
-            throw error;
-        }
+        failure = error;
+    } finally {
+        stop?.();
     }
+    if (snapshotReady && !(await snapshotReady)) {
+        return;
+    }
+    const result = await loading;
     if (!(isCurrent() && (await isOwnerActive(owner)) && isCurrent())) {
         return;
+    }
+    if (failure && !(failure instanceof ConnectionLostError)) {
+        throw failure;
     }
     if (!loading && !viewSelection) {
         return false;
@@ -817,14 +833,14 @@ async function checkCrmOfflineBoot({
         return false;
     }
     const options = { isCurrent };
-    const [readiness, latest, readKey] = await Promise.all([
-        store.getReadiness({ registryHash, scope, generation, resources }, options),
-        store.getPipeline(null, options),
+    const [bootState, readKey] = await Promise.all([
+        store.getBootState({ registryHash, scope, generation, resources }, options),
         getReadKey(),
     ]);
-    if (!readiness || !latest || !readKey || !isCurrent()) {
+    if (!bootState || !readKey || !isCurrent()) {
         return false;
     }
+    const { readiness, pipeline: latest } = bootState;
     const handoff = prepareRPCDiskHandoff(registryHash);
     const proof = await verifyPipelineBoot(readiness, latest, companies, registryHash, readKey);
     if (!proof || !isCurrent()) {

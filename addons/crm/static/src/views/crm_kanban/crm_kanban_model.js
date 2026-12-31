@@ -1,4 +1,13 @@
-import { computed, effect as observe, onWillDestroy, signal, toRaw, useListener } from "@odoo/owl";
+import {
+    computed,
+    effect as observe,
+    onWillDestroy,
+    proxy,
+    signal,
+    toRaw,
+    untrack,
+    useListener,
+} from "@odoo/owl";
 import { CrmQueuedError, makeCrmKeyedOrm, submitCrmOperation } from "@crm/offline/crm_keyed_orm";
 import {
     CRM_OFFLINE_ACTIONS as A,
@@ -31,7 +40,7 @@ import {
     OfflineUnavailableError,
 } from "@web/core/offline/offline_plugin";
 import { user } from "@web/core/user";
-import { deepEqual } from "@web/core/utils/objects";
+import { deepEqual, omit, pick } from "@web/core/utils/objects";
 import { FetchRecordError } from "@web/model/relational_model/errors";
 import { RelationalModel } from "@web/model/relational_model/relational_model";
 import {
@@ -121,6 +130,7 @@ export class CrmKanbanModel extends RelationalModel {
         this.crmRootLoad = signal(null);
         this.crmRecoveryProjection = signal(null);
         this.crmRootLoads = new WeakMap();
+        this.crmProjection = [];
         this.orm = makeCrmKeyedOrm(this.orm, this, { crmOffline });
         const rpc = this.orm.rpc;
         this.orm.rpc = (url, params, settings) => {
@@ -164,43 +174,21 @@ export class CrmKanbanModel extends RelationalModel {
                 ? rpcWithReadScope(send, url, params, settings, token.isCurrentRead)
                 : send(url, params, settings);
         };
-        useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => {
-            const token = this.crmLoad;
-            void this.mutex.getUnlockedDef().then(async () => {
-                if (token?.pending && token.held() && this._canRefreshCrmLoad(token)) {
-                    await token.completion;
-                }
-                if (
-                    token &&
-                    token === this.crmLoad &&
-                    this.crmIsAlive() &&
-                    !this.orm.isSample &&
-                    crmOffline.canCapture() &&
-                    token.presentation() !== "pipeline_access_denied" &&
-                    (token.readFailed ||
-                        (token.held() && !token.rendered) ||
-                        !this._canRefreshCrmLoad(token))
-                ) {
-                    this.crmReloadAfterRevalidation = token;
-                    const reload = this.load(token.searchParams);
-                    token.followReplacement?.(reload);
-                    await reload;
-                    if (this.crmIsAlive()) {
-                        this.notify();
-                    }
-                }
-                this._publishCrmPipeline();
-            });
-        });
+        useListener(this.env.bus, "CRM_OFFLINE:REVALIDATED", () => void this._recoverCrmRead());
         void crmOffline.initialization.then(() => this._publishCrmPipeline());
+        let { readRevision } = crmOffline.state;
         const stop = observe(() => {
+            const revision = crmOffline.state.readRevision;
+            if (revision !== readRevision) {
+                readRevision = revision;
+                untrack(() => void this._recoverCrmRead());
+            }
             if (!this._needsCrmOverlayRefresh() && !this.crmOverlayRefresh) {
                 return;
             }
             this.crmLoad?.held();
             this.isReady();
             crmOffline.offline.keyedRevision();
-            crmOffline.state.readRevision;
             crmOffline.state.awaitingScope;
             crmOffline.state.checking;
             crmOffline.ownerActive;
@@ -215,6 +203,50 @@ export class CrmKanbanModel extends RelationalModel {
 
     get crmLoad() {
         return this.crmRootLoad?.();
+    }
+
+    async _recoverCrmRead() {
+        const crm = this.crmOffline;
+        const token = this.crmLoad;
+        const revision = crm.state.readRevision;
+        const pending = this.crmReadRecovery;
+        if (!this.crmIsAlive() || (pending?.revision === revision && pending.token === token)) {
+            return;
+        }
+        const recovery = (this.crmReadRecovery = { token, revision });
+        try {
+            await this.mutex.getUnlockedDef();
+            if (token?.pending && token.held() && this._canRefreshCrmLoad(token)) {
+                await token.completion;
+            }
+            if (this.crmReadRecovery !== recovery || !this.crmIsAlive()) {
+                return;
+            }
+            if (
+                token &&
+                token === this.crmLoad &&
+                !this.orm.isSample &&
+                crm.canCapture() &&
+                token.presentation() !== "pipeline_access_denied" &&
+                (token.readFailed ||
+                    (token.held() && !token.rendered) ||
+                    !this._canRefreshCrmLoad(token))
+            ) {
+                this.crmReloadAfterRevalidation = token;
+                const reload = this.load(token.searchParams);
+                const replacement = this.crmLoad;
+                token.followReplacement?.(reload);
+                await reload;
+                if (this.crmIsAlive() && replacement === this.crmLoad) {
+                    this.notify();
+                }
+            }
+            this._publishCrmPipeline();
+        } finally {
+            if (this.crmReadRecovery === recovery) {
+                this.crmReadRecovery = null;
+            }
+        }
     }
 
     _getNextConfig(currentConfig, params) {
@@ -1300,10 +1332,11 @@ export class CrmKanbanModel extends RelationalModel {
 
     _clearCrmOverlays() {
         this.crmRecoveryProjection?.set(null);
-        for (const restore of (this.crmProjection ?? []).reverse()) {
-            restore();
+        const projection = (this.crmProjection ??= []);
+        for (let i = projection.length - 1; i >= 0; i--) {
+            projection[i]();
         }
-        this.crmProjection = [];
+        projection.length = 0;
     }
 
     _needsCrmOverlayRefresh() {
@@ -1736,6 +1769,71 @@ export class CrmKanbanModel extends RelationalModel {
 }
 
 class CrmKanbanRecord extends RelationalModel.Record {
+    setup(config, data, options) {
+        const record = toRaw(this);
+        const { model } = record;
+        if (model.crmOffline?.state.bootOffline && model.crmLoad?.loadedSource?.source === "disk") {
+            if (
+                options?.group &&
+                config.resModel === LEAD &&
+                config.mode === "readonly" &&
+                config.resId &&
+                model.env.config?.crmAwaitBootData &&
+                model.env.crmKanbanController?.uiService.isSmall
+            ) {
+                record._setEvalContext = record._deferCrmEvalContext;
+            }
+            return super.setup.call(record, config, data, options);
+        }
+        const crm = model.crmOffline;
+        if (
+            options?.group &&
+            config.resModel === LEAD &&
+            config.mode === "readonly" &&
+            Number.isInteger(config.resId) &&
+            config.resId > 0 &&
+            !model.orm.isSample &&
+            crm &&
+            !crm.isPhoneOrApp() &&
+            !crm.isDegraded()
+        ) {
+            return super.setup.call(record, config, data, options);
+        }
+        return super.setup(...arguments);
+    }
+
+    _deferCrmEvalContext() {
+        const record = this;
+        const contexts = {
+            evalContext: record.evalContext,
+            evalContextWithVirtualIds: record.evalContextWithVirtualIds,
+        };
+        record._setEvalContext = function () {
+            delete record._setEvalContext;
+            for (const key in contexts) {
+                delete record[key];
+                record[key] = contexts[key];
+            }
+            superSetEvalContext.call(this);
+        };
+        const superSetEvalContext = super._setEvalContext;
+        for (const key in contexts) {
+            Object.defineProperty(record, key, {
+                configurable: true,
+                enumerable: true,
+                get() {
+                    record._setEvalContext();
+                    return record[key];
+                },
+            });
+        }
+    }
+
+    _createStaticListDatapoint() {
+        // Related records and their update callbacks must retain the reactive parent.
+        return super._createStaticListDatapoint.apply(proxy(this), arguments);
+    }
+
     async _update(changes, options) {
         const { crmOffline: crm, crmLoad, offlinePlugin } = this.model;
         if (!crm?.isDegraded() || this.resModel !== LEAD) {
@@ -1791,8 +1889,9 @@ class CrmKanbanRecord extends RelationalModel.Record {
             throw new OfflineUnavailableError(getCrmOfflineReason("change_not_saved"));
         }
         const values = this._values;
+        const textValues = pick(this._textValues, ...Object.keys(this._changes));
         this._commitSave();
-        this._crmRestoreValues(values, (this.model.crmProjection ??= []));
+        this._crmRestoreValues(values, textValues, (this.model.crmProjection ??= []));
         return true;
     }
 
@@ -1812,14 +1911,21 @@ class CrmKanbanRecord extends RelationalModel.Record {
         );
     }
 
-    _crmRestoreValues(values, restores) {
+    _crmRestoreValues(values, textValues, restores) {
         const projected = this._values;
+        const previousTextValues = pick(this._initialTextValues, ...Object.keys(textValues));
+        const applyTextValues = (values) => {
+            Object.assign(this._initialTextValues, values);
+            Object.assign(this._textValues, omit(values, ...Object.keys(this._changes)));
+        };
+        applyTextValues(textValues);
         const priorStatus = this.crmOfflineState;
         this.crmOfflineState = "pending";
         restores.push(() => {
             if (this._values === projected) {
                 this._values = values;
                 this.data = { ...values, ...this._changes };
+                applyTextValues(previousTextValues);
                 this._setEvalContext();
             }
             this.crmOfflineState = priorStatus;
@@ -1830,8 +1936,8 @@ class CrmKanbanRecord extends RelationalModel.Record {
         const authoritative = this._values;
         this._values = { ...authoritative, ...this._parseServerValues(values) };
         this.data = { ...this._values, ...this._changes };
+        this._crmRestoreValues(authoritative, this._getTextValues(values), restores);
         this._setEvalContext();
-        this._crmRestoreValues(authoritative, restores);
     }
 }
 
@@ -1839,15 +1945,25 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
     crmRecordsById = computed(() => new Map(this.records.map((record) => [record.id, record])));
 
     async moveRecords(recordIds, refId, targetGroupId) {
-        const targetGroup = this.groups.find((group) => group.id === targetGroupId);
-        const movedLead = this.records.find(
-            (record) => recordIds.includes(record.id) && record.group !== targetGroup
-        );
+        let movedLead;
+        if (hasStageGroup(this)) {
+            const targetGroup = this.groups.find((group) => group.id === targetGroupId);
+            if (targetGroup) {
+                for (const records of crmLoadedRecordBatches(this)) {
+                    movedLead = records.find((record) => {
+                        const { id, group } = toRaw(record);
+                        return recordIds.includes(id) && toRaw(group) !== toRaw(targetGroup);
+                    });
+                    if (movedLead) {
+                        break;
+                    }
+                }
+            }
+        }
 
         const result = await super.moveRecords(...arguments);
 
-        if (result !== false && targetGroup && movedLead && hasStageGroup(this)) {
-            // a single message, even when several leads were moved at once
+        if (result !== false && movedLead && hasStageGroup(this)) {
             const recordId = result?.crmStageRecordId ?? movedLead.resId;
             if (recordId && !this.model.crmOffline?.isDegraded()) {
                 await checkRainbowmanMessage(this.model.orm, this.model.effect, recordId);
@@ -1863,7 +1979,8 @@ export class CrmKanbanDynamicGroupList extends RelationalModel.DynamicGroupList 
         if (!crm.isPhoneOrApp() && !crm.isDegraded()) {
             if (
                 recordIds.some((id) => crm.pendingCreate(id)) ||
-                hasDraggedCrmPlaceholder(this, recordIds)
+                (this.model.crmProjection?.length !== 0 &&
+                    hasDraggedCrmPlaceholder(this, recordIds))
             ) {
                 this.model.notification.add(getCrmOfflineReason("pending_create"), {
                     type: "warning",

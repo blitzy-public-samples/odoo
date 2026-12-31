@@ -5,18 +5,21 @@ import {
     onWillDestroy,
     onWillUpdateProps,
     signal,
+    untrack,
     useEffect,
     useListener,
 } from "@odoo/owl";
 import { CrmKanbanRecordQuickCreate } from "@crm/offline/crm_kanban_quick_create";
-import { CrmKanbanRecord } from "@crm/offline/crm_kanban_record";
+import { CrmKanbanRecord, getCrmKanbanCardState } from "@crm/offline/crm_kanban_record";
 import { CRM_OFFLINE_ACTIONS, CRM_OFFLINE_STATUS } from "@crm/offline/crm_offline_capabilities";
 import { formatUnsavedCount } from "@crm/offline/crm_offline_reasons";
 import { CrmColumnProgress } from "./crm_column_progress";
 import { RottingKanbanHeader } from "@mail/js/rotting_mixin/rotting_kanban_header";
 import { RottingKanbanRenderer } from "@mail/js/rotting_mixin/rotting_kanban_renderer";
 import { browser } from "@web/core/browser/browser";
+import { shallowEqual } from "@web/core/utils/objects";
 import { getGroupServerValue } from "@web/model/relational_model/utils";
+import { useSubEnv } from "@web/owl2/utils";
 
 const PENDING_LEAD_BUTTON = "button[data-crm-offline-action='pending_lead']";
 const CARDS_PER_COLUMN_PER_FRAME = 4;
@@ -47,6 +50,11 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
 
     setup() {
         super.setup();
+        useSubEnv({
+            crmKanbanCardState: computed(() => getCrmKanbanCardState(this.env), {
+                equals: shallowEqual,
+            }),
+        });
         onWillUpdateProps(({ list, progressBarState }) => {
             const crm = this.env.crmOffline;
             if (!crm || crm.isDegraded() || crm.isPhoneOrApp()) {
@@ -85,31 +93,65 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
                 ev.stopPropagation();
             }
         });
-        this.crmCardLimit = signal(CARDS_PER_COLUMN_PER_FRAME);
+        this.crmCardLimit = signal(0);
+        const { crmKanbanController } = this.env;
         let frame;
+        let busyRoot;
+        const isMountPaused = () => crmKanbanController?.crmLeadActivation()?.pauseCards;
+        const cancelCardMount = () => {
+            if (frame !== undefined) {
+                browser.cancelAnimationFrame(frame);
+                frame = undefined;
+            }
+        };
+        const isCurrent = (list) =>
+            crmKanbanController.crmCanRender && crmKanbanController.crmCurrentRoot?.id === list.id;
         const mountNextCards = () => {
+            const { list } = this.props;
             const limit = this.crmCardMountLimit();
-            if (
-                !limit ||
-                frame !== undefined ||
-                !this.props.list.groups.some(
-                    (group) => !group.isFolded && group.list.records.length > limit
-                )
-            ) {
+            const cold = this.isColdCardMount;
+            const more =
+                limit &&
+                list.groups.some((group) => !group.isFolded && group.list.records.length > limit) &&
+                (!cold || isCurrent(list));
+            const nextBusyRoot = cold && more ? this.rootRef() : undefined;
+            if (busyRoot !== nextBusyRoot) {
+                busyRoot?.removeAttribute("aria-busy");
+                nextBusyRoot?.setAttribute("aria-busy", "true");
+                busyRoot = nextBusyRoot;
+            }
+            if (!more || frame !== undefined || isMountPaused()) {
                 return;
             }
             frame = browser.requestAnimationFrame(() => {
                 frame = undefined;
-                this.crmCardLimit.set(limit + CARDS_PER_COLUMN_PER_FRAME);
+                if (isMountPaused()) {
+                    return;
+                }
+                if (cold && this.props.list !== list) {
+                    mountNextCards();
+                } else if (!cold || isCurrent(list)) {
+                    this.crmCardLimit.set(
+                        limit < CARDS_PER_COLUMN_PER_FRAME
+                            ? CARDS_PER_COLUMN_PER_FRAME
+                            : limit + CARDS_PER_COLUMN_PER_FRAME
+                    );
+                }
             });
         };
         onMounted(mountNextCards);
         onPatched(mountNextCards);
-        onWillDestroy(() => {
-            if (frame !== undefined) {
-                browser.cancelAnimationFrame(frame);
+        let paused = false;
+        useEffect(() => {
+            const opening = Boolean(isMountPaused());
+            if (opening) {
+                cancelCardMount();
+            } else if (paused) {
+                untrack(mountNextCards);
             }
+            paused = opening;
         });
+        onWillDestroy(cancelCardMount);
 
         const dragRoot = computed(() => {
             const crm = this.env.crmOffline;
@@ -198,6 +240,14 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
         });
     }
 
+    get isColdCardMount() {
+        return (
+            this.env.config.crmAwaitBootData &&
+            this.uiService.isSmall &&
+            this.env.crmOffline.state.bootOffline
+        );
+    }
+
     crmCardMountLimit() {
         const { crmOffline, crmKanbanController } = this.env;
         const { list } = this.props;
@@ -215,7 +265,10 @@ export class CrmKanbanRenderer extends RottingKanbanRenderer {
                 source &&
                 (source !== "network" || crmOffline.isPhoneOrApp())
             ) {
-                return this.crmCardLimit();
+                return (
+                    this.crmCardLimit() ||
+                    (this.isColdCardMount && source === "disk" ? 1 : CARDS_PER_COLUMN_PER_FRAME)
+                );
             }
         }
     }

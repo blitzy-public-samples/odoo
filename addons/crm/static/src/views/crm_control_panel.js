@@ -8,9 +8,18 @@ import { CrmOfflineStatus } from "@crm/offline/crm_offline_status";
 export function withCrmPreloadedViewId(getProps) {
     return (props, view, config) => {
         if ("crmPreloadedViewId" in props || props.crmAwaitBootData) {
-            const { crmPreloadedViewId, crmSavedBoardRead, crmAwaitBootData, ...viewProps } = props;
+            const {
+                crmPreloadedViewId,
+                crmSavedBoardRead,
+                crmAwaitBootData,
+                crmSavedInitialLimit,
+                ...viewProps
+            } = props;
             if ("crmPreloadedViewId" in props) {
                 config.viewId = crmPreloadedViewId;
+                if (crmSavedInitialLimit != null) {
+                    viewProps.limit = crmSavedInitialLimit;
+                }
                 if (crmSavedBoardRead) {
                     config.crmSavedBoardRead = crmSavedBoardRead;
                 }

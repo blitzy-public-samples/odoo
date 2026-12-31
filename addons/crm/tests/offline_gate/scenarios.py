@@ -3239,9 +3239,10 @@ env.cr.commit()
         await asyncio.to_thread(_switch_lead, app, key)
         await asyncio.to_thread(app.visible, '.o-mail-Message-body', 'Fixture')
         await asyncio.to_thread(app.visible, '.o-mail-Activity', f'Offline Gate Call {key}')
-        facts = await _eventually(lambda: _f3_capture_facts(app, lead_id), timeout=25,
-                                  reason=f'No committed details, history and activities for {key}.')
-        saved[key] = {'screen': await asyncio.to_thread(_history_view, app), 'ages': facts}
+        facts = await _eventually(lambda: _captured_history_page(app, lead_id), timeout=25,
+                                  reason=f'No saved details, first history page and activities for {key}.')
+        screen = await _saved_history_view(app, facts['first_page_count'], f'The warm lead {key}')
+        saved[key] = {'screen': screen, 'ages': facts}
     await asyncio.to_thread(app.open, start, _PIPELINE)
     try:
         expected = await asyncio.to_thread(_f1_online_extents, app)
@@ -3253,6 +3254,13 @@ env.cr.commit()
     last = expected['list']['persisted']
     _require((boot['view'], boot['team'], boot['pipeline_saved_at']) == (last['viewType'], last['teamId'], last['savedAt']),
              'The final warm profile does not hold the paged list and its CRM action.')
+    await asyncio.to_thread(app.wait, 'odoo.__WOWL_DEBUG__.root.env.crmOffline.canCapture()')
+    for key, lead in saved.items():
+        refreshed = await asyncio.to_thread(_captured_history_page, app, records['leads'][key])
+        _require(refreshed, f'The final warm profile is missing saved details, first history page or activities for {key}.')
+        ages = {part: refreshed[part] for part in ('details', 'history', 'activities')}
+        _require(lead['ages'] | ages == refreshed, f'The final warm profile changed the captured history or activities for {key}.')
+        lead['ages'].update(ages)
     (target.directory / 'warm-profile.json').write_text(json.dumps({'boot': boot, 'views': expected, 'leads': saved}, indent=2))
     await asyncio.to_thread(chrome.close)
     fallbacks = {}
@@ -3314,16 +3322,18 @@ env.cr.commit()
     async def cold_lead(ui, key):
         await asyncio.to_thread(ui.open, f'{start}/{records["leads"][key]}', _FORM)
         expected_lead = saved[key]
+        actual = None
         try:
             await asyncio.to_thread(_f3_ages, ui, expected_lead['ages'])
+            actual = await _saved_history_view(ui, expected_lead['ages']['first_page_count'], f'The cold lead {key}')
         finally:
-            actual = await asyncio.to_thread(_history_view, ui)
+            screen = actual if actual is not None else await asyncio.to_thread(ui.evaluate, _history_expression(ui))
             ages = {part: await asyncio.to_thread(ui.text, selector) for part, selector in (
                 ('details', _LIVE), ('history', '.o_crm_offline_history_age'),
                 ('activities', '.o_crm_offline_activity_age'),
             )}
             (target.directory / f'cold-lead-{key}-screen.json').write_text(json.dumps({
-                'screen': actual, 'ages': ages,
+                'screen': screen, 'ages': ages,
             }, indent=2))
         _require(actual == expected_lead['screen'], f'Cold relaunch did not restore the saved lead and history of {key}.')
         return {'lead': key, 'ages': {part: expected_lead['ages'][part] for part in ('details', 'history', 'activities')}}
@@ -3985,8 +3995,8 @@ def _wait_chatter(ui, expression):
     return ui.wait(f'!{busy} && ({expression})')
 
 
-def _history_view(ui):
-    return _wait_chatter(ui, '''(() => {
+def _history_expression(ui):
+    return f"!{ui._find('.o-mail-Thread[aria-busy=true]')} && " + '''(() => {
         const text = node => node?.innerText.trim().replace(/\\s+/g, ' ') ?? '';
         const fields = ['name', 'email_from', 'phone', 'expected_revenue'];
         return {
@@ -4004,7 +4014,21 @@ def _history_view(ui):
                 text(row.querySelector('.o-mail-Activity-note')),
             ]),
         };
-    })()''')
+    })()'''
+
+
+def _history_view(ui):
+    return ui.wait(_history_expression(ui))
+
+
+async def _saved_history_view(ui, note_count, context):
+    expression = _history_expression(ui)
+
+    def rendered():
+        screen = ui.evaluate(expression)
+        return screen if screen and len(screen['notes']) >= note_count else None
+
+    return await _eventually(rendered, timeout=25, reason=f'{context} did not show all {note_count} saved notes.')
 
 
 def _f3_load_history(ui, *, capture_id=None):
@@ -4042,14 +4066,21 @@ def _f3_capture_facts(ui, lead_id):
     return _crm_store(ui, f'''(async () => {{
         const [lead, history] = await Promise.all([store.getLead({lead_id}), store.getHistory({lead_id})]);
         if (!lead || !history?.windows.length || !history.activities?.savedAt) return null;
-        const ids = new Set(history.messages.slice(0, crm.mail.FETCH_LIMIT).map(row => row.id));
+        const limit = crm.mail.FETCH_LIMIT;
+        const ids = new Set(history.messages.slice(0, limit).map(row => row.id));
         const head = history.windows.filter(window => window.messages.some(row => ids.has(row.id)));
         return {{
             details: lead.savedAt, history: Math.min(...head.map(window => window.savedAt)),
             activities: history.activities.savedAt, message_count: history.messages.length, gaps: history.gaps,
             newest_message: history.messages[0]?.id, activity_ids: history.activities.value.map(row => row.id),
+            first_page_count: ids.size === limit || !history.gaps.length ? ids.size : null,
         }};
     }})()''')
+
+
+def _captured_history_page(ui, lead_id):
+    facts = _f3_capture_facts(ui, lead_id)
+    return facts if facts and facts['first_page_count'] is not None else None
 
 
 def _f3_ages(ui, saved):
@@ -4068,10 +4099,11 @@ async def _f3_online(ui, case, *, full=False, previous=None):
     await asyncio.to_thread(ui.visible, '.o-mail-Activity')
     lead_id = ui.records['leads'][case]
     facts = None
+    capture = _f3_capture_facts if full else _captured_history_page
 
     def captured(*, complete=False):
         nonlocal facts
-        facts = _f3_capture_facts(ui, lead_id)
+        facts = capture(ui, lead_id)
         if not facts or (complete and facts['gaps']):
             return None
         if previous and not (facts['details'] > previous['details'] and
@@ -4086,7 +4118,9 @@ async def _f3_online(ui, case, *, full=False, previous=None):
             await asyncio.to_thread(_f3_load_history, ui, capture_id=lead_id)
             saved = await _eventually(lambda: captured(complete=True), timeout=25,
                                       reason='The full history still had unsaved windows after online pagination.')
-        screen = await asyncio.to_thread(_history_view, ui)
+            screen = await asyncio.to_thread(_history_view, ui)
+        else:
+            screen = await _saved_history_view(ui, saved['first_page_count'], f'The online lead {case}')
         _require(screen['details']['name'] and screen['details']['expected_revenue'] and screen['activities'] and screen['notes'],
                  'The online fixture did not show lead details, history and activities together.')
         return screen, saved
@@ -4138,7 +4172,7 @@ lead.env.cr.commit()
     partial_id = records['leads']['partial_history']
 
     def refreshed_partial():
-        facts = _f3_capture_facts(ui, partial_id)
+        facts = _captured_history_page(ui, partial_id)
         if not facts or any(facts[channel] <= partial_facts[channel] for channel in ('details', 'history', 'activities')):
             return None
         return facts
@@ -4157,9 +4191,10 @@ lead.env.cr.commit()
             await asyncio.to_thread(_f3_ages, ui, facts)
             if name == 'history':
                 await asyncio.to_thread(_f3_load_history, ui)
+                saved = await asyncio.to_thread(_history_view, ui)
             else:
                 await asyncio.to_thread(ui.visible, '.o_crm_offline_helper', "Older messages aren't saved on this device.")
-            saved = await asyncio.to_thread(_history_view, ui)
+                saved = await _saved_history_view(ui, facts['first_page_count'], f'The offline lead {name}')
             (target.directory / f'{name}-offline.json').write_text(json.dumps(saved, indent=2))
             _require(saved == online, f'Offline details, notes or activities differ from the saved online DOM for {name}.')
             if name == 'history':
@@ -5006,6 +5041,11 @@ async def _s4_drain(target, entries, window, evidence, *, since):
 
 @asynccontextmanager
 async def _s4_capture(chrome, evidence, key, *, name=None, navigation=False):
+    workloads = evidence.get('workloads')
+    if workloads is None:
+        yield
+        return
+
     def unavailable(step, error):
         return {'workload': {'name': name or key, 'observed': False, 'long_tasks': None,
                              'reason': f'Chrome could not {step} the workload capture ({type(error).__name__}).'}}
@@ -5013,17 +5053,21 @@ async def _s4_capture(chrome, evidence, key, *, name=None, navigation=False):
     try:
         workload = await _s4_thread(chrome.start_workload, name or key, navigation=navigation)
     except (DevToolsError, OSError, TimeoutError) as error:
-        evidence['workloads'][key] = unavailable('start', error)
+        workloads[key] = unavailable('start', error)
         yield
         return
+    completed = False
     try:
         yield
+        completed = True
     finally:
         try:
-            sample = await _s4_thread(chrome.performance, workload=workload)
-        except (DevToolsError, OSError, TimeoutError) as error:
+            sample = {'workload': await _s4_thread(chrome.finish_workload, workload)}
+        except (DevToolsError, OSError, TimeoutError, ValueError) as error:
             sample = unavailable('finish', error)
-        evidence['workloads'][key] = sample
+        if not completed and sample['workload']['observed']:
+            sample['workload'].update(observed=False, reason='The workload ended before its action completed.')
+        workloads[key] = sample
 
 
 async def _s4_replay(target, queued, profile, options, window, evidence, *, release_intake):
@@ -5116,13 +5160,20 @@ async def _s4_lead(ui, proxy, path, lead, profile, options, evidence):
 
 
 async def _s4_cold_pipeline(ui, proxy, path, evidence):
+    # Reading response bodies copies bundles on Chrome's throttled main thread.
+    ui.chrome.response_body_filter = lambda _row: False
     await _s4_thread(ui.chrome.close)
     async with _s4_link_phase(proxy, 'cut', {}, evidence, 'pipeline'):
-        started = monotonic()
+        launch_started = monotonic()
         await _s4_thread(ui.chrome.start)
+        # Inspector stacks force V8 to reparse the bundle for source positions.
+        await _s4_thread(ui.chrome._page_call, 'Runtime.setMaxCallStackSizeToCapture', {'size': 0})
+        launch_seconds = monotonic() - launch_started
         async with _s4_capture(ui.chrome, evidence, 'pipeline', navigation=True):
+            navigation_started = monotonic()
             evidence['pipeline'] = await _s4_thread(_s4_open, ui, path, _CARD, text='Offline Gate')
-            evidence['pipeline_ms'] = (monotonic() - started) * 1000
+            navigation_seconds = monotonic() - navigation_started
+            evidence['pipeline_ms'] = (launch_seconds + navigation_seconds) * 1000
             evidence['cold_launch'] = await _s4_thread(_controlled, ui, '/odoo')
     return {}
 
@@ -5160,7 +5211,6 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
 
     evidence['stage'] = 'verify persisted cold-launch inputs'
     evidence['cold_setup'] = await _collect(warm)
-    evidence['workloads'] = {}
     evidence['stage'] = 'cold pipeline'
     evidence['cold_pipeline'] = await _collect(lambda: _s4_cold_pipeline(ui, proxy, path, evidence))
     evidence['stage'] = 'open saved lead'
@@ -5224,10 +5274,12 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
         rows = await _s4_replay(target, queued, profile, options, window, evidence, release_intake=intake_fence.close)
     after = await _s4_thread(target.observer.business_snapshot, [lead])
     delta = after['counts']['tracking_values'] - before['counts']['tracking_values']
-    evidence.update(tracking_values=delta, committed_keys=[_key_digest(row['key']) for row in rows],
+    final_value = after['rows']['crm_lead'][0]['expected_revenue']
+    evidence.update(tracking_values=delta, final_expected_revenue=final_value,
+                    committed_keys=[_key_digest(row['key']) for row in rows],
                     committed_outcomes=dict(Counter(row['outcome'] for row in rows)))
     evidence['automatic_drain'] = (evidence['drained_entries'] == entries == delta
-                                   and after['rows']['crm_lead'][0]['expected_revenue'] == first_value + entries - 1)
+                                   and final_value == first_value + entries - 1)
     if len(rows) == entries:
         _check_order(queued, rows)
 
@@ -5235,11 +5287,13 @@ async def _s4_workload(target, profile, options, viewport, leads, entries, windo
 def _s4_long_tasks(workloads):
     ceiling = PERFORMANCE_TARGETS['long_task_ms']
     coverage = {}
-    confirmed = []
+    confirmed, observed = [], []
     for phase in ('pipeline', 'lead', 'intake', 'drain'):
         sample = workloads.get(phase, {}).get('workload', {})
         tasks = sample.get('long_tasks')
-        phase_coverage = coverage[phase] = {'observed_tasks': None, 'attribution_complete': sample.get('observed') is True}
+        captured = sample.get('observed') is True and tasks is not None
+        phase_coverage = coverage[phase] = {'observed_tasks': None, 'capture_complete': captured,
+                                            'attribution_complete': False}
         if tasks is None:
             continue
         matched, unmatched = [], []
@@ -5247,11 +5301,15 @@ def _s4_long_tasks(workloads):
             bucket = matched if task['attribution'] == 'crm_offline_script_observed' else unmatched
             bucket.append(task['duration'])
         confirmed.extend(matched)
+        observed.extend(matched + unmatched)
         phase_coverage.update(observed_tasks=len(tasks), confirmed_tasks=len(matched),
                               unattributed_tasks=len(unmatched), longest_unattributed_ms=max(unmatched, default=None),
-                              unattributed_over_target=sum(duration > ceiling for duration in unmatched))
+                              unattributed_over_target=sum(duration > ceiling for duration in unmatched),
+                              attribution_complete=captured and not unmatched)
     complete = all(phase['attribution_complete'] for phase in coverage.values())
+    captured = all(phase['capture_complete'] for phase in coverage.values())
     return {'long_task_ms': max(confirmed, default=0 if complete else None),
+            'long_task_upper_bound_ms': max(observed, default=0) if captured else None,
             'long_task_attribution_complete': complete, 'long_task_coverage': coverage}
 
 
@@ -5273,9 +5331,11 @@ def _s4_link_measured(profile, phases):
         and drain['events'].get('restored', 0) == 1
 
 
-async def measure_s4_profile(target, *, profile, options, viewport, leads, entries, window):
+async def measure_s4_profile(target, *, profile, options, viewport, leads, entries, window, workloads=None):
     evidence = {'profile': profile, 'options': options, 'viewport': asdict(viewport), 'planned_leads': leads,
                 'planned_entries': entries, 'drain_window_seconds': window, 'phases': {}}
+    if workloads is not None:
+        evidence['workloads'] = workloads
 
     async def run():
         await _s4_workload(target, profile, options, viewport, leads, entries, window, evidence)
@@ -5293,7 +5353,6 @@ async def measure_s4_profile(target, *, profile, options, viewport, leads, entri
                         helper: Boolean(document.querySelector('.o_crm_offline_helper')),
                         status: Boolean(document.querySelector({json.dumps(_LIVE)}))}};
                 }})()''')
-    evidence.update(_s4_long_tasks(evidence.get('workloads', {})))
     evidence['memory'] = memory
     evidence['real_proxy'] = _s4_link_measured(profile, evidence['phases'])
     if memory['observed']:
@@ -5317,15 +5376,21 @@ def s4_parameters():
 def _s4_timing(evidence, key):
     ceiling = PERFORMANCE_TARGETS[key]
     value = evidence.get(key)
-    partial = key == 'long_task_ms' and evidence.get('long_task_attribution_complete') is not True
+    if key == 'long_task_ms':
+        upper = evidence.get('long_task_upper_bound_ms')
+        if value is not None and value > ceiling:
+            status = _result(FAIL, 'A task with observed CRM offline code exceeded the target.')
+        elif upper is not None and upper <= ceiling:
+            status = _result(PASS, 'No renderer task exceeded the target, including tasks with unknown attribution.')
+        elif upper is None:
+            status = _result(UNVERIFIED, 'At least one workload lacks a complete renderer task trace.')
+        else:
+            status = _result(UNVERIFIED, 'A renderer task exceeded the target without confirmed CRM offline attribution.')
+        return status | {'value': value, 'upper_bound': upper, 'target': ceiling}
     if type(value) not in (int, float):
         status = _result(UNVERIFIED, 'No measurement was captured.')
-    elif partial:
-        reason = 'Long-task attribution is incomplete; the value is a confirmed lower bound.'
-        status = _result(FAIL if value > ceiling else UNVERIFIED, reason)
     else:
-        passed = 0 <= value <= ceiling if key == 'long_task_ms' else 0 <= value < ceiling
-        status = _result(PASS if passed else FAIL)
+        status = _result(PASS if 0 <= value < ceiling else FAIL)
     return status | {'value': value, 'target': ceiling}
 
 
@@ -6422,8 +6487,14 @@ async def _s3_warm(ui, role, owner):
         await asyncio.to_thread(ui.chrome.reload, target=ui.tab)
         await asyncio.to_thread(ui.visible, _PIPELINE)
         await asyncio.to_thread(_ready_for_primary, ui)
-        await _eventually(lambda: _controlled(ui, '/odoo'), timeout=25,
-                          reason='The root worker did not control the shared tab.')
+        await _eventually(
+            lambda: _controlled(ui, '/odoo') and _s3_eval(ui, '''
+                return crm.ownerActive && crm.owner.db === data.db && crm.owner.uid === data.uid &&
+                    crm.owner.epoch === data.epoch && crm.canCapture();
+            ''', db=ui.target.database.name, uid=owner['uid'], epoch=boot['epoch']),
+            timeout=25,
+            reason=f'S3 user {role.upper()} did not reach worker-controlled online capture for the expected owner.',
+        )
         current_boot = await asyncio.to_thread(ui.chrome.boot_inputs, '/odoo', target=ui.tab)
         _require(current_boot and current_boot['epoch'] == boot['epoch'],
                  'The shared tab reload did not retain the published owner boot data.')

@@ -77,6 +77,8 @@ _PRIME_FIELDS = {
 _BODY_KINDS = {'binary', 'form', 'html', 'json', 'text'}
 _WORKER_SCRIPT = '/web/service-worker.js'
 _MENU_ROUTE = '/web/webclient/load_menus'
+_READY_ROUTE = '/crm/offline/ready'
+_LOST_REASONS_ROUTE = '/web/dataset/call_kw/crm.lost.reason/name_search'
 _MAIL_SNAPSHOT_XIPS = ('__store_version__', 'snapshot', 'xip_list')
 _MARKERS = ('viewButtonMarker', 'stageMarker', 'quickAddMarker', 'noteMarker', 'activityDoneMarker',
             'isDegradedCrmAction')
@@ -103,13 +105,23 @@ _PROBE = r'''(() => {
     const txStarts = new WeakMap();
     const journalTransactions = new WeakMap();
     const crmTransactions = new WeakMap();
+    const lostReplies = new WeakMap();
+    const idleLostCaptures = new WeakMap();
+    const lostValues = new WeakMap();
+    const lostCiphertexts = new WeakMap();
     const rpcTransactions = new WeakMap();
     const menuTransactions = new WeakMap();
     const menuOwnerReads = new Map();
     const menuStore = 'menu';
     const menuVersions = '__DBVersion__';
     const menuVersionKey = '__version__';
-    let menuResponse;
+    const nativeMenuResponses = new WeakMap();
+    const decodedMenus = new WeakMap();
+    const readyRequests = new WeakMap();
+    const snapshotSaves = new Set();
+    const menuFences = new Set();
+    const menuDatabases = new WeakMap();
+    let nativeSerialization, snapshotSave, menuTransactionSource;
     let menuRequestSequence = 0;
     let crmSequence = 0;
     let journalSequence = 0;
@@ -137,7 +149,7 @@ _PROBE = r'''(() => {
         if (this.name === 'webclient_menu' && tx.mode === 'readwrite' && tx.objectStoreNames.length === 2 &&
                 tx.objectStoreNames.contains(menuStore) && tx.objectStoreNames.contains(menuVersions)) {
             const menu_tx = ++menuSequence;
-            menuTransactions.set(tx, {menu_tx, versionChanged: false});
+            menuTransactions.set(tx, {menu_tx, versionChanged: false, source: menuTransactionSource});
             tx.addEventListener('complete', event => {
                 if (event.isTrusted) emit('menu-commit', {menu_tx});
             }, {once: true});
@@ -198,8 +210,8 @@ _PROBE = r'''(() => {
         }
         return store === 'placeholders' && isPrefixRange(key, owner.db, owner.uid) ? 'owner-prefix' : null;
     }
-    function offlineCacheAddress(store, op, key) {
-        if (!['put', 'clear'].includes(op) || typeof document === 'undefined') return null;
+    function offlineCacheAddress(store, op, key, value) {
+        if (!['put', 'clear', 'delete'].includes(op) || typeof document === 'undefined') return null;
         const modules = globalThis.odoo?.loader?.modules;
         const db = modules?.get('@web/session')?.session.db;
         const user = modules?.get('@web/core/user')?.user;
@@ -209,18 +221,23 @@ _PROBE = r'''(() => {
         const owner = scope?.getBoundOfflineOwner();
         if (scope && (owner?.state !== 'active' || owner.db !== db || owner.uid !== uid ||
             typeof owner.epoch !== 'string' || !epochPattern.test(owner.epoch))) return null;
-        const suffix = scope ? `:${JSON.stringify([db, uid, owner.epoch])}:` : '';
+        const suffix = scope ? `:${JSON.stringify([db, uid])}:` : '';
+        const rowKey = scope && op === 'put'
+            ? (Array.isArray(key) && key.length === 2 && key[0] === owner.epoch ? key[1] : undefined)
+            : key;
         try {
             for (const logical of ['visited-ui-items', 'visited-ui-items-debug']) {
                 if (store !== logical + suffix) continue;
                 if (op === 'clear') return {uid, logical, key: null};
-                if (typeof key !== 'string') return null;
-                const {action, viewType, resId} = JSON.parse(key);
+                if (op !== 'put' || typeof rowKey !== 'string') return null;
+                const {action, viewType, resId} = JSON.parse(rowKey);
                 const visit = {action, viewType, resId};
+                const unsaved = resId === false;
+                const marker = unsaved && ['form', 'kanban_quick_create', 'list_quick_create'].includes(viewType) && value === true;
                 if (!Number.isSafeInteger(action) || typeof viewType !== 'string' || !viewType ||
-                    (resId !== undefined && !Number.isSafeInteger(resId)) ||
-                    key !== JSON.stringify(scope ? {db, uid, ...visit} : visit)) return null;
-                return {uid, logical, key: JSON.stringify(visit)};
+                    (resId !== undefined && !Number.isSafeInteger(resId) && !marker) ||
+                    rowKey !== JSON.stringify(scope ? {db, uid, ...visit} : visit)) return null;
+                return {uid, logical, key: JSON.stringify(visit), ...(marker ? {marker} : {})};
             }
             const prefix = 'many2x_' + suffix;
             if (!store.startsWith(prefix)) return null;
@@ -231,8 +248,9 @@ _PROBE = r'''(() => {
             const model = scope ? JSON.parse(tail)?.[0] : tail;
             if (typeof model !== 'string' || !/^[a-z_][a-z0-9_.]*$/.test(model) ||
                 (scope && tail !== JSON.stringify([model, companies])) ||
-                (op === 'put' && !Number.isSafeInteger(key))) return null;
-            return {uid, logical: 'many2x_' + model, companies, key: op === 'clear' ? null : key};
+                (op === 'put' && !Number.isSafeInteger(rowKey)) ||
+                (op === 'delete' && (!scope || !isPrefixRange(key, owner.epoch)))) return null;
+            return {uid, logical: 'many2x_' + model, companies, key: op === 'put' ? rowKey : null};
         } catch (error) {
             if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error;
             return null;
@@ -254,11 +272,14 @@ _PROBE = r'''(() => {
         const scopedKey = debug => JSON.stringify({debug, db: session.db, uid});
         const menuDebug = key === scopedKey(true);
         if (key !== scopedKey(menuDebug)) return {};
-        if (store === menuStore && typeof value === 'string' && value === menuResponse?.payload) {
-            return {menuKind: 'payload', menuDebug, menuRequest: menuResponse.request};
+        const source = menu.source;
+        if (store === menuStore && typeof value === 'string' && value === source?.payload && key === source.key &&
+                owners.some(owner => owner.epoch === source.epoch)) {
+            const {menuSource, menuRequest, menuDecodedAt} = source;
+            return {menuKind: 'payload', menuDebug, menuSource, menuRequest, menuDecodedAt};
         }
-        if (store === menuVersions && value?.ownerVerified === true && value.registryHash === session.registry_hash &&
-                owners.some(owner => owner.epoch === value.epoch)) {
+        if (store === menuVersions && key === source?.key && value?.ownerVerified === true &&
+                value.registryHash === session.registry_hash && value.epoch === source.epoch) {
             return {menuKind: 'stamp', menuDebug};
         }
         return {};
@@ -285,9 +306,14 @@ _PROBE = r'''(() => {
                     kind = store === 'scope' ? key[0] : key[2];
                 }
             }
+            const lostList = crmRecord && op === 'put' && kind === 'primed' && Array.isArray(key) &&
+                key.length === 5 && key[1] === 'data' && isLookupToken(key[2]) && key[4] === 'lostReasons';
+            if (lostList) kind = 'lostReasons';
+            const lost = lostList && lostCiphertexts.get(args[0]?.data);
+            const lostProof = lost && lost.epoch === key[0] ? {epoch: key[0], lostRequest: lost.lostRequest} : {};
             if (!['active', ...journalKeySlots, 'boot', 'pipeline', 'latestPipeline', 'pipelineChoice',
                   'pipelineRef', 'lead', 'history', 'historyMeta', 'historyWindow', 'snapshot', 'readiness',
-                  'lookupKey', 'accessVersion', 'accessSignature', 'scope', 'crm-owner-prefix'].includes(kind)) kind = null;
+                  'lookupKey', 'accessVersion', 'accessSignature', 'scope', 'crm-owner-prefix', 'lostReasons'].includes(kind)) kind = null;
             let pipelineKey = {}, pipelineSavedAt;
             if (crmRecord && kind === 'pipelineRef' && op === 'delete') {
                 if (Array.isArray(key) && key.length === 6 && key[3] === 'pipelineRef' && isLookupToken(key[5])) {
@@ -334,7 +360,7 @@ _PROBE = r'''(() => {
             const shellKey = kind === 'boot' && db === 'offline_queue' && store === 'scope'
                 ? {epoch: key[1], scope: key[2]}
                 : kind === 'readiness' && crmRecord ? {epoch: address[0], scope: address[4]} : {};
-            const offlineAddress = db === 'offline' ? offlineCacheAddress(store, op, key) : undefined;
+            const offlineAddress = db === 'offline' ? offlineCacheAddress(store, op, key, args[0]) : undefined;
             const crm_tx = crmRecord ? crmTransactions.get(this.transaction) : undefined;
             let historyScope, historyWindow, historyRange;
             let historyEpoch = crm_tx && kind === 'crm-owner-prefix' ? address[0] : undefined;
@@ -372,7 +398,7 @@ _PROBE = r'''(() => {
                 rpc_tx = rpcTransactions.get(tx);
             }
             const menu = menuTransactions.get(this.transaction);
-            emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...logoutHandoff, offlineAddress,
+            emit('idb', {db, store, op, kind: cleanupKind ?? kind, state, ...shellKey, ...lostProof, ...logoutHandoff, offlineAddress,
                          crm_tx, journal_tx, rpc_tx, ownerBoot, historyEpoch, historyScope, historyWindow, historyRange,
                          ...pipelineKey, pipelineSavedAt, rpcReference, menu_tx: menu?.menu_tx,
                          ...(menu ? menuWrite(menu, store, op, key, args[0]) : {}),
@@ -503,26 +529,42 @@ _PROBE = r'''(() => {
     watchCacheStorage();
     wrap(globalThis.Response?.prototype, 'json', function (native, args) {
         const body = native.apply(this, args);
-        const menu = menuResponse;
-        if (menu?.response === this) {
-            body.then(value => {
-                if (menu === menuResponse) menu.payload = JSON.stringify(value);
-            }).catch(() => null);
+        const request = nativeMenuResponses.get(this);
+        if (request) {
+            body.then(menus => {
+                if (Array.isArray(menus?.root?.children)) {
+                    decodedMenus.set(menus, {menuSource: 'native', menuRequest: request, menuDecodedAt: clock()});
+                }
+            }, () => {});
         }
         return body;
+    });
+    wrap(JSON, 'stringify', function (native, args) {
+        const payload = native.apply(this, args);
+        const decoded = decodedMenus.get(args[0]);
+        if (snapshotSave && Array.isArray(args[0]?.root?.children)) {
+            snapshotSave.source = !snapshotSave.serialized && decoded?.menuSource === 'readiness' &&
+                decoded.snapshot === snapshotSave.snapshot ? {...decoded, payload} : null;
+            snapshotSave.serialized = true;
+        } else if (decoded?.menuSource === 'native' && /\bat updateMenus\b/.test(new Error().stack)) {
+            nativeSerialization = {...decoded, payload};
+        }
+        return payload;
     });
     wrap(globalThis, 'fetch', function (native, args) {
         const [path, options] = args;
         const route = typeof path === 'string' ? path.split('?')[0] : undefined;
         if (route === MENU_ROUTE && (options?.method ?? 'GET') === 'GET') {
             const url = new URL(path, location.href).href;
-            const menu = menuResponse = {request: ++menuRequestSequence};
+            const requestId = ++menuRequestSequence;
             const request = native.apply(this, args);
             request.then(response => {
-                if (menu === menuResponse && response.status === 200 && !response.redirected && response.url === url) {
-                    menu.response = response;
+                if (options?.cache === 'no-store' && response.status === 200 && !response.redirected &&
+                        response.url === url && !response.headers.has('X-Odoo-Menu-Owner') &&
+                        !new Headers(options?.headers).has('X-Odoo-Menu-Owner')) {
+                    nativeMenuResponses.set(response, requestId);
                 }
-            }).catch(() => null);
+            }, () => {});
             return request;
         }
         if (options?.method !== 'POST' || route !== '/web/session/logout') {
@@ -538,6 +580,7 @@ _PROBE = r'''(() => {
         }, () => emit('logout-response', {start, status: 0, urls: []}));
         return request;
     });
+    const lostWizardRendered = () => Boolean(document.querySelector('.modal [name=lost_reason_id]')?.getClientRects().length);
     let capturing;
     let idle = false;
     const ownerIdle = () => emit('owner-idle', {boot: performance.timeOrigin});
@@ -545,7 +588,17 @@ _PROBE = r'''(() => {
         const [callback, ...options] = args;
         const capture = capturing;
         return native.call(this, deadline => {
-            if (capture) emit('crm-capture', {...capture, boot: performance.timeOrigin});
+            if (capture?.method === 'saveLostReasons') {
+                const {method, lostRequest, getOwner, current, choices, rendered} = capture;
+                const epoch = getOwner()?.epoch;
+                if (epoch) {
+                    idleLostCaptures.set(current, {epoch, lostRequest, choices});
+                    emit('crm-capture', {method, epoch, lostRequest, rendered: rendered || lostWizardRendered(),
+                                         boot: performance.timeOrigin});
+                }
+            } else if (capture) {
+                emit('crm-capture', {...capture, boot: performance.timeOrigin});
+            }
             if (callback.name === 'registerOnlineOwner') ownerIdle();
             idle = true;
             try {
@@ -555,20 +608,24 @@ _PROBE = r'''(() => {
             }
         }, ...options);
     });
+    const guarded = new WeakMap();
+    let last;
+    wrap(XMLHttpRequest.prototype, 'open', function (native, args) {
+        const url = new URL(args[1], location.href);
+        readyRequests.delete(this);
+        guarded.delete(this);
+        if (args[0] === 'POST' && url.origin === location.origin) {
+            if (url.pathname === READY_ROUTE) readyRequests.set(this, {url: url.href});
+            if (PHONE_REPLAY && url.pathname.startsWith('/crm/offline/call_kw/')) guarded.set(this, url.href);
+        }
+        return native.apply(this, args);
+    });
+    wrap(XMLHttpRequest.prototype, 'send', function (native, args) {
+        if (readyRequests.has(this)) readyRequests.get(this).sent = true;
+        if (guarded.has(this)) last = [guarded.get(this), args[0]];
+        return native.apply(this, args);
+    });
     if (PHONE_REPLAY) {
-        const guarded = new WeakMap();
-        let last;
-        wrap(XMLHttpRequest.prototype, 'open', function (native, args) {
-            const url = new URL(args[1], location.href);
-            if (args[0] === 'POST' && url.origin === location.origin && url.pathname.startsWith('/crm/offline/call_kw/')) {
-                guarded.set(this, url.href);
-            }
-            return native.apply(this, args);
-        });
-        wrap(XMLHttpRequest.prototype, 'send', function (native, args) {
-            if (guarded.has(this)) last = [guarded.get(this), args[0]];
-            return native.apply(this, args);
-        });
         window.__crmGateRepeatGuard = async () => {
             if (!last) return false;
             const [url, body] = last;
@@ -594,6 +651,95 @@ _PROBE = r'''(() => {
         emit('worker-register', {start, urls: [new URL(args[0], location.href).href]});
         return registration;
     });
+    function observeMenuReport(event) {
+        const {data, settings, result} = event.detail;
+        const xhr = settings?.xhr;
+        const request = readyRequests.get(xhr);
+        if (!request?.sent || xhr.responseURL !== request.url || xhr.status !== 200 ||
+                data?.params?.menu_snapshot !== true) return;
+        const snapshot = result?.menu_snapshot;
+        if (!snapshot || typeof snapshot.owner !== 'string' || snapshot.owner !== data.params.owner ||
+                typeof snapshot.debug !== 'boolean' || !Array.isArray(snapshot.menus?.root?.children)) return;
+        decodedMenus.set(snapshot.menus, {menuSource: 'readiness', menuRequest: data.id, menuDecodedAt: clock(), snapshot});
+    }
+    async function observeMenuSnapshot(prepare, args) {
+        const save = await prepare.apply(this, args);
+        if (!save) return save;
+        return async function saveVerifiedMenuSnapshot(snapshot) {
+            const previous = snapshotSave;
+            const record = {snapshot};
+            snapshotSaves.add(record);
+            let pending;
+            try {
+                snapshotSave = record;
+                try {
+                    pending = save.apply(this, arguments);
+                } finally {
+                    snapshotSave = previous;
+                }
+                return await pending;
+            } finally {
+                snapshotSaves.delete(record);
+            }
+        };
+    }
+    let runningMenuFence;
+    async function observeMenuScope(capture, args) {
+        const scope = await capture.apply(this, args);
+        wrap(scope, 'run', function (run, values) {
+            const [owner, work] = values;
+            const stack = new Error().stack;
+            let source;
+            if (/\bat saveBootMenus\b/.test(stack)) {
+                source = nativeSerialization;
+                nativeSerialization = undefined;
+            } else if (/\bat async saveVerifiedMenuSnapshot\b/.test(stack) && snapshotSaves.size === 1) {
+                source = [...snapshotSaves][0].source;
+                const {snapshot} = source ?? {};
+                if (snapshot?.owner !== `${owner.db}:${owner.uid}` || snapshot.debug !== Boolean(odoo.debug)) source = null;
+            }
+            if (!source) return run.apply(this, values);
+            const fence = {...source, epoch: owner.epoch, key: JSON.stringify({debug: Boolean(odoo.debug), db: owner.db, uid: owner.uid})};
+            return run.call(this, owner, async function observeMenuFence() {
+                menuFences.add(fence);
+                const previous = runningMenuFence;
+                let result;
+                try {
+                    runningMenuFence = fence;
+                    try {
+                        result = work.apply(this, arguments);
+                    } finally {
+                        runningMenuFence = previous;
+                    }
+                    return await result;
+                } finally {
+                    menuFences.delete(fence);
+                }
+            });
+        });
+        return scope;
+    }
+    function observeMenuDatabase(prototype) {
+        wrap(prototype, 'write', function (write, args) {
+            const [store, key, value] = args;
+            const fence = runningMenuFence ?? (menuFences.size === 1 &&
+                /\bat async observeMenuFence\b/.test(new Error().stack) && [...menuFences][0]);
+            if (store === menuStore && fence && fence.epoch === this.epoch && fence.key === key && fence.payload === value) {
+                menuDatabases.set(this, fence);
+            }
+            return write.apply(this, args);
+        });
+        wrap(prototype, '_write', function (write, args) {
+            const previous = menuTransactionSource;
+            menuTransactionSource = menuDatabases.get(this);
+            menuDatabases.delete(this);
+            try {
+                return write.apply(this, args);
+            } finally {
+                menuTransactionSource = previous;
+            }
+        });
+    }
     wrap(Map.prototype, 'set', function (native, args) {
         const [name, exports] = args;
         if (name === '@web/webclient/menus/menu_service' && exports?.menuService) {
@@ -601,9 +747,31 @@ _PROBE = r'''(() => {
                 const start = clock();
                 const service = await method.apply(this, values);
                 emit('menu-ready', {start});
+                wrap(service, 'prepareOfflineSnapshot', observeMenuSnapshot);
                 return service;
             });
+        } else if (name === '@web/core/network/rpc') {
+            exports?.rpcBus?.addEventListener('RPC:RESPONSE', observeMenuReport);
+            exports?.rpcBus?.addEventListener('RPC:RESPONSE', ({detail: {data, error, result}}) => {
+                if (!error && data.params?.model === 'crm.lost.reason' && data.params.method === 'name_search' &&
+                        Number.isSafeInteger(data.id) && Array.isArray(result)) {
+                    lostReplies.set(result, data.id);
+                }
+            });
+        } else if (name === '@web/core/crypto') {
+            wrap(exports?.Crypto?.prototype, 'encrypt', function (encrypt, args) {
+                const ciphertext = encrypt.apply(this, args);
+                const lost = lostValues.get(args[0]);
+                if (!lost) return ciphertext;
+                lostValues.delete(args[0]);
+                return ciphertext.then(result => {
+                    lostCiphertexts.set(result, lost);
+                    return result;
+                });
+            });
         } else if (name === '@web/core/offline/offline_scope') {
+            wrap(exports, 'captureOfflineMenuScope', observeMenuScope);
+            observeMenuDatabase(exports?.OfflineMenuDB?.prototype);
             wrap(exports, 'setOfflineBootReady', readiness('boot'));
             for (const name of ['bindOfflineChoiceOwner', 'registerOnlineOwner']) {
                 wrap(exports, name, function (native, args) {
@@ -625,6 +793,20 @@ _PROBE = r'''(() => {
             wrap(exports, 'openCrmOfflineStore', async function (method, values) {
                 const store = await method.apply(this, values);
                 wrap(store, 'saveReadiness', readiness('readiness'));
+                wrap(store, 'savePrimedList', function (save, args) {
+                    const [kind, values, options] = args;
+                    const lost = idleLostCaptures.get(options?.isCurrent);
+                    if (kind === 'lostReasons' && lost) {
+                        idleLostCaptures.delete(options.isCurrent);
+                        if (lost.choices.length === values.length && values.every(({id, name}, index) => {
+                            const [choiceId, choiceName] = lost.choices[index];
+                            return id === choiceId && name === choiceName;
+                        })) {
+                            lostValues.set(values, {epoch: lost.epoch, lostRequest: lost.lostRequest});
+                        }
+                    }
+                    return save.apply(this, args);
+                });
                 return store;
             });
         } else if (name === '@crm/offline/crm_offline_service' && exports?.crmOfflineService) {
@@ -640,6 +822,20 @@ _PROBE = r'''(() => {
                         };
                     }
                     return native.apply(this, args);
+                });
+                wrap(service, 'saveLostReasons', function (save, args) {
+                    const [choices, current] = args;
+                    const lostRequest = lostReplies.get(choices);
+                    if (lostRequest === undefined) return save.apply(this, args);
+                    lostReplies.delete(choices);
+                    const previous = capturing;
+                    capturing = {method: 'saveLostReasons', lostRequest, choices, current, rendered: lostWizardRendered(),
+                                 getOwner: () => this.ownerActive && this.owner};
+                    try {
+                        return save.apply(this, args);
+                    } finally {
+                        capturing = previous;
+                    }
                 });
                 wrap(service, 'capture', function (capture, parameters) {
                     const [method, args, , savedAt] = parameters;
@@ -675,7 +871,7 @@ _PROBE = r'''(() => {
     });
 })()'''.replace('MARKERS', json.dumps(_MARKERS)).replace('JOURNAL_KEY_SLOTS', json.dumps(_JOURNAL_KEY_SLOTS)).replace(
     'MENU_ROUTE', json.dumps(_MENU_ROUTE),
-)
+).replace('READY_ROUTE', json.dumps(_READY_ROUTE))
 
 
 class EvidenceError(RuntimeError):
@@ -2097,10 +2293,12 @@ def _shared_cache_event(row):
 def _paired_shared_cache_events(pin, branch):
     def candidates(run):
         for index, row in enumerate(run['activity']):
-            if (_shared_cache_event(row) and _page_document(row) and row['op'] in ('put', 'clear')
+            if (_shared_cache_event(row) and _page_document(row) and row['op'] in ('put', 'clear', 'delete')
                     and row['step'] not in _LOGOUT_STEPS and (address := row.get('offlineAddress'))):
                 slot = (address['uid'], address['logical'], tuple(address.get('companies', ())))
-                yield index, row['store'], slot, (slot, row['op'], address['key'])
+                op = 'clear' if row['op'] == 'delete' else row['op']
+                marker = (row['step'], _json(row['target_url'])) if address.get('marker') else None
+                yield index, row['store'], slot, (slot, op, address['key'], marker)
 
     baseline = Counter(operation for _, _, _, operation in candidates(pin))
     physical = defaultdict(set)
@@ -2223,6 +2421,23 @@ def _crm_capture_loads(requests):
     return loads
 
 
+def _lost_reason_reply(request):
+    if (_path(request) != _LOST_REASONS_ROUTE or request.get('method') != 'POST'
+            or not _rpc_completed(request) or not _body_observed(request)):
+        return None
+    post = request.get('post', {}).get('value')
+    response = request['body']['value']
+    if not isinstance(post, dict) or type(request_id := post.get('id')) is not int or response.get('id') != request_id:
+        return None
+    params, choices = post.get('params'), response['result']
+    if (isinstance(params, dict) and params.get('model') == equality_token('crm.lost.reason')
+            and params.get('method') == equality_token('name_search') and isinstance(choices, list)
+            and all(isinstance(choice, list) and len(choice) == 2 and type(choice[0]) is int
+                    and isinstance(choice[1], str) for choice in choices)):
+        return request_id
+    return None
+
+
 def _history_window_writes(activity, commits):
     transactions = defaultdict(list)
     for index, row in enumerate(activity):
@@ -2268,44 +2483,89 @@ def _history_window_writes(activity, commits):
     return proven
 
 
-def _menu_writes(run):
-    requests = defaultdict(list)
+def _menu_response(row, source, request, debug):
+    directives = row.get('headers', {}).get('cache-control', '').lower().replace(' ', '').split(',')
+    if (row['state'] != 'finished' or row.get('status') != 200 or row.get('body', {}).get('kind') != 'json'
+            or not _body_observed(row) or 'no-store' not in directives):
+        return False
+    body = row['body']['value']
+    menus = body if source == 'native' else _readiness_menus(row.get('post', {}).get('value'), body, request, debug)
+    root = menus.get('root') if isinstance(menus, dict) else None
+    return isinstance(root, dict) and isinstance(root.get('children'), list)
+
+
+def _readiness_menus(post, body, request, debug):
+    if not isinstance(post, dict) or not isinstance(body, dict) or 'error' in body:
+        return None
+    params, result = post.get('params'), body.get('result')
+    snapshot = result.get('menu_snapshot') if isinstance(result, dict) else None
+    if (post.get('id') == body.get('id') == request and isinstance(params, dict)
+            and params.get('menu_snapshot') is True and isinstance(snapshot, dict)
+            and isinstance(params.get('owner'), str) and snapshot.get('owner') == params['owner']
+            and snapshot.get('debug') is debug):
+        return snapshot.get('menus')
+    return None
+
+
+def _menu_writes(run, *, phone=False):
+    native_requests, ready_requests = defaultdict(list), defaultdict(list)
     for row in run['page']:
-        if _path(row) == _MENU_ROUTE and row['method'] == 'GET' and (document := _page_document(row)):
-            requests[document].append(row)
+        if not (document := _page_document(row)):
+            continue
+        if _path(row) == _MENU_ROUTE and row['method'] == 'GET':
+            native_requests[document].append(row)
+        elif phone and _path(row) == _READY_ROUTE and row['method'] == 'POST':
+            post = row.get('post', {}).get('value')
+            if isinstance(post, dict) and type(request := post.get('id')) is int:
+                ready_requests[document, request].append(row)
     writes, commits = defaultdict(list), defaultdict(list)
     for index, row in enumerate(run['activity']):
         if not (document := _page_document(row)) or not (transaction := row.get('menu_tx')):
             continue
         key = document, transaction
         if row['type'] == 'menu-commit':
-            commits[key].append(row['at'])
+            commits[key].append((index, row['at']))
         elif row['type'] == 'idb' and row.get('db') == 'webclient_menu':
             writes[key].append((index, row))
     entries = (('menu', 'put', 'payload'), ('__DBVersion__', 'put', 'stamp'))
-    reset = (('menu', 'clear', 'reset'), ('__DBVersion__', 'clear', 'reset'), ('__DBVersion__', 'put', 'version'))
+    initial = (('__DBVersion__', 'put', 'version'),) + entries
+    payload_clear, version_clear = ('menu', 'clear', 'reset'), ('__DBVersion__', 'clear', 'reset')
+    native_initial = (initial, (payload_clear,) + initial, (version_clear,) + initial)
+    reset = (payload_clear, version_clear) + initial
     matched = defaultdict(list)
     for key, items in writes.items():
         document, _ = key
         operations = tuple((row['store'], row['op'], row.get('menuKind')) for _, row in items)
-        if operations not in (entries, reset + entries) or len(commits[key]) != 1:
+        if operations not in (entries, reset, *native_initial) or len(commits[key]) != 1:
             continue
         payload = items[-2][1]
         debug = payload.get('menuDebug')
         if debug is None or debug is not items[-1][1].get('menuDebug'):
             continue
-        request = payload.get('menuRequest')
-        if not request or request > len(requests[document]):
+        source, request, decoded = (payload.get(field) for field in ('menuSource', 'menuRequest', 'menuDecodedAt'))
+        if type(request) is not int or decoded is None or (operations in native_initial and source != 'native'):
             continue
-        response = requests[document][request - 1]
-        if (response['state'] != 'finished' or response.get('status') != 200
-                or response.get('body', {}).get('kind') != 'json' or not _body_observed(response)):
+        if source == 'native' and 1 <= request <= len(native_requests[document]):
+            responses = native_requests[document][request - 1:request]
+        elif source == 'readiness':
+            responses = ready_requests[document, request]
+        else:
             continue
-        start = _finished_at(response)
-        end, = commits[key]
-        if all(start <= row['at'] <= end for _, row in items):
-            matched[document].append(items)
+        if len(responses) != 1 or not _menu_response(responses[0], source, request, debug):
+            continue
+        (commit, end), = commits[key]
+        times = [_finished_at(responses[0]), decoded, *(row['at'] for _, row in items), end]
+        if items[-1][0] < commit and times == sorted(times):
+            matched[document, source].append(items)
     return {index for transactions in matched.values() if len(transactions) == 1 for index, _ in transactions[0]}
+
+
+def _phone_menu_writes(page, activity):
+    matched = _menu_writes({'page': page, 'activity': activity}, phone=True)
+    sources = Counter(activity[index]['menuSource'] for index in matched if activity[index].get('menuKind') == 'payload')
+    unexplained = sum(index not in matched for index, row in enumerate(activity)
+                      if row['type'] == 'idb' and row.get('db') == 'webclient_menu')
+    return {'native': sources['native'], 'readiness': sources['readiness'], 'unexplained_idb_operations': unexplained}
 
 
 def _pipeline_ref_delete_addresses(commits, writes, puts, receipts):
@@ -2429,12 +2689,15 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                          for root, receipt in receipt_pairs(document, step, kind, 'savePipeline')}
     ref_delete_addresses = _pipeline_ref_delete_addresses(crm_commits, crm_writes, pipeline_puts, pipeline_receipts)
     rpc_loads = Counter()
+    lost_reason_loads = defaultdict(list)
     for (step, document), requests in requests_by_document.items():
         for request in requests:
             post = request.get('post', {})
             if (post.get('kind') == 'json' and isinstance(value := post.get('value'), dict)
                     and isinstance(params := value.get('params'), dict) and _rpc_completed(request)):
                 rpc_loads[step, document, _path(request), _json(params)] += 1
+            if (request_id := _lost_reason_reply(request)) is not None:
+                lost_reason_loads[step, document, request_id].append(_finished_at(request))
     window_writes = _history_window_writes(branch['activity'], crm_commits)
     window_captures = defaultdict(set)
     owner_boots = {}
@@ -2568,6 +2831,16 @@ def _storage_costs(pin, branch, precache, windows, lifecycle):
                         if transaction in used or len(used) < loads.get('history_window', 0):
                             used.add(transaction)
                             limit, scope = 1, (key, index)
+                    elif op == 'put' and kind == 'lostReasons':
+                        request_id, epoch = row.get('lostRequest'), row.get('epoch')
+                        finished = lost_reason_loads[step, document, request_id]
+                        receipts = [receipt for receipt in captures[document, step, 'saveLostReasons']
+                                    if receipt.get('lostRequest') == request_id]
+                        if (epoch and len(finished) == len(receipts) == 1
+                                and receipts[0].get('epoch') == epoch and receipts[0].get('rendered') is True
+                                and finished[0] <= receipts[0]['at'] <= row['at']
+                                and crm_writes[key][op, kind] == 1):
+                            limit, scope = 1, (step, document, request_id)
                     elif op == 'put':
                         limit = {'pipeline': len(pipeline), 'latestPipeline': len(pipeline),
                                  'pipelineChoice': len(pipeline), 'pipelineRef': sum(event['refs'] for event in pipeline),
@@ -3069,7 +3342,8 @@ def measure_phone_costs(target, ui):
         costs, _ = _guard_costs(target.read_sql()[sql:])
         evidence.update(phone_readiness_requests=len(ready), phone_priming_requests=len(primed),
                         readiness_responses=ready_count, priming_responses=primed_models.total(),
-                        priming_models=dict(primed_models), readiness_sql=costs['readiness_table_checks'])
+                        priming_models=dict(primed_models), readiness_sql=costs['readiness_table_checks'],
+                        phone_menu_writes=_phone_menu_writes(network, chrome.parity_events))
 
         def save_name(value):
             ui.edit('.o_form_view [name=name] :is(input, textarea)', value)

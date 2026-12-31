@@ -1,10 +1,14 @@
 import { computed, onWillDestroy, signal, t, usePlugin } from "@odoo/owl";
+import { isDisplayStandalone } from "@web/core/browser/feature_detection";
 import { DebugModePlugin } from "@web/core/debug_mode_plugin";
 import {
+    bindOnlineMenuOwner,
     cancelOnlineOwnerBinding,
     captureOfflineMenuScope,
+    CRM_OFFLINE_SCOPE,
     getOfflineBootEpoch,
     getOfflineBootGeneration,
+    getOfflineFirstView,
     getOfflineMenuVersion,
     getOfflineWorkerScope,
     invalidateBootReadiness,
@@ -20,6 +24,7 @@ import {
 } from "@web/core/offline/offline_scope";
 import { OverlayPlugin } from "@web/core/overlay/overlay_plugin";
 import { registry } from "@web/core/registry";
+import { UIPlugin } from "@web/core/ui/ui_plugin";
 
 export const menuService = {
     dependencies: ["action"],
@@ -65,6 +70,7 @@ export const menuService = {
 
         const debug = usePlugin(DebugModePlugin).isActive();
         const overlay = usePlugin(OverlayPlugin);
+        const ui = usePlugin(UIPlugin);
         const offlineBoot = getOfflineBootEpoch() !== null;
         const scopedShell =
             offlineBoot || (isOwnerBackedShell() && window.isSecureContext && shellIdentity());
@@ -78,7 +84,7 @@ export const menuService = {
         let menuSave;
         let releaseScope;
         let idleCallback;
-        let bindingStarted = false;
+        let readSetupStarted = false;
 
         function withholdMenus() {
             if (ended) {
@@ -106,7 +112,7 @@ export const menuService = {
             if (idleCallback !== undefined) {
                 window.cancelIdleCallback(idleCallback);
             }
-            if (scopedShell && !bindingStarted) {
+            if (scopedShell && !readSetupStarted) {
                 cancelOnlineOwnerBinding();
             }
             releaseScope?.();
@@ -136,14 +142,16 @@ export const menuService = {
                 return null;
             }
             return scope.run(captured, async () => {
-                const matchingVersion = (await getCacheVersion()) === version;
-                return matchingVersion ? readOfflineMenuCache(debug, captured) : null;
+                if (offlineBoot && (await getCacheVersion()) !== version) {
+                    return null;
+                }
+                return readOfflineMenuCache(debug, captured);
             });
         })().catch(() => null);
 
-        async function captureNetworkOwner() {
+        async function captureNetworkOwner(waitForReadKey) {
             await getScope();
-            return active ?? (offlineBoot ? null : bindMenuOwner());
+            return active ?? (offlineBoot ? null : bindMenuOwner(waitForReadKey));
         }
 
         async function publish(work, captured) {
@@ -167,27 +175,46 @@ export const menuService = {
         }
 
         async function saveBootMenus(captured, payload) {
-            await scope.run(captured, async () => {
-                const previousVersion = await getCacheVersion();
-                if (!ended) {
-                    await writeMenus(captured, previousVersion, payload);
-                }
-            });
+            const previousVersion = await getCacheVersion();
+            await scope.run(captured, () => writeMenus(captured, previousVersion, payload));
         }
 
-        async function bindMenuOwner() {
+        function isPhoneOrScopedApp() {
+            return (
+                ui.isSmall() ||
+                (getOfflineWorkerScope() === CRM_OFFLINE_SCOPE && isDisplayStandalone())
+            );
+        }
+
+        async function bindMenuOwner(waitForReadKey = true) {
             if (ended) {
                 return null;
             }
-            bindingStarted = true;
-            const bound = await registerOnlineOwner();
+            let ownerWithReadKey;
+            if (waitForReadKey || isPhoneOrScopedApp()) {
+                readSetupStarted = true;
+                ownerWithReadKey = registerOnlineOwner();
+            }
+            if (!waitForReadKey) {
+                void ownerWithReadKey?.catch(() => null);
+            }
+            const bound = await (waitForReadKey ? ownerWithReadKey : bindOnlineMenuOwner());
             if (active && active.epoch !== bound?.epoch) {
                 withholdMenus();
             }
             return ended ? null : (active ??= bound);
         }
 
-        function onWebClientReady() {
+        async function onWebClientReady() {
+            if (!isPhoneOrScopedApp()) {
+                const firstView = getOfflineFirstView(env.bus);
+                if (firstView) {
+                    await firstView;
+                }
+            }
+            if (ended || readSetupStarted) {
+                return;
+            }
             if (window.requestIdleCallback) {
                 idleCallback = window.requestIdleCallback(
                     () => void bindMenuOwner().catch(() => null)
@@ -202,7 +229,8 @@ export const menuService = {
         }
 
         async function updateMenus({ cache, reload = false } = {}) {
-            const captured = !ended && scopedShell ? await captureNetworkOwner() : null;
+            const captured =
+                !ended && scopedShell ? await captureNetworkOwner(reload || !eager) : null;
             if (ended || (!captured && !canLoadOrdinaryMenus())) {
                 return;
             }

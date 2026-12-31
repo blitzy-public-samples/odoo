@@ -2434,6 +2434,74 @@ for (const path of [ROOT_SCOPE, "/scoped_app/crm"]) {
     });
 }
 
+for (const condition of ["intact shell", "missing asset", "unbound page"]) {
+    test(`Rechecking an offline document after readiness invalidation: ${condition}`, async () => {
+        patchWithCleanup(browser, { MessageChannel: globals.MessageChannel });
+        mockLocation.assign(ROOT_SCOPE);
+        const f = await workerFixture();
+        const boot = await f.stage();
+        const { owner, journal } = f;
+        expect(await journal.setBootReady(owner, ROOT_SCOPE, boot, null)).toBe(true);
+        const client = { id: "offline-document", url: f.bootURL };
+        const windows = [client, f.precursor];
+        expect((await f.navigate({ windows, resultingClientId: client.id })).body).toInclude(
+            boot.generation
+        );
+        expect(await journal.setBootReady(owner, ROOT_SCOPE, false, boot.generation)).toBe(true);
+        if (condition === "missing asset") {
+            const cache = await f.nativeCaches.open(f.cacheName(ROOT_SCOPE));
+            const key = (await cache.keys()).find(({ url }) =>
+                url.endsWith(encodeURIComponent(f.asset))
+            );
+            expect(await cache.delete(key)).toBe(true);
+        }
+
+        attribute(document.documentElement, BOOT_EPOCH, owner.epoch);
+        attribute(document.documentElement, "data-odoo-offline-generation", boot.generation);
+        const { scope } = newPage();
+        await f.storage.journal(scope);
+        await seedBootInputs(scope, owner);
+        const sent = Promise.withResolvers();
+        const registration = workerRegistration(ROOT_SCOPE, (message, [port] = []) => {
+            if (port) {
+                sent.resolve({ message, port });
+            }
+        });
+        workerBoundary({ controlled: registration.active });
+        const pending = scope.precacheOfflineShell({ scope: ROOT_SCOPE });
+        const request = await Promise.race([sent.promise, pending]);
+        expect(request?.message).toMatchObject({
+            type: "offline_precache",
+            generation: boot.generation,
+            assets: [],
+        });
+        if (request) {
+            const { message, port } = request;
+            const source = condition === "unbound page" ? f.precursor : client;
+            const { ack, network } = await f.run("message", {
+                source: source.id,
+                windows,
+                message,
+            });
+            expect(network).toEqual([]);
+            port.postMessage(ack);
+            port.close();
+        }
+        const ack = await pending;
+        expect(await journal.getBootReadiness(ROOT_SCOPE, owner.epoch)).toBe(undefined);
+        if (condition === "intact shell") {
+            expect(ack).toMatchObject({ generation: boot.generation, previousGeneration: null });
+            expect(await scope.setOfflineBootReady(ack)).toBe(true);
+            expect((await f.navigate({ replacesClientId: client.id, windows })).body).toInclude(
+                boot.generation
+            );
+        } else {
+            expect(ack).toBe(null);
+            expect((await f.navigate({ windows })).body).toBe(NEUTRAL_DOCUMENT);
+        }
+    });
+}
+
 test("Precache uses normal HTTP caching for versioned public bundles and fonts", async () => {
     const f = await workerFixture();
     const script = `${f.origin}/web/assets/13579ac/web.assets_web.min.js`;
@@ -4145,7 +4213,7 @@ function useNativeAutocompleteStorage(scope) {
 async function writeAutocompleteChoice(offline, owner, label) {
     const table = offline._readTable(owner, "res.partner");
     await offline._idb.write(table, [
-        { key: 7, value: await new Crypto(READ_SECRET).encrypt(label) },
+        { key: [owner.epoch, 7], value: await new Crypto(READ_SECRET).encrypt(label) },
     ]);
 }
 

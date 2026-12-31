@@ -53,7 +53,7 @@ import {
     waitForNone,
 } from "@odoo/hoot-dom";
 import { advanceTime, mockMatchMedia, runAllTimers } from "@odoo/hoot-mock";
-import { Component, signal, t, useProps, xml } from "@odoo/owl";
+import { Component, markRaw, signal, t, useProps, xml } from "@odoo/owl";
 import {
     allowTranslations,
     Command,
@@ -78,6 +78,7 @@ import {
     preloadBundle,
 } from "@web/../tests/web_test_helpers";
 import { browser } from "@web/core/browser/browser";
+import { CRYPTO_ALGO } from "@web/core/crypto";
 import { isMobileOS } from "@web/core/browser/feature_detection";
 import { emojiLoader } from "@web/core/emoji_picker/emoji_loader";
 import { ConnectionLostError, rpc, rpcBus, RPCError } from "@web/core/network/rpc";
@@ -93,6 +94,7 @@ import { registry } from "@web/core/registry";
 import { ActionMenus } from "@web/search/action_menus/action_menus";
 import { UIPlugin } from "@web/core/ui/ui_plugin";
 import { user } from "@web/core/user";
+import { _OriginalIndexedDB as IndexedDB } from "@web/core/utils/indexed_db";
 import { session } from "@web/session";
 import { QuickCreateState } from "@web/views/kanban/kanban_record_quick_create";
 import { ShareTargetDialog } from "@web/webclient/share_target/share_target_dialog";
@@ -268,6 +270,82 @@ test("The gate explains unavailable app, activity and share actions", () => {
         }
     }
     expect.verifySteps([reason, reason, reason]);
+});
+
+for (const dispose of [false, true]) {
+    test(`Phone gate defers passive annotations and ${
+        dispose ? "discards a disposed scan" : "enforces actions before idle"
+    }`, async () => {
+        allowTranslations();
+        const fixture = getFixture();
+        fixture.innerHTML = `
+            <div class="o_action">
+                <a href="#" class="o_crm_test_activation">Activate</a>
+                <a href="#" class="o_crm_test_focus">Focus</a>
+                <a href="#" class="o_crm_test_passive">Passive</a>
+            </div>`;
+        const activation = fixture.querySelector(".o_crm_test_activation");
+        const focused = fixture.querySelector(".o_crm_test_focus");
+        const passive = fixture.querySelector(".o_crm_test_passive");
+        const idle = [];
+        const removeGate = installCrmOfflineGate({
+            isActive: () => true,
+            decide: (action) => getCrmOfflineCapability(action, firstOutage),
+            announceReason: (message) => expect.step(String(message)),
+            scheduleIdle: (callback) => idle.push(callback),
+        });
+        if (!dispose) {
+            after(removeGate);
+        }
+        expect(activation.getAttribute("aria-disabled")).toBe(null);
+        expect(passive.getAttribute("aria-disabled")).toBe(null);
+        activation.addEventListener("click", () => expect.step("activated"));
+        activation.click();
+        focused.focus();
+        expect(activation.getAttribute("aria-disabled")).toBe("true");
+        expect(focused.getAttribute("aria-disabled")).toBe("true");
+        expect(passive.getAttribute("aria-disabled")).toBe(null);
+        expect.verifySteps(["Not saved on this device."]);
+        if (dispose) {
+            removeGate();
+        }
+        expect(idle).toHaveLength(1);
+        idle.shift()();
+        await Promise.resolve();
+        expect(passive.getAttribute("aria-disabled")).toBe(dispose ? null : "true");
+    });
+}
+
+test("Phone form mutations defer passive annotations without delaying refusals", async () => {
+    allowTranslations();
+    const fixture = getFixture();
+    fixture.innerHTML = `<div class="o_action"><div class="o_form_renderer"/></div>`;
+    const idle = [];
+    const removeGate = installCrmOfflineGate({
+        isActive: () => true,
+        decide: (action) => getCrmOfflineCapability(action, firstOutage),
+        announceReason: (message) => expect.step(String(message)),
+        scheduleIdle: (callback) => idle.push(callback),
+    });
+    after(removeGate);
+    const form = fixture.querySelector(".o_form_renderer");
+    form.innerHTML = `<a href="#">Activate</a><a href="#">First</a><a href="#">Second</a>`;
+    const [activation, first, second] = form.querySelectorAll("a");
+    await Promise.resolve();
+    expect(first.getAttribute("aria-disabled")).toBe(null);
+    expect(second.getAttribute("aria-disabled")).toBe(null);
+    activation.addEventListener("click", () => expect.step("activated"));
+    activation.click();
+    expect.verifySteps(["Not saved on this device."]);
+    expect(activation.getAttribute("aria-disabled")).toBe("true");
+    idle.shift()({ timeRemaining: () => 0 });
+    await Promise.resolve();
+    expect(second.getAttribute("aria-disabled")).toBe(null);
+    expect(idle).toHaveLength(1);
+    idle.shift()({ timeRemaining: () => 50 });
+    await Promise.resolve();
+    expect(first.getAttribute("aria-disabled")).toBe("true");
+    expect(second.getAttribute("aria-disabled")).toBe("true");
 });
 
 const ready = { ...firstOutage, readiness, keyAvailable: true };
@@ -691,6 +769,7 @@ function bindCapabilityOwner() {
     const databases = new Map([
         ["offline_queue", dbName],
         ["crm_offline", `${dbName}-records`],
+        ["offline", `${dbName}-reads`],
     ]);
     const channels = new Set();
     const journalConnections = new Set();
@@ -761,6 +840,12 @@ function bindCapabilityOwner() {
         }
     });
     return registerOnlineOwner();
+}
+
+function useNativeReadCache(offline) {
+    patchWithCleanup(offline, {
+        _idb: markRaw(new IndexedDB("offline", session.registry_hash + CRYPTO_ALGO)),
+    });
 }
 
 async function setupCoordinator({
@@ -853,6 +938,30 @@ async function setupCoordinator({
         setReport,
     };
 }
+
+test("Saved-data scope is checked only while degraded", async () => {
+    const { crm } = await setupCoordinator();
+    for (const [degraded, ownerActive, requiresNetworkRead, allowed, checks] of [
+        [false, true, false, false, []],
+        [true, false, false, false, ["owner"]],
+        [true, true, true, false, ["owner", "scope"]],
+        [true, true, false, true, ["owner", "scope"]],
+    ]) {
+        const scope = {
+            isDegraded: () => degraded,
+            get ownerActive() {
+                expect.step("owner");
+                return ownerActive;
+            },
+            requiresNetworkRead() {
+                expect.step("scope");
+                return requiresNetworkRead;
+            },
+        };
+        expect(crm.canUseSavedData.call(scope)).toBe(allowed);
+        expect.verifySteps(checks);
+    }
+});
 
 test("A CRM write checks unsafe paths once at intake and falls back only while healthy", async () => {
     const { crm, setDegraded, setReport } = await setupCoordinator({ durableOwner: true });
@@ -1074,6 +1183,7 @@ test("The CRM gate stops unsupported controls before they change state", async (
     for (const id of ["convert", "card", "graph"]) {
         expect(activate(getControl(id))).toBe(false);
     }
+    await animationFrame();
     const unavailable = "Not available offline.";
     for (const id of [
         "activity",
@@ -3177,6 +3287,14 @@ test("A retired Kanban card snapshot read neither opens the lead nor shows the m
         })
     ).toBe(true);
 
+    const release = Promise.withResolvers();
+    after(release.resolve);
+    patchWithCleanup(crm, {
+        async refreshVisibleLeadIds(ids, token) {
+            await release.promise;
+            return super.refreshVisibleLeadIds(ids, token);
+        },
+    });
     const view = await mountView({
         type: "kanban",
         resModel: "crm.lead",
@@ -3193,8 +3311,6 @@ test("A retired Kanban card snapshot read neither opens the lead nor shows the m
     const { href } = location;
     const requests = watchRequests((url) => /\/crm\.lead\/(web_read|get_views)$/.test(url));
     const started = Promise.withResolvers();
-    const release = Promise.withResolvers();
-    after(release.resolve);
     patchWithCleanup(store, {
         async getSnapshotMembership(ids, options) {
             if (ids.length !== 1 || ids[0] !== leadId) {
@@ -3211,6 +3327,7 @@ test("A retired Kanban card snapshot read neither opens the lead nor shows the m
     crm.state.bootOffline = true;
     setDegraded(true);
     await waitFor(`${card}[data-crm-offline-action='recovery']`);
+    expect(crm.isLeadMembershipUnresolved(leadId, token)).toBe(true);
     const opening = controller.openRecord(record);
     const accessVersion = await started.promise;
     expect(await store.clearReadData({ accessVersion })).toBe(true);
@@ -3409,6 +3526,7 @@ for (const [title, warmView, savedColumn, lateVisit, removeSavedColumn] of [
         let rendered;
         const { crm } = await setupCoordinator({
             standalone: false,
+            durableOwner: true,
             store: {
                 getAccessVersion: () => ({ version: 1 }),
                 savePipeline(pipeline) {
@@ -3428,39 +3546,27 @@ for (const [title, warmView, savedColumn, lateVisit, removeSavedColumn] of [
                 savePrimedList: () => true,
             },
         });
-        crm.owner = { epoch: "quick-add-owner" };
+        useNativeReadCache(crm.offline);
         crm.checkedCompanies = true;
         crm.primed = true;
-        const visited = new Set();
+        const quickCreateVisit = Promise.withResolvers();
         patchWithCleanup(crm.offline, {
-            async setAvailableOffline(actionId, viewType) {
-                if (!this.isOffline() && actionId === pipeline.actionId) {
-                    visited.add(viewType);
+            async setAvailableOffline(actionId, viewType, params) {
+                await super.setAvailableOffline(actionId, viewType, params);
+                if (actionId === pipeline.actionId && viewType === "kanban_quick_create") {
+                    quickCreateVisit.resolve();
                 }
-            },
-            isAvailableOffline(actionId, viewType) {
-                if (!lateVisit && actionId === pipeline.actionId) {
-                    return this.isOffline() && visited.has(viewType);
-                }
-                return super.isAvailableOffline(...arguments);
             },
         });
         const cachedVisit = Promise.withResolvers();
         if (lateVisit) {
             after(cachedVisit.resolve);
-            const scope = { table: "visited-pipeline" };
             patchWithCleanup(crm.offline, {
-                _matchesReadScope: (candidate) => candidate === scope,
                 async _populateVisited() {
                     await cachedVisit.promise;
-                    this._recordVisited(scope, this._visited(), [
-                        { action: pipeline.actionId, viewType: "kanban_quick_create" },
-                    ]);
+                    return super._populateVisited();
                 },
             });
-            crm.offline._recordVisited(scope, crm.offline._visited(), [
-                { action: pipeline.actionId, viewType: "kanban" },
-            ]);
         }
         const orm = getService("orm");
         const existingIds = await orm.create("crm.lead", [
@@ -3489,9 +3595,12 @@ for (const [title, warmView, savedColumn, lateVisit, removeSavedColumn] of [
         if (warmView) {
             await contains(add).click();
             await waitFor(quickForm);
-            await waitUntil(() => visited.has("kanban_quick_create"));
+            await quickCreateVisit.promise;
             await contains(`${quickForm} .o_kanban_cancel`).click();
             await waitForNone(quickForm);
+        }
+        if (lateVisit) {
+            crm.offline.retireSavedReadState();
         }
         const target = await waitFor(add);
         expect(add).toHaveCount(1);
@@ -3639,6 +3748,7 @@ test("Kanban Assign saves its online choices through the owner-scoped offline pl
     await crm.initialization;
     expect(crm.ownerActive).toBe(true);
     expect(crm.offline).toBeInstanceOf(OfflinePlugin);
+    useNativeReadCache(crm.offline);
 
     const orm = getService("orm");
     const [userId] = await orm.create("res.users", [{ name: "Harbor Sales Rep" }]);

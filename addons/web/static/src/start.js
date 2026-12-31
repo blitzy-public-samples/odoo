@@ -18,6 +18,7 @@ import {
     renderOfflineBootFallback,
     retryOfflineLogout,
     runOfflineBootChecks,
+    withOfflineFirstView,
 } from "@web/core/offline/offline_scope";
 import { services } from "@web/core/services";
 import { user } from "@web/core/user";
@@ -160,7 +161,12 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
         try {
             await whenReady();
             if (!ended) {
-                mounted = await mountComponent(Webclient, document.body, config);
+                const Client =
+                    window.isSecureContext &&
+                    typeof Webclient.prototype.loadRouterState === "function"
+                        ? withOfflineFirstView(Webclient)
+                        : Webclient;
+                mounted = await mountComponent(Client, document.body, config);
             }
         } catch (error) {
             unregister();
@@ -177,7 +183,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
 
     odoo.loadMenusPromise?.catch(() => null);
     odoo.loadMenusPromise = null;
-    await whenReady();
+    const domReady = whenReady();
 
     let bootInputs;
     const useTranslations = (inputs) => (bootInputs = inputs);
@@ -191,7 +197,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
     }
     async function mountMarkedClient() {
         if (!ended && window.isSecureContext && !isRPCCacheDisabled()) {
-            const readKey = await getReadKey();
+            const [readKey] = await Promise.all([getReadKey(), domReady]);
             if (ended || currentMount !== mount) {
                 return null;
             }
@@ -292,6 +298,7 @@ export async function mountWebClient(Webclient, epoch = getOfflineBootEpoch()) {
     if (result) {
         return result;
     }
+    await domReady;
     unregister();
     if (!ended && bootInputs) {
         await invalidateBootReadiness(bootInputs.scope, bootInputs.generation);
